@@ -3,7 +3,7 @@ use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode};
 
 const USAGE: &str =
-    "Usage: remuda browser [[USER@]HOST]\n       remuda browser --gui [[USER@]HOST]\n       remuda browser open-document [--session] REQUEST_ID URI\n       remuda browser link URI [LABEL]";
+    "Usage: remuda browser [[USER@]HOST]\n       remuda browser --gui [[USER@]HOST]\n       remuda browser open-document [--session] [REQUEST_ID] URI\n       remuda browser link URI [LABEL]";
 
 pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode {
     if matches!(args, ["-h" | "--help" | "help"]) {
@@ -29,6 +29,14 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
             }
             Err(reason) => super::fail(reason),
         };
+    }
+    if let ["open-document", uri] | ["open-document", "--session", uri] = args {
+        let mut nonce = [0_u8; 16];
+        if let Err(error) = getrandom::fill(&mut nonce) {
+            return super::fail(format!("could not generate a document request ID: {error}"));
+        }
+        let request_id = u128::from_be_bytes(nonce);
+        return publish_document(&format!("doc-{request_id:032x}"), uri, true);
     }
     if let ["open-document", request_id, uri] = args {
         return publish_document(request_id, uri, false);
@@ -123,6 +131,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
         uri: uri.into(),
     };
     let mut origin = None;
+    let mut reason = None;
     let socket = remuda_native::daemon::socket_path("default");
     let deadline = Instant::now() + DELIVERY_TTL + Duration::from_secs(2);
     let result = loop {
@@ -144,6 +153,10 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
                     origin = Some(verified);
                     Some(outcome)
                 }
+                Ok(Response::Error(error)) => {
+                    reason = Some(error);
+                    None
+                }
                 Ok(_) => None,
                 Err(_) => Some(Outcome::Unknown),
             },
@@ -155,6 +168,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
             Some(Outcome::Pending | Outcome::Unknown) => break "unknown",
             Some(Outcome::Displayed) => break "displayed",
             Some(Outcome::NoActiveBrowser) => break "no_active_browser",
+            Some(Outcome::PartiallyDisplayed) => break "partially_displayed",
             Some(Outcome::ReadFailed) => break "read_failed",
             Some(Outcome::Busy) => break "busy",
             Some(Outcome::ConflictingRequest) => break "conflicting_request",
@@ -164,6 +178,9 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
     let mut receipt = serde_json::json!({ "request_id": id, "uri": uri, "status": result });
     if let Some(origin) = origin {
         receipt["origin"] = serde_json::json!(origin);
+    }
+    if let Some(reason) = reason {
+        receipt["reason"] = serde_json::json!(reason);
     }
     println!("{receipt}");
     if result == "displayed" {

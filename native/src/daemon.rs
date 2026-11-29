@@ -822,12 +822,14 @@ fn resolve_listener_bind(
 
 struct DaemonListenerControl {
     task: Mutex<ListenerTask>,
+    workspace_documents: Mutex<crate::net::browser_delivery::Delivery>,
 }
 
 impl DaemonListenerControl {
     fn new(task: ListenerTask) -> Self {
         Self {
             task: Mutex::new(task),
+            workspace_documents: Mutex::default(),
         }
     }
 
@@ -2650,6 +2652,38 @@ fn handle_request(
             };
             reply(&stream, &response)
         }
+        Request::WorkspacePeerDocument { peer, operation } => {
+            let timeout = if matches!(
+                operation,
+                remuda_core::protocol::WorkspaceDocumentOp::Poll { .. }
+            ) {
+                std::time::Duration::from_millis(750)
+            } else {
+                std::time::Duration::from_secs(2)
+            };
+            let remote = match operation {
+                remuda_core::protocol::WorkspaceDocumentOp::ReadSessionChunk {
+                    name,
+                    instance_id,
+                    uri,
+                    offset,
+                    revision,
+                } => Request::ReadSessionFile {
+                    name,
+                    instance_id,
+                    uri,
+                    offset,
+                    revision,
+                },
+                operation => Request::WorkspaceDocument(operation),
+            };
+            let result = crate::node_status::request_peer(&peer, &remote, timeout)
+                .unwrap_or_else(|error| Response::error(error.to_string()));
+            reply(&stream, &result)
+        }
+        Request::WorkspaceDocument(operation) => {
+            reply(&stream, &workspace_document(&listener_task, operation))
+        }
         Request::BrowserPublishDocument { id, uri } => {
             let caller = caller_context(&stream, registry, accepted);
             let response = publish_browser_document(&listener_task, registry, caller, id, uri);
@@ -2825,9 +2859,6 @@ fn publish_browser_document(
     {
         return Response::error("Browser publication requires a live session caller");
     }
-    let Some(service) = listener.browser_service() else {
-        return Response::error("Browser publication requires a configured listener");
-    };
     if uri.starts_with("file://") {
         let Some(root) = registry.launch_workdir(&session, &instance_id) else {
             return Response::error("session file access denied");
@@ -2837,10 +2868,111 @@ fn publish_browser_document(
             return access;
         }
     }
-    match service.publish_from_session(id, uri, session, instance_id) {
-        Some((origin, outcome)) => Response::BrowserDocumentPublished { origin, outcome },
-        None => Response::error("Browser publication is outside the listener grant"),
+    if !crate::net::browser::valid_id(&id) {
+        return Response::error("invalid document request ID");
     }
+    if !matches!(
+        crate::terminal_link::Target::parse(&uri),
+        Some(crate::terminal_link::Target::File(_) | crate::terminal_link::Target::Drive(_))
+    ) {
+        return Response::error("invalid document URI");
+    }
+    // A configured legacy route owns its publication end to end. Mixing
+    // routes between status polls could display the same intent twice.
+    if let Some(service) = listener.browser_service() {
+        return match service.publish_from_session(id, uri, session, instance_id) {
+            Ok((origin, outcome)) => Response::BrowserDocumentPublished { origin, outcome },
+            Err(reason) => Response::error(reason),
+        };
+    }
+    let origin = remuda_core::protocol::BrowserDocumentOrigin {
+        node: crate::cluster::nodes()
+            .ok()
+            .flatten()
+            .map_or_else(|| "local".into(), |(node, _)| node.node_fp),
+        session: session.clone(),
+        instance_id: instance_id.clone(),
+    };
+    let request = crate::net::browser::DocumentRequest {
+        id: id.clone(),
+        uri: uri.clone(),
+        origin: Some(origin.clone()),
+    };
+    let outcome = listener
+        .workspace_documents
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .publish_workspace(request, std::time::Instant::now());
+    Response::BrowserDocumentPublished { origin, outcome }
+}
+
+fn workspace_document(
+    listener: &DaemonListenerControl,
+    operation: remuda_core::protocol::WorkspaceDocumentOp,
+) -> Response {
+    use crate::net::browser::{valid_id, Reply};
+    use remuda_core::protocol::WorkspaceDocumentOp;
+
+    let answer = match operation {
+        WorkspaceDocumentOp::Peers => {
+            let peers = crate::cluster::nodes().ok().flatten().map_or_else(
+                Vec::new,
+                |(local, registry)| {
+                    registry
+                        .authorized_nodes
+                        .into_iter()
+                        .filter(|peer| {
+                            peer.node_fp != local.node_fp
+                                && peer.endpoint.is_some()
+                                && peer.state == crate::cluster::registry::NodeState::Admitted
+                        })
+                        .take(16)
+                        .map(|peer| peer.node_fp)
+                        .collect()
+                },
+            );
+            Reply::WorkspacePeers(peers)
+        }
+        WorkspaceDocumentOp::List { directory, after } => {
+            match crate::net::browser::list_local_drive(directory.as_deref(), after.as_deref()) {
+                Ok(listing) => Reply::Directory(listing),
+                Err(_) => Reply::ReadFailed,
+            }
+        }
+        WorkspaceDocumentOp::ReadChunk {
+            uri,
+            offset,
+            revision,
+        } => crate::net::browser::workspace_document_read(&uri, offset, revision.as_deref()),
+        WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
+            let mut delivery = listener
+                .workspace_documents
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match delivery.poll(&instance, std::time::Instant::now()) {
+                Ok(event) => Reply::Event(event),
+                Err(outcome) => Reply::Outcome(outcome),
+            }
+        }
+        WorkspaceDocumentOp::Finish {
+            instance,
+            request,
+            outcome,
+        } if valid_id(&instance) => {
+            let mut delivery = listener
+                .workspace_documents
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if delivery.finish(&instance, &request, outcome, std::time::Instant::now()) {
+                Reply::Accepted
+            } else {
+                Reply::Denied
+            }
+        }
+        _ => Reply::Invalid,
+    };
+    serde_json::to_string(&answer)
+        .map_or_else(|error| Response::error(error.to_string()), Response::Value)
 }
 
 fn caller_context(

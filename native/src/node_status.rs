@@ -255,7 +255,11 @@ impl Node {
     }
 }
 
-fn request_peer(peer: &str, request: &Request, timeout: Duration) -> io::Result<Response> {
+pub(crate) fn request_peer(
+    peer: &str,
+    request: &Request,
+    timeout: Duration,
+) -> io::Result<Response> {
     let resolve = || match resolve_call(peer, None)? {
         ResolvedCall::Remote {
             fingerprint,

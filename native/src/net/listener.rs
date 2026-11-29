@@ -1169,6 +1169,21 @@ fn authorize_remote_request_with_control(
     ) {
         return Ok(());
     }
+    if let Request::WorkspaceDocument(operation) = request {
+        use remuda_core::protocol::WorkspaceDocumentOp;
+        return match operation {
+            WorkspaceDocumentOp::Poll { instance }
+            | WorkspaceDocumentOp::Finish { instance, .. }
+                if instance.len() <= 63 && super::browser::valid_id(instance) =>
+            {
+                Ok(())
+            }
+            WorkspaceDocumentOp::ReadChunk { .. } => Ok(()),
+            _ => Err(Response::error(
+                "workspace operation is unavailable to cluster peers",
+            )),
+        };
+    }
     crate::remote_front::authorize(request).map_err(Response::error)
 }
 
@@ -1332,6 +1347,26 @@ fn dispatch_payload(
                 applied: !outcome.applied.is_empty(),
             })
             .map_err(|_| io::Error::other("registry acknowledgement encode failed"))
+        }
+        Request::WorkspaceDocument(mut operation) => {
+            use remuda_core::protocol::WorkspaceDocumentOp;
+            // Prefix caller-controlled window IDs with the key authenticated
+            // by Noise, so another member cannot poll or acknowledge as it.
+            if let WorkspaceDocumentOp::Poll { instance }
+            | WorkspaceDocumentOp::Finish { instance, .. } = &mut operation
+            {
+                let principal: String = peer_static
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                *instance = format!("{principal}-{instance}");
+            }
+            crate::remote_front::forward_request_with_timeout(
+                daemon_path,
+                &Request::WorkspaceDocument(operation),
+                LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
+            )
+            .map_err(io::Error::other)
         }
         request @ (Request::ClusterVfsIndexSync { .. }
         | Request::ClusterVfsChanges { .. }

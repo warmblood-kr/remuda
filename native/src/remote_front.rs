@@ -127,7 +127,7 @@ pub(crate) fn peer_input_request(request: Request) -> Request {
     }
 }
 
-fn forward_request_with_timeout(
+pub(crate) fn forward_request_with_timeout(
     path: &Path,
     request: &Request,
     timeout: std::time::Duration,
@@ -214,7 +214,14 @@ fn serve_workspace_stream(
             };
             serde_json::to_vec(&value).map_err(|error| error.to_string())
         } else {
-            decode_frame(&frame).and_then(|request| match request {
+            // This endpoint already authenticated the workspace's OS account
+            // through SSH. The cluster peer allowlist has a separate boundary.
+            let request = serde_json::from_slice::<Request>(&frame)
+                .map_err(|_| "invalid workspace request".to_owned());
+            request.and_then(|request| match request {
+                Request::WorkspaceDocument(_) | Request::WorkspacePeerDocument { .. } => {
+                    dispatch(request).map_err(str::to_owned)
+                }
                 Request::List
                 | Request::RenderedSessionList { .. }
                 | Request::CaptureStyled {
@@ -224,7 +231,10 @@ fn serve_workspace_stream(
                 | Request::ReadSessionFile { .. }
                 | Request::ResizeSession { .. }
                 | Request::Input { .. }
-                | Request::RemoteInputLine { .. } => dispatch(request).map_err(str::to_owned),
+                | Request::RemoteInputLine { .. } => {
+                    authorize(&request)?;
+                    dispatch(request).map_err(str::to_owned)
+                }
                 _ => Err("request is not available to the workspace".into()),
             })
         };
@@ -469,6 +479,8 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::RemoveDirAll { .. } => Err(refusal("RemoveDirAll")),
         Request::Version => Err(refusal("Version")),
         Request::HostStoragePaths => Err(refusal("HostStoragePaths")),
+        Request::WorkspaceDocument(_) => Err(refusal("WorkspaceDocument")),
+        Request::WorkspacePeerDocument { .. } => Err(refusal("WorkspacePeerDocument")),
         Request::ForceClose {
             instance_id,
             confirm: true,

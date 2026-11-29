@@ -2,7 +2,7 @@
 
 pub mod advertise_addr;
 pub mod browser;
-mod browser_delivery;
+pub(crate) mod browser_delivery;
 pub mod cluster_client;
 pub mod frame;
 pub mod http_client;

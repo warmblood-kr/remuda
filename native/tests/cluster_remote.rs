@@ -1175,6 +1175,10 @@ fn session_browser_open_uses_verified_origin_and_returns_the_relay_receipt() {
     assert!(!outside.status.success());
     let outside: serde_json::Value = serde_json::from_slice(&outside.stdout).unwrap();
     assert_eq!(outside["status"], "denied");
+    assert_eq!(
+        outside["reason"],
+        "Browser publication requires a live session caller"
+    );
     assert!(outside.get("origin").is_none());
 
     let poll = relay_poll();
@@ -1259,7 +1263,12 @@ fn session_browser_open_uses_verified_origin_and_returns_the_relay_receipt() {
     let receipt = receipt.unwrap();
     assert_eq!(receipt["status"], "displayed");
     assert_eq!(receipt["origin"], serde_json::to_value(origin).unwrap());
-    assert_eq!(denied.unwrap()["status"], "denied");
+    let denied = denied.unwrap();
+    assert_eq!(denied["status"], "denied");
+    assert_eq!(
+        denied["reason"],
+        "the document URI is outside this listener's grant"
+    );
     assert!(matches!(fixture.sink.send(&poll), Ok(Reply::Event(None))));
 }
 
@@ -4625,4 +4634,232 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
     assert!(
         matches!(screen, Response::Screen(text) if !text.contains("stale-") && !text.contains("retry") && !text.contains("stale-peer"))
     );
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one delivery contract exercised over four transport combinations"
+)]
+fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports() {
+    use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
+    use std::io::{BufRead, BufReader, Write};
+
+    for (ssh, cross_node) in [(false, false), (true, false), (false, true), (true, true)] {
+        let node = Node::start_with_binary_env_named(
+            "workspace",
+            PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+            Vec::new(),
+            Some("default"),
+        );
+        let viewer = cross_node.then(|| Node::start("viewer"));
+        let viewer_listener = viewer.as_ref().map(|viewer| {
+            admit_pair(&node, viewer);
+            let listener = Listener::start(&node);
+            register_endpoint(viewer, &node, listener.address);
+            listener
+        });
+        let node_fp = node.fingerprint();
+        let connected = viewer.as_ref().unwrap_or(&node);
+        let socket = remuda_native::daemon::socket_path_in(&connected.runtime, &connected.name);
+        let source = node.root.join("note.md");
+        let body = b"# Workspace receipt";
+        fs::write(&source, body).unwrap();
+        let uri = if cross_node {
+            "remuda://default/notes/workspace.md"
+        } else {
+            "remuda:///notes/workspace.md"
+        };
+        put_fixture_doc(&node, &source, uri, false);
+        let mut bridge = ssh.then(|| {
+            let mut child = connected
+                .command()
+                .arg("_browser-workspace")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = child.stdin.take().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut hello = String::new();
+            output.read_line(&mut hello).unwrap();
+            assert_eq!(
+                hello.as_bytes(),
+                remuda_native::remote_front::WORKSPACE_HELLO
+            );
+            (child, input, output)
+        });
+        let mut send = |op| {
+            let request = if viewer_listener.is_some() {
+                Request::WorkspacePeerDocument {
+                    peer: node_fp.clone(),
+                    operation: op,
+                }
+            } else {
+                Request::WorkspaceDocument(op)
+            };
+            let response = if let Some((_, input, output)) = bridge.as_mut() {
+                serde_json::to_writer(&mut *input, &request).unwrap();
+                writeln!(input).unwrap();
+                input.flush().unwrap();
+                let mut line = String::new();
+                output.read_line(&mut line).unwrap();
+                serde_json::from_str(&line).unwrap()
+            } else {
+                remuda_native::client::request(&socket, &request).unwrap()
+            };
+            match response {
+                Response::Value(reply) => serde_json::from_str::<Reply>(&reply).unwrap(),
+                other => panic!("unexpected workspace reply: {other:?}"),
+            }
+        };
+        let poll = || WorkspaceDocumentOp::Poll {
+            instance: "fixture-window".into(),
+        };
+        assert!(matches!(send(poll()), Reply::Event(None)));
+        let receipt = node.root.join("receipt.json");
+        node.start_named_session(
+            "writer",
+            &format!(
+                "'{}' browser open-document --session workspace-open '{}' > '{}'",
+                node.binary.display(),
+                uri,
+                receipt.display(),
+            ),
+        );
+        let mut received = None;
+        assert!(wait_for_marker(
+            || {
+                if let Reply::Event(event) = send(poll()) {
+                    received = event;
+                }
+                received.is_some()
+            },
+            Duration::from_secs(8),
+            Duration::from_millis(50)
+        ));
+        let request = received.unwrap();
+        assert_eq!(request.origin.as_ref().unwrap().session, "writer");
+        assert_eq!(request.uri, uri);
+        let bytes =
+            remuda_native::net::browser::read_workspace_document(uri, |op| Ok(send(op))).unwrap();
+        assert_eq!(bytes, body);
+        if cross_node {
+            let origin_socket = remuda_native::daemon::socket_path_in(&node.runtime, "default");
+            let spoof = Request::WorkspaceDocument(WorkspaceDocumentOp::Finish {
+                instance: "fixture-window".into(),
+                request: request.clone(),
+                outcome: Outcome::Displayed,
+            });
+            let response = remuda_native::client::request(&origin_socket, &spoof).unwrap();
+            let Response::Value(reply) = response else {
+                panic!("{response:?}")
+            };
+            assert!(matches!(
+                serde_json::from_str::<Reply>(&reply).unwrap(),
+                Reply::Denied
+            ));
+        }
+        assert!(matches!(
+            send(WorkspaceDocumentOp::Finish {
+                instance: "other-window".into(),
+                request: request.clone(),
+                outcome: Outcome::Displayed,
+            }),
+            Reply::Denied
+        ));
+        assert!(matches!(
+            send(WorkspaceDocumentOp::Finish {
+                instance: "fixture-window".into(),
+                request,
+                outcome: Outcome::Displayed,
+            }),
+            Reply::Accepted
+        ));
+        assert!(wait_for_marker(
+            || {
+                fs::read(&receipt)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|receipt| receipt["status"] == "displayed")
+            },
+            Duration::from_secs(8),
+            Duration::from_millis(50)
+        ));
+        assert!(matches!(send(poll()), Reply::Event(None)));
+        if let Some((mut child, input, _)) = bridge {
+            drop(input);
+            assert!(child.wait().unwrap().success());
+        }
+    }
+}
+
+#[test]
+fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
+    use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
+
+    let node = Node::start_with_binary_env_named(
+        "workspace",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    let socket = remuda_native::daemon::socket_path_in(&node.runtime, "default");
+    let send = |operation| {
+        let response =
+            remuda_native::client::request(&socket, &Request::WorkspaceDocument(operation))
+                .unwrap();
+        let Response::Value(reply) = response else {
+            panic!("{response:?}");
+        };
+        serde_json::from_str::<Reply>(&reply).unwrap()
+    };
+    let poll = |instance: &str| {
+        send(WorkspaceDocumentOp::Poll {
+            instance: instance.into(),
+        })
+    };
+    assert!(matches!(poll("window-one"), Reply::Event(None)));
+    let receipt = node.root.join("fanout.json");
+    node.start_named_session(
+        "writer",
+        &format!(
+            "'{}' browser open-document --session with-two-windows remuda:///notes/workspace.md > '{}'",
+            node.binary.display(), receipt.display(),
+        ),
+    );
+    let mut received = None;
+    assert!(wait_for_marker(
+        || {
+            if let Reply::Event(event) = poll("window-one") {
+                received = event;
+            }
+            received.is_some()
+        },
+        Duration::from_secs(4),
+        Duration::from_millis(50)
+    ));
+    let request = received.unwrap();
+    let finish = |instance: &str| {
+        send(WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request: request.clone(),
+            outcome: Outcome::Displayed,
+        })
+    };
+    assert!(matches!(finish("window-one"), Reply::Accepted));
+    assert!(matches!(poll("window-one"), Reply::Event(None)));
+    assert!(matches!(finish("window-two"), Reply::Denied));
+    assert!(matches!(poll("window-two"), Reply::Event(Some(other)) if other == request));
+    assert!(matches!(finish("window-two"), Reply::Accepted));
+    assert!(wait_for_marker(
+        || {
+            fs::read(&receipt)
+                .ok()
+                .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+                .is_some_and(|receipt| receipt["status"] == "displayed")
+        },
+        Duration::from_secs(8),
+        Duration::from_millis(50)
+    ));
 }
