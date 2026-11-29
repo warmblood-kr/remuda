@@ -489,6 +489,19 @@ pub fn read_local_drive(uri: &str) -> Result<Vec<u8>, DriveReadError> {
     Ok(bytes)
 }
 
+pub(super) fn read_local_chunk(
+    uri: &str,
+    offset: u64,
+    revision: Option<&str>,
+) -> Result<DriveChunk, DriveReadError> {
+    let store = VfsStore::open_default().map_err(|_| DriveReadError::Unavailable)?;
+    let path = store
+        .parse_uri(uri)
+        .map_err(|_| DriveReadError::Denied)?
+        .path;
+    read_store_chunk(&store, &VfsUri::format("", &path), offset, revision)
+}
+
 impl Client {
     /// Load one authorized pinned document off the GUI thread.
     pub fn read_file(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
@@ -496,7 +509,7 @@ impl Client {
     }
 }
 
-fn read_file_using(
+pub(super) fn read_file_using(
     uri: &str,
     mut send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {

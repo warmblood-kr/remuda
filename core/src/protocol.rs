@@ -201,6 +201,13 @@ pub enum Request {
     NodeStatus,
     /// Local-only diagnostic for the daemon’s session host storage.
     HostStoragePaths,
+    /// Document delivery over an authenticated workspace connection.
+    WorkspaceDocument(WorkspaceDocumentOp),
+    /// Forward a workspace operation to an admitted peer using this node's identity.
+    WorkspacePeerDocument {
+        peer: String,
+        operation: WorkspaceDocumentOp,
+    },
     /// The operator explicitly chose force-close for this exact instance.
     ForceClose {
         name: String,
@@ -535,12 +542,50 @@ pub struct BrowserDocumentOrigin {
     pub instance_id: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BrowserDocumentRequest {
+    pub id: String,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BrowserDocumentOrigin>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WorkspaceDocumentOp {
+    Peers,
+    Poll {
+        instance: String,
+    },
+    Finish {
+        instance: String,
+        request: BrowserDocumentRequest,
+        outcome: BrowserDocumentOutcome,
+    },
+    List {
+        directory: Option<String>,
+        after: Option<String>,
+    },
+    ReadSessionChunk {
+        name: String,
+        instance_id: String,
+        uri: String,
+        offset: u64,
+        revision: Option<String>,
+    },
+    ReadChunk {
+        uri: String,
+        offset: u64,
+        revision: Option<String>,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum BrowserDocumentOutcome {
     Pending,
     Displayed,
     ReadFailed,
     NoActiveBrowser,
+    PartiallyDisplayed,
     Unknown,
     Busy,
     ConflictingRequest,

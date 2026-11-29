@@ -83,6 +83,7 @@ pub enum Reply {
     Event(Option<DocumentRequest>),
     Document(String),
     Directory(DriveListing),
+    WorkspacePeers(Vec<String>),
     Chunk(DriveChunk),
     DocumentChanged,
     Accepted,
@@ -124,7 +125,7 @@ fn key(value: &str) -> io::Result<Vec<u8>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid Browser key"))
 }
 
-fn valid_id(value: &str) -> bool {
+pub(crate) fn valid_id(value: &str) -> bool {
     (1..=128).contains(&value.len())
         && value
             .bytes()
@@ -182,9 +183,15 @@ impl Service {
         uri: String,
         session: String,
         instance_id: String,
-    ) -> Option<(BrowserDocumentOrigin, Outcome)> {
-        if !self.session_publish || !valid_id(&id) || !self.authorizes_session_document(&uri) {
-            return None;
+    ) -> Result<(BrowserDocumentOrigin, Outcome), &'static str> {
+        if !self.session_publish {
+            return Err("document publication by sessions is disabled on this listener");
+        }
+        if !valid_id(&id) {
+            return Err("request ID must be 1–128 ASCII letters, digits, hyphens or underscores");
+        }
+        if !self.authorizes_session_document(&uri) {
+            return Err("the document URI is outside this listener's grant");
         }
         let origin = BrowserDocumentOrigin {
             node: self.node.clone(),
@@ -199,15 +206,18 @@ impl Service {
         let outcome = if let Some(target) = &self.route_to {
             match relay(target, request) {
                 Reply::Outcome(outcome) => outcome,
-                _ => return None,
+                _ => return Err("the relay did not authorize the session document request"),
             }
         } else {
             if self.relay_publisher.is_some() {
-                return None;
+                return Err("this listener accepts relayed documents but has no outbound route");
             }
-            self.delivery.lock().ok()?.publish(request, Instant::now())
+            self.delivery
+                .lock()
+                .map_err(|_| "document delivery state is unavailable")?
+                .publish(request, Instant::now())
         };
-        Some((origin, outcome))
+        Ok((origin, outcome))
     }
 
     fn authorizes_session_document(&self, uri: &str) -> bool {
@@ -427,6 +437,31 @@ fn relay(target: &str, request: DocumentRequest) -> Reply {
         Ok(Reply::Invalid) => Reply::Denied,
         _ => Reply::Outcome(Outcome::Unknown),
     }
+}
+
+/// Use the ordinary workspace's VFS path and the same bounded chunk assembler.
+pub fn read_workspace_document(
+    uri: &str,
+    mut request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> Result<Vec<u8>, DriveReadError> {
+    use remuda_core::protocol::WorkspaceDocumentOp;
+    drive::read_file_using(uri, |op| match op {
+        Operation::ReadChunk {
+            uri,
+            offset,
+            revision,
+        } => request(WorkspaceDocumentOp::ReadChunk {
+            uri: uri.clone(),
+            offset: *offset,
+            revision: revision.clone(),
+        })
+        .map_err(|_| ClientError::Unreachable),
+        _ => Err(ClientError::BadResponse),
+    })
+}
+
+pub(crate) fn workspace_document_read(uri: &str, offset: u64, revision: Option<&str>) -> Reply {
+    read_reply(drive::read_local_chunk(uri, offset, revision).map(Reply::Chunk))
 }
 
 fn read_reply(result: Result<Reply, DriveReadError>) -> Reply {
