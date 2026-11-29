@@ -1274,6 +1274,31 @@ fn serve_vfs(
     serde_json::to_vec(&response).map_err(|_| io::Error::other("vfs response encode failed"))
 }
 
+fn forward_workspace_document(
+    mut operation: remuda_core::protocol::WorkspaceDocumentOp,
+    peer_static: &[u8],
+    daemon_path: &Path,
+) -> io::Result<Vec<u8>> {
+    use remuda_core::protocol::WorkspaceDocumentOp;
+    // Prefix caller-controlled window IDs with the key authenticated
+    // by Noise, so another member cannot poll or acknowledge as it.
+    if let WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. } =
+        &mut operation
+    {
+        let principal: String = peer_static
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        *instance = format!("{principal}-{instance}");
+    }
+    crate::remote_front::forward_request_with_timeout(
+        daemon_path,
+        &Request::WorkspaceDocument(operation),
+        LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
+    )
+    .map_err(io::Error::other)
+}
+
 fn dispatch_payload(
     payload: &[u8],
     peer_static: &[u8],
@@ -1348,25 +1373,8 @@ fn dispatch_payload(
             })
             .map_err(|_| io::Error::other("registry acknowledgement encode failed"))
         }
-        Request::WorkspaceDocument(mut operation) => {
-            use remuda_core::protocol::WorkspaceDocumentOp;
-            // Prefix caller-controlled window IDs with the key authenticated
-            // by Noise, so another member cannot poll or acknowledge as it.
-            if let WorkspaceDocumentOp::Poll { instance }
-            | WorkspaceDocumentOp::Finish { instance, .. } = &mut operation
-            {
-                let principal: String = peer_static
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect();
-                *instance = format!("{principal}-{instance}");
-            }
-            crate::remote_front::forward_request_with_timeout(
-                daemon_path,
-                &Request::WorkspaceDocument(operation),
-                LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
-            )
-            .map_err(io::Error::other)
+        Request::WorkspaceDocument(operation) => {
+            forward_workspace_document(operation, peer_static, daemon_path)
         }
         request @ (Request::ClusterVfsIndexSync { .. }
         | Request::ClusterVfsChanges { .. }
