@@ -1166,6 +1166,7 @@ fn authorize_remote_request_with_control(
             | Request::ClusterVfsBlobGet { .. }
             | Request::ClusterVfsTake { .. }
             | Request::ClusterLeave
+            | Request::ClusterButlerMail { .. }
     ) {
         return Ok(());
     }
@@ -1299,6 +1300,22 @@ fn forward_workspace_document(
     .map_err(io::Error::other)
 }
 
+fn forward_butler_mail(
+    envelope: String,
+    peer_static: &[u8],
+    daemon_path: &Path,
+) -> io::Result<Vec<u8>> {
+    crate::remote_front::forward_request_with_timeout(
+        daemon_path,
+        &Request::LocalButlerMail {
+            source: cluster::encoding::fingerprint(peer_static),
+            envelope,
+        },
+        LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
+    )
+    .map_err(io::Error::other)
+}
+
 fn dispatch_payload(
     payload: &[u8],
     peer_static: &[u8],
@@ -1308,6 +1325,9 @@ fn dispatch_payload(
     let request: Request = serde_json::from_slice(payload)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid cluster request"))?;
     match request {
+        Request::ClusterButlerMail { envelope } => {
+            forward_butler_mail(envelope, peer_static, daemon_path)
+        }
         Request::ClusterRegistrySync { digest, offset } => {
             let peer_fp = cluster::encoding::fingerprint(peer_static);
             if !limiter.acquire_registry_request(&peer_fp, false) {

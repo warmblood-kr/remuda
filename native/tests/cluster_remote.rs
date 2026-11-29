@@ -4870,3 +4870,145 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
         Duration::from_millis(50)
     ));
 }
+
+#[test]
+fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
+    let sender = Node::start("mail-sender");
+    let receiver = Node::start("mail-receiver");
+    admit_pair(&sender, &receiver);
+    let listener = Listener::start(&receiver);
+    register_endpoint(&sender, &receiver, listener.address);
+    let hook = "remuda._butler_receive_cluster_mail = function(source, envelope) return source .. ':' .. envelope end";
+    let installed = receiver.command().args(["-e", hook]).output().unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+
+    let body = "\" ); error('not code') --\n한글";
+    let reply = ClusterClient::system()
+        .request(
+            listener.address,
+            &receiver.public,
+            &sender.private,
+            &Request::ClusterButlerMail {
+                envelope: body.into(),
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(reply, Response::Value(value) if value == format!("{}:{body}", sender.fingerprint()))
+    );
+    assert!(
+        remuda_native::remote_front::authorize(&Request::LocalButlerMail {
+            source: sender.fingerprint(),
+            envelope: body.into(),
+        })
+        .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires a remuda-butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let sender = Node::start("mail-sender");
+    let receiver = Node::start("mail-receiver");
+    admit_pair(&sender, &receiver);
+    let incoming = Listener::start(&receiver);
+    let returning = Listener::start(&sender);
+    register_endpoint(&sender, &receiver, incoming.address);
+    register_endpoint(&receiver, &sender, returning.address);
+    for node in [&sender, &receiver] {
+        let module = node.root.join("data/remuda/mods/butler");
+        fs::create_dir_all(&module).unwrap();
+        fs::copy(repo.join("extension.toml"), module.join("extension.toml")).unwrap();
+        assert!(Command::new("cp")
+            .arg("-R")
+            .arg(repo.join("packages"))
+            .arg(&module)
+            .status()
+            .unwrap()
+            .success());
+        let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
+        let receiver_label = remuda_native::cluster::node_label(&receiver.fingerprint());
+        let script = format!(
+            "while read -r action; do case \"$action\" in send) {command} send 'butler@{receiver_label}' '안녕하세요 from fixture' > '{}'/result 2>&1;; inbox) {command} inbox >> '{}'/inbox 2>&1;; esac; done",
+            node.root.display(), node.root.display()
+        );
+        let boot = format!(
+            "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+            serde_json::to_string(&script).unwrap()
+        );
+        let output = node.command().args(["-e", &boot]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    for args in [&["butler", "--help"][..], &["butler", "send", "--help"][..]] {
+        let help = sender.command().args(args).output().unwrap();
+        assert!(help.status.success(), "{help:?}");
+        assert!(
+            String::from_utf8_lossy(&help.stdout).contains("MEMBER@NODE"),
+            "{help:?}"
+        );
+    }
+    let execute = |node: &Node, action: &str| {
+        assert!(wait_for_marker(
+            || {
+                let socket = remuda_native::daemon::socket_path_in(&node.runtime, &node.name);
+                matches!(
+                    remuda_native::client::request(
+                        &socket,
+                        &Request::SendLine {
+                            name: "butler".into(),
+                            text: action.into(),
+                        }
+                    ),
+                    Ok(Response::Ok)
+                )
+            },
+            Duration::from_secs(10),
+            Duration::from_millis(100),
+        ));
+    };
+    let read =
+        |node: &Node, file: &str| fs::read_to_string(node.root.join(file)).unwrap_or_default();
+    execute(&sender, "send");
+    assert!(
+        wait_for_marker(
+            || read(&sender, "result").contains("queued "),
+            Duration::from_secs(20),
+            Duration::from_millis(100)
+        ),
+        "{}",
+        read(&sender, "result")
+    );
+    let result = read(&sender, "result");
+    let message_id = result.split_whitespace().nth(1).unwrap();
+    execute(&sender, "inbox");
+    assert!(wait_for_marker(
+        || read(&sender, "inbox").contains("inbox empty"),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    ));
+    execute(&receiver, "inbox");
+    assert!(
+        wait_for_marker(
+            || read(&receiver, "inbox").contains("안녕하세요 from fixture"),
+            Duration::from_secs(8),
+            Duration::from_millis(100)
+        ),
+        "{}",
+        read(&receiver, "inbox")
+    );
+    assert!(
+        wait_for_marker(
+            || {
+                execute(&sender, "inbox");
+                read(&sender, "inbox").contains("Read receipt:")
+            },
+            Duration::from_secs(12),
+            Duration::from_secs(1)
+        ),
+        "{}",
+        read(&sender, "inbox")
+    );
+    assert_eq!(read(&sender, "inbox").matches("Read receipt:").count(), 1);
+    assert!(read(&sender, "inbox").contains(message_id));
+}

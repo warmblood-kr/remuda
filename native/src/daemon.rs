@@ -2715,6 +2715,14 @@ fn handle_request(
         Request::Mkdir { path: dir } => reply(&stream, &mkdir(&dir)),
         Request::RemoveDirAll { path: dir } => reply(&stream, &remove_dir_all(&dir)),
 
+        Request::LocalButlerMail { source, envelope } => {
+            let response = crate::cluster_lua::receive_butler_mail(image, &source, &envelope);
+            reply(&stream, &response)
+        }
+        Request::ClusterButlerMail { .. } => reply(
+            &stream,
+            &Response::error("Butler mail requires the authenticated cluster listener"),
+        ),
         Request::Eval { code, name } => {
             let caller = caller_context(&stream, registry, accepted);
             handle_eval(stream, reader, image, &code, name.as_deref(), caller)
