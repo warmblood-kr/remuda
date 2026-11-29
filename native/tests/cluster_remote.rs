@@ -4905,6 +4905,17 @@ fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     );
 }
 
+fn assert_cluster_butler_help(node: &Node) {
+    for args in [&["butler", "--help"][..], &["butler", "send", "--help"][..]] {
+        let help = node.command().args(args).output().unwrap();
+        assert!(help.status.success(), "{help:?}");
+        assert!(
+            String::from_utf8_lossy(&help.stdout).contains("MEMBER@NODE"),
+            "{help:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires a remuda-butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
 fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
@@ -4940,14 +4951,7 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
         let output = node.command().args(["-e", &boot]).output().unwrap();
         assert!(output.status.success(), "{output:?}");
     }
-    for args in [&["butler", "--help"][..], &["butler", "send", "--help"][..]] {
-        let help = sender.command().args(args).output().unwrap();
-        assert!(help.status.success(), "{help:?}");
-        assert!(
-            String::from_utf8_lossy(&help.stdout).contains("MEMBER@NODE"),
-            "{help:?}"
-        );
-    }
+    assert_cluster_butler_help(&sender);
     let execute = |node: &Node, action: &str| {
         assert!(wait_for_marker(
             || {
