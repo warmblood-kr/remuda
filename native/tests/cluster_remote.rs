@@ -1160,6 +1160,22 @@ fn browser_open_crosses_distinct_admitted_listeners_and_returns_receipt() {
     }
 }
 
+fn assert_document_origin_is_live(
+    ingress: &Node,
+    origin: &remuda_core::protocol::BrowserDocumentOrigin,
+) {
+    let ingress_socket = remuda_native::daemon::socket_path_in(&ingress.runtime, &ingress.name);
+    let Response::Sessions(sessions) =
+        remuda_native::client::request(&ingress_socket, &Request::List).unwrap()
+    else {
+        panic!("expected source session list");
+    };
+    assert!(sessions.iter().any(|session| {
+        session.name == origin.session
+            && session.instance_id.as_deref() == Some(origin.instance_id.as_str())
+    }));
+}
+
 #[test]
 fn session_browser_open_uses_verified_origin_and_returns_the_relay_receipt() {
     let fixture = BrowserRelayFixture::new(false);
@@ -1216,16 +1232,7 @@ fn session_browser_open_uses_verified_origin_and_returns_the_relay_receipt() {
     let origin = request.origin.clone().unwrap();
     assert_eq!(origin.node, ingress.fingerprint());
     assert_eq!(origin.session, "document-author");
-    let ingress_socket = remuda_native::daemon::socket_path_in(&ingress.runtime, &ingress.name);
-    let Response::Sessions(sessions) =
-        remuda_native::client::request(&ingress_socket, &Request::List).unwrap()
-    else {
-        panic!("expected source session list");
-    };
-    assert!(sessions.iter().any(|session| {
-        session.name == origin.session
-            && session.instance_id.as_deref() == Some(origin.instance_id.as_str())
-    }));
+    assert_document_origin_is_live(ingress, &origin);
     assert!(matches!(
         fixture.author.send(&Operation::Publish {
             request: request.clone()
