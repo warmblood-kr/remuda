@@ -1,11 +1,126 @@
-//! Read-only cluster discovery for Lua.
-//!
-//! Only this node's membership snapshot is read. Nothing here contacts a peer,
-//! exposes an endpoint or key, or returns a remote control response.
+//! Lua cluster discovery and the typed Butler mail transport.
 
 use crate::cluster::{self, ClusterSnapshot, NodeState};
 use crate::text::strip_terminal_controls;
 use mlua::{Lua, Table, Value};
+use remuda_core::protocol::{Request, Response};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const MAIL_TIMEOUT: Duration = Duration::from_secs(8);
+const MAIL_JOB_LIMIT: usize = 32;
+
+pub(crate) fn receive_butler_mail(
+    image: &crate::image::Image,
+    source: &str,
+    envelope: &str,
+) -> Response {
+    use std::fmt::Write as _;
+    let mut code = String::from("local receive = remuda._butler_receive_cluster_mail; if not receive then error('Butler cluster mail support is unavailable', 0) end; return receive(");
+    // Encode both arguments as Lua byte escapes. The peer supplies data only.
+    for (index, value) in [source, envelope].iter().enumerate() {
+        if index > 0 {
+            code.push(',');
+        }
+        code.push('"');
+        for byte in value.bytes() {
+            let _ = write!(code, "\\{byte:03}");
+        }
+        code.push('"');
+    }
+    code.push(')');
+    match image.eval(&code, Some("=Butler cluster mail")) {
+        Ok(receipt) => Response::Value(receipt),
+        Err(error) => Response::error(error),
+    }
+}
+
+type MailJob = (Instant, Option<Result<String, String>>);
+
+fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
+    let jobs = Arc::new(Mutex::new(HashMap::<u64, MailJob>::new()));
+    let completed = jobs.clone();
+    let next = std::cell::Cell::new(0_u64);
+    cluster.set(
+        "_butler_mail_start",
+        lua.create_function(move |_, (target, envelope): (String, String)| {
+            use crate::cluster_api::{resolve_call, ResolvedCall};
+            let ResolvedCall::Remote { fingerprint, .. } =
+                resolve_call(&target, None).map_err(mlua::Error::external)?
+            else {
+                return Err(mlua::Error::runtime(
+                    "use the bare member name for local Butler mail",
+                ));
+            };
+            let request = Request::ClusterButlerMail { envelope };
+            if serde_json::to_vec(&request)
+                .map_err(mlua::Error::external)?
+                .len()
+                > crate::net::listener::MAX_CLUSTER_REQUEST_BYTES
+            {
+                return Err(mlua::Error::runtime(
+                    "Butler message exceeds the cluster frame limit",
+                ));
+            }
+            let mut active = jobs.lock().unwrap_or_else(|error| error.into_inner());
+            active.retain(|_, (started, _)| started.elapsed() < MAIL_TIMEOUT * 2);
+            if active.len() >= MAIL_JOB_LIMIT {
+                return Err(mlua::Error::runtime("Butler cluster mail queue is full"));
+            }
+            let id = next.get() + 1;
+            next.set(id);
+            active.insert(id, (Instant::now(), None));
+            drop(active);
+            let worker_jobs = jobs.clone();
+            if let Err(error) = std::thread::Builder::new().spawn(move || {
+                let result =
+                    match crate::node_status::request_peer(&fingerprint, &request, MAIL_TIMEOUT) {
+                        Ok(Response::Value(receipt)) => Ok(receipt),
+                        Ok(Response::Error(reason)) => Err(reason),
+                        Ok(_) => Err("unexpected Butler cluster mail response".into()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                if let Some((_, slot)) = worker_jobs
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .get_mut(&id)
+                {
+                    *slot = Some(result);
+                }
+            }) {
+                jobs.lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&id);
+                return Err(mlua::Error::external(error));
+            }
+            Ok(id)
+        })?,
+    )?;
+    cluster.set(
+        "_butler_mail_poll",
+        lua.create_function(move |_, id: u64| {
+            let mut jobs = completed.lock().unwrap_or_else(|error| error.into_inner());
+            let Some((started, result)) = jobs.get_mut(&id) else {
+                return Ok((None, Some("unknown Butler cluster mail job".to_owned())));
+            };
+            let result = result.take().or_else(|| {
+                (started.elapsed() >= MAIL_TIMEOUT * 2).then(|| {
+                    Err("Butler cluster mail timed out; delivery is unconfirmed".to_owned())
+                })
+            });
+            if result.is_some() {
+                jobs.remove(&id);
+            }
+            Ok(match result {
+                Some(Ok(receipt)) => (Some(receipt), None),
+                Some(Err(reason)) => (None, Some(reason)),
+                None => (None, None),
+            })
+        })?,
+    )?;
+    Ok(())
+}
 
 /// One admitted node, as much as a script may see.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +188,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
             Ok((Value::Table(list), None))
         })?,
     )?;
+    butler_mail_bindings(lua, &cluster_table)?;
     Ok(cluster_table)
 }
 

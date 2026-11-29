@@ -506,6 +506,9 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),
         Request::SecretAnswer { .. } => Err(refusal("SecretAnswer")),
+        Request::ClusterButlerMail { .. } | Request::LocalButlerMail { .. } => {
+            Err(refusal("ButlerMail"))
+        }
         Request::LineAnswer { .. } => Err(refusal("LineAnswer")),
     }
 }

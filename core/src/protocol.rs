@@ -202,6 +202,13 @@ pub enum Request {
     /// Local-only diagnostic for the daemon’s session host storage.
     HostStoragePaths,
     /// Document delivery over an authenticated workspace connection.
+    ClusterButlerMail {
+        envelope: String,
+    },
+    LocalButlerMail {
+        source: String,
+        envelope: String,
+    },
     WorkspaceDocument(WorkspaceDocumentOp),
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {
@@ -217,7 +224,9 @@ pub enum Request {
     /// Every session this node holds.
     List,
     /// One bounded Lua-rendered view and its exact session snapshot.
-    RenderedSessionList { width: u16 },
+    RenderedSessionList {
+        width: u16,
+    },
     /// Start a session, answering [`Response::Value`] with the name it got.
     /// `command` is argv (empty = shell); unset `name` derives and dedupes one.
     /// `cwd`/`env` default to the daemon's own directory/environment.
@@ -250,9 +259,15 @@ pub enum Request {
     },
     /// Deliver one instruction as an indivisible act. An attached terminal is
     /// a viewer, not a delivery lock.
-    SendLine { name: String, text: String },
+    SendLine {
+        name: String,
+        text: String,
+    },
     /// Write one caller-supplied clear-line key as an indivisible act.
-    ClearInput { name: String, key: Vec<u8> },
+    ClearInput {
+        name: String,
+        key: Vec<u8>,
+    },
     /// Submit an idempotent input batch. Client IDs are 32 hex digits and
     /// sequence numbers start at one and increase for each batch.
     Input {
@@ -310,15 +325,24 @@ pub enum Request {
     /// Deliver a burst of input bytes as an indivisible act, appending nothing —
     /// the primitive [`Request::SendLine`] is made of. Indivisible is the
     /// load-bearing word; an attached terminal does not block it.
-    Send { name: String, bytes: Vec<u8> },
+    Send {
+        name: String,
+        bytes: Vec<u8>,
+    },
     /// Deliver a sequence of [`Step`]s as one indivisible act — `Send`/
     /// `SendLine` are its one-`Burst` case. An attached terminal does not
     /// block it.
-    Feed { name: String, steps: Vec<Step> },
+    Feed {
+        name: String,
+        steps: Vec<Step>,
+    },
     /// Resize a session's terminal to its viewer panel. Ordinary sizes are
     /// clamped during deserialization; an explicitly pane-sized value can
     /// retain its narrower visible width.
-    Resize { name: String, size: Size },
+    Resize {
+        name: String,
+        size: Size,
+    },
     /// Resize a specific session instance to its visible cluster viewport.
     ResizeSession {
         name: String,
@@ -326,11 +350,16 @@ pub enum Request {
         size: Size,
     },
     /// Request redraw for a specific local session instance.
-    RefreshSession { name: String, instance_id: String },
+    RefreshSession {
+        name: String,
+        instance_id: String,
+    },
     /// Move a session's retained terminal history; positive means older.
     /// Read the screen as text without taking the session over. Needs no
     /// terminal, raw mode or exclusivity, so it works while a human is attached.
-    Capture { name: String },
+    Capture {
+        name: String,
+    },
     /// Like `Capture`, but styled cells instead of plain text — what a
     /// croppable colour pane reads. See [`Response::StyledScreen`].
     CaptureStyled {
@@ -347,7 +376,10 @@ pub enum Request {
         revision: Option<String>,
     },
     /// Publish through this daemon's Browser listener as the verified IPC caller.
-    BrowserPublishDocument { id: String, uri: String },
+    BrowserPublishDocument {
+        id: String,
+        uri: String,
+    },
     /// Wait for a newer styled screen, returning the current frame on timeout.
     Sync {
         name: String,
@@ -357,14 +389,23 @@ pub enum Request {
         timeout_ms: u64,
     },
     /// Read the child's current mouse mode and encoding.
-    MouseState { name: String },
+    MouseState {
+        name: String,
+    },
     /// Take the session over for a human at a terminal. On `Ok`, this
     /// connection becomes a byte pipe.
-    Attach { name: String },
+    Attach {
+        name: String,
+    },
     /// Attach with a generation that can be checked after the raw stream ends.
-    AttachTracked { name: String },
+    AttachTracked {
+        name: String,
+    },
     /// Ask whether a tracked attachment was superseded while its stream ended.
-    AttachStatus { name: String, generation: u64 },
+    AttachStatus {
+        name: String,
+        generation: u64,
+    },
     /// End a live or self-exited session and stop tracking it; refused while human-attached.
     /// Local callers may omit optional fields for legacy behavior; the remote front requires
     /// explicit confirmation bound to an instance id.
@@ -381,13 +422,19 @@ pub enum Request {
     },
     /// List a directory's immediate entries by name, sorted. No session
     /// involved — a plain filesystem primitive for managing topic directories.
-    ListDir { path: String },
+    ListDir {
+        path: String,
+    },
     /// Create a directory and any missing parents; a fresh, existing, or
     /// already-created path all succeed the same way.
-    Mkdir { path: String },
+    Mkdir {
+        path: String,
+    },
     /// Remove a directory and everything in it — named after the `std::fs`
     /// call it makes, so nobody expects `rmdir`'s empty-directory-only rule.
-    RemoveDirAll { path: String },
+    RemoveDirAll {
+        path: String,
+    },
     /// What build the daemon was started from, as [`Response::Value`]. A daemon
     /// outlives the binary that spawned it, so this is a client's only way to
     /// learn it is talking to yesterday's code before a field mismatch does.
@@ -405,7 +452,10 @@ pub enum Request {
     /// Replace this daemon with one started from `binary`, keeping host-backed
     /// sessions (#713). Only `check` runs yet: a report in [`Response::Value`],
     /// or a refusal in [`Response::Error`].
-    Reload { binary: String, check: bool },
+    Reload {
+        binary: String,
+        check: bool,
+    },
     /// How the daemon published its socket, as [`Response::Value`]: `staged`,
     /// or `legacy: <reason>` when it fell back or the operator chose it.
     SocketPublication,
@@ -417,7 +467,9 @@ pub enum Request {
         offset: usize,
     },
     /// Apply one bounded, canonical registry update from an authenticated peer.
-    ClusterRegistryUpdate { update_json: String },
+    ClusterRegistryUpdate {
+        update_json: String,
+    },
     /// Read a page of the authenticated peer's virtual file index (#742).
     /// `digest` lets the peer answer `unchanged`.
     ClusterVfsIndexSync {
@@ -433,14 +485,23 @@ pub enum Request {
         limit: u32,
     },
     /// Merge bounded virtual file index entries from an authenticated peer.
-    ClusterVfsIndexUpdate { entries_json: String },
+    ClusterVfsIndexUpdate {
+        entries_json: String,
+    },
     /// Which of these blob hashes the peer holds.
-    ClusterVfsBlobStat { hashes: Vec<String> },
+    ClusterVfsBlobStat {
+        hashes: Vec<String>,
+    },
     /// Read one chunk of a blob the peer holds, from `offset`.
-    ClusterVfsBlobGet { sha256: String, offset: u64 },
+    ClusterVfsBlobGet {
+        sha256: String,
+        offset: u64,
+    },
     /// Ask the peer to pull and keep these blobs: the caller is draining
     /// before it leaves. Only sent to peers that list `VFS_CAP_TAKE`.
-    ClusterVfsTake { hashes: Vec<String> },
+    ClusterVfsTake {
+        hashes: Vec<String>,
+    },
     /// Revoke the caller, which is leaving the cluster. The peer refuses
     /// unless every live file keeps its copies without the caller.
     ClusterLeave,
@@ -481,7 +542,9 @@ pub enum Request {
     },
     /// Run `remuda db ARGS…` in the daemon, the only opener of mod databases
     /// (#778). Answered with [`Response::CommandResult`]. Local only.
-    Db { args: Vec<String> },
+    Db {
+        args: Vec<String>,
+    },
     /// Answer an outstanding secret prompt on this pending word's connection.
     SecretAnswer {
         id: u32,
