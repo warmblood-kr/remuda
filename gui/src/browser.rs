@@ -1657,9 +1657,6 @@ impl Browser {
                     .selected(selected)
                     .accessibility_label(full_name.clone())
                     .set_position(index + 1, count)
-                    .styles(|style| {
-                        style.selected(|style| style.bg(rgb(0x365370)).text_color(rgb(0xf4f6fc)))
-                    })
                     .pl_2()
                     .pr_1()
                     .py_1()
@@ -1667,7 +1664,7 @@ impl Browser {
                     .flex_none()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
                     .child(div().truncate().child(label))
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::session_tree::FullName(full_name.clone()))
@@ -1683,19 +1680,25 @@ impl Browser {
                             cx.notify();
                         }
                     }));
-                let close =
-                    styled_action_button(Button::new(("close-document-tab", generation as usize)))
-                        .debug_selector(move || {
-                            if selected {
-                                "close-document".into()
-                            } else {
-                                format!("close-document-{generation}")
-                            }
-                        })
-                        .flex_none()
-                        .accessibility_label(close_label)
-                        .child(IconName::Close);
+                let close = Button::new(("close-document-tab", generation as usize))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .line_height(gpui::TextStyle::default().line_height)
+                    .cursor_pointer()
+                    .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    .debug_selector(move || {
+                        if selected {
+                            "close-document".into()
+                        } else {
+                            format!("close-document-{generation}")
+                        }
+                    })
+                    .flex_none()
+                    .accessibility_label(close_label)
+                    .child(IconName::Close);
                 div()
+                    .id(("document-tab-group", generation as usize))
                     .debug_selector(move || format!("document-tab-group-{generation}"))
                     .flex()
                     .items_center()
@@ -1703,6 +1706,9 @@ impl Browser {
                     .rounded_sm()
                     .bg(rgb(if selected { 0x365370 } else { 0xd7dcde }))
                     .text_color(rgb(if selected { 0xf4f6fc } else { 0x1c2327 }))
+                    .when(!selected, |group| {
+                        group.hover(|style| style.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    })
                     .child(tab)
                     .child(close.on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this

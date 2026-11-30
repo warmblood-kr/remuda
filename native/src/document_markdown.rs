@@ -1,18 +1,16 @@
 //! A bounded text/link projection of untrusted Markdown, shared by UI adapters.
 //!
-//! This is a reading projection, not a CommonMark implementation. It renders the
-//! constructs a reader needs while keeping the source's line shape: headings,
-//! fenced code verbatim, block quotes, list items, code spans, emphasis, inline
-//! images as an explicit placeholder, and local links with the same `Target`
-//! semantics as the HTML projection. Anything it does not recognise stays
-//! literal, and no embedded HTML, script or resource load is executed.
+//! The reader uses CommonMark extension events for tables, footnotes, and
+//! metadata, then applies the existing inert text and link projection.
 //!
 //! Input size is the caller's responsibility: [`parse`] has no inherent byte
 //! cap. The TUI read path (`documents::fetch`) enforces the 1 MiB document
 //! limit; a GUI or any other adapter must bound the source before calling.
 
 use crate::document_html::{resolve, Document, Image, Link, MAX_IMAGES};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
+use unicode_width::UnicodeWidthStr;
 
 const MAX_LINES: usize = 4092;
 const MAX_LINKS: usize = 128;
@@ -39,6 +37,10 @@ pub enum LineStyle {
     Heading(usize),
     Quote,
     Code,
+    TableHeader,
+    TableRow,
+    Footnote,
+    Metadata,
 }
 
 pub fn parse_styled(
@@ -70,16 +72,88 @@ fn styled_projection_preserves_block_roles() {
     assert_eq!(document.lines.last().unwrap(), "  code");
 }
 
+#[cfg(test)]
+#[test]
+fn github_extensions_render_inert_metadata_tables_notes_and_tasks() {
+    let source = "---\ntitle: Working notes\n---\n# Plan\n\n| Item | Count |\n| :--- | ---: |\n| [Next](next.md) | 3 |\n| A \\| B | 42 |\n\n- [x] Done[^proof]\n\n[^proof]: Verified\n";
+    let (document, _, styles) = parse_styled("docs/guide.md", source).unwrap();
+    assert_eq!(document.title, "Plan");
+    assert_eq!(document.lines.len(), styles.len());
+    assert_eq!(
+        &document.lines[..3],
+        ["Metadata", "title: Working notes", "Plan"]
+    );
+    assert_eq!(
+        styles
+            .iter()
+            .filter(|style| **style == LineStyle::TableHeader)
+            .count(),
+        1
+    );
+    assert_eq!(
+        styles
+            .iter()
+            .filter(|style| **style == LineStyle::TableRow)
+            .count(),
+        2
+    );
+    assert!(document.lines.iter().any(|line| line.contains("A | B")));
+    assert!(document.lines.iter().any(|line| line == "- ☑ Done[proof]"));
+    assert!(document.lines.iter().any(|line| line == "[proof] Verified"));
+    assert_eq!(
+        document.links[0].target,
+        crate::document_html::Target::Vfs("docs/next.md".into())
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn metadata_does_not_supply_links_and_fenced_extensions_stay_literal() {
+    let source = "---\n[secret]: hidden.md\n---\n[secret] [^unknown]\n\n```\n| A | B |\n| --- | --- |\n[^known]: code\n```\n";
+    let (document, _, styles) = parse_styled("docs/guide.md", source).unwrap();
+    assert!(document.links.is_empty());
+    assert!(document
+        .lines
+        .iter()
+        .any(|line| line == "[secret] [^unknown]"));
+    assert_eq!(
+        &document.lines[document.lines.len() - 3..],
+        ["| A | B |", "| --- | --- |", "[^known]: code"]
+    );
+    assert_eq!(&styles[styles.len() - 3..], &[LineStyle::Code; 3]);
+}
+
 fn project(
     path: &str,
     source: &str,
     mut images: Option<&mut Vec<Image>>,
     mut styles: Option<&mut Vec<LineStyle>>,
 ) -> Result<Document, String> {
-    let definitions = definitions(source);
+    let mut extensions = extension_blocks(source);
+    let definitions = definitions(source, &extensions);
     let mut document = Document::default();
     let mut fence: Option<(char, usize)> = None;
-    for line in source.lines() {
+    let mut offset = 0;
+    let mut skip_until = 0;
+    for raw in source.split_inclusive('\n') {
+        let start = offset;
+        offset += raw.len();
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if start < skip_until {
+            continue;
+        }
+        if let Some(block) = extensions.remove(&start) {
+            let mut projection = BlockProjection {
+                path,
+                definitions: &definitions,
+                document: &mut document,
+                images: images.as_deref_mut(),
+                styles: styles.as_deref_mut(),
+            };
+            skip_until = projection.render(block, line)?;
+            continue;
+        }
         if let Some((character, size)) = fence {
             if closes_fence(line, character, size) {
                 fence = None;
@@ -125,6 +199,197 @@ fn project(
         }
     }
     Ok(document)
+}
+
+enum ExtensionBlock<'a> {
+    Table {
+        end: usize,
+        alignments: Vec<Alignment>,
+        rows: Vec<Vec<&'a str>>,
+    },
+    Metadata {
+        end: usize,
+        content: &'a str,
+    },
+    Footnote {
+        label: String,
+    },
+}
+
+fn extension_blocks(source: &str) -> HashMap<usize, ExtensionBlock<'_>> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let mut blocks = HashMap::new();
+    let mut table = None;
+    let line_start = |start| source[..start].rfind('\n').map_or(0, |index| index + 1);
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(alignments)) => {
+                table = Some((line_start(range.start), alignments, Vec::<Vec<&str>>::new()));
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                if let Some((_, _, rows)) = &mut table {
+                    rows.push(Vec::new());
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                if let Some(row) = table.as_mut().and_then(|(_, _, rows)| rows.last_mut()) {
+                    row.push(source[range].trim());
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some((start, alignments, rows)) = table.take() {
+                    blocks.insert(
+                        start,
+                        ExtensionBlock::Table {
+                            end: range.end,
+                            alignments,
+                            rows,
+                        },
+                    );
+                }
+            }
+            Event::Start(Tag::MetadataBlock(_)) => {
+                let contents = &source[range.clone()];
+                let content = contents
+                    .lines()
+                    .next()
+                    .map_or("", |first| &contents[first.len()..]);
+                let content = content
+                    .trim_start_matches(['\r', '\n'])
+                    .trim_end_matches(['\r', '\n']);
+                let content = content.rsplit_once('\n').map_or("", |(body, _)| body);
+                blocks.insert(
+                    line_start(range.start),
+                    ExtensionBlock::Metadata {
+                        end: range.end,
+                        content,
+                    },
+                );
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                blocks.insert(
+                    line_start(range.start),
+                    ExtensionBlock::Footnote {
+                        label: label.into_string(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    blocks
+}
+
+struct BlockProjection<'a> {
+    path: &'a str,
+    definitions: &'a HashMap<String, String>,
+    document: &'a mut Document,
+    images: Option<&'a mut Vec<Image>>,
+    styles: Option<&'a mut Vec<LineStyle>>,
+}
+
+impl BlockProjection<'_> {
+    fn line(&mut self, text: &str, style: LineStyle) -> Result<(), String> {
+        push(self.document, text, false)?;
+        if let Some(styles) = &mut self.styles {
+            styles.push(style);
+        }
+        Ok(())
+    }
+
+    fn inline(&mut self, text: &str) -> Result<String, String> {
+        inline(
+            self.path,
+            text,
+            self.definitions,
+            self.document,
+            self.images.as_deref_mut(),
+        )
+    }
+
+    fn render(&mut self, block: ExtensionBlock<'_>, line: &str) -> Result<usize, String> {
+        match block {
+            ExtensionBlock::Metadata { end, content } => {
+                self.line("Metadata", LineStyle::Metadata)?;
+                for line in content.lines() {
+                    self.line(line, LineStyle::Metadata)?;
+                }
+                Ok(end)
+            }
+            ExtensionBlock::Footnote { label } => {
+                let line = line.trim_start();
+                let body = line.split_once("]:").map_or("", |(_, body)| body);
+                let text = self.inline(body.trim_start())?;
+                self.line(&format!("[{label}] {text}"), LineStyle::Footnote)?;
+                Ok(0)
+            }
+            ExtensionBlock::Table {
+                end,
+                alignments,
+                rows,
+            } => {
+                self.table(&alignments, rows)?;
+                Ok(end)
+            }
+        }
+    }
+
+    fn table(&mut self, alignments: &[Alignment], rows: Vec<Vec<&str>>) -> Result<(), String> {
+        // Bound synthetic padding even for very wide cells and tables.
+        let column_padding_limit = (240 / alignments.len().max(1)).min(40);
+        let mut widths = vec![0; alignments.len()];
+        let mut rendered = Vec::with_capacity(rows.len().min(MAX_LINES));
+        let start_line = self.document.lines.len();
+        for row in rows.into_iter().take(MAX_LINES + 1) {
+            let cells = row
+                .into_iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    let before = self.images.as_ref().map_or(0, |images| images.len());
+                    let text = self.inline(cell)?;
+                    if let Some(images) = &mut self.images {
+                        for image in &mut images[before..] {
+                            image.line = start_line + rendered.len();
+                        }
+                    }
+                    if let Some(width) = widths.get_mut(column) {
+                        *width = (*width).max(text.width().min(column_padding_limit));
+                    }
+                    Ok::<_, String>(text)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            rendered.push(cells);
+        }
+        for (index, cells) in rendered.iter().enumerate() {
+            let text = cells
+                .iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    let padding = widths
+                        .get(column)
+                        .copied()
+                        .unwrap_or_default()
+                        .saturating_sub(cell.width());
+                    let left = match alignments.get(column) {
+                        Some(Alignment::Right) => padding,
+                        Some(Alignment::Center) => padding / 2,
+                        _ => 0,
+                    };
+                    format!("{}{}{}", " ".repeat(left), cell, " ".repeat(padding - left))
+                })
+                .collect::<Vec<_>>()
+                .join(" │ ");
+            let style = if index == 0 {
+                LineStyle::TableHeader
+            } else {
+                LineStyle::TableRow
+            };
+            self.line(&text, style)?;
+        }
+        Ok(())
+    }
 }
 
 fn push(document: &mut Document, line: &str, collapse: bool) -> Result<(), String> {
@@ -175,6 +440,21 @@ fn project_line(
         }
     }
     if let Some((prefix, text)) = list_item(line) {
+        if let Some(task) = text.strip_prefix("[ ] ") {
+            return Ok(Some(format!(
+                "{prefix}☐ {}",
+                inline(path, task, definitions, document, images)?
+            )));
+        }
+        if let Some(task) = text
+            .strip_prefix("[x] ")
+            .or_else(|| text.strip_prefix("[X] "))
+        {
+            return Ok(Some(format!(
+                "{prefix}☑ {}",
+                inline(path, task, definitions, document, images)?
+            )));
+        }
         return Ok(Some(format!(
             "{prefix}{}",
             inline(path, text, definitions, document, images)?
@@ -393,6 +673,18 @@ impl Inline<'_> {
             return Ok(index + 1);
         };
         let raw: String = chars[index + 1..label_end].iter().collect();
+        if let Some(note) = raw.strip_prefix('^').filter(|note| {
+            !note.is_empty()
+                && self
+                    .definitions
+                    .get(&raw.to_ascii_lowercase())
+                    .is_some_and(String::is_empty)
+        }) {
+            out.push('[');
+            out.push_str(note);
+            out.push(']');
+            return Ok(label_end + 1);
+        }
         let found = self.destination(chars, label_end, &raw);
         let Some((destination, consumed)) = found else {
             out.push('[');
@@ -429,13 +721,19 @@ impl Inline<'_> {
             return Some((destination, target_end + 1));
         }
         if chars.get(label_end + 1) != Some(&'[') {
-            let destination = self.definitions.get(&raw.trim().to_ascii_lowercase())?;
+            let destination = self
+                .definitions
+                .get(&raw.trim().to_ascii_lowercase())
+                .filter(|value| !value.is_empty())?;
             return Some((destination.clone(), label_end + 1));
         }
         let end = self.bracket(chars, label_end + 1)?;
         let id: String = chars[label_end + 2..end].iter().collect();
         let id = if id.is_empty() { raw } else { &id };
-        let destination = self.definitions.get(&id.trim().to_ascii_lowercase())?;
+        let destination = self
+            .definitions
+            .get(&id.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())?;
         Some((destination.clone(), end + 1))
     }
 
@@ -586,6 +884,9 @@ fn definition(line: &str) -> Option<(String, String)> {
     let rest = line.trim_start_matches(' ').strip_prefix('[')?;
     let close = rest.find(']')?;
     let id = rest[..close].trim().to_ascii_lowercase();
+    if id.starts_with('^') {
+        return None;
+    }
     let after = rest[close + 1..].strip_prefix(':')?;
     let destination = after.split_whitespace().next()?.trim_matches(['<', '>']);
     (!id.is_empty() && !destination.is_empty()).then(|| (id, destination.to_owned()))
@@ -593,10 +894,33 @@ fn definition(line: &str) -> Option<(String, String)> {
 
 /// Definitions inside a fenced block are code, not document markup: they must
 /// neither resolve a reference outside the fence nor disappear from the block.
-fn definitions(source: &str) -> HashMap<String, String> {
+fn definitions(
+    source: &str,
+    extensions: &HashMap<usize, ExtensionBlock<'_>>,
+) -> HashMap<String, String> {
     let mut fence: Option<(char, usize)> = None;
     let mut map = HashMap::new();
-    for line in source.lines() {
+    let mut offset = 0;
+    let mut skip_until = 0;
+    for raw in source.split_inclusive('\n') {
+        let start = offset;
+        offset += raw.len();
+        if start < skip_until {
+            continue;
+        }
+        match extensions.get(&start) {
+            Some(ExtensionBlock::Metadata { end, .. } | ExtensionBlock::Table { end, .. }) => {
+                skip_until = *end;
+                continue;
+            }
+            Some(ExtensionBlock::Footnote { label }) => {
+                // Empty destinations are reserved for recognized footnotes.
+                map.insert(format!("^{}", label.to_ascii_lowercase()), String::new());
+                continue;
+            }
+            None => {}
+        }
+        let line = raw.trim_end_matches(['\r', '\n']);
         if let Some((ch, size)) = fence {
             if closes_fence(line, ch, size) {
                 fence = None;
