@@ -16,6 +16,10 @@ pub struct ClientSession {
     pub alive: bool,
     #[serde(default)]
     pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<remuda_core::registry::SessionTeam>,
 }
 
 pub(super) const CLIENT_TERMINAL_SCREEN: &[u8] = b"remuda-client-terminal-screen-v1\n";
@@ -414,6 +418,8 @@ pub fn client_terminal_input_via_ready_gateway(
     client_terminal_input(address, key, initiator_private, now, input)
 }
 
+pub const CLIENT_SESSION_VIEW_WIDTH: u16 = 120;
+
 pub(super) const CLIENT_CLUSTER_SESSIONS: &[u8] = b"remuda-client-cluster-sessions-v1";
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -423,6 +429,8 @@ pub struct ClientNodeSessions {
     #[serde(default)]
     pub fingerprint: String,
     pub sessions: Option<Vec<ClientSession>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<remuda_core::session_view::SessionView>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]

@@ -3327,6 +3327,13 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         r#"printf 'standby proof\n'; while IFS= read -r line; do printf 'accepted:%s\n' "$line"; done"#,
     );
 
+    let decorated = session_node.command().args(["-e", r#"
+        remuda.session_list_decorate = function()
+            return { layout = "compact", agent_kind = "codex", description = "STANDBY-METADATA-PROOF" }
+        end
+    "#]).output().unwrap();
+    assert!(decorated.status.success(), "{decorated:?}");
+
     let invitation = {
         let mut command = primary.command();
         command.args([
@@ -3585,6 +3592,16 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     assert!(recovered
         .iter()
         .any(|node| node.issuer && node.fingerprint == primary.fingerprint()));
+    let recovered_view = recovered
+        .iter()
+        .find(|node| node.fingerprint == fingerprint)
+        .and_then(|node| node.view.as_ref())
+        .expect("standby forwards the remote display view");
+    assert!(recovered_view.entries().iter().any(|entry| {
+        (0..entry.lines.len())
+            .filter_map(|line| entry.plain_line(line))
+            .any(|line| line.contains("STANDBY-METADATA-PROOF"))
+    }));
     assert_eq!(instance_id, session_instance(recovered));
     let target = ClientTerminalTarget {
         node: fingerprint.clone(),
@@ -3814,6 +3831,15 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     let key = join::generate_client_key().unwrap();
     let timestamp = || SystemWallClock::new().unix_seconds() as i64;
     join::pair_client(&invite, &invite.issuer_fingerprint, &key, timestamp()).unwrap();
+    for node in [&gateway, &peer] {
+        let output = node.command().args(["-e", r#"
+            remuda.session_list_decorate = function()
+                return { layout = "compact", agent_kind = "codex", description = "MODEL-CONTEXT-PROOF" }
+            end
+        "#]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    gateway.start_named_session("gateway-proof", "sleep 20");
     let nodes = join::client_cluster_sessions(
         invite.issuer_addr,
         &invite.issuer_static_pubkey,
@@ -3821,6 +3847,19 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         timestamp(),
     )
     .unwrap();
+    for node in &nodes {
+        if node.issuer || node.fingerprint == peer.fingerprint() {
+            let view = node
+                .view
+                .as_ref()
+                .expect("paired session list includes display metadata");
+            assert!(view.entries().iter().any(|entry| {
+                (0..entry.lines.len())
+                    .filter_map(|line| entry.plain_line(line))
+                    .any(|line| line.contains("MODEL-CONTEXT-PROOF"))
+            }));
+        }
+    }
     let fingerprint = peer.fingerprint();
     let node = nodes
         .iter()
