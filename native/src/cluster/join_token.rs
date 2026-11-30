@@ -1,6 +1,9 @@
 //! Hash-only, single-use join tokens with persistent expiry.
 
 use super::encoding;
+use super::operator_grant::{
+    OperatorGrantPermission, OperatorGrantUpdate, MAX_OPERATOR_READ_LEASE_SECONDS,
+};
 use super::storage;
 use remuda_core::WallClock;
 use serde::{Deserialize, Serialize};
@@ -20,7 +23,8 @@ const MAX_TOKEN_FILE_SIZE: usize = 8 * 1024;
 const JOIN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const TERMINAL_INPUT_GRANT: u8 = 1;
 const NOISE_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_SHA256";
-const MAX_OPERATOR_ENROLLMENT_SIZE: u64 = 256;
+const MAX_OPERATOR_ENROLLMENT_SIZE: u64 = 512;
+const OPERATOR_RENEWAL_AGE_SECONDS: u64 = MAX_OPERATOR_READ_LEASE_SECONDS / 2;
 
 /// A newly minted bearer token. Keep `token` secret; the state file stores only its hash.
 pub struct MintedJoinToken {
@@ -72,6 +76,8 @@ struct TokenRecord {
 struct OperatorEnrollment {
     client_key: [u8; 32],
     standby_fingerprint: String,
+    #[serde(default)]
+    grant: Option<OperatorGrantUpdate>,
 }
 
 impl JoinTokenStore {
@@ -210,8 +216,11 @@ impl JoinTokenStore {
         let client_key = operator_client_key(peer_key)?;
         let hash = operator_token_hash(token, standby_fingerprint)?;
         self.consume_hash(hash, || {
-            if let Some(previous) = self.operator_standby(peer_key)? {
-                if previous == standby_fingerprint {
+            if let Some(previous) = self.operator_enrollment(peer_key)? {
+                if matches!(previous.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "operator key was revoked"));
+                }
+                if previous.standby_fingerprint == standby_fingerprint {
                     return Ok(());
                 }
                 return Err(io::Error::new(
@@ -222,15 +231,87 @@ impl JoinTokenStore {
             let record = OperatorEnrollment {
                 client_key,
                 standby_fingerprint: standby_fingerprint.to_owned(),
+                grant: None,
             };
-            let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-            storage::atomic_write(&self.operator_path(peer_key)?, &bytes)
+            self.save_operator_enrollment(peer_key, &record)
         })
     }
 
     /// Recover the standby for this authenticated key after a lost pairing
     /// reply. The record identifies the enrollment and implies no standby ACK.
     pub fn operator_standby(&self, peer_key: &[u8]) -> io::Result<Option<String>> {
+        Ok(self.operator_enrollment(peer_key)?.and_then(|record| {
+            (!matches!(record.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked))
+                .then_some(record.standby_fingerprint)
+        }))
+    }
+
+    /// Persist a read grant before returning it to the caller for network delivery.
+    /// During the first half of the lease, retries reuse the exact update and revision.
+    pub fn prepare_operator_read_grant(
+        &self,
+        peer_key: &[u8],
+    ) -> io::Result<Option<(String, OperatorGrantUpdate)>> {
+        let _guard = storage::lock_with_deadline(&self.directory, JOIN_LOCK_WAIT)?;
+        let Some(mut record) = self.operator_enrollment(peer_key)? else {
+            return Ok(None);
+        };
+        let now = self.clock.unix_seconds();
+        if let Some(update) = record.grant {
+            match update.permission {
+                OperatorGrantPermission::Revoked => return Ok(None),
+                OperatorGrantPermission::Read { issued_at, .. } => {
+                    let age = now.checked_sub(issued_at).ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "operator grant clock moved backwards",
+                        )
+                    })?;
+                    if age < OPERATOR_RENEWAL_AGE_SECONDS {
+                        return Ok(Some((record.standby_fingerprint, update)));
+                    }
+                }
+            }
+        }
+        let update = OperatorGrantUpdate {
+            revision: next_operator_revision(record.grant)?,
+            permission: OperatorGrantPermission::Read {
+                issued_at: now,
+                expires_at: now
+                    .checked_add(MAX_OPERATOR_READ_LEASE_SECONDS)
+                    .ok_or_else(|| io::Error::other("operator grant expiry is out of range"))?,
+            },
+        };
+        record.grant = Some(update);
+        self.save_operator_enrollment(peer_key, &record)?;
+        Ok(Some((record.standby_fingerprint, update)))
+    }
+
+    /// Persist a tombstone before returning it for delivery to the standby.
+    /// Repeated revocations return the same tombstone.
+    pub fn revoke_operator(
+        &self,
+        peer_key: &[u8],
+    ) -> io::Result<Option<(String, OperatorGrantUpdate)>> {
+        let _guard = storage::lock_with_deadline(&self.directory, JOIN_LOCK_WAIT)?;
+        let Some(mut record) = self.operator_enrollment(peer_key)? else {
+            return Ok(None);
+        };
+        if let Some(update) = record.grant {
+            if update.permission == OperatorGrantPermission::Revoked {
+                return Ok(Some((record.standby_fingerprint, update)));
+            }
+        }
+        let update = OperatorGrantUpdate {
+            revision: next_operator_revision(record.grant)?,
+            permission: OperatorGrantPermission::Revoked,
+        };
+        record.grant = Some(update);
+        self.save_operator_enrollment(peer_key, &record)?;
+        Ok(Some((record.standby_fingerprint, update)))
+    }
+
+    fn operator_enrollment(&self, peer_key: &[u8]) -> io::Result<Option<OperatorEnrollment>> {
         let client_key = operator_client_key(peer_key)?;
         let path = self.operator_path(peer_key)?;
         match storage::check_existing_private_file(&path) {
@@ -258,7 +339,15 @@ impl JoinTokenStore {
             ));
         }
         validate_standby_fingerprint(&record.standby_fingerprint)?;
-        Ok(Some(record.standby_fingerprint))
+        Ok(Some(record))
+    }
+
+    fn save_operator_enrollment(
+        &self,
+        peer_key: &[u8],
+        record: &OperatorEnrollment,
+    ) -> io::Result<()> {
+        storage::atomic_write(&self.operator_path(peer_key)?, &serde_json::to_vec(record)?)
     }
 
     fn operator_path(&self, peer_key: &[u8]) -> io::Result<PathBuf> {
@@ -637,6 +726,14 @@ fn hashes_equal(first: &str, second: &str) -> bool {
     }
 }
 
+fn next_operator_revision(previous: Option<OperatorGrantUpdate>) -> io::Result<u64> {
+    // Older issuer builds sent a non-persistent revision 1.
+    previous
+        .map_or(1, |update| update.revision)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("operator grant revision exhausted"))
+}
+
 fn refused_token() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -708,6 +805,71 @@ mod tests {
         reopened
             .pair_operator(&replacement.token, &other_standby, &[8; 32])
             .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_renewal_retries_and_revocation_survive_restart() {
+        use super::super::operator_grant::OperatorGrantStore;
+
+        let issuer = TestDirectory::new();
+        let receiver = TestDirectory::new();
+        super::super::identity::init_identity_at(&issuer.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&issuer.0, clock.clone()).unwrap();
+        let writer = [6; 32];
+        let peer = [7; 32];
+        let standby_key = [9; 32];
+        let standby = encoding::fingerprint(&standby_key);
+        let destination =
+            OperatorGrantStore::open_at(&receiver.0, standby_key, clock.clone()).unwrap();
+
+        assert_eq!(store.prepare_operator_read_grant(&peer).unwrap(), None);
+        let invite = store.mint_operator(&standby).unwrap();
+        store.pair_operator(&invite.token, &standby, &peer).unwrap();
+        let (issuer_standby, first) = store.prepare_operator_read_grant(&peer).unwrap().unwrap();
+        assert_eq!(issuer_standby, standby);
+        assert_eq!(first.revision, 2);
+        destination
+            .apply_authenticated(&writer, &peer, first)
+            .unwrap();
+
+        let store = JoinTokenStore::open_at(&issuer.0, clock.clone()).unwrap();
+        clock.set_unix_seconds(100 + OPERATOR_RENEWAL_AGE_SECONDS - 1);
+        assert_eq!(
+            store.prepare_operator_read_grant(&peer).unwrap(),
+            Some((standby.clone(), first))
+        );
+        clock.set_unix_seconds(99);
+        assert!(store.prepare_operator_read_grant(&peer).is_err());
+        clock.set_unix_seconds(100 + MAX_OPERATOR_READ_LEASE_SECONDS);
+        assert!(!destination.permits_read(&writer, &peer).unwrap());
+        let (_, renewed) = store.prepare_operator_read_grant(&peer).unwrap().unwrap();
+        assert_eq!(renewed.revision, first.revision + 1);
+        destination
+            .apply_authenticated(&writer, &peer, renewed)
+            .unwrap();
+        assert!(destination.permits_read(&writer, &peer).unwrap());
+
+        let (_, tombstone) = store.revoke_operator(&peer).unwrap().unwrap();
+        destination
+            .apply_authenticated(&writer, &peer, tombstone)
+            .unwrap();
+        assert!(destination
+            .apply_authenticated(&writer, &peer, renewed)
+            .is_err());
+        assert!(!destination.permits_read(&writer, &peer).unwrap());
+        let store = JoinTokenStore::open_at(&issuer.0, clock).unwrap();
+        assert_eq!(
+            store.revoke_operator(&peer).unwrap(),
+            Some((standby.clone(), tombstone))
+        );
+        assert_eq!(store.operator_standby(&peer).unwrap(), None);
+        assert_eq!(store.prepare_operator_read_grant(&peer).unwrap(), None);
+        let fresh_invite = store.mint_operator(&standby).unwrap();
+        assert!(store
+            .pair_operator(&fresh_invite.token, &standby, &peer)
+            .is_err());
     }
 
     #[cfg(unix)]

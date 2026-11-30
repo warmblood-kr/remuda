@@ -1319,6 +1319,7 @@ enum ClusterCommand {
     InitNewIdentity {
         yes: bool,
     },
+    RevokeOperator(String),
     Invite {
         client: bool,
         standby: Option<String>,
@@ -1409,6 +1410,9 @@ fn cluster_cli_spec() -> remuda_native::cli_parse::Spec {
                     option("new-identity", None, "Replace this node identity and leave its current cluster", false),
                     option("yes", None, "Confirm identity replacement without prompting", false),
                 ], "remuda cluster init [--no-listen | --new-identity [--yes]]"),
+            verb("revoke-operator", "Revoke an enrolled operator device and its standby access",
+                vec![arg("CLIENT_PUBLIC_KEY", "Base64 device public key", true, false)], vec![],
+                "remuda cluster revoke-operator CLIENT_PUBLIC_KEY"),
             verb("invite", "Create an invitation for another node. Example: remuda cluster invite",
                 vec![], vec![option("bind", Some("IP[:PORT]"), &port, false), option("addr", Some("IP[:PORT]"), "Advertised address for the invitee", false), option("client", None, "Pair a client with terminal input permission and no node membership", false), option("standby", Some("NODE"), "Pair a read-only operator with a standby gateway", false)],
                 "remuda cluster invite [--client | --standby NODE] [--bind IP[:PORT]] [--addr IP[:PORT]]"),
@@ -1539,6 +1543,11 @@ fn parse_cluster_values(
                 Ok(ClusterCommand::Init { no_listen })
             }
         }
+        "revoke-operator" => Ok(ClusterCommand::RevokeOperator(
+            cluster_value(values, "CLIENT_PUBLIC_KEY")
+                .ok_or("missing device public key")?
+                .to_owned(),
+        )),
         "invite" if cli_flag(values, "client") && cluster_value(values, "standby").is_some() => {
             Err("--client and --standby cannot be combined".into())
         }
@@ -1722,6 +1731,22 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         },
         ClusterCommand::Init { no_listen } => cluster_init(server, path, no_listen),
         ClusterCommand::InitNewIdentity { yes } => cluster_init_new_identity(yes),
+        ClusterCommand::RevokeOperator(key) => {
+            let client: [u8; 32] = match remuda_native::cluster::encoding::decode_base64(&key)
+                .ok()
+                .and_then(|key| key.try_into().ok())
+            {
+                Some(key) => key,
+                None => return fail("invalid operator device public key"),
+            };
+            match remuda_native::net::listener::revoke_operator_client(client) {
+                Ok(()) => {
+                    println!("Operator revoked on the issuer and standby.");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(format!("operator revoke: {error}")),
+            }
+        }
         ClusterCommand::Invite {
             client,
             standby,

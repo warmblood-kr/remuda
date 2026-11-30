@@ -391,6 +391,45 @@ pub struct OperatorGateway {
     pub expires_at: u64,
 }
 
+pub(super) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";
+
+/// Recover an acknowledged standby lease using the original pinned issuer and client key.
+pub fn operator_standby_status(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    expected_standby: &str,
+) -> io::Result<Option<OperatorGateway>> {
+    let reply = exchange(
+        address,
+        issuer_public,
+        initiator_private,
+        timestamp_seconds,
+        OPERATOR_STANDBY_STATUS,
+    )?;
+    let standby: Option<OperatorGateway> = serde_json::from_slice(&reply)?;
+    validate_operator_gateway(standby.as_ref(), expected_standby, timestamp_seconds)?;
+    Ok(standby)
+}
+
+fn validate_operator_gateway(
+    standby: Option<&OperatorGateway>,
+    expected_standby: &str,
+    timestamp_seconds: i64,
+) -> io::Result<()> {
+    if let Some(standby) = standby {
+        crate::cluster::join_line::validate_endpoint(standby.address)?;
+        super::frame::validate_static_public_key(&standby.public_key)?;
+        if crate::cluster::encoding::fingerprint(&standby.public_key) != expected_standby
+            || standby.expires_at <= timestamp_seconds.max(0) as u64
+        {
+            return Err(invalid_join_response());
+        }
+    }
+    Ok(())
+}
+
 pub fn pair_operator(
     pairing: &OperatorJoinLine,
     confirmed_fingerprint: &str,
@@ -422,15 +461,11 @@ pub fn pair_operator(
     }
     let reply: OperatorJoinResponse = serde_json::from_slice(&reply)?;
     validate_join_status(reply.joined, reply.retry)?;
-    if let Some(standby) = &reply.standby {
-        crate::cluster::join_line::validate_endpoint(standby.address)?;
-        super::frame::validate_static_public_key(&standby.public_key)?;
-        if crate::cluster::encoding::fingerprint(&standby.public_key) != pairing.standby_fingerprint
-            || standby.expires_at <= timestamp_seconds.max(0) as u64
-        {
-            return Err(invalid_join_response());
-        }
-    }
+    validate_operator_gateway(
+        reply.standby.as_ref(),
+        &pairing.standby_fingerprint,
+        timestamp_seconds,
+    )?;
     Ok(reply.standby)
 }
 

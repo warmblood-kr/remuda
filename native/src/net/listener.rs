@@ -1647,6 +1647,14 @@ fn paired_operator_may_read(state: &ListenerState, client: &[u8]) -> bool {
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use super::join;
     let payload = opened.payload.as_slice();
+    if payload == join::OPERATOR_STANDBY_STATUS {
+        return state
+            .join_tokens
+            .operator_standby(&opened.peer_static)
+            .ok()
+            .flatten()
+            .is_some();
+    }
     if (payload == join::CLIENT_CLUSTER_SESSIONS
         || payload.starts_with(join::CLIENT_TERMINAL_SCREEN))
         && paired_operator_may_read(state, &opened.peer_static)
@@ -1716,6 +1724,13 @@ fn handle_unadmitted_peer(
             }
         }
         return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
+    }
+    if opened.payload == super::join::OPERATOR_STANDBY_STATUS {
+        let standby = state.limiter.acquire_peer(peer_fp).and_then(|_permit| {
+            issue_operator_standby(&state.join_tokens, &opened.peer_static).ok()
+        });
+        let response = serde_json::to_vec(&standby).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &response);
     }
     if opened.payload == super::join::CLIENT_CONNECT {
         let response: &[u8] = if state.join_tokens.client_is_paired(&opened.peer_static) {
@@ -2303,28 +2318,54 @@ fn acquire_member_permit(
 }
 
 fn issue_operator_standby(
-    standby: &str,
+    store: &JoinTokenStore,
     client: &[u8],
 ) -> io::Result<super::join::OperatorGateway> {
-    use cluster::operator_grant::{
-        OperatorGrantPermission, OperatorGrantUpdate, MAX_OPERATOR_READ_LEASE_SECONDS,
+    use cluster::operator_grant::OperatorGrantPermission;
+    let (standby, update) = store
+        .prepare_operator_read_grant(client)?
+        .ok_or_else(permission_denied)?;
+    let OperatorGrantPermission::Read { expires_at, .. } = update.permission else {
+        return Err(permission_denied());
     };
+    let client: [u8; 32] = client.try_into().map_err(io::Error::other)?;
+    let (address, public_key) = send_operator_grant(&standby, client, update)?;
+    if store.operator_standby(&client)?.as_deref() != Some(standby.as_str()) {
+        return Err(permission_denied());
+    }
+    Ok(super::join::OperatorGateway {
+        address,
+        public_key,
+        expires_at,
+    })
+}
+
+/// Revoke a locally enrolled operator and push the durable tombstone to the standby.
+pub fn revoke_operator_client(client: [u8; 32]) -> io::Result<()> {
+    let store = JoinTokenStore::open(Arc::new(crate::SystemWallClock::new()))?;
+    let (standby, update) = store
+        .revoke_operator(&client)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "operator enrollment not found"))?;
+    send_operator_grant(&standby, client, update).map_err(|error| {
+        io::Error::other(format!(
+            "operator revoked here; standby confirmation failed: {error}. Retry to deliver the same revocation"
+        ))
+    })?;
+    Ok(())
+}
+
+fn send_operator_grant(
+    standby: &str,
+    client: [u8; 32],
+    update: cluster::operator_grant::OperatorGrantUpdate,
+) -> io::Result<(SocketAddr, [u8; 32])> {
     let target = cluster::resolve_target(standby, None)?;
-    let client = client.try_into().map_err(io::Error::other)?;
     let public_key: [u8; 32] = target
         .pinned_static_key
         .as_slice()
         .try_into()
         .map_err(io::Error::other)?;
-    let issued_at = crate::SystemWallClock::new().unix_seconds();
-    let expires_at = issued_at.saturating_add(MAX_OPERATOR_READ_LEASE_SECONDS);
-    let update_json = serde_json::to_string(&OperatorGrantUpdate {
-        revision: 1,
-        permission: OperatorGrantPermission::Read {
-            issued_at,
-            expires_at,
-        },
-    })?;
+    let update_json = serde_json::to_string(&update)?;
     let private = cluster::identity::load_static_private_key()?;
     let response = super::cluster_client::ClusterClient::system()
         .with_request_timeout(Duration::from_secs(2))
@@ -2344,11 +2385,7 @@ fn issue_operator_standby(
             "standby did not acknowledge the operator grant",
         ));
     }
-    Ok(super::join::OperatorGateway {
-        address: target.address,
-        public_key,
-        expires_at,
-    })
+    Ok((target.address, public_key))
 }
 
 fn handle_unknown_peer_join(
@@ -2387,7 +2424,7 @@ fn handle_unknown_peer_join(
         });
         let ready = result
             .is_ok()
-            .then(|| issue_operator_standby(&standby, &opened.peer_static).ok())
+            .then(|| issue_operator_standby(&state.join_tokens, &opened.peer_static).ok())
             .flatten();
         let response = serde_json::to_vec(&serde_json::json!({
             "joined": result.is_ok(),

@@ -83,7 +83,7 @@ pub(super) struct PairedWorkspace {
     list_failures: u8,
     node_failures: std::collections::HashMap<String, u8>,
     pub(super) preview_retry: Option<Instant>,
-    refresh: Option<mpsc::Receiver<io::Result<Vec<ClientNodeSessions>>>>,
+    refresh: Option<mpsc::Receiver<(Option<OperatorGateway>, io::Result<Vec<ClientNodeSessions>>)>>,
 }
 
 #[derive(Clone)]
@@ -229,6 +229,8 @@ struct Profile {
     credential_address: Option<SocketAddr>,
     #[serde(default)]
     standby: Option<OperatorGateway>,
+    #[serde(default)]
+    standby_fingerprint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -544,6 +546,7 @@ impl Pairing {
                     public_key: None,
                     credential_address: None,
                     standby: None,
+                    standby_fingerprint: None,
                 });
             }
             profiles.selected = Some(address);
@@ -565,6 +568,10 @@ impl Pairing {
         if !self.storage_available {
             return;
         }
+        let standby_fingerprint = match &invite {
+            Invitation::Operator(invite) => Some(invite.standby_fingerprint.clone()),
+            Invitation::Client(_) => None,
+        };
         let address = invite.issuer().issuer_addr;
         let issuer = invite.issuer().issuer_fingerprint.clone();
         let public_key = invite.issuer().issuer_static_pubkey;
@@ -592,6 +599,7 @@ impl Pairing {
                 public_key: None,
                 credential_address: None,
                 standby: None,
+                standby_fingerprint: None,
             });
         }
         let credential_address = profiles
@@ -642,6 +650,7 @@ impl Pairing {
                         {
                             entry.public_key = Some(public_key);
                             entry.standby = standby;
+                            entry.standby_fingerprint = standby_fingerprint.clone();
                         }
                         match view.save_profiles(profiles) {
                             Ok(()) if ready => {
@@ -1085,6 +1094,26 @@ impl Render for Pairing {
 }
 
 impl Profile {
+    fn discover_standby(&self) -> Option<OperatorGateway> {
+        let expected = self.standby_fingerprint.clone().or_else(|| {
+            self.standby
+                .as_ref()
+                .map(|gateway| remuda_native::cluster::encoding::fingerprint(&gateway.public_key))
+        })?;
+        let now = timestamp().ok()?;
+        if self
+            .standby
+            .as_ref()
+            .is_some_and(|gateway| gateway.expires_at > (now as u64).saturating_add(90))
+        {
+            return None;
+        }
+        let (key, private) = self.credentials().ok()?;
+        join::operator_standby_status(self.address, &key, &private, now, &expected)
+            .ok()
+            .flatten()
+    }
+
     fn list(&self) -> io::Result<Vec<ClientNodeSessions>> {
         let (key, private) = self.credentials()?;
         join::client_cluster_sessions_with_standby(
@@ -1261,7 +1290,9 @@ impl LocalGui {
         workspace.refresh = Some(receiver);
         workspace.next_refresh = Instant::now() + Duration::from_secs(12);
         std::thread::spawn(move || {
-            let _ = sender.send(profile.list());
+            let nodes = profile.list();
+            let standby = profile.discover_standby();
+            let _ = sender.send((standby, nodes));
         });
     }
 
@@ -1270,7 +1301,13 @@ impl LocalGui {
             return;
         };
         if let Some(refresh) = &workspace.refresh {
-            match refresh.try_recv() {
+            let result = refresh.try_recv().map(|(standby, nodes)| {
+                if let Some(standby) = standby {
+                    workspace.profile.standby = Some(standby);
+                }
+                nodes
+            });
+            match result {
                 Ok(Ok(nodes)) => {
                     workspace.refresh = None;
                     self.apply_paired_nodes(nodes);

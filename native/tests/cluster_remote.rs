@@ -3392,6 +3392,26 @@ fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
     .expect("standby must durably acknowledge the grant");
     assert_eq!(acknowledged.address, standby_listener.address);
     assert_eq!(&acknowledged.public_key, read_pin);
+    let recovered_lease = join::operator_standby_status(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey,
+        key,
+        timestamp(),
+        &standby.fingerprint(),
+    )
+    .unwrap()
+    .expect("authenticated client can recover the same acknowledged lease");
+    assert_eq!(recovered_lease.expires_at, acknowledged.expires_at);
+    assert!(join::operator_standby_status(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey,
+        &browser_test_key().private,
+        timestamp(),
+        &standby.fingerprint(),
+    )
+    .unwrap()
+    .is_none());
+
     let instance_id = session_instance(
         list(
             primary_invite.issuer_addr,
@@ -3462,7 +3482,20 @@ fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
     assert!(nodes
         .iter()
         .any(|node| node.fingerprint == target.node && node.sessions.is_none()));
-    fs::remove_file(writer_pin).unwrap();
+    let revoked = primary
+        .command()
+        .args([
+            "cluster",
+            "revoke-operator",
+            &encoding::encode_base64(&client.public),
+        ])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert!(matches!(
+        update(&primary, *read_pin, 1, read),
+        Response::Error(_)
+    ));
     assert!(matches!(
         list(standby_listener.address, read_pin),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
