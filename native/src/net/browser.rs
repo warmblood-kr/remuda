@@ -533,7 +533,43 @@ pub(crate) fn read_session_file_chunk(
     revision: Option<&str>,
 ) -> remuda_core::protocol::Response {
     use remuda_core::protocol::Response;
-    let denied = || Response::error("session file access denied");
+    let mut file = match open_workdir_file(session, root, uri) {
+        Ok(file) => file,
+        Err(error) => return Response::error(error),
+    };
+    match drive::read_workdir_chunk(&mut file, offset, revision) {
+        Ok(chunk) => match serde_json::to_string(&chunk) {
+            Ok(value) => Response::Value(value),
+            Err(_) => Response::error("session file response unavailable"),
+        },
+        Err(DriveReadError::Changed) => Response::error("session file changed"),
+        Err(DriveReadError::TooLarge) => Response::error(DriveReadError::TooLarge.to_string()),
+        Err(_) => Response::error("session file unavailable"),
+    }
+}
+
+pub(crate) fn check_workdir_file(
+    session: &str,
+    root: &std::path::Path,
+    uri: &str,
+) -> Result<(), String> {
+    let file = open_workdir_file(session, root, uri)?;
+    let size = file
+        .metadata()
+        .map_err(|_| "session file unavailable")?
+        .len();
+    if size > OPEN_DOCUMENT_MAX_BYTES {
+        return Err(DriveReadError::TooLarge.to_string());
+    }
+    Ok(())
+}
+
+fn open_workdir_file(
+    session: &str,
+    root: &std::path::Path,
+    uri: &str,
+) -> Result<std::fs::File, &'static str> {
+    let denied = || Err("session file access denied");
     if !session_file_enabled(session) {
         return denied();
     }
@@ -544,17 +580,7 @@ pub(crate) fn read_session_file_chunk(
     let Ok(path) = url.to_file_path() else {
         return denied();
     };
-    let Ok(mut file) = crate::workdir_read::open(root, &path) else {
-        return denied();
-    };
-    match drive::read_regular_chunk(&mut file, offset, revision) {
-        Ok(chunk) => match serde_json::to_string(&chunk) {
-            Ok(value) => Response::Value(value),
-            Err(_) => Response::error("session file response unavailable"),
-        },
-        Err(DriveReadError::Changed) => Response::error("session file changed"),
-        Err(_) => Response::error("session file unavailable"),
-    }
+    crate::workdir_read::open(root, &path).map_err(|_| "session file access denied")
 }
 
 fn session_file_enabled(session: &str) -> bool {
@@ -636,7 +662,7 @@ pub fn read_session_file_using<E>(
     ) -> Result<remuda_core::protocol::Response, E>,
 ) -> Result<Vec<u8>, DriveReadError> {
     use remuda_core::protocol::{Request, Response};
-    drive::transfer_cluster_source(|offset, revision| {
+    drive::transfer_source(OPEN_DOCUMENT_MAX_BYTES, |offset, revision| {
         let request = Request::ReadSessionFile {
             name: session.to_owned(),
             instance_id: instance.to_owned(),
@@ -653,6 +679,9 @@ pub fn read_session_file_using<E>(
                 Ok(Reply::DocumentChanged)
             }
             Response::Error(reason) if reason == "session file access denied" => Ok(Reply::Denied),
+            Response::Error(reason) if reason == DriveReadError::TooLarge.to_string() => {
+                Ok(Reply::Outcome(Outcome::TooLarge))
+            }
             _ => Ok(Reply::ReadFailed),
         }
     })

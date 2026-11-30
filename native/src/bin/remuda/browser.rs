@@ -153,6 +153,9 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
                     origin = Some(verified);
                     Some(outcome)
                 }
+                Ok(Response::Error(error)) if error == DriveReadError::TooLarge.to_string() => {
+                    Some(Outcome::TooLarge)
+                }
                 Ok(Response::Error(error)) => {
                     reason = Some(error);
                     None

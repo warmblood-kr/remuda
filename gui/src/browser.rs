@@ -1463,14 +1463,20 @@ impl Browser {
                                     let Some(html) = tab.document.html.clone() else {
                                         return;
                                     };
-                                    let asset: native_document::ReadAsset =
-                                        Arc::new(move |uri| source.read(uri).ok());
+                                    let from_drive = tab.document.uri.starts_with("remuda://");
+                                    let uri = if from_drive {
+                                        tab.document.uri.clone()
+                                    } else {
+                                        format!(
+                                            "remuda:///file-preview/{}.html",
+                                            tab.document.revision
+                                        )
+                                    };
+                                    let asset: native_document::ReadAsset = Arc::new(move |uri| {
+                                        from_drive.then(|| source.read(uri).ok()).flatten()
+                                    });
                                     match native_document::Preview::open(
-                                        window,
-                                        cx,
-                                        &tab.document.uri,
-                                        html,
-                                        asset,
+                                        window, cx, &uri, html, asset,
                                     ) {
                                         Ok(preview) => tab.native_html.preview = Some(preview),
                                         Err(error) => {
@@ -1876,10 +1882,13 @@ struct OpenReadError {
 
 impl From<String> for OpenReadError {
     fn from(message: String) -> Self {
-        Self {
-            outcome: Outcome::ReadFailed,
-            message,
-        }
+        let outcome =
+            if message == remuda_native::net::browser::DriveReadError::TooLarge.to_string() {
+                Outcome::TooLarge
+            } else {
+                Outcome::ReadFailed
+            };
+        Self { outcome, message }
     }
 }
 
@@ -2181,6 +2190,8 @@ fn serve(
 
 fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, String> {
     use std::io::Read as _;
+    #[cfg(any(target_os = "macos", windows))]
+    let allow_native_html = !matches!(origin, FileLinkOrigin::Local);
     let (source_node, bytes) = match origin {
         FileLinkOrigin::Local => {
             let path = url.to_file_path().map_err(|_| "Invalid local file path")?;
@@ -2295,6 +2306,12 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         }
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };
+    #[cfg(any(target_os = "macos", windows))]
+    if allow_native_html && is_html_path(url.path()) {
+        let mut document = decode_document(url.path(), url.to_string(), bytes, None)?;
+        document.source_node = source_node;
+        return Ok(document);
+    }
     Ok(Document {
         uri: url.to_string(),
         source_node,
@@ -2317,12 +2334,21 @@ fn read(
         .map_err(|error| error.to_string())?
         .path;
     let bytes = load(&uri)?;
-    let decoded = browser_media::decode(&path, &bytes);
+    decode_document(&path, uri, bytes, request)
+}
+
+fn decode_document(
+    path: &str,
+    uri: String,
+    bytes: Vec<u8>,
+    request: Option<DocumentRequest>,
+) -> Result<Document, String> {
+    let decoded = browser_media::decode(path, &bytes);
     #[cfg(any(target_os = "macos", windows))]
     let (media, reader_available) = match decoded {
         Ok(media) => (media, true),
-        Err(error) if is_html_path(&path) && std::str::from_utf8(&bytes).is_ok() => {
-            (browser_media::native_html_fallback(&path, error), false)
+        Err(error) if is_html_path(path) && std::str::from_utf8(&bytes).is_ok() => {
+            (browser_media::native_html_fallback(path, error), false)
         }
         Err(error) => return Err(error),
     };
@@ -2330,7 +2356,7 @@ fn read(
     let media = decoded?;
     let revision = remuda_native::cluster::vfs::sha256_hex(&bytes);
     #[cfg(any(target_os = "macos", windows))]
-    let html = is_html_path(&path).then(|| Arc::from(bytes));
+    let html = is_html_path(path).then(|| Arc::from(bytes));
     Ok(Document {
         uri,
         source_node: None,

@@ -1290,6 +1290,13 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
     let workdir = source.root.join("document-project");
     fs::create_dir(&workdir).unwrap();
     let file = url::Url::from_file_path(workdir.join("new.md")).unwrap();
+    let payload = vec![b'p'; 10_000_000];
+    fs::write(file.to_file_path().unwrap(), &payload).unwrap();
+    let oversized = url::Url::from_file_path(workdir.join("over.html")).unwrap();
+    fs::File::create(oversized.to_file_path().unwrap())
+        .unwrap()
+        .set_len(50_000_001)
+        .unwrap();
     let outside = source.root.join("unshared.md");
     fs::write(&outside, b"not shared").unwrap();
     let outside_uri = url::Url::from_file_path(&outside).unwrap();
@@ -1304,11 +1311,12 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
     let receipt = workdir.join("receipt.json");
     let denied = workdir.join("denied.json");
     let script = format!(
-        "printf 'workdir delivery' > new.md; \
-         \"$0\" browser open-document --session from-workdir '{}' > receipt.json; \
-         \"$0\" browser open-document --session outside-workdir '{}' > denied.json; sleep 20",
+        r#""$0" browser open-document --session from-workdir '{}' > receipt.json;
+           "$0" browser open-document --session outside-workdir '{}' > denied.json;
+           "$0" browser open-document --session oversized-workdir '{}' > large.json; sleep 20"#,
         file.as_str(),
-        outside_uri.as_str()
+        outside_uri.as_str(),
+        oversized.as_str()
     );
     let lua = format!(
         "remuda.session.new('document-workdir', {{'/bin/sh', '-c', {}, {}}}, {})",
@@ -1354,7 +1362,16 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
         .parse::<SocketAddr>()
         .unwrap();
     let remote = ClusterClient::system();
-    let read = |request| remote.request(address, &source.public, &fixture.egress.private, &request);
+    let mut last_poll = Instant::now();
+    let read = |operation| {
+        if last_poll.elapsed() >= Duration::from_secs(1) {
+            assert!(
+                matches!(fixture.sink.send(&poll), Ok(Reply::Event(Some(event))) if event == request)
+            );
+            last_poll = Instant::now();
+        }
+        remote.request(address, &source.public, &fixture.egress.private, &operation)
+    };
     let bytes = remuda_native::net::browser::read_session_file_using(
         &origin.session,
         &origin.instance_id,
@@ -1362,7 +1379,7 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
         read,
     )
     .unwrap();
-    assert_eq!(bytes, b"workdir delivery");
+    assert_eq!(bytes, payload);
     assert!(matches!(
         fixture.sink.send(&Operation::Finish {
             instance: "desktop".into(),
@@ -1382,6 +1399,13 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
         Duration::from_millis(100),
     ));
     let receipt = parse_receipt(&receipt).unwrap();
+    let large = workdir.join("large.json");
+    assert!(wait_for_marker(
+        || parse_receipt(&large).is_some(),
+        Duration::from_secs(3),
+        Duration::from_millis(100)
+    ));
+    assert_eq!(parse_receipt(&large).unwrap()["status"], "too_large");
     assert_eq!(receipt["status"], "displayed");
     assert_eq!(
         receipt["origin"],

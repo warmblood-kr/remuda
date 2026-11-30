@@ -1,4 +1,5 @@
 //! Permission-scoped VFS reads for the Browser transport.
+
 use super::{Client, Operation, Reply};
 use crate::cluster::{
     vfs::{self, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     fs::File,
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, SeekFrom},
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
@@ -168,6 +169,49 @@ pub(super) fn read_regular_chunk(
         offset,
         size,
         data_b64: STANDARD.encode(&bytes[offset as usize..end as usize]),
+    })
+}
+
+pub(super) fn read_workdir_chunk(
+    file: &mut File,
+    offset: u64,
+    revision: Option<&str>,
+) -> Result<DriveChunk, DriveReadError> {
+    let unavailable = DriveReadError::Unavailable;
+    let size = file.metadata().map_err(|_| unavailable)?.len();
+    if size > super::OPEN_DOCUMENT_MAX_BYTES {
+        return Err(DriveReadError::TooLarge);
+    }
+    if size <= 1024 * 1024 {
+        return read_regular_chunk(file, offset, revision);
+    }
+    if offset >= size || (offset != 0 && revision.is_none()) {
+        return Err(unavailable);
+    }
+    let revision = if let Some(revision) = revision {
+        validate_sha256(revision).map_err(|_| unavailable)?;
+        revision.to_owned()
+    } else {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let n = io::copy(&mut file.take(size + 1), &mut hasher).map_err(|_| unavailable)?;
+        if n != size {
+            return Err(DriveReadError::Changed);
+        }
+        format!("{:x}", hasher.finalize())
+    };
+    // Later requests reopen through the confined workdir. The recipient
+    // validates the original SHA-256 after assembling the ranges.
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| unavailable)?;
+    let mut bytes = vec![0; (size - offset).min(CHUNK_BYTES as u64) as usize];
+    file.read_exact(&mut bytes)
+        .map_err(|_| DriveReadError::Changed)?;
+    Ok(DriveChunk {
+        revision,
+        offset,
+        size,
+        data_b64: STANDARD.encode(bytes),
     })
 }
 
@@ -565,6 +609,13 @@ pub(super) fn read_file_using_limit(
 }
 
 pub(super) fn transfer_cluster_source(
+    fetch: impl FnMut(u64, Option<&str>) -> Result<Reply, super::ClientError>,
+) -> Result<Vec<u8>, DriveReadError> {
+    transfer_source(1024 * 1024, fetch)
+}
+
+pub(super) fn transfer_source(
+    max_bytes: u64,
     mut fetch: impl FnMut(u64, Option<&str>) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {
     let deadline = Instant::now() + READ_TIMEOUT;
@@ -578,7 +629,10 @@ pub(super) fn transfer_cluster_source(
                 .map(|(revision, _)| revision.as_str()),
         );
         let chunk = match response {
-            Ok(Reply::Chunk(chunk)) if chunk.size <= 1024 * 1024 => chunk,
+            Ok(Reply::Chunk(chunk)) if chunk.size <= max_bytes => chunk,
+            Ok(Reply::Chunk(_)) if max_bytes == super::OPEN_DOCUMENT_MAX_BYTES => {
+                return Err(DriveReadError::TooLarge)
+            }
             other => return Err(read_error(other)),
         };
         if state.accept(chunk)? {
@@ -591,6 +645,7 @@ pub(super) fn transfer_cluster_source(
 fn read_error(reply: Result<Reply, super::ClientError>) -> DriveReadError {
     match reply {
         Ok(Reply::Denied) => DriveReadError::Denied,
+        Ok(Reply::Outcome(super::Outcome::TooLarge)) => DriveReadError::TooLarge,
         Ok(Reply::ReadFailed) => DriveReadError::Unavailable,
         Ok(Reply::DocumentChanged) => DriveReadError::Changed,
         Ok(_) => DriveReadError::InvalidResponse,
