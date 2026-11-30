@@ -107,7 +107,7 @@ fn launch_gui(_: &[&str]) -> ExitCode {
 fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
     use remuda_core::protocol::{Request, Response};
     use remuda_native::net::browser::{
-        Client, DocumentRequest, Operation, Outcome, Reply, DELIVERY_TTL,
+        Client, DocumentRequest, DriveReadError, Operation, Outcome, Reply, DELIVERY_TTL,
     };
     use std::time::{Duration, Instant};
 
@@ -153,6 +153,9 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
                     origin = Some(verified);
                     Some(outcome)
                 }
+                Ok(Response::Error(error)) if error == DriveReadError::TooLarge.to_string() => {
+                    Some(Outcome::TooLarge)
+                }
                 Ok(Response::Error(error)) => {
                     reason = Some(error);
                     None
@@ -170,6 +173,10 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
             Some(Outcome::NoActiveBrowser) => break "no_active_browser",
             Some(Outcome::PartiallyDisplayed) => break "partially_displayed",
             Some(Outcome::ReadFailed) => break "read_failed",
+            Some(Outcome::TooLarge) => {
+                reason = Some(DriveReadError::TooLarge.to_string());
+                break "too_large";
+            }
             Some(Outcome::Busy) => break "busy",
             Some(Outcome::ConflictingRequest) => break "conflicting_request",
             None => break "denied",

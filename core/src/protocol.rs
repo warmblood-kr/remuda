@@ -647,6 +647,7 @@ pub enum BrowserDocumentOutcome {
     Pending,
     Displayed,
     ReadFailed,
+    TooLarge,
     NoActiveBrowser,
     PartiallyDisplayed,
     Unknown,

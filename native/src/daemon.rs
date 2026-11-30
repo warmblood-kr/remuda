@@ -2871,9 +2871,8 @@ fn publish_browser_document(
         let Some(root) = registry.launch_workdir(&session, &instance_id) else {
             return Response::error("session file access denied");
         };
-        let access = crate::net::browser::read_session_file_chunk(&session, &root, &uri, 0, None);
-        if !matches!(access, Response::Value(_)) {
-            return access;
+        if let Err(error) = crate::net::browser::check_workdir_file(&session, &root, &uri) {
+            return Response::error(error);
         }
     }
     if !crate::net::browser::valid_id(&id) {

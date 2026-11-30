@@ -33,6 +33,8 @@ struct Document {
     request: Option<DocumentRequest>,
     #[cfg(any(target_os = "macos", windows))]
     html: Option<Arc<[u8]>>,
+    #[cfg(any(target_os = "macos", windows))]
+    reader_available: bool,
 }
 
 enum DriveSource {
@@ -1461,14 +1463,20 @@ impl Browser {
                                     let Some(html) = tab.document.html.clone() else {
                                         return;
                                     };
-                                    let asset: native_document::ReadAsset =
-                                        Arc::new(move |uri| source.read(uri).ok());
+                                    let from_drive = tab.document.uri.starts_with("remuda://");
+                                    let uri = if from_drive {
+                                        tab.document.uri.clone()
+                                    } else {
+                                        format!(
+                                            "remuda:///file-preview/{}.html",
+                                            tab.document.revision
+                                        )
+                                    };
+                                    let asset: native_document::ReadAsset = Arc::new(move |uri| {
+                                        from_drive.then(|| source.read(uri).ok()).flatten()
+                                    });
                                     match native_document::Preview::open(
-                                        window,
-                                        cx,
-                                        &tab.document.uri,
-                                        html,
-                                        asset,
+                                        window, cx, &uri, html, asset,
                                     ) {
                                         Ok(preview) => tab.native_html.preview = Some(preview),
                                         Err(error) => {
@@ -1630,7 +1638,7 @@ impl Browser {
         };
         let document = &tab.document;
         #[cfg(any(target_os = "macos", windows))]
-        let reader_active = !tab.native_html.selected;
+        let reader_active = !tab.native_html.selected && document.reader_available;
         #[cfg(not(any(target_os = "macos", windows)))]
         let reader_active = true;
         let presentation = (reader_active && tab.unseen()).then(|| {
@@ -1867,6 +1875,23 @@ pub(crate) enum DeliveryConnection {
     },
 }
 
+struct OpenReadError {
+    outcome: Outcome,
+    message: String,
+}
+
+impl From<String> for OpenReadError {
+    fn from(message: String) -> Self {
+        let outcome =
+            if message == remuda_native::net::browser::DriveReadError::TooLarge.to_string() {
+                Outcome::TooLarge
+            } else {
+                Outcome::ReadFailed
+            };
+        Self { outcome, message }
+    }
+}
+
 impl DeliveryConnection {
     fn workspace_request(
         &self,
@@ -1943,24 +1968,29 @@ impl DeliveryConnection {
         self.workspace_request(op)
     }
 
-    fn read(&self, client: Option<&Client>, request: DocumentRequest) -> Result<Document, String> {
+    fn read(
+        &self,
+        client: Option<&Client>,
+        request: DocumentRequest,
+    ) -> Result<Document, OpenReadError> {
         if !request.uri.starts_with("file://") {
-            return read(
-                |uri| {
-                    match client {
-                        Some(client) => client.read_file(uri),
-                        None => remuda_native::net::browser::read_workspace_document(uri, |op| {
-                            self.workspace_request(op)
-                        }),
-                    }
-                    .map_err(|error| error.to_string())
+            use remuda_native::net::browser::{read_workspace_open_document, DriveReadError};
+            let bytes = match client {
+                Some(client) => client.read_open_document(&request.uri),
+                None => read_workspace_open_document(&request.uri, |op| self.workspace_request(op)),
+            }
+            .map_err(|error| OpenReadError {
+                outcome: if error == DriveReadError::TooLarge {
+                    Outcome::TooLarge
+                } else {
+                    Outcome::ReadFailed
                 },
-                request.uri.clone(),
-                Some(request),
-            );
+                message: error.to_string(),
+            })?;
+            return Ok(read(|_| Ok(bytes), request.uri.clone(), Some(request))?);
         }
         let Some(origin) = request.origin.as_ref() else {
-            return Err("Document source is missing.".into());
+            return Err(String::from("Document source is missing.").into());
         };
         let session = origin.session.clone();
         let instance = origin.instance_id.clone();
@@ -1999,13 +2029,13 @@ impl DeliveryConnection {
                 }
             }
             Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
-                return Err("Document source is not connected.".into())
+                return Err(String::from("Document source is not connected.").into())
             }
         };
         let Some(remuda_native::terminal_link::Target::File(url)) =
             remuda_native::terminal_link::Target::parse(&request.uri)
         else {
-            return Err("Invalid source file URI.".into());
+            return Err(String::from("Invalid source file URI.").into());
         };
         let mut document = read_linked_file(url, origin)?;
         document.uri.clone_from(&request.uri);
@@ -2126,7 +2156,13 @@ fn serve(
                     Err(mpsc::TrySendError::Disconnected(_)) => return,
                     Err(mpsc::TrySendError::Full(_)) => outcome = Some(Outcome::ReadFailed),
                 },
-                Err(_) => outcome = Some(Outcome::ReadFailed),
+                Err(error) => {
+                    eprintln!(
+                        "remuda: Open Document {}: {}",
+                        loaded_request.id, error.message
+                    );
+                    outcome = Some(error.outcome);
+                }
             }
         }
         if let (Some(request), Some(outcome)) = (pending, outcome) {
@@ -2154,6 +2190,8 @@ fn serve(
 
 fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, String> {
     use std::io::Read as _;
+    #[cfg(any(target_os = "macos", windows))]
+    let allow_native_html = !matches!(origin, FileLinkOrigin::Local);
     let (source_node, bytes) = match origin {
         FileLinkOrigin::Local => {
             let path = url.to_file_path().map_err(|_| "Invalid local file path")?;
@@ -2234,7 +2272,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         } => {
             use remuda_core::protocol::{Request, WorkspaceDocumentOp};
             let DeliveryConnection::Peer { via, .. } = connection else {
-                return Err("Document source is not connected.".into());
+                return Err(String::from("Document source is not connected.").into());
             };
             let bytes = remuda_native::net::browser::read_session_file_using(
                 &session,
@@ -2268,6 +2306,12 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         }
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };
+    #[cfg(any(target_os = "macos", windows))]
+    if allow_native_html && is_html_path(url.path()) {
+        let mut document = decode_document(url.path(), url.to_string(), bytes, None)?;
+        document.source_node = source_node;
+        return Ok(document);
+    }
     Ok(Document {
         uri: url.to_string(),
         source_node,
@@ -2276,6 +2320,8 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         request: None,
         #[cfg(any(target_os = "macos", windows))]
         html: None,
+        #[cfg(any(target_os = "macos", windows))]
+        reader_available: true,
     })
 }
 
@@ -2288,15 +2334,29 @@ fn read(
         .map_err(|error| error.to_string())?
         .path;
     let bytes = load(&uri)?;
-    let media = browser_media::decode(&path, &bytes)?;
+    decode_document(&path, uri, bytes, request)
+}
+
+fn decode_document(
+    path: &str,
+    uri: String,
+    bytes: Vec<u8>,
+    request: Option<DocumentRequest>,
+) -> Result<Document, String> {
+    let decoded = browser_media::decode(path, &bytes);
+    #[cfg(any(target_os = "macos", windows))]
+    let (media, reader_available) = match decoded {
+        Ok(media) => (media, true),
+        Err(error) if is_html_path(path) && std::str::from_utf8(&bytes).is_ok() => {
+            (browser_media::native_html_fallback(path, error), false)
+        }
+        Err(error) => return Err(error),
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let media = decoded?;
     let revision = remuda_native::cluster::vfs::sha256_hex(&bytes);
     #[cfg(any(target_os = "macos", windows))]
-    let html = path
-        .rsplit_once('.')
-        .is_some_and(|(_, extension)| {
-            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-        })
-        .then(|| Arc::from(bytes));
+    let html = is_html_path(path).then(|| Arc::from(bytes));
     Ok(Document {
         uri,
         source_node: None,
@@ -2305,6 +2365,15 @@ fn read(
         request,
         #[cfg(any(target_os = "macos", windows))]
         html,
+        #[cfg(any(target_os = "macos", windows))]
+        reader_available,
+    })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn is_html_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
     })
 }
 
@@ -2617,6 +2686,22 @@ mod tests {
             assert_eq!(result.html.as_deref(), Some(html.as_slice()));
             assert_eq!(result.request, source);
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_preview_retains_html_that_exceeds_the_reader_limit() {
+        let start = "<html><p>Plan</p><!--";
+        let end = "--></html>";
+        let html = format!(
+            "{start}{}{end}",
+            "a".repeat(10_000_000 - start.len() - end.len())
+        );
+        let uri = "remuda:///pilot/large.html";
+        assert!(browser_media::decode("large.html", html.as_bytes()).is_err());
+        let document = read(|_| Ok(html.as_bytes().to_vec()), uri.into(), None).unwrap();
+        assert_eq!(document.html.as_deref(), Some(html.as_bytes()));
+        assert!(!document.reader_available);
     }
 
     #[gpui::test]
