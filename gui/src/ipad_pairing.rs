@@ -186,7 +186,7 @@ impl InputTransport for PairedTransport {
             return Err(io::Error::other("Terminal input detached."));
         }
         let (key, private) = self.profile.credentials()?;
-        join::client_terminal_input(
+        join::client_terminal_input_via_ready_gateway(
             self.profile.address,
             &key,
             &private,
@@ -200,6 +200,7 @@ impl InputTransport for PairedTransport {
                 bytes: bytes.clone(),
                 line,
             },
+            self.profile.standby.as_ref(),
         )
     }
 }

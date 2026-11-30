@@ -27,6 +27,7 @@ pub struct OperatorGrantUpdate {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OperatorGrantPermission {
     Read { issued_at: u64, expires_at: u64 },
+    Terminal { issued_at: u64, expires_at: u64 },
     Revoked,
 }
 
@@ -74,7 +75,7 @@ impl OperatorGrantStore {
         Self::validate_update(update)?;
         storage::private_directory(&self.directory)?;
         let _lock = storage::lock_with_deadline(&self.directory, LOCK_WAIT)?;
-        if matches!(update.permission, OperatorGrantPermission::Read { .. })
+        if update.permission != OperatorGrantPermission::Revoked
             && !self.is_current(update.permission)
         {
             return Err(io::Error::new(
@@ -109,15 +110,25 @@ impl OperatorGrantStore {
     /// writer. Callers still enforce current writer trust and operation policy.
     /// Lease times rely on the receiver's trusted wall clock.
     pub fn permits_read(&self, writer: &[u8; 32], client: &[u8; 32]) -> io::Result<bool> {
+        self.permits(writer, client, false)
+    }
+
+    pub fn permits_terminal_input(&self, writer: &[u8; 32], client: &[u8; 32]) -> io::Result<bool> {
+        self.permits(writer, client, true)
+    }
+
+    fn permits(&self, writer: &[u8; 32], client: &[u8; 32], terminal: bool) -> io::Result<bool> {
         match storage::verify_existing_directory(&self.directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         }
 
-        Ok(self
-            .load(writer, client)?
-            .is_some_and(|update| self.is_current(update.permission)))
+        Ok(self.load(writer, client)?.is_some_and(|update| {
+            self.is_current(update.permission)
+                && (!terminal
+                    || matches!(update.permission, OperatorGrantPermission::Terminal { .. }))
+        }))
     }
 
     fn load(
@@ -166,6 +177,10 @@ impl OperatorGrantStore {
             OperatorGrantPermission::Read {
                 issued_at,
                 expires_at,
+            }
+            | OperatorGrantPermission::Terminal {
+                issued_at,
+                expires_at,
             } => {
                 issued_at < expires_at && expires_at - issued_at <= MAX_OPERATOR_READ_LEASE_SECONDS
             }
@@ -184,6 +199,10 @@ impl OperatorGrantStore {
         let now = self.clock.unix_seconds();
         match permission {
             OperatorGrantPermission::Read {
+                issued_at,
+                expires_at,
+            }
+            | OperatorGrantPermission::Terminal {
                 issued_at,
                 expires_at,
             } => issued_at <= now && now < expires_at,
@@ -239,6 +258,41 @@ mod tests {
             revision,
             permission: OperatorGrantPermission::Revoked,
         }
+    }
+
+    #[test]
+    fn terminal_input_requires_a_current_explicit_terminal_grant() {
+        let directory = TestDirectory::new();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = OperatorGrantStore::open_at(&directory.0, [1; 32], clock.clone()).unwrap();
+        store
+            .apply_authenticated(WRITER, CLIENT, read(1, 100, 130))
+            .unwrap();
+        assert!(store.permits_read(WRITER, CLIENT).unwrap());
+        assert!(!store.permits_terminal_input(WRITER, CLIENT).unwrap());
+
+        let terminal = OperatorGrantUpdate {
+            revision: 2,
+            permission: OperatorGrantPermission::Terminal {
+                issued_at: 100,
+                expires_at: 130,
+            },
+        };
+        store.apply_authenticated(WRITER, CLIENT, terminal).unwrap();
+        assert!(store.permits_read(WRITER, CLIENT).unwrap());
+        assert!(store.permits_terminal_input(WRITER, CLIENT).unwrap());
+        assert!(!store.permits_terminal_input(OTHER, CLIENT).unwrap());
+        assert!(!store.permits_terminal_input(WRITER, OTHER).unwrap());
+
+        clock.set_unix_seconds(130);
+        assert!(!store.permits_terminal_input(WRITER, CLIENT).unwrap());
+        assert!(store.apply_authenticated(WRITER, CLIENT, terminal).is_err());
+        store
+            .apply_authenticated(WRITER, CLIENT, revoke(3))
+            .unwrap();
+        clock.set_unix_seconds(100);
+        assert!(store.apply_authenticated(WRITER, CLIENT, terminal).is_err());
+        assert!(!store.permits_terminal_input(WRITER, CLIENT).unwrap());
     }
 
     #[test]

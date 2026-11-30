@@ -78,6 +78,8 @@ struct OperatorEnrollment {
     standby_fingerprint: String,
     #[serde(default)]
     grant: Option<OperatorGrantUpdate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    terminal: bool,
 }
 
 impl JoinTokenStore {
@@ -110,7 +112,12 @@ impl JoinTokenStore {
     /// Mint a single-use operator invitation bound to the selected standby.
     pub fn mint_operator(&self, standby_fingerprint: &str) -> io::Result<MintedJoinToken> {
         validate_standby_fingerprint(standby_fingerprint)?;
-        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint))
+        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint, false))
+    }
+
+    pub fn mint_terminal_operator(&self, standby_fingerprint: &str) -> io::Result<MintedJoinToken> {
+        validate_standby_fingerprint(standby_fingerprint)?;
+        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint, true))
     }
 
     fn mint_with_hash(
@@ -214,26 +221,43 @@ impl JoinTokenStore {
         peer_key: &[u8],
     ) -> io::Result<()> {
         let client_key = operator_client_key(peer_key)?;
-        let hash = operator_token_hash(token, standby_fingerprint)?;
-        self.consume_hash(hash, || {
-            if let Some(previous) = self.operator_enrollment(peer_key)? {
-                if matches!(previous.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked) {
+        let enroll = |terminal| {
+            let hash = operator_token_hash(token, standby_fingerprint, terminal)?;
+            self.consume_hash(hash, || {
+                let mut record = self.operator_enrollment(peer_key)?.unwrap_or_else(|| OperatorEnrollment {
+                    client_key,
+                    standby_fingerprint: standby_fingerprint.to_owned(),
+                    grant: None,
+                    terminal,
+                });
+                if matches!(record.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked) {
                     return Err(io::Error::new(io::ErrorKind::PermissionDenied, "operator key was revoked"));
                 }
-                if previous.standby_fingerprint == standby_fingerprint {
-                    return Ok(());
+                if record.standby_fingerprint != standby_fingerprint {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "operator is already enrolled with a different standby",
+                    ));
                 }
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "operator is already enrolled with a different standby",
-                ));
-            }
-            let record = OperatorEnrollment {
-                client_key,
-                standby_fingerprint: standby_fingerprint.to_owned(),
-                grant: None,
-            };
-            self.save_operator_enrollment(peer_key, &record)
+                if record.terminal && !terminal {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "operator key already has terminal access"));
+                }
+                record.terminal = terminal;
+                self.save_operator_enrollment(peer_key, &record)
+            })
+        };
+        // The bearer hash distinguishes reader and terminal invites. Preserve
+        // the original reader invitation domain and keep it read-only.
+        if self.may_hold(&operator_token_hash(token, standby_fingerprint, false)?)? {
+            enroll(false)
+        } else {
+            enroll(true)
+        }
+    }
+
+    pub(crate) fn operator_may_send_terminal_input(&self, peer_key: &[u8]) -> bool {
+        self.operator_enrollment(peer_key).ok().flatten().is_some_and(|record| {
+            record.terminal && !matches!(record.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked)
         })
     }
 
@@ -260,27 +284,40 @@ impl JoinTokenStore {
         if let Some(update) = record.grant {
             match update.permission {
                 OperatorGrantPermission::Revoked => return Ok(None),
-                OperatorGrantPermission::Read { issued_at, .. } => {
+                OperatorGrantPermission::Read { issued_at, .. }
+                | OperatorGrantPermission::Terminal { issued_at, .. } => {
                     let age = now.checked_sub(issued_at).ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidInput,
                             "operator grant clock moved backwards",
                         )
                     })?;
-                    if age < OPERATOR_RENEWAL_AGE_SECONDS {
+                    if age < OPERATOR_RENEWAL_AGE_SECONDS
+                        && record.terminal
+                            == matches!(update.permission, OperatorGrantPermission::Terminal { .. })
+                    {
                         return Ok(Some((record.standby_fingerprint, update)));
                     }
                 }
             }
         }
+        let expires_at = now
+            .checked_add(MAX_OPERATOR_READ_LEASE_SECONDS)
+            .ok_or_else(|| io::Error::other("operator grant expiry is out of range"))?;
+        let permission = if record.terminal {
+            OperatorGrantPermission::Terminal {
+                issued_at: now,
+                expires_at,
+            }
+        } else {
+            OperatorGrantPermission::Read {
+                issued_at: now,
+                expires_at,
+            }
+        };
         let update = OperatorGrantUpdate {
             revision: next_operator_revision(record.grant)?,
-            permission: OperatorGrantPermission::Read {
-                issued_at: now,
-                expires_at: now
-                    .checked_add(MAX_OPERATOR_READ_LEASE_SECONDS)
-                    .ok_or_else(|| io::Error::other("operator grant expiry is out of range"))?,
-            },
+            permission,
         };
         record.grant = Some(update);
         self.save_operator_enrollment(peer_key, &record)?;
@@ -663,10 +700,19 @@ fn client_terminal_token_hash(token: &str) -> io::Result<String> {
     hash_bytes(format!("remuda-client-terminal-invite-v1:{digest}").as_bytes())
 }
 
-fn operator_token_hash(token: &str, standby_fingerprint: &str) -> io::Result<String> {
+fn operator_token_hash(
+    token: &str,
+    standby_fingerprint: &str,
+    terminal: bool,
+) -> io::Result<String> {
     validate_standby_fingerprint(standby_fingerprint)?;
     let digest = token_hash(token)?;
-    hash_bytes(format!("remuda-operator-invite-v1:{standby_fingerprint}:{digest}").as_bytes())
+    let scope = if terminal {
+        "remuda-operator-terminal-invite-v1"
+    } else {
+        "remuda-operator-invite-v1"
+    };
+    hash_bytes(format!("{scope}:{standby_fingerprint}:{digest}").as_bytes())
 }
 
 fn validate_standby_fingerprint(fingerprint: &str) -> io::Result<()> {
@@ -759,6 +805,61 @@ mod tests {
         store.consume_client_with(&client.token, || Ok(())).unwrap();
         assert!(store.consume_client_with(&client.token, || Ok(())).is_err());
         store.verify_and_consume(&node.token).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_operator_scope_requires_an_explicit_invite_and_survives_renewal() {
+        let directory = TestDirectory::new();
+        super::super::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let standby = super::super::encoding::fingerprint(&[4; 32]);
+        let client = [7; 32];
+
+        let read = store.mint_operator(&standby).unwrap();
+        store.pair_operator(&read.token, &standby, &client).unwrap();
+        let (_, read) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(!store.operator_may_send_terminal_input(&client));
+
+        let terminal = store.mint_terminal_operator(&standby).unwrap();
+        assert!(store.pair_client(&terminal.token, &client).is_err());
+        store
+            .pair_operator(&terminal.token, &standby, &client)
+            .unwrap();
+        let (_, terminal) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(terminal.revision > read.revision);
+        assert!(matches!(
+            terminal.permission,
+            OperatorGrantPermission::Terminal { .. }
+        ));
+        assert!(store.operator_may_send_terminal_input(&client));
+        assert!(!store.client_may_send_terminal_input(&client));
+        assert!(!store.operator_may_send_terminal_input(&[8; 32]));
+
+        let read_only = store.mint_operator(&standby).unwrap();
+        assert!(store
+            .pair_operator(&read_only.token, &standby, &client)
+            .is_err());
+        assert_eq!(
+            store
+                .prepare_operator_read_grant(&client)
+                .unwrap()
+                .unwrap()
+                .1,
+            terminal
+        );
+
+        clock.set_unix_seconds(500);
+        let (_, renewed) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(renewed.revision > terminal.revision);
+        assert!(matches!(
+            renewed.permission,
+            OperatorGrantPermission::Terminal { .. }
+        ));
+        let (_, revoked) = store.revoke_operator(&client).unwrap().unwrap();
+        assert!(revoked.revision > renewed.revision);
+        assert!(!store.operator_may_send_terminal_input(&client));
     }
 
     #[cfg(unix)]

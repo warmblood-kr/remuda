@@ -3285,6 +3285,15 @@ fn real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault() 
 
 #[test]
 fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
+    ipad_operator_standby_case(false);
+}
+
+#[test]
+fn ipad_terminal_operator_can_send_fresh_input_after_gateway_loss() {
+    ipad_operator_standby_case(true);
+}
+
+fn ipad_operator_standby_case(terminal: bool) {
     use remuda_core::WallClock;
     use remuda_native::cluster::join_line::OperatorJoinLine;
     use remuda_native::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
@@ -3300,22 +3309,25 @@ fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
     point_client_at(&primary, &session_node, &session_listener);
     point_client_at(&primary, &standby, &standby_listener);
     point_client_at(&standby, &session_node, &session_listener);
-    session_node.start_session("printf 'standby proof\\n'; sleep 30");
+    session_node.start_session(
+        r#"printf 'standby proof\n'; while IFS= read -r line; do printf 'accepted:%s\n' "$line"; done"#,
+    );
 
     let invitation = {
-        let output = primary
-            .command()
-            .args([
-                "cluster",
-                "invite",
-                "--standby",
-                &standby.fingerprint(),
-                "--addr",
-                &primary_listener.address.to_string(),
-            ])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
+        let mut command = primary.command();
+        command.args([
+            "cluster",
+            "invite",
+            "--standby",
+            &standby.fingerprint(),
+            "--addr",
+            &primary_listener.address.to_string(),
+        ]);
+        if terminal {
+            command.arg("--terminal");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
         OperatorJoinLine::decode(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap()
     };
     let primary_invite = &invitation.invitation;
@@ -3391,6 +3403,7 @@ fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
     .unwrap()
     .expect("standby must durably acknowledge the grant");
     assert_eq!(acknowledged.address, standby_listener.address);
+    assert_eq!(acknowledged.terminal_input, terminal);
     assert_eq!(&acknowledged.public_key, read_pin);
     let recovered_lease = join::operator_standby_status(
         primary_invite.issuer_addr,
@@ -3419,25 +3432,41 @@ fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
         )
         .unwrap(),
     );
-    assert!(matches!(
-        join::client_terminal_input(
-            standby_listener.address,
-            read_pin,
+    let mut input = join::ClientTerminalInput {
+        node: fingerprint.clone(),
+        name: "proof".into(),
+        instance_id: instance_id.clone(),
+        client_id: "0123456789abcdef0123456789abcdef".into(),
+        seq: 1,
+        bytes: b"before-outage".to_vec(),
+        line: true,
+    };
+    let submit = |input: &join::ClientTerminalInput| {
+        join::client_terminal_input_via_ready_gateway(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
             key,
             timestamp(),
-            &join::ClientTerminalInput {
-                node: fingerprint.clone(),
-                name: "proof".into(),
-                instance_id: instance_id.clone(),
-                client_id: "0123456789abcdef0123456789abcdef".into(),
-                seq: 1,
-                bytes: b"denied".to_vec(),
-                line: true,
-            },
+            input,
+            Some(&acknowledged),
         )
-        .unwrap(),
-        Response::Error(_)
-    ));
+        .unwrap()
+    };
+    if terminal {
+        assert!(matches!(submit(&input), Response::Ack { duplicate: false }));
+    } else {
+        assert!(matches!(
+            join::client_terminal_input(
+                standby_listener.address,
+                read_pin,
+                key,
+                timestamp(),
+                &input
+            )
+            .unwrap(),
+            Response::Error(_)
+        ));
+    }
 
     primary.stop_daemon();
     assert!(list(
@@ -3474,6 +3503,42 @@ fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
         .unwrap(),
         (Response::Sync { .. }, join::TerminalScreenRoute::Standby)
     ));
+    if terminal {
+        // A deliberate repeat in the test proves daemon dedup is gateway-independent.
+        assert!(matches!(submit(&input), Response::Ack { duplicate: true }));
+        input.seq = 2;
+        input.bytes = b"after-outage".to_vec();
+        assert!(matches!(submit(&input), Response::Ack { duplicate: false }));
+        let snapshot = || {
+            join::client_terminal_screen(
+                standby_listener.address,
+                read_pin,
+                key,
+                timestamp(),
+                &target,
+            )
+            .unwrap()
+        };
+        wait_for(
+            "fresh input reached the original session",
+            Duration::from_secs(3),
+            || {
+                let Response::Sync { snapshot, .. } = snapshot() else {
+                    return false;
+                };
+                let text: String = snapshot
+                    .rows
+                    .iter()
+                    .flatten()
+                    .map(|run| run.text.as_str())
+                    .collect();
+                text.matches("accepted:before-outage").count() == 1
+                    && text.matches("accepted:after-outage").count() == 1
+            },
+        );
+    } else {
+        assert!(matches!(submit(&input), Response::Error(_)));
+    }
     session_node.stop_daemon();
     let nodes = list(standby_listener.address, read_pin).unwrap();
     assert!(nodes

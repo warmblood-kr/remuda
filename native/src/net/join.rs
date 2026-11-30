@@ -245,6 +245,61 @@ pub fn client_terminal_input(
     serde_json::from_slice(&reply).map_err(io::Error::other)
 }
 
+/// For an operator with a standby, confirm the exact instance with a read
+/// before choosing where to send one new input. The write is never retried.
+pub fn client_terminal_input_via_ready_gateway(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    input: &ClientTerminalInput,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    use remuda_core::protocol::Response;
+
+    let Some(standby) = standby else {
+        return client_terminal_input(
+            address,
+            issuer_public,
+            initiator_private,
+            timestamp_seconds,
+            input,
+        );
+    };
+    let target = ClientTerminalTarget {
+        node: input.node.clone(),
+        name: input.name.clone(),
+        instance_id: input.instance_id.clone(),
+    };
+    let started = Instant::now();
+    let (reply, route) = client_terminal_screen_with_standby(
+        address,
+        issuer_public,
+        initiator_private,
+        timestamp_seconds,
+        &target,
+        Some(standby),
+    )?;
+    if !matches!(reply, Response::Sync { .. }) {
+        return Ok(reply);
+    }
+    let now = timestamp_seconds
+        .saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX));
+    let (address, key) = match route {
+        TerminalScreenRoute::Issuer => (address, issuer_public),
+        TerminalScreenRoute::Standby
+            if standby.terminal_input
+                && u64::try_from(now).is_ok_and(|now| now < standby.expires_at) =>
+        {
+            (standby.address, &standby.public_key)
+        }
+        TerminalScreenRoute::Standby => {
+            return Ok(Response::error("The standby gateway has read access only"));
+        }
+    };
+    client_terminal_input(address, key, initiator_private, now, input)
+}
+
 pub(super) const CLIENT_CLUSTER_SESSIONS: &[u8] = b"remuda-client-cluster-sessions-v1";
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -389,6 +444,8 @@ pub struct OperatorGateway {
     pub address: SocketAddr,
     pub public_key: [u8; 32],
     pub expires_at: u64,
+    #[serde(default)]
+    pub terminal_input: bool,
 }
 
 pub(super) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";

@@ -1644,6 +1644,23 @@ fn paired_operator_may_read(state: &ListenerState, client: &[u8]) -> bool {
         || operator_may_read(client)
 }
 
+fn paired_client_may_send_terminal_input(state: &ListenerState, client: &[u8]) -> bool {
+    if state.join_tokens.client_may_send_terminal_input(client)
+        || state.join_tokens.operator_may_send_terminal_input(client)
+    {
+        return true;
+    }
+    let Ok(client) = <&[u8; 32]>::try_from(client) else {
+        return false;
+    };
+    let Ok((store, writer, _)) = operator_grant_authority() else {
+        return false;
+    };
+    store
+        .permits_terminal_input(&writer, client)
+        .unwrap_or(false)
+}
+
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use super::join;
     let payload = opened.payload.as_slice();
@@ -1670,8 +1687,10 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
     {
         return state.join_tokens.client_is_paired(&opened.peer_static);
     }
+    if payload.starts_with(join::CLIENT_TERMINAL_INPUT) {
+        return paired_client_may_send_terminal_input(state, &opened.peer_static);
+    }
     [
-        join::CLIENT_TERMINAL_INPUT,
         join::CLIENT_TERMINAL_SCREEN,
         join::CLIENT_SESSION_FILE,
         join::CLIENT_DRIVE,
@@ -1872,7 +1891,7 @@ fn client_terminal_input_reply(
 ) -> Response {
     use sha2::{Digest, Sha256};
 
-    if !state.join_tokens.client_may_send_terminal_input(key) {
+    if !paired_client_may_send_terminal_input(state, key) {
         return Response::error("this client does not have terminal input permission");
     }
     let Ok(input) = serde_json::from_slice::<super::join::ClientTerminalInput>(payload) else {
@@ -1917,7 +1936,7 @@ fn client_terminal_input_reply(
     {
         return Response::RateLimited;
     }
-    if !state.join_tokens.client_may_send_terminal_input(key) {
+    if !paired_client_may_send_terminal_input(state, key) {
         return Response::error("this client does not have terminal input permission");
     }
     let reply = client_workspace_request(&input.node, &request, key, dispatch);
@@ -2325,8 +2344,10 @@ fn issue_operator_standby(
     let (standby, update) = store
         .prepare_operator_read_grant(client)?
         .ok_or_else(permission_denied)?;
-    let OperatorGrantPermission::Read { expires_at, .. } = update.permission else {
-        return Err(permission_denied());
+    let (expires_at, terminal_input) = match update.permission {
+        OperatorGrantPermission::Read { expires_at, .. } => (expires_at, false),
+        OperatorGrantPermission::Terminal { expires_at, .. } => (expires_at, true),
+        OperatorGrantPermission::Revoked => return Err(permission_denied()),
     };
     let client: [u8; 32] = client.try_into().map_err(io::Error::other)?;
     let (address, public_key) = send_operator_grant(&standby, client, update)?;
@@ -2337,6 +2358,7 @@ fn issue_operator_standby(
         address,
         public_key,
         expires_at,
+        terminal_input,
     })
 }
 
