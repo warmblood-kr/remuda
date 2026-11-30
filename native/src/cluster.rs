@@ -405,6 +405,18 @@ fn record_join_success_with_schedule(
 
 /// Mint a join line for an explicitly selected listener endpoint.
 pub fn mint_join_line(address: std::net::SocketAddr) -> io::Result<join_line::JoinLine> {
+    mint_invitation(address, join_token::JoinTokenStore::mint)
+}
+
+/// Mint an invitation that can only be redeemed for scoped client access.
+pub fn mint_client_join_line(address: std::net::SocketAddr) -> io::Result<join_line::JoinLine> {
+    mint_invitation(address, join_token::JoinTokenStore::mint_client)
+}
+
+fn mint_invitation(
+    address: std::net::SocketAddr,
+    mint: fn(&join_token::JoinTokenStore) -> io::Result<join_token::MintedJoinToken>,
+) -> io::Result<join_line::JoinLine> {
     {
         let dir = storage::cluster_state_dir()?.join("cluster");
         let node = identity::load_identity_at(&dir)?;
@@ -412,7 +424,7 @@ pub fn mint_join_line(address: std::net::SocketAddr) -> io::Result<join_line::Jo
             &dir,
             std::sync::Arc::new(crate::SystemWallClock::new()),
         )?;
-        let token = token_store.mint()?;
+        let token = mint(&token_store)?;
         Ok(join_line::JoinLine {
             issuer_addr: address,
             issuer_fingerprint: node.node_fp,

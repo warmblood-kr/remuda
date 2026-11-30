@@ -18,6 +18,7 @@ const TOKEN_LIFETIME_SECONDS: u64 = 10 * 60;
 const MAX_OUTSTANDING_TOKENS: usize = 16;
 const MAX_TOKEN_FILE_SIZE: usize = 8 * 1024;
 const JOIN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const TERMINAL_INPUT_GRANT: u8 = 1;
 const NOISE_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_SHA256";
 
 /// A newly minted bearer token. Keep `token` secret; the state file stores only its hash.
@@ -85,6 +86,17 @@ impl JoinTokenStore {
 
     /// Mint a 256-bit token, storing only its SHA-256 digest and 10-minute expiry.
     pub fn mint(&self) -> io::Result<MintedJoinToken> {
+        self.mint_with_hash(token_hash)
+    }
+
+    pub(crate) fn mint_client(&self) -> io::Result<MintedJoinToken> {
+        self.mint_with_hash(client_terminal_token_hash)
+    }
+
+    fn mint_with_hash(
+        &self,
+        hash_token: fn(&str) -> io::Result<String>,
+    ) -> io::Result<MintedJoinToken> {
         {
             let _guard = storage::StateLock::acquire(&self.directory)?;
             let now = self.clock.unix_seconds();
@@ -102,7 +114,7 @@ impl JoinTokenStore {
                 .checked_add(TOKEN_LIFETIME_SECONDS)
                 .ok_or_else(|| io::Error::other("join token expiry is out of range"))?;
             let token = random_token()?;
-            let hash = token_hash(&token)?;
+            let hash = hash_token(&token)?;
             state.tokens.push(TokenRecord {
                 hash,
                 expires_at_unix_seconds,
@@ -128,7 +140,89 @@ impl JoinTokenStore {
         token: &str,
         admit: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
-        let hash = token_hash(token)?;
+        self.consume_hash(token_hash(token)?, admit)
+    }
+
+    pub(crate) fn consume_client_with<T>(
+        &self,
+        token: &str,
+        admit: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.consume_hash(client_terminal_token_hash(token)?, admit)
+    }
+
+    /// Bind a redeemed invitation and its issuer-selected permissions to the authenticated key.
+    pub(crate) fn pair_client(&self, token: &str, peer_key: &[u8]) -> io::Result<()> {
+        if peer_key.len() != 32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid client public key",
+            ));
+        }
+        let terminal = self.consume_client_with(token, || {
+            let mut grant = peer_key.to_vec();
+            grant.push(TERMINAL_INPUT_GRANT);
+            storage::atomic_write(&self.client_path(peer_key)?, &grant)
+        });
+        match terminal {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                self.consume_hash(client_token_hash(token)?, || {
+                    if self.client_may_send_terminal_input(peer_key) {
+                        return Ok(());
+                    }
+                    storage::atomic_write(&self.client_path(peer_key)?, peer_key)
+                })
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn client_is_paired(&self, peer_key: &[u8]) -> bool {
+        self.client_terminal_grant(peer_key).is_some()
+    }
+
+    pub(crate) fn client_may_send_terminal_input(&self, peer_key: &[u8]) -> bool {
+        self.client_terminal_grant(peer_key) == Some(true)
+    }
+
+    fn client_terminal_grant(&self, peer_key: &[u8]) -> Option<bool> {
+        let key = self
+            .client_path(peer_key)
+            .and_then(|path| {
+                storage::check_existing_private_file(&path)?;
+                let mut key = Vec::new();
+                std::fs::File::open(path)?.take(34).read_to_end(&mut key)?;
+                Ok(key)
+            })
+            .ok()?;
+        if peer_key.len() != 32 || !key.starts_with(peer_key) {
+            return None;
+        }
+        match &key[32..] {
+            [] => Some(false),
+            [TERMINAL_INPUT_GRANT] => Some(true),
+            _ => None,
+        }
+    }
+
+    fn client_path(&self, peer_key: &[u8]) -> io::Result<PathBuf> {
+        let issuer = super::identity::load_identity_at(&self.directory)?;
+        let key_hash = hash_bytes(encoding::encode_base64(peer_key).as_bytes())?
+            .replace('/', "_")
+            .replace('+', "-");
+        let issuer_hash = hash_bytes(&issuer.static_pubkey)?
+            .replace('/', "_")
+            .replace('+', "-");
+        Ok(self
+            .directory
+            .join(format!("client-{issuer_hash}-{key_hash}.key")))
+    }
+
+    fn consume_hash<T>(
+        &self,
+        hash: String,
+        admit: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
         if !self.may_hold(&hash)? {
             return Err(refused_token());
         }
@@ -390,6 +484,16 @@ fn token_hash(token: &str) -> io::Result<String> {
     hash_bytes(&bytes)
 }
 
+fn client_token_hash(token: &str) -> io::Result<String> {
+    let digest = token_hash(token)?;
+    hash_bytes(format!("remuda-client-invite-v1:{digest}").as_bytes())
+}
+
+fn client_terminal_token_hash(token: &str) -> io::Result<String> {
+    let digest = token_hash(token)?;
+    hash_bytes(format!("remuda-client-terminal-invite-v1:{digest}").as_bytes())
+}
+
 fn hash_bytes(bytes: &[u8]) -> io::Result<String> {
     use snow::resolvers::CryptoResolver;
     let params: snow::params::NoiseParams = NOISE_PATTERN
@@ -441,6 +545,58 @@ mod tests {
     use super::*;
     use remuda_core::ManualWallClock;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn client_tokens_are_single_use_and_do_not_admit_nodes() {
+        let dir = TestDirectory::new();
+        let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let client = store.mint_client().unwrap();
+        let node = store.mint().unwrap();
+
+        assert!(store.verify_and_consume(&client.token).is_err());
+        assert!(store.consume_client_with(&node.token, || Ok(())).is_err());
+        store.consume_client_with(&client.token, || Ok(())).unwrap();
+        assert!(store.consume_client_with(&client.token, || Ok(())).is_err());
+        store.verify_and_consume(&node.token).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_connection_requires_the_paired_public_key() {
+        let dir = TestDirectory::new();
+        super::super::identity::init_identity_at(&dir.0).unwrap();
+        let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let token = store.mint_client().unwrap();
+        let peer = [7; 32];
+        assert!(!store.client_is_paired(&peer));
+        store.pair_client(&token.token, &peer).unwrap();
+        assert!(store.client_is_paired(&peer));
+        assert!(!store.client_is_paired(&[9; 32]));
+        std::fs::remove_file(store.client_path(&peer).unwrap()).unwrap();
+        assert!(!store.client_is_paired(&peer));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_input_requires_a_new_client_invitation() {
+        let dir = TestDirectory::new();
+        super::super::identity::init_identity_at(&dir.0).unwrap();
+        let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let peer = [7; 32];
+        let old = store.mint_with_hash(client_token_hash).unwrap();
+        let new = store.mint_client().unwrap();
+
+        store.pair_client(&old.token, &peer).unwrap();
+        assert!(store.client_is_paired(&peer));
+        assert!(!store.client_may_send_terminal_input(&peer));
+        assert!(store.verify_and_consume(&new.token).is_err());
+        store.pair_client(&new.token, &peer).unwrap();
+        assert!(store.client_may_send_terminal_input(&peer));
+        assert!(!store.client_may_send_terminal_input(&[8; 32]));
+        assert!(store.pair_client(&new.token, &[8; 32]).is_err());
+        std::fs::remove_file(store.client_path(&peer).unwrap()).unwrap();
+        assert!(!store.client_may_send_terminal_input(&peer));
+    }
 
     static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 

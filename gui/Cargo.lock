@@ -5725,6 +5725,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
 dependencies = [
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -7253,22 +7254,27 @@ dependencies = [
 name = "remuda-gui"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "clipboard-win",
  "embed-resource",
  "gpui-kit",
  "gpui-pre",
+ "gpui-pre-platform",
  "gpui-webview",
  "image",
  "lb-wry",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-image 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
  "percent-encoding",
  "png 0.18.1",
  "raw-window-handle",
  "remuda-core",
  "remuda-native",
+ "security-framework",
  "serde",
  "serde_json",
  "smallvec",
@@ -7276,6 +7282,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

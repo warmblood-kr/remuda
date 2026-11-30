@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use zeroize::Zeroizing;
 
 const JOIN_LINE_VERSION: &str = "remuda-join-v1";
+const CLIENT_JOIN_LINE_VERSION: &str = "remuda-client-join-v1";
 const MAX_JOIN_LINE_SIZE: usize = 256;
 
 /// An invitation naming the issuer endpoint, pinned Noise key, and bearer token.
@@ -43,11 +44,19 @@ impl fmt::Debug for JoinLine {
 impl JoinLine {
     /// Encode the invitation as one canonical, whitespace-delimited line.
     pub fn encode(&self) -> io::Result<String> {
+        self.encode_version(JOIN_LINE_VERSION)
+    }
+
+    pub fn encode_client(&self) -> io::Result<String> {
+        self.encode_version(CLIENT_JOIN_LINE_VERSION)
+    }
+
+    fn encode_version(&self, version: &str) -> io::Result<String> {
         validate_endpoint(self.issuer_addr)?;
         validate_token(&self.token)?;
         validate_static_key(&self.issuer_static_pubkey)?;
         Ok(format!(
-            "{JOIN_LINE_VERSION} {} {} {} {}",
+            "{version} {} {} {} {}",
             self.issuer_addr,
             self.issuer_fingerprint,
             encoding::encode_base64(&self.issuer_static_pubkey),
@@ -57,6 +66,14 @@ impl JoinLine {
 
     /// Parse an invitation with exactly five canonical fields on one line.
     pub fn decode(line: &str) -> io::Result<Self> {
+        Self::decode_version(line, JOIN_LINE_VERSION)
+    }
+
+    pub fn decode_client(line: &str) -> io::Result<Self> {
+        Self::decode_version(line, CLIENT_JOIN_LINE_VERSION)
+    }
+
+    fn decode_version(line: &str, version: &str) -> io::Result<Self> {
         if line.len() > MAX_JOIN_LINE_SIZE || line.contains(['\r', '\n', '\t']) {
             return Err(invalid_join_line());
         }
@@ -64,7 +81,7 @@ impl JoinLine {
         if fields.len() != 5 || fields.iter().any(|field| field.is_empty()) {
             return Err(invalid_join_line());
         }
-        if fields[0] != JOIN_LINE_VERSION {
+        if fields[0] != version {
             return Err(invalid_join_line());
         }
         let issuer_addr: SocketAddr = fields[1].parse().map_err(|_| invalid_join_line())?;

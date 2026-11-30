@@ -10,6 +10,7 @@ libc = "0.2"
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 png = "0.18"
+url = "2.5"
 smallvec = "1"
 tempfile = "3"
 remuda-core = { path = "../core" }
@@ -19,8 +20,10 @@ serde_json = "1"
 unicode-segmentation = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-core-image = { version = "0.3", default-features = false, features = ["CIColor", "CIFilter", "CIFilterBuiltins", "CIImage", "objc2-core-foundation"] }
+percent-encoding = "2.3"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem",
+    "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSImageView", "NSImageRep", "NSCIImageRep", "objc2-core-image", "NSMenu", "NSMenuItem",
     "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton",
     "NSStatusItem", "NSView", "NSScreen", "NSWindow", "objc2-core-foundation",
 ] }
@@ -44,5 +47,12 @@ embed-resource = "3.0.12"
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 gpui-webview = "=0.11.0"
 wry = { package = "lb-wry", version = "0.53.3" }
-url = "2.5"
 percent-encoding = "2.3"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+security-framework = "3.7"
+zeroize = "1"
+async-channel = "2"
+percent-encoding = "2.3"
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIView", "UILayoutGuide", "UIKeyboardLayoutGuide", "UITrackingLayoutGuide"] }

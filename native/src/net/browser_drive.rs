@@ -227,6 +227,17 @@ impl DriveGrant {
         Self::with_source(document, directory, None)
     }
 
+    pub(super) fn for_paired_directory(directory: &str) -> io::Result<Self> {
+        if directory == "remuda:///" {
+            return Ok(Self {
+                document: None,
+                directory: Some(String::new()),
+                source: None,
+            });
+        }
+        Self::with_source(None, Some(directory), None)
+    }
+
     pub(super) fn with_source(
         document: Option<&str>,
         directory: Option<&str>,
@@ -419,6 +430,9 @@ fn local_path(uri: &str) -> Option<String> {
 }
 
 fn descendant(dir: &str, path: &str) -> bool {
+    if dir.is_empty() {
+        return !path.is_empty();
+    }
     path.strip_prefix(dir)
         .is_some_and(|suffix| suffix.starts_with('/'))
 }
@@ -559,7 +573,7 @@ impl Client {
     }
 }
 
-pub(super) fn read_file_using(
+pub(in crate::net) fn read_file_using(
     uri: &str,
     send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {

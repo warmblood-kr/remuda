@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 #[path = "browser_drive.rs"]
-mod drive;
+pub(super) mod drive;
 use drive::DriveGrant;
 pub use drive::{
     list_local_drive, read_local_drive, DriveChunk, DriveEntry, DriveListing, DriveReadError,
@@ -581,6 +581,76 @@ fn open_workdir_file(
         return denied();
     };
     crate::workdir_read::open(root, &path).map_err(|_| "session file access denied")
+}
+
+/// Serve only VFS reads within the folder explicitly shared with paired iPads.
+pub(super) fn paired_drive(operation: Operation) -> Reply {
+    use std::io::Read as _;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PairedDrivePolicy {
+        directory: String,
+    }
+
+    let Ok(directory) =
+        crate::storage::resolve_dir_for("config", cfg!(windows), &|key| std::env::var_os(key))
+    else {
+        return Reply::Denied;
+    };
+    let path = directory.join("ipad-drive.json");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let Ok(mut policy) = options.open(&path) else {
+        return Reply::Denied;
+    };
+    if storage_private_policy(&policy, &path).is_err() {
+        return Reply::Denied;
+    }
+    let mut bytes = Vec::new();
+    if policy.by_ref().take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
+        return Reply::Denied;
+    }
+    let Ok(policy) = serde_json::from_slice::<PairedDrivePolicy>(&bytes) else {
+        return Reply::Denied;
+    };
+    let Ok(grant) = DriveGrant::for_paired_directory(&policy.directory) else {
+        return Reply::Denied;
+    };
+    let result = match operation {
+        Operation::List { directory } => {
+            grant.list(directory.as_deref(), None).map(Reply::Directory)
+        }
+        Operation::ListMore { directory, after } => grant
+            .list(directory.as_deref(), Some(&after))
+            .map(Reply::Directory),
+        Operation::ReadChunk {
+            uri,
+            offset,
+            revision,
+        } => grant
+            .read_chunk(&uri, offset, revision.as_deref())
+            .map(Reply::Chunk),
+        _ => return Reply::Denied,
+    };
+    match result {
+        Ok(reply) => reply,
+        Err(DriveReadError::Denied) => Reply::Denied,
+        Err(DriveReadError::Changed) => Reply::DocumentChanged,
+        Err(_) => Reply::ReadFailed,
+    }
+}
+
+fn storage_private_policy(file: &std::fs::File, path: &std::path::Path) -> io::Result<()> {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Drive policy must be a regular file"));
+    }
+    crate::cluster::storage::check_private_file(file, "paired iPad Drive policy", path)
 }
 
 fn session_file_enabled(session: &str) -> bool {

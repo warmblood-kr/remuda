@@ -59,6 +59,25 @@ impl LiveSession {
         })
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn paired(
+        transport: crate::ipad_pairing::PairedTransport,
+        selection: &Selection,
+        compose: bool,
+    ) -> io::Result<Self> {
+        let cancelled = transport.cancelled.clone();
+        Ok(Self {
+            input: InputHelper::with_input_transport(
+                transport,
+                cancelled,
+                selection.name.clone(),
+                selection.instance.clone(),
+                compose,
+            )?,
+            pending: RefCell::new(Vec::new()),
+        })
+    }
+
     pub(crate) fn submit(&self, bytes: &[u8]) -> Submit {
         match self.input.submit(bytes) {
             Submit::Busy => {

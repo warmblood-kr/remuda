@@ -249,12 +249,12 @@ fn fchmodat_nofollow(parent: &File, name: &OsStr, mode: u32) -> io::Result<()> {
             target_arch = "riscv64"
         ))
     ))]
-    let result = return Err(io::Error::new(
+    let result: libc::c_int = return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "fchmodat2 syscall number is unsupported on this architecture",
     ));
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let result = return Err(io::Error::new(
+    let result: libc::c_int = return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "no-follow socket permissions are unsupported on this platform",
     ));
@@ -344,7 +344,7 @@ fn rename_noreplace_between(
         )
     };
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let result = return Err(io::Error::new(
+    let result: libc::c_int = return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "exclusive rename is unsupported on this platform",
     ));

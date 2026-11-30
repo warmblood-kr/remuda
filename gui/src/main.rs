@@ -17,6 +17,10 @@ mod cluster_status;
 mod document_split;
 #[allow(dead_code)]
 mod input_helper;
+#[cfg(target_os = "ios")]
+mod ios_viewport;
+#[cfg(target_os = "ios")]
+mod ipad_pairing;
 mod line_input;
 mod live_session;
 #[cfg(target_os = "macos")]
@@ -38,6 +42,17 @@ mod tray;
 mod windows_icon;
 #[cfg(windows)]
 mod windows_input;
+
+fn usable_workspace_bounds(window: &Window) -> Bounds<gpui::Pixels> {
+    #[cfg(target_os = "ios")]
+    {
+        ios_viewport::usable_bounds(window)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        window.fully_visible_bounds()
+    }
+}
 
 const WORKER_ABI: &str = "--remuda-gui-worker-abi-1";
 gpui_kit::assets::icon_assets!(
@@ -407,6 +422,8 @@ struct PeerSessions {
 }
 
 struct LocalGui {
+    #[cfg(target_os = "ios")]
+    paired: Option<ipad_pairing::PairedWorkspace>,
     ssh: Option<SshWorkspace>,
     tree_focus: Option<gpui::FocusHandle>,
     tree_scroll: gpui::ScrollHandle,
@@ -415,6 +432,8 @@ struct LocalGui {
     show_help: bool,
     sidebar_width: f32,
     resize_start: Option<(f32, f32)>,
+    #[cfg(target_os = "ios")]
+    sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     node_status: Option<cluster_status::ClusterStatus>,
     selected_node_status: NodeMetricsStatus,
@@ -427,8 +446,6 @@ struct LocalGui {
     sidebar_tabs_focus: Option<gpui::FocusHandle>,
     content_tabs_focus: Option<gpui::FocusHandle>,
     refresh_focus: Option<gpui::FocusHandle>,
-    attention_focus: Option<gpui::FocusHandle>,
-    keys_focus: Option<gpui::FocusHandle>,
     session_action_focus: Option<gpui::FocusHandle>,
     terminal_layout_focus: Option<gpui::FocusHandle>,
     documents: Option<gpui::Entity<browser::Browser>>,
@@ -436,6 +453,7 @@ struct LocalGui {
     live_notice: Option<&'static str>,
     preview_failed: bool,
     line_input: Option<line_input::LineInput>,
+    paired_line_pending: Option<Vec<u8>>,
     clipboard_images: clipboard_image::ClipboardImages,
     line_history: HashMap<Selection, line_input::LineHistory>,
     viewport: terminal_view::Viewport,
@@ -486,6 +504,8 @@ impl LocalGui {
         let (nodes_sender, nodes_results) = mpsc::channel();
         let (remote_sender, remote_results) = mpsc::channel();
         Self {
+            #[cfg(target_os = "ios")]
+            paired: None,
             ssh: None,
             tree_focus: None,
             tree_scroll: gpui::ScrollHandle::new(),
@@ -494,6 +514,8 @@ impl LocalGui {
             show_help: false,
             sidebar_width: 266.,
             resize_start: None,
+            #[cfg(target_os = "ios")]
+            sidebar_touch_resize: false,
             document_split: Default::default(),
             node_status: None,
             selected_node_status: NodeMetricsStatus::default(),
@@ -506,8 +528,6 @@ impl LocalGui {
             sidebar_tabs_focus: None,
             content_tabs_focus: None,
             refresh_focus: None,
-            attention_focus: None,
-            keys_focus: None,
             session_action_focus: None,
             terminal_layout_focus: None,
             documents: None,
@@ -515,6 +535,7 @@ impl LocalGui {
             live_notice: None,
             preview_failed: false,
             line_input: None,
+            paired_line_pending: None,
             clipboard_images: Default::default(),
             line_history: HashMap::new(),
             viewport: Default::default(),
@@ -577,6 +598,34 @@ impl LocalGui {
         self.preview_received = None;
         self.preview_failed = false;
     }
+    fn is_paired_browser(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            self.paired.is_some()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            false
+        }
+    }
+
+    fn session_input(
+        &self,
+        selection: &Selection,
+        compose: bool,
+    ) -> std::io::Result<live_session::LiveSession> {
+        #[cfg(target_os = "ios")]
+        if let Some(transport) = self.paired_transport(selection) {
+            return live_session::LiveSession::paired(transport, selection, compose);
+        }
+        match &self.ssh {
+            Some(connection) => {
+                live_session::LiveSession::ssh(connection.clone(), selection, compose)
+            }
+            None => live_session::LiveSession::new(selection, compose),
+        }
+    }
+
     fn selection_current(&self, s: &Selection) -> bool {
         let rows = if let Some(fp) = &s.peer {
             let Some(sessions) = self.remote_sessions.get(fp) else {
@@ -611,7 +660,9 @@ impl LocalGui {
             instance,
         };
         if !self.selection_current(&s) {
-            self.clear_preview();
+            if !self.is_paired_browser() || self.line_input.is_none() {
+                self.clear_preview();
+            }
             return;
         }
         if self.selection.as_ref() == Some(&s) {
@@ -627,12 +678,36 @@ impl LocalGui {
             self.launch_preview();
         }
     }
-    fn detach(&mut self) {
-        self.line_input = None;
+    fn stop_input_transport(&mut self) -> bool {
         self.requested_size = None;
+        self.paired_line_pending = None;
         if let Some(live) = self.live.take() {
             live.stop();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn detach(&mut self) {
+        self.line_input = None;
+        if self.stop_input_transport() {
             self.live_notice = Some("Detached · session keeps running");
+        }
+    }
+
+    fn suspend_input(&mut self) {
+        if self.is_paired_browser() && self.line_input.is_some() {
+            let was_sending = self.paired_line_pending.is_some();
+            self.stop_input_transport();
+            self.live_notice = Some(if was_sending {
+                "Input outcome unconfirmed · check the terminal before retrying"
+            } else {
+                "Connection interrupted · draft retained"
+            });
+        } else {
+            self.detach();
+            self.live_notice = Some("Session unavailable · detached");
         }
     }
 
@@ -654,8 +729,19 @@ impl LocalGui {
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
-        if self.line_input.is_some() && self.live.is_some() {
+        if self.is_paired_browser() && self.line_input.is_none() {
+            if let Some(selection) = self.selection.clone() {
+                self.stop_input_transport();
+                let history = self.line_history.entry(selection).or_default().clone();
+                self.line_input = Some(line_input::LineInput::with_history(history, window, cx));
+            }
+        }
+        if self.line_input.is_some() && (self.live.is_some() || self.is_paired_browser()) {
             self.focus_terminal_input(window, cx);
+            #[cfg(target_os = "ios")]
+            if self.is_paired_browser() {
+                window.request_virtual_keyboard();
+            }
             cx.notify();
         } else {
             self.attach_input(window, cx, true);
@@ -671,12 +757,7 @@ impl LocalGui {
             .as_ref()
             .filter(|s| self.selection_current(s))
         {
-            let live = match &self.ssh {
-                Some(connection) => {
-                    live_session::LiveSession::ssh(connection.clone(), selection, compose)
-                }
-                None => live_session::LiveSession::new(selection, compose),
-            };
+            let live = self.session_input(selection, compose);
             match live {
                 Ok(live) => {
                     let history = compose.then(|| {
@@ -692,6 +773,10 @@ impl LocalGui {
                     self.live_notice = None;
                     self.next_live_preview = Instant::now();
                     self.focus_terminal_input(window, cx);
+                    #[cfg(target_os = "ios")]
+                    if compose && self.is_paired_browser() {
+                        window.request_virtual_keyboard();
+                    }
                 }
                 Err(_) => {
                     self.live_notice =
@@ -712,13 +797,13 @@ impl LocalGui {
 
     fn input_current(&mut self) -> bool {
         if self.selected_peer_offline()
+            || (self.is_paired_browser() && self.preview_failed)
             || !self
                 .selection
                 .as_ref()
                 .is_some_and(|s| self.selection_current(s))
         {
-            self.detach();
-            self.live_notice = Some("Session unavailable · detached");
+            self.suspend_input();
             return false;
         }
         true
@@ -744,6 +829,25 @@ impl LocalGui {
             cx.notify();
             return;
         }
+        if self.is_paired_browser() && self.live.is_none() && self.line_input.is_some() {
+            let Some(selection) = self.selection.as_ref() else {
+                return;
+            };
+            match self.session_input(selection, true) {
+                Ok(live) => self.live = Some(live),
+                Err(_) => {
+                    self.live_notice = Some("Could not reconnect · draft retained");
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if self.paired_line_pending.is_some() {
+            self.live_notice = Some("Previous line pending · draft retained");
+            cx.notify();
+            return;
+        }
+        let paired = self.is_paired_browser();
         let (Some(live), Some(editor)) = (&self.live, &mut self.line_input) else {
             return;
         };
@@ -753,7 +857,11 @@ impl LocalGui {
         self.live_notice = Some(match editor.bytes(cx) {
             Ok(bytes) => match live.submit_line(&bytes) {
                 live_session::Submit::Queued => {
-                    editor.queued(window, cx);
+                    if paired {
+                        self.paired_line_pending = Some(bytes);
+                    } else {
+                        editor.queued(window, cx);
+                    }
                     "Sending line…"
                 }
                 live_session::Submit::Busy => "Previous line pending · draft retained",
@@ -766,7 +874,7 @@ impl LocalGui {
     }
 
     fn paste_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.input_current() {
+        if !self.is_paired_browser() && !self.input_current() {
             cx.notify();
             return;
         }
@@ -886,7 +994,12 @@ impl LocalGui {
         }
         self.drain();
         self.update_selected_node_status();
-        if Instant::now() >= self.next_session_refresh {
+        #[cfg(target_os = "ios")]
+        {
+            self.tick_paired();
+            self.retry_paired_preview();
+        }
+        if !self.is_paired_browser() && Instant::now() >= self.next_session_refresh {
             self.next_session_refresh = Instant::now() + Duration::from_secs(5);
             if !self.busy {
                 self.pending = true;
@@ -929,8 +1042,7 @@ impl LocalGui {
                     .as_ref()
                     .is_some_and(|selection| self.selection_current(selection)))
         {
-            self.detach();
-            self.live_notice = Some("Session unavailable · detached");
+            self.suspend_input();
         }
         let reading_document = self.documents.as_ref().is_some_and(|docs| {
             let docs = docs.read(cx);
@@ -943,15 +1055,14 @@ impl LocalGui {
             &self.sidebar_tabs_focus,
             &self.content_tabs_focus,
             &self.refresh_focus,
-            &self.attention_focus,
-            &self.keys_focus,
             &self.session_action_focus,
             &self.terminal_layout_focus,
         ]
         .into_iter()
         .flatten()
         .any(|focus| focus.contains_focused(window, cx));
-        if self.live.is_some()
+        if !self.is_paired_browser()
+            && self.live.is_some()
             && !reading_document
             && !navigating_controls
             && !self
@@ -974,6 +1085,13 @@ impl LocalGui {
         if let Some(live) = &self.live {
             match live.poll() {
                 Some(live_session::Event::Applied) => {
+                    if let (Some(bytes), Some(editor)) =
+                        (self.paired_line_pending.take(), &mut self.line_input)
+                    {
+                        if editor.bytes(cx).is_ok_and(|current| current == bytes) {
+                            editor.queued(window, cx);
+                        }
+                    }
                     self.live_notice = None;
                     self.next_live_preview = Instant::now();
                 }
@@ -981,14 +1099,27 @@ impl LocalGui {
                     self.live_notice = Some("The terminal does not accept bracketed paste");
                 }
                 Some(live_session::Event::NotAcknowledged) => {
-                    self.detach();
-                    self.live_notice = Some("Input outcome unconfirmed · detached");
+                    self.suspend_input();
+                    self.live_notice =
+                        Some("Input outcome unconfirmed · check the terminal before retrying");
                 }
                 None => {}
             }
         }
-        if self.live.is_some() && Instant::now() >= self.next_live_preview && !self.preview_busy {
-            self.next_live_preview = Instant::now() + Duration::from_millis(400);
+        #[cfg(target_os = "ios")]
+        let waiting_retry = self
+            .paired
+            .as_ref()
+            .is_some_and(|paired| paired.preview_retry.is_some());
+        #[cfg(not(target_os = "ios"))]
+        let waiting_retry = false;
+        if (self.live.is_some() || (self.is_paired_browser() && self.line_input.is_some()))
+            && Instant::now() >= self.next_live_preview
+            && !self.preview_busy
+            && !waiting_retry
+        {
+            self.next_live_preview = Instant::now()
+                + Duration::from_millis(if self.is_paired_browser() { 750 } else { 400 });
             self.schedule_preview();
         }
     }
@@ -1000,6 +1131,16 @@ impl LocalGui {
             return;
         };
         if self.selection.as_ref() != Some(&selection) || !self.selection_current(&selection) {
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        if let Some(transport) = self.paired_transport(&selection) {
+            self.preview_busy = true;
+            let sender = self.preview_sender.clone();
+            std::thread::spawn(move || {
+                let result = transport.screen().map_err(|error| error.to_string());
+                let _ = sender.send((generation, selection, result));
+            });
             return;
         }
         let resize = self
@@ -1058,6 +1199,10 @@ impl LocalGui {
         });
     }
     fn refresh_nodes(&mut self) {
+        #[cfg(target_os = "ios")]
+        if self.paired.is_some() {
+            return;
+        }
         if self.ssh.is_some() {
             return;
         }
@@ -1132,6 +1277,10 @@ impl LocalGui {
     }
 
     fn queue_peer_refresh(&mut self, fp: String, foreground: bool) {
+        #[cfg(target_os = "ios")]
+        if self.paired.is_some() {
+            return;
+        }
         if !self.peer_current(&fp) {
             return;
         }
@@ -1176,6 +1325,11 @@ impl LocalGui {
         });
     }
     fn refresh(&mut self) {
+        #[cfg(target_os = "ios")]
+        if self.paired.is_some() {
+            self.refresh_paired();
+            return;
+        }
         self.cancel_preview_request();
         self.detach();
         self.generation = self
@@ -1312,6 +1466,10 @@ impl LocalGui {
             {
                 match result {
                     Ok(body) => {
+                        #[cfg(target_os = "ios")]
+                        if let Some(paired) = &mut self.paired {
+                            paired.preview_retry = None;
+                        }
                         self.preview_received = Some(Instant::now());
                         if body.resize_refused && self.live.is_some() {
                             self.live_notice = Some("Terminal resize unavailable");
@@ -1320,6 +1478,21 @@ impl LocalGui {
                         self.preview_failed = false;
                     }
                     Err(error) => {
+                        #[cfg(target_os = "ios")]
+                        if let Some(paired) = &mut self.paired {
+                            if error == ipad_pairing::SESSION_RESTARTED {
+                                self.clear_preview();
+                                self.refresh_paired();
+                                continue;
+                            }
+                            paired.preview_retry = Some(Instant::now() + Duration::from_secs(2));
+                            if self
+                                .preview_received
+                                .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
+                            {
+                                continue;
+                            }
+                        }
                         self.helper_changed |= error == STALE_HELPER;
                         self.preview_failed = true;
                         if self.preview.is_none() {
@@ -1580,6 +1753,9 @@ fn main() {
     }
     #[cfg(windows)]
     native_document::configure_platform();
+    #[cfg(target_os = "ios")]
+    let app = gpui_platform::application().with_assets(WorkspaceIcons);
+    #[cfg(not(target_os = "ios"))]
     let app = gpui_kit::application().with_assets(WorkspaceIcons);
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
@@ -1587,6 +1763,16 @@ fn main() {
             macos_lifecycle::activate(window, cx);
         }
     });
+    #[cfg(target_os = "ios")]
+    let links = {
+        let (sender, receiver) = async_channel::bounded(1);
+        app.on_open_urls(move |urls| {
+            if let Some(invite) = urls.iter().find_map(|url| ipad_pairing::decode_qr_url(url)) {
+                let _ = sender.try_send(invite);
+            }
+        });
+        receiver
+    };
     app.run(move |cx: &mut App| {
         let bounds = default_window_bounds(cx);
         if let Some(destination) = destination {
@@ -1617,6 +1803,9 @@ fn main() {
             .detach();
             return;
         }
+        #[cfg(target_os = "ios")]
+        ipad_pairing::open(cx, bounds, links);
+        #[cfg(not(target_os = "ios"))]
         open_local_window(cx, bounds);
         cx.activate(true);
     });
@@ -2314,9 +2503,10 @@ mod tests {
             gui.preview = Some("saved screen".into());
             gui
         });
-        let find = cx.debug_bounds("tree-find").unwrap();
-        cx.simulate_click(find.center(), gpui::Modifiers::none());
-        cx.simulate_keystrokes("r u n n e r down");
+        view.update_in(cx, |gui, window, cx| {
+            gui.tree_focus.as_ref().unwrap().focus(window, cx);
+        });
+        cx.simulate_keystrokes("/ r u n n e r down");
         assert!(cx.read(|app| {
             let gui = view.read(app);
             gui.search.as_deref() == Some("runner")
@@ -2325,15 +2515,14 @@ mod tests {
                 && gui.preview.as_ref().map(|screen| screen.text.as_str()) == Some("saved screen")
         }));
         cx.simulate_keystrokes("escape");
-        let attention = cx.debug_bounds("tree-filter").unwrap();
-        cx.simulate_click(attention.center(), gpui::Modifiers::none());
+        cx.simulate_keystrokes("!");
         assert!(
             cx.read(|app| view.read(app).attention_only && view.read(app).tree_rows().len() == 2)
         );
     }
 
     #[gpui::test]
-    fn sidebar_toggles_preserve_tree_shortcuts_and_focus(cx: &mut gpui::TestAppContext) {
+    fn sidebar_refresh_focus_preserves_composer_and_tree_shortcuts(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             let mut failed = row("failed");
@@ -2348,48 +2537,26 @@ mod tests {
             gui
         });
         view.update_in(cx, |gui, window, cx| {
-            gui.attention_focus.as_ref().unwrap().focus(window, cx);
+            gui.refresh_focus.as_ref().unwrap().focus(window, cx);
             gui.tick(window, cx);
             assert_eq!(
                 gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
                 b"draft\r"
             );
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        view.update_in(cx, |gui, window, _| {
-            assert!(gui.attention_only);
-            assert_eq!(gui.tree_rows().len(), 2);
-            assert!(gui.local_expanded);
-            assert!(!gui.node_details_requested);
-            assert_eq!(gui.selection.as_ref().unwrap().name, "agent");
-            assert!(gui.tree_focus.as_ref().unwrap().is_focused(window));
+        for removed in ["tree-find", "tree-filter", "tree-help"] {
+            assert!(cx.debug_bounds(removed).is_none());
+        }
+        assert!(cx.debug_bounds("refresh").is_some());
+        view.update_in(cx, |gui, window, cx| {
+            gui.tree_focus.as_ref().unwrap().focus(window, cx);
         });
         cx.simulate_keystrokes("!");
-        assert!(!view.read_with(cx, |gui, _| gui.attention_only));
-        let attention = cx.debug_bounds("tree-filter").unwrap();
-        cx.simulate_click(attention.center(), gpui::Modifiers::none());
-        assert!(view.read_with(cx, |gui, _| gui.attention_only));
-
-        view.update_in(cx, |gui, window, cx| {
-            gui.keys_focus.as_ref().unwrap().focus(window, cx);
-        });
-        cx.simulate_keystrokes("space");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
-        });
-        assert!(cx.debug_bounds("tree-shortcuts").is_some());
-        view.update_in(cx, |gui, window, _| {
-            assert!(gui.tree_focus.as_ref().unwrap().is_focused(window));
-        });
-        cx.simulate_keystrokes("escape");
-        assert!(cx.debug_bounds("tree-shortcuts").is_none());
+        assert!(view.read_with(cx, |gui, _| gui.attention_only
+            && gui.tree_rows().len() == 2));
         cx.simulate_keystrokes("?");
         assert!(cx.debug_bounds("tree-shortcuts").is_some());
-        let keys = cx.debug_bounds("tree-help").unwrap();
-        cx.simulate_click(keys.center(), gpui::Modifiers::none());
+        cx.simulate_keystrokes("escape");
         assert!(cx.debug_bounds("tree-shortcuts").is_none());
     }
 

@@ -55,7 +55,7 @@ pub(super) fn check_identity_path(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, unix))]
-pub(super) fn init_identity_at(dir: &Path) -> io::Result<(NodeIdentity, bool)> {
+pub(crate) fn init_identity_at(dir: &Path) -> io::Result<(NodeIdentity, bool)> {
     match fs::symlink_metadata(dir) {
         Ok(_) => {
             check_identity_path(dir)?;

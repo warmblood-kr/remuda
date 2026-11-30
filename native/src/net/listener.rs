@@ -1517,10 +1517,11 @@ fn handle_connection_with(stream: TcpStream, context: ConnectionHandlerContext) 
         .browser
         .as_ref()
         .filter(|service| service.authenticates(&opened.payload, &opened.peer_static, admitted));
+    let authenticated_client = !admitted && paired_client_request(&state, &opened);
     if let Err((status, body)) = check_request_replay(
         &state,
         remote_addr,
-        admitted || browser.is_some(),
+        admitted || browser.is_some() || authenticated_client,
         &peer_fp,
         &opened,
     ) {
@@ -1532,7 +1533,7 @@ fn handle_connection_with(stream: TcpStream, context: ConnectionHandlerContext) 
         return send_encrypted_response(stream, opened, &reply);
     }
     if !admitted {
-        return handle_unadmitted_peer(stream, state, opened, &peer_fp);
+        return handle_unadmitted_peer(stream, state, opened, &peer_fp, &dispatch);
     }
     handle_admitted_request(
         stream,
@@ -1549,11 +1550,37 @@ fn handle_connection_with(stream: TcpStream, context: ConnectionHandlerContext) 
     );
 }
 
+fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
+    use super::join;
+    let payload = opened.payload.as_slice();
+    if [
+        join::CLIENT_CONNECT,
+        join::CLIENT_SESSIONS,
+        join::CLIENT_CLUSTER_SESSIONS,
+    ]
+    .contains(&payload)
+    {
+        return state.join_tokens.client_is_paired(&opened.peer_static);
+    }
+    [
+        join::CLIENT_TERMINAL_INPUT,
+        join::CLIENT_TERMINAL_SCREEN,
+        join::CLIENT_SESSION_FILE,
+        join::CLIENT_DRIVE,
+    ]
+    .iter()
+    .any(|prefix| payload.starts_with(prefix))
+        && state
+            .join_tokens
+            .client_may_send_terminal_input(&opened.peer_static)
+}
+
 fn handle_unadmitted_peer(
     stream: TcpStream,
     state: Arc<ListenerState>,
     opened: frame::OpenedRequest,
     peer_fp: &str,
+    dispatch: &FrameDispatcher,
 ) {
     let local_node = cluster::nodes().ok().flatten();
     let revoked_entry = local_node.as_ref().and_then(|(_, registry)| {
@@ -1590,7 +1617,377 @@ fn handle_unadmitted_peer(
         }
         return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
     }
+    if opened.payload == super::join::CLIENT_CONNECT {
+        let response: &[u8] = if state.join_tokens.client_is_paired(&opened.peer_static) {
+            super::join::CLIENT_CONNECT
+        } else {
+            b"client not paired"
+        };
+        return send_encrypted_response(stream, opened, response);
+    }
+    if opened.payload == super::join::CLIENT_SESSIONS {
+        let response = client_sessions_reply(&state, &opened.peer_static, dispatch);
+        let response = serde_json::to_vec(&response).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &response);
+    }
+    if opened.payload == super::join::CLIENT_CLUSTER_SESSIONS {
+        let response =
+            client_cluster_sessions_reply(&state, &opened.peer_static, peer_fp, dispatch);
+        let response = serde_json::to_vec(&response).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &response);
+    }
+    if let Some(payload) = opened
+        .payload
+        .strip_prefix(super::join::CLIENT_TERMINAL_INPUT)
+    {
+        let reply =
+            client_terminal_input_reply(&state, &opened.peer_static, peer_fp, payload, dispatch);
+        let encoded = serde_json::to_vec(&reply).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &encoded);
+    }
+    if let Some(payload) = opened
+        .payload
+        .strip_prefix(super::join::CLIENT_TERMINAL_SCREEN)
+    {
+        let reply = if !state
+            .join_tokens
+            .client_may_send_terminal_input(&opened.peer_static)
+        {
+            Response::error("Pair with a new invitation to open terminals.")
+        } else if let Ok(target) =
+            serde_json::from_slice::<super::join::ClientTerminalTarget>(payload)
+        {
+            let request = Request::Sync {
+                name: target.name,
+                instance_id: Some(target.instance_id),
+                since: 0,
+                timeout_ms: 0,
+            };
+            if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
+                let reply =
+                    client_workspace_request(&target.node, &request, &opened.peer_static, dispatch);
+                if state
+                    .join_tokens
+                    .client_may_send_terminal_input(&opened.peer_static)
+                {
+                    reply
+                } else {
+                    Response::error("terminal access was revoked")
+                }
+            } else {
+                Response::RateLimited
+            }
+        } else {
+            Response::error("invalid terminal selection")
+        };
+        let encoded = serde_json::to_vec(&reply).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &encoded);
+    }
+    if let Some(payload) = opened
+        .payload
+        .strip_prefix(super::join::CLIENT_SESSION_FILE)
+    {
+        let reply = if !state
+            .join_tokens
+            .client_may_send_terminal_input(&opened.peer_static)
+        {
+            Response::error("session file access denied")
+        } else if let Ok(file) = serde_json::from_slice::<super::join::ClientSessionFile>(payload) {
+            if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
+                let request = Request::ReadSessionFile {
+                    name: file.name,
+                    instance_id: file.instance_id,
+                    uri: file.uri,
+                    offset: file.offset,
+                    revision: file.revision,
+                };
+                let reply =
+                    client_workspace_request(&file.node, &request, &opened.peer_static, dispatch);
+                if state
+                    .join_tokens
+                    .client_may_send_terminal_input(&opened.peer_static)
+                {
+                    reply
+                } else {
+                    Response::error("session file access denied")
+                }
+            } else {
+                Response::RateLimited
+            }
+        } else {
+            Response::error("invalid session file request")
+        };
+        let encoded = serde_json::to_vec(&reply).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &encoded);
+    }
+    if let Some(payload) = opened.payload.strip_prefix(super::join::CLIENT_DRIVE) {
+        use super::browser::Reply;
+        let mut reply = Reply::Denied;
+        if state
+            .join_tokens
+            .client_may_send_terminal_input(&opened.peer_static)
+        {
+            if let (Some(_permit), Ok(operation)) = (
+                state.limiter.acquire_peer(peer_fp),
+                serde_json::from_slice(payload),
+            ) {
+                reply = super::browser::paired_drive(operation);
+                if !state
+                    .join_tokens
+                    .client_may_send_terminal_input(&opened.peer_static)
+                {
+                    reply = Reply::Denied;
+                }
+            }
+        }
+        let encoded = serde_json::to_vec(&reply).unwrap_or_default();
+        return send_encrypted_response(stream, opened, &encoded);
+    }
     handle_unknown_peer_join(stream, state, opened);
+}
+
+fn client_terminal_input_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    use sha2::{Digest, Sha256};
+
+    if !state.join_tokens.client_may_send_terminal_input(key) {
+        return Response::error("this client does not have terminal input permission");
+    }
+    let Ok(input) = serde_json::from_slice::<super::join::ClientTerminalInput>(payload) else {
+        return Response::error("invalid terminal input");
+    };
+    if input.client_id.len() != 32 || !input.client_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Response::error("invalid terminal input client id");
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"remuda-client-terminal-input-v1");
+    hash.update(key);
+    hash.update(input.client_id.to_ascii_lowercase());
+    let digest = format!("{:x}", hash.finalize());
+    let client_id = digest[..32].to_owned();
+    let request = if input.line {
+        Request::RemoteInputLine {
+            name: input.name,
+            instance_id: input.instance_id,
+            client_id,
+            seq: input.seq,
+            bytes: input.bytes,
+        }
+    } else {
+        Request::Input {
+            name: input.name,
+            instance_id: input.instance_id,
+            client_id,
+            seq: input.seq,
+            bytes: input.bytes,
+        }
+    };
+    if let Err(reason) = crate::remote_front::authorize(&request) {
+        return Response::error(reason);
+    }
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return Response::RateLimited;
+    };
+    if !state
+        .limiter
+        .allow_remote_input(peer_fp, remote_input_bytes(&request).unwrap_or(0))
+    {
+        return Response::RateLimited;
+    }
+    if !state.join_tokens.client_may_send_terminal_input(key) {
+        return Response::error("this client does not have terminal input permission");
+    }
+    let reply = client_workspace_request(&input.node, &request, key, dispatch);
+    if let Some(action) = cluster::audit::action(&request) {
+        let outcome = if matches!(reply, Response::Ack { .. }) {
+            cluster::audit::Outcome::Done
+        } else {
+            cluster::audit::Outcome::Failed
+        };
+        state.audit.record(peer_fp, &action, outcome);
+    }
+    reply
+}
+
+fn client_workspace_request(
+    node: &str,
+    request: &Request,
+    key: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    if let Err(reason) = crate::remote_front::authorize(request) {
+        return Response::error(reason);
+    }
+    let Ok(Some(snapshot)) = cluster::snapshot() else {
+        return Response::error("cluster state unavailable");
+    };
+    if !snapshot
+        .entries()
+        .iter()
+        .any(|entry| entry.node_fp == node && entry.state == NodeState::Admitted)
+    {
+        return Response::error("the selected node is not admitted");
+    }
+    let reply = if node == snapshot.identity.node_fp {
+        serde_json::to_vec(request)
+            .ok()
+            .and_then(|payload| dispatch(&payload, key).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    } else {
+        let Ok(peer) = cluster::resolve_target(node, None) else {
+            return Response::error("the selected node is unavailable");
+        };
+        let Ok(private) = cluster::identity::load_static_private_key() else {
+            return Response::error("cluster identity is unavailable");
+        };
+        super::cluster_client::ClusterClient::system()
+            .request(peer.address, &peer.pinned_static_key, &private, request)
+            .ok()
+    };
+    reply.unwrap_or(Response::Uncertain)
+}
+
+fn client_sessions_reply(
+    state: &ListenerState,
+    key: &[u8],
+    dispatch: &FrameDispatcher,
+) -> super::join::ClientSessionsReply {
+    use super::join::{ClientSession, ClientSessionsReply};
+    if !state.join_tokens.client_is_paired(key) {
+        return ClientSessionsReply::Denied;
+    }
+    let listed = serde_json::to_vec(&Request::List)
+        .ok()
+        .and_then(|payload| dispatch(&payload, key).ok())
+        .and_then(|bytes| serde_json::from_slice::<Response>(&bytes).ok());
+    if !state.join_tokens.client_is_paired(key) {
+        return ClientSessionsReply::Denied;
+    }
+    match listed {
+        Some(Response::Sessions(rows)) => ClientSessionsReply::Sessions(
+            rows.into_iter()
+                .map(|row| ClientSession {
+                    name: row.name,
+                    alive: row.alive,
+                    instance_id: row.instance_id,
+                })
+                .collect(),
+        ),
+        _ => ClientSessionsReply::Unavailable,
+    }
+}
+
+fn client_cluster_sessions_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    dispatch: &FrameDispatcher,
+) -> super::join::ClientClusterSessionsReply {
+    use super::join::{ClientClusterSessionsReply, ClientNodeSessions};
+    if !state.join_tokens.client_is_paired(key) {
+        return ClientClusterSessionsReply::Denied;
+    }
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return ClientClusterSessionsReply::Unavailable;
+    };
+    let Ok(Some(snapshot)) = cluster::snapshot() else {
+        return ClientClusterSessionsReply::Unavailable;
+    };
+    let local_fp = &snapshot.identity.node_fp;
+    let label = |fp: &str| {
+        snapshot
+            .aliases
+            .get(fp)
+            .cloned()
+            .unwrap_or_else(|| cluster::node_label(fp))
+    };
+    let local = match client_sessions_reply(state, key, dispatch) {
+        super::join::ClientSessionsReply::Sessions(sessions) => Some(sessions),
+        super::join::ClientSessionsReply::Denied => return ClientClusterSessionsReply::Denied,
+        super::join::ClientSessionsReply::Unavailable => None,
+    };
+    let mut nodes = vec![ClientNodeSessions {
+        label: label(local_fp),
+        issuer: true,
+        fingerprint: local_fp.clone(),
+        sessions: local,
+    }];
+    let mut peers: Vec<_> = snapshot
+        .entries()
+        .iter()
+        .filter(|node| &node.node_fp != local_fp && node.state == NodeState::Admitted)
+        .map(|node| {
+            (
+                node.node_fp.clone(),
+                ClientNodeSessions {
+                    label: label(&node.node_fp),
+                    issuer: false,
+                    fingerprint: node.node_fp.clone(),
+                    sessions: None,
+                },
+            )
+        })
+        .collect();
+    peers.sort_by(|(_, a), (_, b)| a.label.cmp(&b.label));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    if let Ok(private) = cluster::identity::load_static_private_key() {
+        for batch in peers.chunks_mut(8) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::scope(|scope| {
+                for (fingerprint, node) in batch {
+                    let private = &private;
+                    let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+                        let Ok(peer) = cluster::resolve_target(fingerprint, None) else {
+                            return;
+                        };
+                        let client = super::cluster_client::ClusterClient::system()
+                            .with_request_timeout(Duration::from_millis(1500));
+                        let Ok(Response::Sessions(rows)) = client.request(
+                            peer.address,
+                            &peer.pinned_static_key,
+                            private,
+                            &Request::List,
+                        ) else {
+                            return;
+                        };
+                        if cluster::resolve_target(fingerprint, None).is_ok() {
+                            node.sessions = Some(
+                                rows.into_iter()
+                                    .map(|row| super::join::ClientSession {
+                                        name: row.name,
+                                        alive: row.alive,
+                                        instance_id: row.instance_id,
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    });
+                }
+            });
+        }
+    }
+    let Ok(Some(current)) = cluster::snapshot() else {
+        return ClientClusterSessionsReply::Unavailable;
+    };
+    if !state.join_tokens.client_is_paired(key) {
+        return ClientClusterSessionsReply::Denied;
+    }
+    nodes.extend(peers.into_iter().filter_map(|(fp, node)| {
+        current
+            .entries()
+            .iter()
+            .any(|entry| entry.node_fp == fp && entry.state == NodeState::Admitted)
+            .then_some(node)
+    }));
+    ClientClusterSessionsReply::Nodes(nodes)
 }
 
 fn handle_revoked_registry_sync(
@@ -1817,16 +2214,27 @@ fn handle_unknown_peer_join(
         token: String,
         #[serde(default)]
         endpoint: Option<String>,
+        #[serde(default)]
+        client: bool,
     }
     let request: JoinRequest = match serde_json::from_slice(&opened.payload) {
         Ok(request) => request,
         Err(_) => return ignore_response_error(write_http_response(stream, 403, b"not admitted")),
     };
-    let result = state
-        .join_tokens
-        .verify_consume_with(&request.join.token, || {
-            (state.admit_join)(&opened.peer_static, request.join.endpoint.as_deref())
-        });
+    let result = if request.join.client {
+        if request.join.endpoint.is_some() {
+            return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
+        }
+        state
+            .join_tokens
+            .pair_client(&request.join.token, &opened.peer_static)
+    } else {
+        state
+            .join_tokens
+            .verify_consume_with(&request.join.token, || {
+                (state.admit_join)(&opened.peer_static, request.join.endpoint.as_deref())
+            })
+    };
     let response = match &result {
         Ok(_) => b"{\"joined\":true}".as_slice(),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -1835,7 +2243,7 @@ fn handle_unknown_peer_join(
         Err(_) => b"{\"joined\":false}".as_slice(),
     };
     send_encrypted_response(stream, opened, response);
-    if result.is_ok() {
+    if result.is_ok() && !request.join.client {
         // Do not make the one-shot join reply wait on existing peers. Queue
         // replication after the joiner has received its admission result.
         cluster::registry_changed();
@@ -2565,6 +2973,57 @@ mod tests {
             Arc::new(|_, _| Ok(serde_json::to_vec(&Response::Ok).unwrap())),
         );
         (server, peer)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ipad_workspace_lists_sessions_only_after_client_pairing() {
+        let (server, _, registry) = socket_server(
+            |request, _| {
+                assert!(matches!(serde_json::from_slice(request), Ok(Request::List)));
+                Ok(serde_json::to_vec(&Response::Sessions(Vec::new())).unwrap())
+            },
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        );
+        cluster::identity::init_identity_at(&server.state_dir).unwrap();
+        let issuer_public: [u8; 32] = server.responder_public.as_slice().try_into().unwrap();
+        let client_key = super::super::join::generate_client_key().unwrap();
+        let now = crate::SystemWallClock::new().unix_seconds() as i64;
+        let sessions = || {
+            super::super::join::client_sessions(server.address, &issuer_public, &client_key, now)
+        };
+        assert_eq!(
+            sessions().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let invite = cluster::join_line::JoinLine {
+            issuer_addr: server.address,
+            issuer_fingerprint: cluster::encoding::fingerprint(&issuer_public),
+            issuer_static_pubkey: issuer_public,
+            token: server.state.join_tokens.mint_client().unwrap().token,
+        };
+        super::super::join::pair_client(&invite, &invite.issuer_fingerprint, &client_key, now)
+            .unwrap();
+        assert!(sessions().unwrap().is_empty());
+        assert_eq!(registry.lock().unwrap().authorized_nodes.len(), 1);
+        for entry in std::fs::read_dir(&server.state_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("client-")
+            {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        assert_eq!(
+            sessions().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 
     #[cfg(unix)]

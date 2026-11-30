@@ -39,6 +39,8 @@ struct Document {
 }
 
 enum DriveSource {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedDrive),
     Remote(Arc<Client>),
     Local,
     Workspace(DeliveryConnection),
@@ -52,6 +54,8 @@ impl DriveSource {
                     connection.workspace_request(op)
                 })
             }
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => return drive.read(uri),
             Self::Remote(client) => client.read_file(uri),
             Self::Local => remuda_native::net::browser::read_local_drive(uri),
         }
@@ -70,6 +74,11 @@ impl DriveSource {
                     _ => Err("Drive listing is unavailable on the connected node.".into()),
                 }
             }
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => drive.list(&match after {
+                Some(after) => Operation::ListMore { directory, after },
+                None => Operation::List { directory },
+            }),
             Self::Remote(client) => list(
                 client,
                 match after {
@@ -88,6 +97,8 @@ impl DriveSource {
 
 #[derive(Clone)]
 pub(crate) enum FileLinkOrigin {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedTransport),
     Local,
     ClusterPeer {
         peer: String,
@@ -386,6 +397,8 @@ impl DocumentTab {
 }
 
 enum BrowserMode {
+    #[cfg(target_os = "ios")]
+    Paired,
     Standalone,
     Local,
     Ssh(crate::ssh_workspace::SshWorkspace),
@@ -512,6 +525,8 @@ impl Browser {
             let poller = remote.clone();
             let origin = match &mode {
                 BrowserMode::Standalone => DeliveryConnection::Unsupported,
+                #[cfg(target_os = "ios")]
+                BrowserMode::Paired => DeliveryConnection::Unsupported,
                 BrowserMode::Local => DeliveryConnection::Local,
                 BrowserMode::Ssh(workspace) => DeliveryConnection::Ssh(workspace.clone()),
             };
@@ -531,6 +546,8 @@ impl Browser {
                     DeliveryConnection::Ssh(workspace.clone()),
                 )),
                 BrowserMode::Standalone => None,
+                #[cfg(target_os = "ios")]
+                BrowserMode::Paired => None,
             })
             .map(Arc::new);
         let drive = source.clone().map(Drive::new);
@@ -581,6 +598,27 @@ impl Browser {
             focus,
             cx,
         )
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn paired(
+        drive: crate::ipad_pairing::PairedDrive,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        let mut browser = Self::new(
+            String::new(),
+            BrowserMode::Paired,
+            None,
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        );
+        let source = Arc::new(DriveSource::Paired(drive));
+        browser.drive = Some(Drive::new(source.clone()));
+        browser.assets = Some(Assets::new(source));
+        browser
     }
 
     pub(crate) fn ssh(
@@ -2381,6 +2419,11 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             .map_err(|error| error.to_string())?;
             (Some(peer), bytes)
         }
+        #[cfg(target_os = "ios")]
+        FileLinkOrigin::Paired(transport) => (
+            Some(transport.source_node().to_owned()),
+            transport.read_session_file(url.as_str())?,
+        ),
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };
     #[cfg(any(target_os = "macos", windows))]
@@ -2512,7 +2555,7 @@ pub(crate) fn pane_layout_button(id: &'static str, maximized: bool) -> Button {
     }
 }
 
-fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+pub(crate) fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
     styled_action_button(Button::new(id).debug_selector(move || id.into()))
         .flex_none()
         .accessibility_label(label)
@@ -2685,6 +2728,12 @@ impl Render for Browser {
         div()
             .flex()
             .size_full()
+            .when(cfg!(target_os = "ios"), |root| {
+                let visible = crate::usable_workspace_bounds(window);
+                let top = visible.origin.y;
+                let bottom = window.viewport_size().height - visible.bottom();
+                root.pt(top).pb(bottom)
+            })
             .text_color(rgb(0x1c2327))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
