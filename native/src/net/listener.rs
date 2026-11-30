@@ -1320,6 +1320,51 @@ fn forward_butler_mail(
     .map_err(io::Error::other)
 }
 
+fn cluster_registry_page(
+    peer_static: &[u8],
+    limiter: &RequestLimiter,
+    digest: Option<&str>,
+    offset: usize,
+) -> io::Result<Vec<u8>> {
+    let peer_fp = cluster::encoding::fingerprint(peer_static);
+    if !limiter.acquire_registry_request(&peer_fp, false) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "registry replication rate limit exceeded",
+        ));
+    }
+    let (identity, registry) = cluster::nodes()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
+    let current_digest = registry.digest()?;
+    let unchanged = digest == Some(current_digest.as_str());
+    if offset > registry.authorized_nodes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "registry page offset is out of bounds",
+        ));
+    }
+    let start = offset.min(registry.authorized_nodes.len());
+    let end = start
+        .saturating_add(MAX_REGISTRY_PAGE_ENTRIES)
+        .min(registry.authorized_nodes.len());
+    let page = if unchanged {
+        Vec::new()
+    } else {
+        registry.authorized_nodes[start..end].to_vec()
+    };
+    let entries_json = cluster::registry::RegistryUpdate::encode_entries_json(&page)?;
+    let next_offset = (!unchanged && end < registry.authorized_nodes.len()).then_some(end);
+    serde_json::to_vec(&Response::ClusterRegistryPage {
+        sender_fp: identity.node_fp,
+        digest: current_digest,
+        offset,
+        entries_json,
+        next_offset,
+        unchanged,
+    })
+    .map_err(|_| io::Error::other("registry response encode failed"))
+}
+
 fn dispatch_payload(
     payload: &[u8],
     peer_static: &[u8],
@@ -1349,44 +1394,7 @@ fn dispatch_payload(
             serde_json::to_vec(&response).map_err(io::Error::other)
         }
         Request::ClusterRegistrySync { digest, offset } => {
-            let peer_fp = cluster::encoding::fingerprint(peer_static);
-            if !limiter.acquire_registry_request(&peer_fp, false) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "registry replication rate limit exceeded",
-                ));
-            }
-            let (identity, registry) = cluster::nodes()?.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized")
-            })?;
-            let current_digest = registry.digest()?;
-            let unchanged = digest.as_deref() == Some(current_digest.as_str());
-            if offset > registry.authorized_nodes.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "registry page offset is out of bounds",
-                ));
-            }
-            let start = offset.min(registry.authorized_nodes.len());
-            let end = start
-                .saturating_add(MAX_REGISTRY_PAGE_ENTRIES)
-                .min(registry.authorized_nodes.len());
-            let page = if unchanged {
-                Vec::new()
-            } else {
-                registry.authorized_nodes[start..end].to_vec()
-            };
-            let entries_json = cluster::registry::RegistryUpdate::encode_entries_json(&page)?;
-            let next_offset = (!unchanged && end < registry.authorized_nodes.len()).then_some(end);
-            serde_json::to_vec(&Response::ClusterRegistryPage {
-                sender_fp: identity.node_fp,
-                digest: current_digest,
-                offset,
-                entries_json,
-                next_offset,
-                unchanged,
-            })
-            .map_err(|_| io::Error::other("registry response encode failed"))
+            cluster_registry_page(peer_static, limiter, digest.as_deref(), offset)
         }
         Request::ClusterRegistryUpdate { update_json } => {
             let peer_fp = cluster::encoding::fingerprint(peer_static);
@@ -1853,74 +1861,96 @@ fn handle_unadmitted_peer(
         }
         return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
     }
-    if let Some(payload) = opened
-        .payload
-        .strip_prefix(super::join::CLIENT_WORKSPACE_DOCUMENT)
-    {
+    let response = paired_control_reply(
+        &state,
+        &opened.peer_static,
+        peer_fp,
+        &opened.payload,
+        dispatch,
+    )
+    .or_else(|| {
+        paired_workspace_reply(
+            &state,
+            &opened.peer_static,
+            peer_fp,
+            &opened.payload,
+            dispatch,
+        )
+    });
+    if let Some(response) = response {
+        return send_encrypted_response(stream, opened, &response);
+    }
+    handle_unknown_peer_join(stream, state, opened);
+}
+
+fn paired_control_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Option<Vec<u8>> {
+    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_WORKSPACE_DOCUMENT) {
         let mut response = Response::error("operator document access denied");
-        if paired_operator_may_read_documents(&state, &opened.peer_static) {
+        if paired_operator_may_read_documents(state, key) {
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
-                response = operator_document_reply(&state, &opened.peer_static, payload)
+                response = operator_document_reply(state, key, payload)
                     .unwrap_or_else(|error| Response::error(error.to_string()));
-                if !paired_operator_may_read_documents(&state, &opened.peer_static) {
+                if !paired_operator_may_read_documents(state, key) {
                     response = Response::error("operator document access denied");
                 }
             } else {
                 response = Response::RateLimited;
             }
         }
-        return send_encrypted_response(
-            stream,
-            opened,
-            &serde_json::to_vec(&response).unwrap_or_default(),
-        );
+        return serde_json::to_vec(&response).ok();
     }
-    if opened.payload == super::join::OPERATOR_STANDBY_STATUS {
-        let standby = state.limiter.acquire_peer(peer_fp).and_then(|_permit| {
-            issue_operator_standby(&state.join_tokens, &opened.peer_static).ok()
-        });
+    if payload == super::join::OPERATOR_STANDBY_STATUS {
+        let standby = state
+            .limiter
+            .acquire_peer(peer_fp)
+            .and_then(|_permit| issue_operator_standby(&state.join_tokens, key).ok());
         let response = serde_json::to_vec(&standby).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &response);
+        return Some(response);
     }
-    if opened.payload == super::join::CLIENT_CONNECT {
-        let response: &[u8] = if state.join_tokens.client_is_paired(&opened.peer_static) {
+    if payload == super::join::CLIENT_CONNECT {
+        let response: &[u8] = if state.join_tokens.client_is_paired(key) {
             super::join::CLIENT_CONNECT
         } else {
             b"client not paired"
         };
-        return send_encrypted_response(stream, opened, response);
+        return Some(response.to_vec());
     }
-    if opened.payload == super::join::CLIENT_SESSIONS {
-        let response = client_sessions_reply(&opened.peer_static, dispatch, || {
-            state.join_tokens.client_is_paired(&opened.peer_static)
-        });
-        let response = serde_json::to_vec(&response).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &response);
-    }
-    if opened.payload == super::join::CLIENT_CLUSTER_SESSIONS {
+    if payload == super::join::CLIENT_SESSIONS {
         let response =
-            client_cluster_sessions_reply(&state, &opened.peer_static, peer_fp, dispatch);
+            client_sessions_reply(key, dispatch, || state.join_tokens.client_is_paired(key));
         let response = serde_json::to_vec(&response).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &response);
+        return Some(response);
     }
-    if let Some(payload) = opened
-        .payload
-        .strip_prefix(super::join::CLIENT_TERMINAL_INPUT)
-    {
-        let reply =
-            client_terminal_input_reply(&state, &opened.peer_static, peer_fp, payload, dispatch);
+    if payload == super::join::CLIENT_CLUSTER_SESSIONS {
+        let response = client_cluster_sessions_reply(state, key, peer_fp, dispatch);
+        let response = serde_json::to_vec(&response).unwrap_or_default();
+        return Some(response);
+    }
+    None
+}
+
+fn paired_workspace_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Option<Vec<u8>> {
+    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_TERMINAL_INPUT) {
+        let reply = client_terminal_input_reply(state, key, peer_fp, payload, dispatch);
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &encoded);
+        return Some(encoded);
     }
-    if let Some(payload) = opened
-        .payload
-        .strip_prefix(super::join::CLIENT_TERMINAL_SCREEN)
-    {
+    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_TERMINAL_SCREEN) {
         let can_read = || {
-            state
-                .join_tokens
-                .client_may_send_terminal_input(&opened.peer_static)
-                || paired_operator_may_read(&state, &opened.peer_static)
+            state.join_tokens.client_may_send_terminal_input(key)
+                || paired_operator_may_read(state, key)
         };
         let reply = if !can_read() {
             Response::error("Pair with a new invitation to open terminals.")
@@ -1934,8 +1964,7 @@ fn handle_unadmitted_peer(
                 timeout_ms: 0,
             };
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
-                let reply =
-                    client_workspace_request(&target.node, &request, &opened.peer_static, dispatch);
+                let reply = client_workspace_request(&target.node, &request, key, dispatch);
                 if can_read() {
                     reply
                 } else {
@@ -1948,13 +1977,10 @@ fn handle_unadmitted_peer(
             Response::error("invalid terminal selection")
         };
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &encoded);
+        return Some(encoded);
     }
-    if let Some(payload) = opened
-        .payload
-        .strip_prefix(super::join::CLIENT_SESSION_FILE)
-    {
-        let reply = if !paired_client_may_read_documents(&state, &opened.peer_static) {
+    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_SESSION_FILE) {
+        let reply = if !paired_client_may_read_documents(state, key) {
             Response::error("session file access denied")
         } else if let Ok(file) = serde_json::from_slice::<super::join::ClientSessionFile>(payload) {
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
@@ -1965,9 +1991,8 @@ fn handle_unadmitted_peer(
                     offset: file.offset,
                     revision: file.revision,
                 };
-                let reply =
-                    client_workspace_request(&file.node, &request, &opened.peer_static, dispatch);
-                if paired_client_may_read_documents(&state, &opened.peer_static) {
+                let reply = client_workspace_request(&file.node, &request, key, dispatch);
+                if paired_client_may_read_documents(state, key) {
                     reply
                 } else {
                     Response::error("session file access denied")
@@ -1979,26 +2004,26 @@ fn handle_unadmitted_peer(
             Response::error("invalid session file request")
         };
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &encoded);
+        return Some(encoded);
     }
-    if let Some(payload) = opened.payload.strip_prefix(super::join::CLIENT_DRIVE) {
+    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_DRIVE) {
         use super::browser::Reply;
         let mut reply = Reply::Denied;
-        if paired_client_may_read_documents(&state, &opened.peer_static) {
+        if paired_client_may_read_documents(state, key) {
             if let (Some(_permit), Ok(operation)) = (
                 state.limiter.acquire_peer(peer_fp),
                 serde_json::from_slice(payload),
             ) {
                 reply = super::browser::paired_drive(operation);
-                if !paired_client_may_read_documents(&state, &opened.peer_static) {
+                if !paired_client_may_read_documents(state, key) {
                     reply = Reply::Denied;
                 }
             }
         }
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
-        return send_encrypted_response(stream, opened, &encoded);
+        return Some(encoded);
     }
-    handle_unknown_peer_join(stream, state, opened);
+    None
 }
 
 fn client_terminal_input_reply(
@@ -2192,6 +2217,24 @@ fn client_cluster_sessions_reply(
         })
         .collect();
     peers.sort_by(|(_, a), (_, b)| a.label.cmp(&b.label));
+    fetch_operator_peer_sessions(&mut peers);
+    let Ok(Some(current)) = cluster::snapshot() else {
+        return ClientClusterSessionsReply::Unavailable;
+    };
+    if !can_read() {
+        return ClientClusterSessionsReply::Denied;
+    }
+    nodes.extend(peers.into_iter().filter_map(|(fp, node)| {
+        current
+            .entries()
+            .iter()
+            .any(|entry| entry.node_fp == fp && entry.state == NodeState::Admitted)
+            .then_some(node)
+    }));
+    ClientClusterSessionsReply::Nodes(nodes)
+}
+
+fn fetch_operator_peer_sessions(peers: &mut [(String, super::join::ClientNodeSessions)]) {
     let deadline = Instant::now() + Duration::from_secs(5);
     if let Ok(private) = cluster::identity::load_static_private_key() {
         for batch in peers.chunks_mut(8) {
@@ -2231,20 +2274,6 @@ fn client_cluster_sessions_reply(
             });
         }
     }
-    let Ok(Some(current)) = cluster::snapshot() else {
-        return ClientClusterSessionsReply::Unavailable;
-    };
-    if !can_read() {
-        return ClientClusterSessionsReply::Denied;
-    }
-    nodes.extend(peers.into_iter().filter_map(|(fp, node)| {
-        current
-            .entries()
-            .iter()
-            .any(|entry| entry.node_fp == fp && entry.state == NodeState::Admitted)
-            .then_some(node)
-    }));
-    ClientClusterSessionsReply::Nodes(nodes)
 }
 
 fn handle_revoked_registry_sync(

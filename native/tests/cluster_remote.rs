@@ -3298,6 +3298,8 @@ fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
     ipad_operator_standby_case(false, true);
 }
 
+// Keep issuance, outage, the selected operation and the final revocation in one fixture.
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     use remuda_core::WallClock;
     use remuda_native::cluster::join_line::OperatorJoinLine;
@@ -3764,6 +3766,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Legacy connection, terminal and document share the fixture.
 fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda_core::WallClock;
     use remuda_native::cluster::join_line::JoinLine;

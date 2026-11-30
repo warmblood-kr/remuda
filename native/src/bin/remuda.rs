@@ -1741,22 +1741,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         },
         ClusterCommand::Init { no_listen } => cluster_init(server, path, no_listen),
         ClusterCommand::InitNewIdentity { yes } => cluster_init_new_identity(yes),
-        ClusterCommand::RevokeOperator(key) => {
-            let client: [u8; 32] = match remuda_native::cluster::encoding::decode_base64(&key)
-                .ok()
-                .and_then(|key| key.try_into().ok())
-            {
-                Some(key) => key,
-                None => return fail("invalid operator device public key"),
-            };
-            match remuda_native::net::listener::revoke_operator_client(client) {
-                Ok(()) => {
-                    println!("Operator revoked on the issuer and standby.");
-                    ExitCode::SUCCESS
-                }
-                Err(error) => fail(format!("operator revoke: {error}")),
-            }
-        }
+        ClusterCommand::RevokeOperator(key) => cluster_revoke_operator(&key),
         ClusterCommand::Invite {
             client,
             standby,
@@ -1770,26 +1755,18 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             bind_addr,
             advertised_addr,
             client,
-            standby.as_deref(),
-            terminal,
-            documents,
+            standby.as_deref().map(|standby| OperatorInvite {
+                standby,
+                terminal,
+                documents,
+            }),
         ),
         ClusterCommand::Join {
             fingerprint,
             invitation,
             bind_addr,
         } => cluster_join_command(server, path, fingerprint.as_deref(), &invitation, bind_addr),
-        ClusterCommand::Nodes => match remuda_native::cluster::nodes() {
-            Ok(Some((identity, registry))) => {
-                let mut stdout = std::io::stdout().lock();
-                match write_nodes_table(&mut stdout, &identity, &registry) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => fail(format!("cluster nodes: {error}")),
-                }
-            }
-            Ok(None) => fail("cluster is not initialized; run `remuda cluster init`"),
-            Err(error) => fail(format!("cluster nodes: {error}")),
-        },
+        ClusterCommand::Nodes => cluster_nodes(),
         ClusterCommand::Revoke { target, yes } => cluster_revoke(&target, yes),
         ClusterCommand::Leave { yes } => cluster_leave(path, yes),
         ClusterCommand::Alias { target, alias } => cluster_alias(&target, alias.as_deref()),
@@ -2400,15 +2377,50 @@ fn cluster_listener_status_lines(
     }
 }
 
+fn cluster_nodes() -> ExitCode {
+    match remuda_native::cluster::nodes() {
+        Ok(Some((identity, registry))) => {
+            let mut stdout = std::io::stdout().lock();
+            match write_nodes_table(&mut stdout, &identity, &registry) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(format!("cluster nodes: {error}")),
+            }
+        }
+        Ok(None) => fail("cluster is not initialized; run `remuda cluster init`"),
+        Err(error) => fail(format!("cluster nodes: {error}")),
+    }
+}
+
+fn cluster_revoke_operator(key: &str) -> ExitCode {
+    let client: [u8; 32] = match remuda_native::cluster::encoding::decode_base64(key)
+        .ok()
+        .and_then(|key| key.try_into().ok())
+    {
+        Some(key) => key,
+        None => return fail("invalid operator device public key"),
+    };
+    match remuda_native::net::listener::revoke_operator_client(client) {
+        Ok(()) => {
+            println!("Operator revoked on the issuer and standby.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(format!("operator revoke: {error}")),
+    }
+}
+
+struct OperatorInvite<'a> {
+    standby: &'a str,
+    terminal: bool,
+    documents: bool,
+}
+
 fn cluster_invite(
     server: &str,
     path: &Path,
     bind_addr: Option<std::net::SocketAddr>,
     advertised_addr: Option<std::net::SocketAddr>,
     client: bool,
-    standby: Option<&str>,
-    terminal: bool,
-    documents: bool,
+    operator: Option<OperatorInvite<'_>>,
 ) -> ExitCode {
     with_daemon(server, path, |daemon_path| {
         match remuda_native::cluster::status() {
@@ -2445,7 +2457,12 @@ fn cluster_invite(
             status => return fail(render_invite_listener_refusal(status)),
         };
         let advertised_addr = advertised_addr.unwrap_or(bound_addr);
-        let message = if let Some(standby) = standby {
+        let message = if let Some(OperatorInvite {
+            standby,
+            terminal,
+            documents,
+        }) = operator
+        {
             remuda_native::cluster::mint_operator_join_line(
                 advertised_addr,
                 standby,
