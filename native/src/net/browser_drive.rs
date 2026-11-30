@@ -53,6 +53,7 @@ pub enum DriveReadError {
     Changed,
     Transport,
     InvalidResponse,
+    TooLarge,
 }
 
 impl fmt::Display for DriveReadError {
@@ -63,6 +64,7 @@ impl fmt::Display for DriveReadError {
             Self::Changed => "Document changed while loading",
             Self::Transport => "Could not reach the document service",
             Self::InvalidResponse => "Document data failed verification",
+            Self::TooLarge => "Open Document exceeds the 50 MB limit (50,000,000 bytes)",
         })
     }
 }
@@ -503,6 +505,10 @@ pub(super) fn read_local_chunk(
 }
 
 impl Client {
+    pub fn read_open_document(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
+        read_file_using_limit(uri, super::OPEN_DOCUMENT_MAX_BYTES, |op| self.send(op))
+    }
+
     /// Load one authorized pinned document off the GUI thread.
     pub fn read_file(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
         read_file_using(uri, |operation| self.send(operation))
@@ -511,6 +517,14 @@ impl Client {
 
 pub(super) fn read_file_using(
     uri: &str,
+    send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_file_using_limit(uri, MAX_BLOB_BYTES, send)
+}
+
+pub(super) fn read_file_using_limit(
+    uri: &str,
+    max_bytes: u64,
     mut send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {
     let deadline = Instant::now() + READ_TIMEOUT;
@@ -532,12 +546,18 @@ pub(super) fn read_file_using(
             Ok(Reply::Invalid) if state.descriptor.is_none() => {
                 let reply = send(&Operation::Read { uri: uri.into() });
                 return match reply {
-                    Ok(Reply::Document(document)) => Ok(document.into_bytes()),
+                    Ok(Reply::Document(document)) if document.len() as u64 <= max_bytes => {
+                        Ok(document.into_bytes())
+                    }
+                    Ok(Reply::Document(_)) => Err(DriveReadError::TooLarge),
                     other => Err(read_error(other)),
                 };
             }
             other => return Err(read_error(other)),
         };
+        if max_bytes < MAX_BLOB_BYTES && chunk.size > max_bytes {
+            return Err(DriveReadError::TooLarge);
+        }
         if state.accept(chunk)? {
             return Ok(state.bytes);
         }
@@ -634,6 +654,26 @@ mod tests {
             vv: Default::default(),
             conflicts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn open_document_rejects_an_oversized_descriptor_before_reading_more_chunks() {
+        let mut requests = 0;
+        let result = read_file_using_limit(
+            "remuda:///oversized.html",
+            super::super::OPEN_DOCUMENT_MAX_BYTES,
+            |_| {
+                requests += 1;
+                Ok(Reply::Chunk(DriveChunk {
+                    revision: "0".repeat(64),
+                    offset: 0,
+                    size: super::super::OPEN_DOCUMENT_MAX_BYTES + 1,
+                    data_b64: String::new(),
+                }))
+            },
+        );
+        assert_eq!(result, Err(DriveReadError::TooLarge));
+        assert_eq!(requests, 1);
     }
 
     #[test]

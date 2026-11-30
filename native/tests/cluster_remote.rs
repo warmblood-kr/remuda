@@ -4670,12 +4670,17 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         let connected = viewer.as_ref().unwrap_or(&node);
         let socket = remuda_native::daemon::socket_path_in(&connected.runtime, &connected.name);
         let source = node.root.join("note.md");
-        let body = b"# Workspace receipt";
-        fs::write(&source, body).unwrap();
+        let mut body = b"<!doctype html><p>Workspace receipt</p>".to_vec();
+        if ssh && cross_node {
+            body.extend_from_slice(b"<!--");
+            body.resize(9_999_997, b'x');
+            body.extend_from_slice(b"-->");
+        }
+        fs::write(&source, &body).unwrap();
         let uri = if cross_node {
-            "remuda://default/notes/workspace.md"
+            "remuda://default/notes/workspace.html"
         } else {
-            "remuda:///notes/workspace.md"
+            "remuda:///notes/workspace.html"
         };
         put_fixture_doc(&node, &source, uri, false);
         let mut bridge = ssh.then(|| {
@@ -4748,8 +4753,15 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         let request = received.unwrap();
         assert_eq!(request.origin.as_ref().unwrap().session, "writer");
         assert_eq!(request.uri, uri);
-        let bytes =
-            remuda_native::net::browser::read_workspace_document(uri, |op| Ok(send(op))).unwrap();
+        let mut renewed = Instant::now();
+        let bytes = remuda_native::net::browser::read_workspace_open_document(uri, |op| {
+            if renewed.elapsed() >= Duration::from_secs(1) {
+                assert!(matches!(send(poll()), Reply::Event(Some(event)) if event == request));
+                renewed = Instant::now();
+            }
+            Ok(send(op))
+        })
+        .unwrap();
         assert_eq!(bytes, body);
         if cross_node {
             let origin_socket = remuda_native::daemon::socket_path_in(&node.runtime, "default");

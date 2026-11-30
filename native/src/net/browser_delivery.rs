@@ -5,7 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const SINK_TTL: Duration = Duration::from_secs(5);
-pub const DELIVERY_TTL: Duration = Duration::from_secs(60);
+// Allow the pinned read budget plus time for the native view to present.
+pub const DELIVERY_TTL: Duration = Duration::from_secs(210);
 const MAX_RESULTS: usize = 64;
 const MAX_SUBSCRIBERS: usize = 16;
 
@@ -117,7 +118,10 @@ impl Delivery {
         now: Instant,
     ) -> bool {
         self.expire(now);
-        if !matches!(outcome, Outcome::Displayed | Outcome::ReadFailed) {
+        if !matches!(
+            outcome,
+            Outcome::Displayed | Outcome::ReadFailed | Outcome::TooLarge
+        ) {
             return false;
         }
         let Some(pending) = self
@@ -166,11 +170,13 @@ impl Delivery {
             });
         let mut displayed = 0;
         let mut read_failed = false;
+        let mut too_large = false;
         let mut unknown = false;
         for outcome in &mut outcomes {
             match outcome {
                 Some(Outcome::Displayed) => displayed += 1,
                 Some(Outcome::ReadFailed) => read_failed = true,
+                Some(Outcome::TooLarge) => too_large = true,
                 Some(Outcome::Unknown) => unknown = true,
                 Some(_) => {}
                 None => return,
@@ -180,6 +186,8 @@ impl Delivery {
             Outcome::Displayed
         } else if displayed > 0 {
             Outcome::PartiallyDisplayed
+        } else if too_large {
+            Outcome::TooLarge
         } else if unknown {
             Outcome::Unknown
         } else if read_failed {

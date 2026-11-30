@@ -440,12 +440,29 @@ fn relay(target: &str, request: DocumentRequest) -> Reply {
 }
 
 /// Use the ordinary workspace's VFS path and the same bounded chunk assembler.
+pub const OPEN_DOCUMENT_MAX_BYTES: u64 = 50_000_000;
+
 pub fn read_workspace_document(
     uri: &str,
+    request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_workspace_document_using(uri, crate::cluster::vfs::MAX_BLOB_BYTES, request)
+}
+
+pub fn read_workspace_open_document(
+    uri: &str,
+    request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_workspace_document_using(uri, OPEN_DOCUMENT_MAX_BYTES, request)
+}
+
+fn read_workspace_document_using(
+    uri: &str,
+    max_bytes: u64,
     mut request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
 ) -> Result<Vec<u8>, DriveReadError> {
     use remuda_core::protocol::WorkspaceDocumentOp;
-    drive::read_file_using(uri, |op| match op {
+    drive::read_file_using_limit(uri, max_bytes, |op| match op {
         Operation::ReadChunk {
             uri,
             offset,

@@ -1869,6 +1869,20 @@ pub(crate) enum DeliveryConnection {
     },
 }
 
+struct OpenReadError {
+    outcome: Outcome,
+    message: String,
+}
+
+impl From<String> for OpenReadError {
+    fn from(message: String) -> Self {
+        Self {
+            outcome: Outcome::ReadFailed,
+            message,
+        }
+    }
+}
+
 impl DeliveryConnection {
     fn workspace_request(
         &self,
@@ -1945,24 +1959,29 @@ impl DeliveryConnection {
         self.workspace_request(op)
     }
 
-    fn read(&self, client: Option<&Client>, request: DocumentRequest) -> Result<Document, String> {
+    fn read(
+        &self,
+        client: Option<&Client>,
+        request: DocumentRequest,
+    ) -> Result<Document, OpenReadError> {
         if !request.uri.starts_with("file://") {
-            return read(
-                |uri| {
-                    match client {
-                        Some(client) => client.read_file(uri),
-                        None => remuda_native::net::browser::read_workspace_document(uri, |op| {
-                            self.workspace_request(op)
-                        }),
-                    }
-                    .map_err(|error| error.to_string())
+            use remuda_native::net::browser::{read_workspace_open_document, DriveReadError};
+            let bytes = match client {
+                Some(client) => client.read_open_document(&request.uri),
+                None => read_workspace_open_document(&request.uri, |op| self.workspace_request(op)),
+            }
+            .map_err(|error| OpenReadError {
+                outcome: if error == DriveReadError::TooLarge {
+                    Outcome::TooLarge
+                } else {
+                    Outcome::ReadFailed
                 },
-                request.uri.clone(),
-                Some(request),
-            );
+                message: error.to_string(),
+            })?;
+            return Ok(read(|_| Ok(bytes), request.uri.clone(), Some(request))?);
         }
         let Some(origin) = request.origin.as_ref() else {
-            return Err("Document source is missing.".into());
+            return Err(String::from("Document source is missing.").into());
         };
         let session = origin.session.clone();
         let instance = origin.instance_id.clone();
@@ -2001,13 +2020,13 @@ impl DeliveryConnection {
                 }
             }
             Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
-                return Err("Document source is not connected.".into())
+                return Err(String::from("Document source is not connected.").into())
             }
         };
         let Some(remuda_native::terminal_link::Target::File(url)) =
             remuda_native::terminal_link::Target::parse(&request.uri)
         else {
-            return Err("Invalid source file URI.".into());
+            return Err(String::from("Invalid source file URI.").into());
         };
         let mut document = read_linked_file(url, origin)?;
         document.uri.clone_from(&request.uri);
@@ -2129,8 +2148,11 @@ fn serve(
                     Err(mpsc::TrySendError::Full(_)) => outcome = Some(Outcome::ReadFailed),
                 },
                 Err(error) => {
-                    eprintln!("remuda: Open Document {}: {error}", loaded_request.id);
-                    outcome = Some(Outcome::ReadFailed);
+                    eprintln!(
+                        "remuda: Open Document {}: {}",
+                        loaded_request.id, error.message
+                    );
+                    outcome = Some(error.outcome);
                 }
             }
         }
@@ -2239,7 +2261,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         } => {
             use remuda_core::protocol::{Request, WorkspaceDocumentOp};
             let DeliveryConnection::Peer { via, .. } = connection else {
-                return Err("Document source is not connected.".into());
+                return Err(String::from("Document source is not connected.").into());
             };
             let bytes = remuda_native::net::browser::read_session_file_using(
                 &session,
@@ -2643,7 +2665,12 @@ mod tests {
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn native_preview_retains_html_that_exceeds_the_reader_limit() {
-        let html = format!("<html><p>Plan</p><!--{}--></html>", "a".repeat(849_561));
+        let start = "<html><p>Plan</p><!--";
+        let end = "--></html>";
+        let html = format!(
+            "{start}{}{end}",
+            "a".repeat(10_000_000 - start.len() - end.len())
+        );
         let uri = "remuda:///pilot/large.html";
         assert!(browser_media::decode("large.html", html.as_bytes()).is_err());
         let document = read(|_| Ok(html.as_bytes().to_vec()), uri.into(), None).unwrap();
