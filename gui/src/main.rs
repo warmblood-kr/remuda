@@ -446,6 +446,10 @@ struct LocalGui {
     sidebar_tabs_focus: Option<gpui::FocusHandle>,
     content_tabs_focus: Option<gpui::FocusHandle>,
     refresh_focus: Option<gpui::FocusHandle>,
+    #[cfg(not(target_os = "ios"))]
+    attention_focus: Option<gpui::FocusHandle>,
+    #[cfg(not(target_os = "ios"))]
+    keys_focus: Option<gpui::FocusHandle>,
     session_action_focus: Option<gpui::FocusHandle>,
     terminal_layout_focus: Option<gpui::FocusHandle>,
     documents: Option<gpui::Entity<browser::Browser>>,
@@ -528,6 +532,10 @@ impl LocalGui {
             sidebar_tabs_focus: None,
             content_tabs_focus: None,
             refresh_focus: None,
+            #[cfg(not(target_os = "ios"))]
+            attention_focus: None,
+            #[cfg(not(target_os = "ios"))]
+            keys_focus: None,
             session_action_focus: None,
             terminal_layout_focus: None,
             documents: None,
@@ -1055,6 +1063,10 @@ impl LocalGui {
             &self.sidebar_tabs_focus,
             &self.content_tabs_focus,
             &self.refresh_focus,
+            #[cfg(not(target_os = "ios"))]
+            &self.attention_focus,
+            #[cfg(not(target_os = "ios"))]
+            &self.keys_focus,
             &self.session_action_focus,
             &self.terminal_layout_focus,
         ]
@@ -2522,7 +2534,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_refresh_focus_preserves_composer_and_tree_shortcuts(cx: &mut gpui::TestAppContext) {
+    #[cfg(not(target_os = "ios"))]
+    fn sidebar_toggles_preserve_tree_shortcuts_and_focus(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             let mut failed = row("failed");
@@ -2537,26 +2550,48 @@ mod tests {
             gui
         });
         view.update_in(cx, |gui, window, cx| {
-            gui.refresh_focus.as_ref().unwrap().focus(window, cx);
+            gui.attention_focus.as_ref().unwrap().focus(window, cx);
             gui.tick(window, cx);
             assert_eq!(
                 gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
                 b"draft\r"
             );
         });
-        for removed in ["tree-find", "tree-filter", "tree-help"] {
-            assert!(cx.debug_bounds(removed).is_none());
-        }
-        assert!(cx.debug_bounds("refresh").is_some());
-        view.update_in(cx, |gui, window, cx| {
-            gui.tree_focus.as_ref().unwrap().focus(window, cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        view.update_in(cx, |gui, window, _| {
+            assert!(gui.attention_only);
+            assert_eq!(gui.tree_rows().len(), 2);
+            assert!(gui.local_expanded);
+            assert!(!gui.node_details_requested);
+            assert_eq!(gui.selection.as_ref().unwrap().name, "agent");
+            assert!(gui.tree_focus.as_ref().unwrap().is_focused(window));
         });
         cx.simulate_keystrokes("!");
-        assert!(view.read_with(cx, |gui, _| gui.attention_only
-            && gui.tree_rows().len() == 2));
+        assert!(!view.read_with(cx, |gui, _| gui.attention_only));
+        let attention = cx.debug_bounds("tree-filter").unwrap();
+        cx.simulate_click(attention.center(), gpui::Modifiers::none());
+        assert!(view.read_with(cx, |gui, _| gui.attention_only));
+
+        view.update_in(cx, |gui, window, cx| {
+            gui.keys_focus.as_ref().unwrap().focus(window, cx);
+        });
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(cx.debug_bounds("tree-shortcuts").is_some());
+        view.update_in(cx, |gui, window, _| {
+            assert!(gui.tree_focus.as_ref().unwrap().is_focused(window));
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("tree-shortcuts").is_none());
         cx.simulate_keystrokes("?");
         assert!(cx.debug_bounds("tree-shortcuts").is_some());
-        cx.simulate_keystrokes("escape");
+        let keys = cx.debug_bounds("tree-help").unwrap();
+        cx.simulate_click(keys.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("tree-shortcuts").is_none());
     }
 

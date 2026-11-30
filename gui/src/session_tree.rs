@@ -1,6 +1,8 @@
 use super::*;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
+#[cfg(not(target_os = "ios"))]
+use gpui_kit::base::Toggle;
 use gpui_kit::base::{Button, Tab, Tabs};
 
 fn render_node_metric(
@@ -271,10 +273,16 @@ impl LocalGui {
                 .sidebar_tabs_focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx))
-            || self
-                .refresh_focus
-                .as_ref()
-                .is_some_and(|focus| focus.is_focused(window))
+            || [
+                &self.refresh_focus,
+                #[cfg(not(target_os = "ios"))]
+                &self.attention_focus,
+                #[cfg(not(target_os = "ios"))]
+                &self.keys_focus,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|focus| focus.is_focused(window))
         {
             return;
         }
@@ -811,6 +819,16 @@ impl Render for LocalGui {
             .session_action_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
+        #[cfg(not(target_os = "ios"))]
+        let attention_focus = self
+            .attention_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        #[cfg(not(target_os = "ios"))]
+        let keys_focus = self
+            .keys_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let terminal_layout_focus = self
             .terminal_layout_focus
             .get_or_insert_with(|| cx.focus_handle())
@@ -1033,6 +1051,8 @@ impl Render for LocalGui {
         let entries = self.entries();
         let empty = entries.is_empty();
         let show_help = self.show_help;
+        #[cfg(not(target_os = "ios"))]
+        let filtered = self.attention_only;
         div()
             .size_full()
             .when(cfg!(target_os = "ios") && !self.is_paired_browser(), |root| {
@@ -1159,6 +1179,59 @@ impl Render for LocalGui {
                                     })),
                             ),
                     )
+                    .children({
+                        #[cfg(target_os = "ios")]
+                        let toolbar = None::<gpui::Div>;
+                        #[cfg(not(target_os = "ios"))]
+                        let toolbar = Some(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .pb_2()
+                            .child(
+                                button("tree-find", "Find /", self.search.is_some()).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        if this.search.is_some() {
+                                            this.search = None;
+                                        } else {
+                                            this.focus_search(window, cx);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                sidebar_toggle("tree-filter", "Attention !", filtered)
+                                    .track_focus(&attention_focus)
+                                    .on_change({
+                                        let activate = cx.listener(|this, pressed: &bool, window, cx| {
+                                            this.set_attention(*pressed);
+                                            if let Some(focus) = &this.tree_focus {
+                                                focus.focus(window, cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                        move |pressed, _, window, cx| activate(&pressed, window, cx)
+                                    }),
+                            )
+                            .child(
+                                sidebar_toggle("tree-help", "Keys ?", show_help)
+                                    .track_focus(&keys_focus)
+                                    .on_change({
+                                        let activate = cx.listener(|this, pressed: &bool, window, cx| {
+                                            this.show_help = *pressed;
+                                            if let Some(focus) = &this.tree_focus {
+                                                focus.focus(window, cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                        move |pressed, _, window, cx| activate(&pressed, window, cx)
+                                    }),
+                            ),
+                        );
+                        toolbar
+                    })
                     .when_some(self.search.as_ref(), |d, query| {
                         d.child(
                             div()
@@ -1586,6 +1659,27 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
         .child(text)
 }
 
+#[cfg(not(target_os = "ios"))]
+fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle {
+    Toggle::new(id)
+        .debug_selector(move || id.into())
+        .pressed(pressed)
+        .styles(|styles| styles.pressed(|style| style.bg(rgb(0x233e57))))
+        .flex_none()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_xs()
+        .line_height(gpui::TextStyle::default().line_height)
+        .bg(rgb(0x252d38))
+        .text_color(rgb(0xe8eaf0))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(0x34445a)))
+        .focus_visible(|d| d.bg(rgb(0x34445a)).text_color(rgb(0xffffff)))
+        .child(text)
+}
+
+#[cfg(not(target_os = "ios"))]
 fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
