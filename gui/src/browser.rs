@@ -30,6 +30,7 @@ struct Document {
     source_node: Option<String>,
     revision: String,
     media: browser_media::Document,
+    original: Arc<[u8]>,
     request: Option<DocumentRequest>,
     #[cfg(any(target_os = "macos", windows))]
     html: Option<Arc<[u8]>>,
@@ -398,6 +399,8 @@ pub(crate) struct Browser {
     document_tabs: Vec<DocumentTab>,
     document_index: usize,
     link_error: Option<String>,
+    download_pending: bool,
+    download_status: Option<String>,
     active: Content,
     show_drive: bool,
     drive: Option<Drive>,
@@ -542,6 +545,8 @@ impl Browser {
             document_tabs: Vec::new(),
             document_index: 0,
             link_error: None,
+            download_pending: false,
+            download_status: None,
             active: Content::Terminal,
             show_drive: false,
             drive,
@@ -637,7 +642,6 @@ impl Browser {
     pub(crate) fn select_terminal(&mut self, cx: &App) {
         self.active = Content::Terminal;
         self.maximized = None;
-        self.split = false;
         self.hide_native_document(cx);
     }
     pub(crate) fn focus_terminal_for_input(&mut self, window: &Window, cx: &App) {
@@ -653,7 +657,6 @@ impl Browser {
     pub(crate) fn select_document(&mut self, window: &mut Window, cx: &mut App) {
         self.active = Content::Document;
         self.maximized = None;
-        self.split = false;
         self.document_focus.focus(window, cx);
     }
     pub(crate) fn select_drive(&mut self, window: &mut Window, cx: &mut App) {
@@ -668,20 +671,14 @@ impl Browser {
     pub(crate) fn split_requested(&self) -> bool {
         self.split && self.maximized.is_none()
     }
-    pub(crate) fn select_split(&mut self) {
-        self.maximized = None;
-        self.split = true;
-    }
-    pub(crate) fn has_split_layout(&self) -> bool {
-        self.split
-    }
     pub(crate) fn maximized(&self) -> Option<Content> {
         self.maximized
     }
     pub(crate) fn toggle_pane(&mut self, pane: Content, window: &mut Window, cx: &mut App) {
-        if !self.split || !self.has_document() {
+        if !self.has_document() {
             return;
         }
+        self.split = true;
         self.maximized = if self.maximized == Some(pane) {
             None
         } else {
@@ -834,6 +831,7 @@ impl Browser {
         cx: &mut App,
     ) {
         self.link_error = None;
+        self.split = true;
         let mut document = document;
         let request = document.request.take();
         #[cfg(any(target_os = "macos", windows))]
@@ -899,10 +897,6 @@ impl Browser {
                 self.document_focus.focus(window, cx);
             }
         }
-    }
-
-    fn close_document(&mut self, window: &mut Window, cx: &mut App) {
-        self.close_document_at(self.document_index, window, cx);
     }
 
     fn close_document_at(&mut self, index: usize, window: &mut Window, cx: &mut App) {
@@ -1361,6 +1355,32 @@ impl Browser {
         })
     }
 
+    fn terminal_with_layout(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
+        let terminal = self.terminal_panel(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(layout_controls, |pane| {
+                pane.child(
+                    div().flex().justify_end().child(
+                        pane_layout_button(
+                            "terminal-layout",
+                            self.maximized == Some(Content::Terminal),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_pane(Content::Terminal, window, cx);
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
+            .child(terminal)
+            .into_any_element()
+    }
+
     fn terminal_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let panel_bounds = self.panel_bounds.clone();
         let open =
@@ -1521,11 +1541,61 @@ impl Browser {
         }
     }
 
-    fn document_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn download_document(&mut self, cx: &mut Context<Self>) {
+        if self.download_pending {
+            return;
+        }
+        let Some(tab) = self.document_tab() else {
+            return;
+        };
+        let document = &tab.document;
+        let bytes = document.original.clone();
+        let filename = document_filename(&document.uri);
+        let home = std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let downloads = home.join("Downloads");
+        let directory = if downloads.is_dir() {
+            &downloads
+        } else {
+            &home
+        };
+        let destination = cx.prompt_for_new_path(directory, Some(&filename));
+        self.download_pending = true;
+        self.download_status = None;
+        cx.notify();
+
+        cx.spawn(async move |view, cx| {
+            let status = match destination.await {
+                Ok(Ok(Some(path))) => {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            save_download(&path, &bytes)?;
+                            Ok::<_, std::io::Error>(path)
+                        })
+                        .await;
+                    Some(match result {
+                        Ok(path) => format!("Saved {}", path.display()),
+                        Err(error) => format!("Could not save document: {error}"),
+                    })
+                }
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => Some(format!("Could not open save dialog: {error}")),
+                Err(_) => Some("The save dialog closed unexpectedly.".into()),
+            };
+            let _ = view.update(cx, |this, cx| {
+                this.download_pending = false;
+                this.download_status = status;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn document_tab_bar(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
         let count = self.document_tabs.len();
-        Tabs::new("document-tabs")
+        let tabs = Tabs::new("document-tabs")
             .flex()
-            .flex_none()
+            .flex_1()
             .min_w_0()
             .overflow_x_scroll()
             .gap_1()
@@ -1533,6 +1603,7 @@ impl Browser {
             .bg(rgb(0xe5e8e8))
             .children(self.document_tabs.iter().enumerate().map(|(index, tab)| {
                 let generation = tab.generation;
+                let selected = index == self.document_index;
                 let title = tab.document.media.title.clone();
                 let full_name = format!("{}\n{}", title, tab.document.uri);
                 let close_label = format!("Close {title}");
@@ -1543,13 +1614,14 @@ impl Browser {
                 };
                 let tab = Tab::new(("document-tab", generation as usize))
                     .debug_selector(move || format!("document-tab-{generation}"))
-                    .selected(index == self.document_index)
+                    .selected(selected)
                     .accessibility_label(full_name.clone())
                     .set_position(index + 1, count)
                     .styles(|style| {
                         style.selected(|style| style.bg(rgb(0x365370)).text_color(rgb(0xf4f6fc)))
                     })
-                    .px_2()
+                    .pl_2()
+                    .pr_1()
                     .py_1()
                     .max_w(px(176.))
                     .flex_none()
@@ -1571,18 +1643,26 @@ impl Browser {
                             cx.notify();
                         }
                     }));
-                let close = if index == self.document_index {
-                    icon_button("close-document", IconName::Close, "Close document")
-                } else {
+                let close =
                     styled_action_button(Button::new(("close-document-tab", generation as usize)))
+                        .debug_selector(move || {
+                            if selected {
+                                "close-document".into()
+                            } else {
+                                format!("close-document-{generation}")
+                            }
+                        })
                         .flex_none()
                         .accessibility_label(close_label)
-                        .child(IconName::Close)
-                };
+                        .child(IconName::Close);
                 div()
+                    .debug_selector(move || format!("document-tab-group-{generation}"))
                     .flex()
                     .items_center()
                     .flex_none()
+                    .rounded_sm()
+                    .bg(rgb(if selected { 0x365370 } else { 0xd7dcde }))
+                    .text_color(rgb(if selected { 0xf4f6fc } else { 0x1c2327 }))
                     .child(tab)
                     .child(close.on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this
@@ -1594,7 +1674,32 @@ impl Browser {
                             cx.notify();
                         }
                     })))
-            }))
+            }));
+        div()
+            .id("document-tab-bar")
+            .debug_selector(|| "document-tab-bar".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .bg(rgb(0xe5e8e8))
+            .child(tabs)
+            .child(
+                icon_button("download-document", IconName::Download, "Download original")
+                    .disabled(self.download_pending)
+                    .on_click(cx.listener(|this, _, _, cx| this.download_document(cx))),
+            )
+            .when(layout_controls, |bar| {
+                bar.child(
+                    pane_layout_button(
+                        "document-layout",
+                        self.maximized == Some(Content::Document),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_pane(Content::Document, window, cx);
+                        cx.notify();
+                    })),
+                )
+            })
             .into_any_element()
     }
 
@@ -1766,25 +1871,20 @@ impl Browser {
             .text_color(rgb(0x1c2327))
             .relative()
             .track_focus(&self.document_focus)
-            .when(self.document_tabs.len() > 1, |pane| {
-                pane.child(self.document_tab_bar(cx))
+            .child(self.document_tab_bar(layout_controls, cx))
+            .when_some(self.download_status.clone(), |pane, status| {
+                pane.child(div().px_2().py_1().text_sm().truncate().child(status))
             })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .p_2()
-                    .bg(rgb(0xe5e8e8))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(document.media.title.clone()),
-                    )
-                    .when(document.media.is_image(), |d| {
-                        d.child(
+            .when(document.media.is_image(), |pane| {
+                pane.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .p_2()
+                        .bg(rgb(0xe5e8e8))
+                        .justify_end()
+                        .child(
                             icon_button("zoom-in", IconName::ZoomIn, "Zoom in").on_click(
                                 cx.listener(|this, event, window, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
@@ -1798,7 +1898,7 @@ impl Browser {
                             ),
                         )
                         .child(
-                            icon_button("zoom-fit", IconName::Scan, "Fit image").on_click(
+                            icon_button("zoom-fit", IconName::Image, "Fit image to pane").on_click(
                                 cx.listener(|this, event, window, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
                                         tab.zoom = 1.;
@@ -1810,32 +1910,9 @@ impl Browser {
                                     cx.notify();
                                 }),
                             ),
-                        )
-                    })
-                    .when(layout_controls, |toolbar| {
-                        toolbar.child(
-                            pane_layout_button(
-                                "document-layout",
-                                self.maximized == Some(Content::Document),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_pane(Content::Document, window, cx);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .when(self.document_tabs.len() == 1, |toolbar| {
-                        toolbar.child(
-                            icon_button("close-document", IconName::Close, "Close document")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_document(window, cx);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
             .when(
                 {
                     #[cfg(any(target_os = "macos", windows))]
@@ -2317,12 +2394,46 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         source_node,
         revision: remuda_native::cluster::vfs::sha256_hex(&bytes),
         media: browser_media::decode(url.path(), &bytes)?,
+        original: Arc::from(bytes),
         request: None,
         #[cfg(any(target_os = "macos", windows))]
         html: None,
         #[cfg(any(target_os = "macos", windows))]
         reader_available: true,
     })
+}
+
+fn document_filename(uri: &str) -> String {
+    let name = if let Ok(uri) = remuda_core::vfs::VfsUri::parse(uri) {
+        uri.path.rsplit('/').next().map(str::to_owned)
+    } else {
+        url::Url::parse(uri)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .and_then(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+    };
+    let name = name.unwrap_or_default().replace(['/', '\\', ':'], "_");
+    let name = name.trim_matches(|c: char| c.is_control() || c == '.' || c == ' ');
+    if name.is_empty() || name.chars().any(char::is_control) {
+        "document".into()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn save_download(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn read(
@@ -2355,13 +2466,15 @@ fn decode_document(
     #[cfg(not(any(target_os = "macos", windows)))]
     let media = decoded?;
     let revision = remuda_native::cluster::vfs::sha256_hex(&bytes);
+    let original: Arc<[u8]> = Arc::from(bytes);
     #[cfg(any(target_os = "macos", windows))]
-    let html = is_html_path(path).then(|| Arc::from(bytes));
+    let html = is_html_path(path).then(|| original.clone());
     Ok(Document {
         uri,
         source_node: None,
         revision,
         media,
+        original,
         request,
         #[cfg(any(target_os = "macos", windows))]
         html,
@@ -2473,9 +2586,12 @@ fn button(
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide =
-            Self::wide(window) && self.has_document() && self.terminal.is_some() && self.split;
+        let wide = Self::wide(window)
+            && self.has_document()
+            && self.terminal.is_some()
+            && self.split_requested();
         let has_unseen = self.unseen_document();
+        let layout_controls = Self::wide(window) && self.has_document() && self.terminal.is_some();
         let available = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
         let (terminal_width, document_width) = if wide {
             self.document_split.widths(available)
@@ -2483,61 +2599,53 @@ impl Render for Browser {
             self.document_split.stop();
             (available, available)
         };
-        let mut content = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex_col()
-            .child(
-                Tabs::new("browser-content-tabs")
-                    .flex()
-                    .gap_2()
-                    .p_2()
-                    .bg(rgb(0xe5e8e8))
-                    .child(
-                        tab("terminal-tab", "Terminal", self.active == Content::Terminal)
-                            .debug_selector(|| "browser-terminal-tab".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_terminal(cx);
-                                this.focus.focus(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        tab(
-                            "document-tab",
-                            if has_unseen {
-                                "Document •"
-                            } else {
-                                "Document"
-                            },
-                            self.active == Content::Document,
+        let mut content = div().flex().flex_1().min_w_0().min_h_0().flex_col().when(
+            !Self::wide(window),
+            |content| {
+                content.child(
+                    Tabs::new("browser-content-tabs")
+                        .flex()
+                        .gap_2()
+                        .p_2()
+                        .bg(rgb(0xe5e8e8))
+                        .child(
+                            tab("terminal-tab", "Terminal", self.active == Content::Terminal)
+                                .debug_selector(|| "browser-terminal-tab".into())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.select_terminal(cx);
+                                    this.focus.focus(window, cx);
+                                    cx.notify();
+                                })),
                         )
-                        .debug_selector(|| "browser-document-tab".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.select_document(window, cx);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .when(
-                Self::wide(window) && self.has_document() && self.terminal.is_some(),
-                |d| {
-                    d.child(
-                        button("browser-split-toggle", "Side by side", wide).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.select_split();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                },
-            );
+                        .child(
+                            tab(
+                                "document-tab",
+                                if has_unseen {
+                                    "Document •"
+                                } else {
+                                    "Document"
+                                },
+                                self.active == Content::Document,
+                            )
+                            .debug_selector(|| "browser-document-tab".into())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_document(window, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+            },
+        );
         if wide {
-            let terminal = self.terminal_panel(cx);
-            let document =
-                self.document_panel(document_width, self.document_split.dragging(), false, cx);
+            let terminal = self.terminal_with_layout(layout_controls, cx);
+            let document = self.document_panel(
+                document_width,
+                self.document_split.dragging(),
+                layout_controls,
+                cx,
+            );
             content = content.child(
                 div()
                     .flex()
@@ -2563,16 +2671,16 @@ impl Render for Browser {
                     ))
                     .child(document),
             );
-        } else if self.active == Content::Document {
+        } else if self.showing_document() {
             content = content.child(self.document_panel(
                 document_width,
                 self.document_split.dragging(),
-                false,
+                layout_controls,
                 cx,
             ));
         } else {
             self.hide_native_document(cx);
-            content = content.child(self.terminal_panel(cx));
+            content = content.child(self.terminal_with_layout(layout_controls, cx));
         }
         div()
             .flex()
@@ -2776,6 +2884,8 @@ mod tests {
                 document_tabs: Vec::new(),
                 document_index: 0,
                 link_error: None,
+                download_pending: false,
+                download_status: None,
                 active: Content::Terminal,
                 show_drive: false,
                 drive: Some(Drive {
@@ -3105,6 +3215,23 @@ mod tests {
             assert!(browser.owns_document_focus(window, cx))
         });
 
+        let download_dir = tempfile::tempdir().unwrap();
+        let destination = download_dir.path().join("snapshot.png");
+        let original = view.read_with(cx, |browser, _| {
+            browser.document_tab().unwrap().document.original.clone()
+        });
+        let download = cx.debug_bounds("download-document").unwrap();
+        cx.simulate_click(download.center(), gpui::Modifiers::none());
+        cx.simulate_new_path_selection(|_| Some(destination.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&destination).unwrap(), original.as_ref());
+        assert!(view.read_with(cx, |browser, _| !browser.download_pending));
+
+        cx.simulate_click(download.center(), gpui::Modifiers::none());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |browser, _| !browser.download_pending));
+
         let close = cx.debug_bounds("close-document").unwrap();
         cx.simulate_click(close.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("browser-document-body").is_some());
@@ -3112,10 +3239,16 @@ mod tests {
             let tab = browser.document_tab().unwrap();
             browser.document_tabs.len() == 2 && tab.scroll.offset().y < px(0.)
         }));
-        for _ in 0..2 {
-            let close = cx.debug_bounds("close-document").unwrap();
-            cx.simulate_click(close.center(), gpui::Modifiers::none());
-        }
+        let first_group = cx.debug_bounds("document-tab-group-1").unwrap();
+        let inactive_close = cx.debug_bounds("close-document-1").unwrap();
+        assert!(first_group.contains(&first.center()));
+        assert!(first_group.contains(&inactive_close.center()));
+        cx.simulate_click(inactive_close.center(), gpui::Modifiers::none());
+        assert!(view.read_with(cx, |browser, _| {
+            browser.document_tabs.len() == 1 && browser.document_tab().unwrap().generation == 2
+        }));
+        let close = cx.debug_bounds("close-document").unwrap();
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("browser-document-body").is_none());
         view.update_in(cx, |browser, window, _| {
             assert!(browser.focus.is_focused(window))
