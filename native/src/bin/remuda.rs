@@ -1321,6 +1321,7 @@ enum ClusterCommand {
     },
     Invite {
         client: bool,
+        standby: Option<String>,
         bind_addr: Option<std::net::SocketAddr>,
         advertised_addr: Option<std::net::SocketAddr>,
     },
@@ -1409,8 +1410,8 @@ fn cluster_cli_spec() -> remuda_native::cli_parse::Spec {
                     option("yes", None, "Confirm identity replacement without prompting", false),
                 ], "remuda cluster init [--no-listen | --new-identity [--yes]]"),
             verb("invite", "Create an invitation for another node. Example: remuda cluster invite",
-                vec![], vec![option("bind", Some("IP[:PORT]"), &port, false), option("addr", Some("IP[:PORT]"), "Advertised address for the invitee", false), option("client", None, "Pair a client with terminal input permission and no node membership", false)],
-                "remuda cluster invite [--client] [--bind IP[:PORT]] [--addr IP[:PORT]]"),
+                vec![], vec![option("bind", Some("IP[:PORT]"), &port, false), option("addr", Some("IP[:PORT]"), "Advertised address for the invitee", false), option("client", None, "Pair a client with terminal input permission and no node membership", false), option("standby", Some("NODE"), "Pair a read-only operator with a standby gateway", false)],
+                "remuda cluster invite [--client | --standby NODE] [--bind IP[:PORT]] [--addr IP[:PORT]]"),
             verb("join", "Join using a quoted invitation line; a fingerprint is needed when stdin is not a terminal. Example: remuda cluster join 'remuda-join-v1 …'",
                 vec![arg("FINGERPRINT", "Optional fingerprint for non-terminal use", false, false), arg("JOIN_LINE", "Quoted join line", false, false)],
                 vec![option("bind", Some("IP[:PORT]"), &port, false)],
@@ -1538,8 +1539,12 @@ fn parse_cluster_values(
                 Ok(ClusterCommand::Init { no_listen })
             }
         }
+        "invite" if cli_flag(values, "client") && cluster_value(values, "standby").is_some() => {
+            Err("--client and --standby cannot be combined".into())
+        }
         "invite" => Ok(ClusterCommand::Invite {
             client: cli_flag(values, "client"),
+            standby: cluster_value(values, "standby").map(str::to_owned),
             bind_addr: cluster_option_addr(values, "bind")?,
             advertised_addr: cluster_option_addr(values, "addr")?
                 .map(|address| {
@@ -1719,9 +1724,17 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::InitNewIdentity { yes } => cluster_init_new_identity(yes),
         ClusterCommand::Invite {
             client,
+            standby,
             bind_addr,
             advertised_addr,
-        } => cluster_invite(server, path, bind_addr, advertised_addr, client),
+        } => cluster_invite(
+            server,
+            path,
+            bind_addr,
+            advertised_addr,
+            client,
+            standby.as_deref(),
+        ),
         ClusterCommand::Join {
             fingerprint,
             invitation,
@@ -2354,6 +2367,7 @@ fn cluster_invite(
     bind_addr: Option<std::net::SocketAddr>,
     advertised_addr: Option<std::net::SocketAddr>,
     client: bool,
+    standby: Option<&str>,
 ) -> ExitCode {
     with_daemon(server, path, |daemon_path| {
         match remuda_native::cluster::status() {
@@ -2390,7 +2404,10 @@ fn cluster_invite(
             status => return fail(render_invite_listener_refusal(status)),
         };
         let advertised_addr = advertised_addr.unwrap_or(bound_addr);
-        let message = if client {
+        let message = if let Some(standby) = standby {
+            remuda_native::cluster::mint_operator_join_line(advertised_addr, standby)
+                .and_then(|line| line.encode())
+        } else if client {
             remuda_native::cluster::mint_client_join_line(advertised_addr)
                 .and_then(|line| line.encode_client())
         } else {
@@ -4176,6 +4193,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--bind", "192.0.2.4:9443"]),
             ClusterCommand::Invite {
                 client: false,
+                standby: None,
                 bind_addr: Some("192.0.2.4:9443".parse().unwrap()),
                 advertised_addr: None,
             }
@@ -4188,6 +4206,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--addr=203.0.113.9:9443"]),
             ClusterCommand::Invite {
                 client: false,
+                standby: None,
                 bind_addr: None,
                 advertised_addr: Some("203.0.113.9:9443".parse().unwrap()),
             }
@@ -4202,6 +4221,7 @@ mod cluster_cli_tests {
             ]),
             ClusterCommand::Invite {
                 client: false,
+                standby: None,
                 bind_addr: Some("192.0.2.4:7441".parse().unwrap()),
                 advertised_addr: Some("203.0.113.9:9443".parse().unwrap()),
             }
@@ -4902,6 +4922,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--bind", "192.0.2.4"]),
             ClusterCommand::Invite {
                 client: false,
+                standby: None,
                 bind_addr: Some("192.0.2.4:7441".parse().unwrap()),
                 advertised_addr: None,
             }
@@ -5123,6 +5144,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--bind=192.0.2.4:9443"]),
             ClusterCommand::Invite {
                 client: false,
+                standby: None,
                 bind_addr: Some("192.0.2.4:9443".parse().unwrap()),
                 advertised_addr: None,
             }

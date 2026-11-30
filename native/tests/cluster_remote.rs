@@ -3284,9 +3284,10 @@ fn real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault() 
 }
 
 #[test]
-fn ipad_standby_requires_its_own_pairing_and_recovers_the_same_session() {
+fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
     use remuda_core::WallClock;
-    use remuda_native::cluster::join_line::JoinLine;
+    use remuda_native::cluster::join_line::OperatorJoinLine;
+    use remuda_native::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
     use remuda_native::net::join::{self, ClientTerminalTarget};
 
     let mut primary = Node::start("ipad-primary");
@@ -3297,41 +3298,60 @@ fn ipad_standby_requires_its_own_pairing_and_recovers_the_same_session() {
     let standby_listener = Listener::start(&standby);
     let session_listener = Listener::start(&session_node);
     point_client_at(&primary, &session_node, &session_listener);
+    point_client_at(&primary, &standby, &standby_listener);
     point_client_at(&standby, &session_node, &session_listener);
     session_node.start_session("printf 'standby proof\\n'; sleep 30");
 
-    let invitation = |node: &Node, listener: &Listener| {
-        let output = node
+    let invitation = {
+        let output = primary
             .command()
             .args([
                 "cluster",
                 "invite",
-                "--client",
+                "--standby",
+                &standby.fingerprint(),
                 "--addr",
-                &listener.address.to_string(),
+                &primary_listener.address.to_string(),
             ])
             .output()
             .unwrap();
         assert!(output.status.success());
-        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap()
+        OperatorJoinLine::decode(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap()
     };
-    let primary_invite = invitation(&primary, &primary_listener);
-    let standby_invite = invitation(&standby, &standby_listener);
-    let key = join::generate_client_key().unwrap();
+    let primary_invite = &invitation.invitation;
+    let client = browser_test_key();
+    let key = &client.private;
+    let read_pin: &[u8; 32] = standby.public.as_slice().try_into().unwrap();
+    let writer_pin = standby.state.join("remuda/cluster/operator-grant-writer");
+    fs::write(&writer_pin, &primary.public).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&writer_pin, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let timestamp = || SystemWallClock::new().unix_seconds() as i64;
-    let pair = |invite: &JoinLine| {
-        join::pair_client(invite, &invite.issuer_fingerprint, &key, timestamp()).unwrap();
+    let list = |address, public: &[u8; 32]| {
+        join::client_cluster_sessions(address, public, key, timestamp())
     };
-    let list = |invite: &JoinLine| {
-        join::client_cluster_sessions(
-            invite.issuer_addr,
-            &invite.issuer_static_pubkey,
-            &key,
-            timestamp(),
-        )
+    let update = |sender: &Node, audience, revision, permission| {
+        ClusterClient::system()
+            .request(
+                standby_listener.address,
+                read_pin,
+                &sender.private,
+                &Request::ClusterOperatorGrant {
+                    audience,
+                    client: client.public.as_slice().try_into().unwrap(),
+                    update_json: serde_json::to_string(&OperatorGrantUpdate {
+                        revision,
+                        permission,
+                    })
+                    .unwrap(),
+                },
+            )
+            .unwrap()
     };
 
-    pair(&primary_invite);
     let fingerprint = session_node.fingerprint();
     let session_instance = |nodes: Vec<join::ClientNodeSessions>| {
         nodes
@@ -3346,42 +3366,107 @@ fn ipad_standby_requires_its_own_pairing_and_recovers_the_same_session() {
             .instance_id
             .unwrap()
     };
-    let instance_id = session_instance(list(&primary_invite).unwrap());
     assert!(
-        matches!(list(&standby_invite), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+        matches!(list(standby_listener.address, read_pin), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
     );
-    pair(&standby_invite);
+    let now = timestamp() as u64;
+    let read = OperatorGrantPermission::Read {
+        issued_at: now,
+        expires_at: now + 60,
+    };
+    assert!(matches!(
+        update(&session_node, *read_pin, 1, read),
+        Response::Error(_)
+    ));
+    assert!(matches!(
+        update(&primary, [0; 32], 1, read),
+        Response::Error(_)
+    ));
+    let acknowledged = join::pair_operator(
+        &invitation,
+        &primary_invite.issuer_fingerprint,
+        key,
+        timestamp(),
+    )
+    .unwrap()
+    .expect("standby must durably acknowledge the grant");
+    assert_eq!(acknowledged.address, standby_listener.address);
+    assert_eq!(&acknowledged.public_key, read_pin);
+    let instance_id = session_instance(
+        list(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        join::client_terminal_input(
+            standby_listener.address,
+            read_pin,
+            key,
+            timestamp(),
+            &join::ClientTerminalInput {
+                node: fingerprint.clone(),
+                name: "proof".into(),
+                instance_id: instance_id.clone(),
+                client_id: "0123456789abcdef0123456789abcdef".into(),
+                seq: 1,
+                bytes: b"denied".to_vec(),
+                line: true,
+            },
+        )
+        .unwrap(),
+        Response::Error(_)
+    ));
 
     primary.stop_daemon();
-    assert!(list(&primary_invite).is_err());
-    assert_eq!(
-        instance_id,
-        session_instance(list(&standby_invite).unwrap())
-    );
+    assert!(list(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey
+    )
+    .is_err());
+    let recovered = join::client_cluster_sessions_with_standby(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey,
+        key,
+        timestamp(),
+        Some(&acknowledged),
+    )
+    .unwrap();
+    assert!(recovered
+        .iter()
+        .any(|node| node.issuer && node.fingerprint == primary.fingerprint()));
+    assert_eq!(instance_id, session_instance(recovered));
     let target = ClientTerminalTarget {
         node: fingerprint,
         name: "proof".into(),
         instance_id,
     };
     assert!(matches!(
-        join::client_terminal_screen(
-            standby_invite.issuer_addr,
-            &standby_invite.issuer_static_pubkey,
-            &key,
+        join::client_terminal_screen_with_standby(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+            key,
             timestamp(),
             &target,
+            Some(&acknowledged),
         )
         .unwrap(),
-        Response::Sync { .. }
+        (Response::Sync { .. }, join::TerminalScreenRoute::Standby)
     ));
     session_node.stop_daemon();
-    let nodes = list(&standby_invite).unwrap();
+    let nodes = list(standby_listener.address, read_pin).unwrap();
     assert!(nodes
         .iter()
         .any(|node| node.issuer && node.sessions.is_some()));
     assert!(nodes
         .iter()
         .any(|node| node.fingerprint == target.node && node.sessions.is_none()));
+    fs::remove_file(writer_pin).unwrap();
+    assert!(matches!(
+        list(standby_listener.address, read_pin),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+    ));
 }
 
 #[test]

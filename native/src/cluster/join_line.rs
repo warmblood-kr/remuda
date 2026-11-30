@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 
 const JOIN_LINE_VERSION: &str = "remuda-join-v1";
 const CLIENT_JOIN_LINE_VERSION: &str = "remuda-client-join-v1";
+const OPERATOR_JOIN_LINE_VERSION: &str = "remuda-operator-join-v1";
 const MAX_JOIN_LINE_SIZE: usize = 256;
 
 /// An invitation naming the issuer endpoint, pinned Noise key, and bearer token.
@@ -39,6 +40,45 @@ impl fmt::Debug for JoinLine {
             .field("token", &"[REDACTED]")
             .finish()
     }
+}
+
+/// Operator invitation with a standby fingerprint bound by the issuer's token store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorJoinLine {
+    pub invitation: JoinLine,
+    pub standby_fingerprint: String,
+}
+
+impl OperatorJoinLine {
+    pub fn encode(&self) -> io::Result<String> {
+        validate_operator_standby(&self.standby_fingerprint)?;
+        let invitation = self.invitation.encode_version(OPERATOR_JOIN_LINE_VERSION)?;
+        Ok(format!("{invitation} {}", self.standby_fingerprint))
+    }
+
+    pub fn decode(line: &str) -> io::Result<Self> {
+        let (invitation, standby_fingerprint) =
+            line.rsplit_once(' ').ok_or_else(invalid_join_line)?;
+        validate_operator_standby(standby_fingerprint)?;
+        Ok(Self {
+            invitation: JoinLine::decode_version(invitation, OPERATOR_JOIN_LINE_VERSION)?,
+            standby_fingerprint: standby_fingerprint.to_owned(),
+        })
+    }
+}
+
+fn validate_operator_standby(fingerprint: &str) -> io::Result<()> {
+    let encoded = fingerprint
+        .strip_prefix("SHA256:")
+        .ok_or_else(invalid_join_line)?;
+    if encoded.len() != 43 {
+        return Err(invalid_join_line());
+    }
+    let bytes = encoding::decode_base64(encoded)?;
+    if bytes.len() != 32 || encoding::encode_base64(&bytes).trim_end_matches('=') != encoded {
+        return Err(invalid_join_line());
+    }
+    Ok(())
 }
 
 impl JoinLine {

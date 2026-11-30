@@ -2407,6 +2407,7 @@ fn handle_request(
 
         Request::ClusterRegistrySync { .. }
         | Request::ClusterRegistryUpdate { .. }
+        | Request::ClusterOperatorGrant { .. }
         | Request::ClusterVfsIndexSync { .. }
         | Request::ClusterVfsChanges { .. }
         | Request::ClusterVfsIndexUpdate { .. }

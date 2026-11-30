@@ -470,6 +470,12 @@ pub enum Request {
     ClusterRegistryUpdate {
         update_json: String,
     },
+    /// Install or revoke one short-lived operator read grant at a designated gateway.
+    ClusterOperatorGrant {
+        audience: [u8; 32],
+        client: [u8; 32],
+        update_json: String,
+    },
     /// Read a page of the authenticated peer's virtual file index (#742).
     /// `digest` lets the peer answer `unchanged`.
     ClusterVfsIndexSync {

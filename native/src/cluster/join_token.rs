@@ -20,6 +20,7 @@ const MAX_TOKEN_FILE_SIZE: usize = 8 * 1024;
 const JOIN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const TERMINAL_INPUT_GRANT: u8 = 1;
 const NOISE_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_SHA256";
+const MAX_OPERATOR_ENROLLMENT_SIZE: u64 = 256;
 
 /// A newly minted bearer token. Keep `token` secret; the state file stores only its hash.
 pub struct MintedJoinToken {
@@ -66,6 +67,13 @@ struct TokenRecord {
     expires_at_unix_seconds: u64,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorEnrollment {
+    client_key: [u8; 32],
+    standby_fingerprint: String,
+}
+
 impl JoinTokenStore {
     /// Open token state in the local initialized cluster directory.
     pub fn open(clock: Arc<dyn WallClock>) -> io::Result<Self> {
@@ -93,9 +101,15 @@ impl JoinTokenStore {
         self.mint_with_hash(client_terminal_token_hash)
     }
 
+    /// Mint a single-use operator invitation bound to the selected standby.
+    pub fn mint_operator(&self, standby_fingerprint: &str) -> io::Result<MintedJoinToken> {
+        validate_standby_fingerprint(standby_fingerprint)?;
+        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint))
+    }
+
     fn mint_with_hash(
         &self,
-        hash_token: fn(&str) -> io::Result<String>,
+        hash_token: impl FnOnce(&str) -> io::Result<String>,
     ) -> io::Result<MintedJoinToken> {
         {
             let _guard = storage::StateLock::acquire(&self.directory)?;
@@ -183,6 +197,72 @@ impl JoinTokenStore {
 
     pub(crate) fn client_may_send_terminal_input(&self, peer_key: &[u8]) -> bool {
         self.client_terminal_grant(peer_key) == Some(true)
+    }
+
+    /// Enroll an authenticated client for operator read access. This does not
+    /// change legacy pairing and does not install a grant on the standby.
+    pub fn pair_operator(
+        &self,
+        token: &str,
+        standby_fingerprint: &str,
+        peer_key: &[u8],
+    ) -> io::Result<()> {
+        let client_key = operator_client_key(peer_key)?;
+        let hash = operator_token_hash(token, standby_fingerprint)?;
+        self.consume_hash(hash, || {
+            if let Some(previous) = self.operator_standby(peer_key)? {
+                if previous == standby_fingerprint {
+                    return Ok(());
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "operator is already enrolled with a different standby",
+                ));
+            }
+            let record = OperatorEnrollment {
+                client_key,
+                standby_fingerprint: standby_fingerprint.to_owned(),
+            };
+            let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+            storage::atomic_write(&self.operator_path(peer_key)?, &bytes)
+        })
+    }
+
+    /// Recover the standby for this authenticated key after a lost pairing
+    /// reply. The record identifies the enrollment and implies no standby ACK.
+    pub fn operator_standby(&self, peer_key: &[u8]) -> io::Result<Option<String>> {
+        let client_key = operator_client_key(peer_key)?;
+        let path = self.operator_path(peer_key)?;
+        match storage::check_existing_private_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let file = std::fs::File::open(&path)?;
+        storage::check_private_file(&file, "operator enrollment", &path)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_OPERATOR_ENROLLMENT_SIZE + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_OPERATOR_ENROLLMENT_SIZE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "operator enrollment exceeds its size limit",
+            ));
+        }
+        let record: OperatorEnrollment =
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if record.client_key != client_key {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "operator enrollment belongs to a different key",
+            ));
+        }
+        validate_standby_fingerprint(&record.standby_fingerprint)?;
+        Ok(Some(record.standby_fingerprint))
+    }
+
+    fn operator_path(&self, peer_key: &[u8]) -> io::Result<PathBuf> {
+        Ok(self.client_path(peer_key)?.with_extension("operator"))
     }
 
     fn client_terminal_grant(&self, peer_key: &[u8]) -> Option<bool> {
@@ -494,6 +574,30 @@ fn client_terminal_token_hash(token: &str) -> io::Result<String> {
     hash_bytes(format!("remuda-client-terminal-invite-v1:{digest}").as_bytes())
 }
 
+fn operator_token_hash(token: &str, standby_fingerprint: &str) -> io::Result<String> {
+    validate_standby_fingerprint(standby_fingerprint)?;
+    let digest = token_hash(token)?;
+    hash_bytes(format!("remuda-operator-invite-v1:{standby_fingerprint}:{digest}").as_bytes())
+}
+
+fn validate_standby_fingerprint(fingerprint: &str) -> io::Result<()> {
+    if let Some(digest) = fingerprint.strip_prefix("SHA256:") {
+        if digest.len() == 43 && decode_hash(&format!("{digest}=")).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "invalid operator standby fingerprint",
+    ))
+}
+
+fn operator_client_key(peer_key: &[u8]) -> io::Result<[u8; 32]> {
+    peer_key
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid operator client key"))
+}
+
 fn hash_bytes(bytes: &[u8]) -> io::Result<String> {
     use snow::resolvers::CryptoResolver;
     let params: snow::params::NoiseParams = NOISE_PATTERN
@@ -558,6 +662,52 @@ mod tests {
         store.consume_client_with(&client.token, || Ok(())).unwrap();
         assert!(store.consume_client_with(&client.token, || Ok(())).is_err());
         store.verify_and_consume(&node.token).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_invite_is_bound_to_its_standby_and_survives_reopen() {
+        let directory = TestDirectory::new();
+        super::super::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let standby = encoding::fingerprint(&[9; 32]);
+        let other_standby = encoding::fingerprint(&[10; 32]);
+        let peer = [7; 32];
+        assert!(store.mint_operator("invalid").is_err());
+        let invite = store.mint_operator(&standby).unwrap();
+        let client = store.mint_client().unwrap();
+        assert!(store.verify_and_consume(&invite.token).is_err());
+        assert!(store.pair_client(&invite.token, &peer).is_err());
+        assert!(store.pair_operator(&client.token, &standby, &peer).is_err());
+        assert!(store
+            .pair_operator(&invite.token, &other_standby, &peer)
+            .is_err());
+        assert_eq!(store.operator_standby(&peer).unwrap(), None);
+        store.pair_operator(&invite.token, &standby, &peer).unwrap();
+        assert!(store
+            .pair_operator(&invite.token, &standby, &[8; 32])
+            .is_err());
+
+        let reopened = JoinTokenStore::open_at(&directory.0, clock).unwrap();
+        assert_eq!(
+            reopened.operator_standby(&peer).unwrap(),
+            Some(standby.clone())
+        );
+        assert_eq!(reopened.operator_standby(&[8; 32]).unwrap(), None);
+        assert!(!reopened.client_is_paired(&peer));
+        assert!(!reopened.client_may_send_terminal_input(&peer));
+        reopened.pair_client(&client.token, &peer).unwrap();
+        assert!(reopened.client_may_send_terminal_input(&peer));
+
+        let replacement = reopened.mint_operator(&other_standby).unwrap();
+        assert!(reopened
+            .pair_operator(&replacement.token, &other_standby, &peer)
+            .is_err());
+        assert_eq!(reopened.operator_standby(&peer).unwrap(), Some(standby));
+        reopened
+            .pair_operator(&replacement.token, &other_standby, &[8; 32])
+            .unwrap();
     }
 
     #[cfg(unix)]

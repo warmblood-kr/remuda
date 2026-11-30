@@ -1159,6 +1159,7 @@ fn authorize_remote_request_with_control(
         request,
         Request::ClusterRegistrySync { .. }
             | Request::ClusterRegistryUpdate { .. }
+            | Request::ClusterOperatorGrant { .. }
             | Request::ClusterVfsIndexSync { .. }
             | Request::ClusterVfsChanges { .. }
             | Request::ClusterVfsIndexUpdate { .. }
@@ -1327,6 +1328,22 @@ fn dispatch_payload(
     match request {
         Request::ClusterButlerMail { envelope } => {
             forward_butler_mail(envelope, peer_static, daemon_path)
+        }
+        Request::ClusterOperatorGrant {
+            audience,
+            client,
+            update_json,
+        } => {
+            let peer_fp = cluster::encoding::fingerprint(peer_static);
+            if !limiter.acquire_registry_request(&peer_fp, true) {
+                return serde_json::to_vec(&Response::RateLimited).map_err(io::Error::other);
+            }
+            let result = apply_operator_grant(peer_static, &audience, &client, &update_json);
+            let response = match result {
+                Ok(()) => Response::Ok,
+                Err(error) => Response::error(error.to_string()),
+            };
+            serde_json::to_vec(&response).map_err(io::Error::other)
         }
         Request::ClusterRegistrySync { digest, offset } => {
             let peer_fp = cluster::encoding::fingerprint(peer_static);
@@ -1550,9 +1567,92 @@ fn handle_connection_with(stream: TcpStream, context: ConnectionHandlerContext) 
     );
 }
 
+fn operator_grant_authority() -> io::Result<(
+    cluster::operator_grant::OperatorGrantStore,
+    [u8; 32],
+    cluster::NodeIdentity,
+)> {
+    use std::io::Read as _;
+
+    let directory = cluster::storage::cluster_state_dir()?.join("cluster");
+    let path = directory.join("operator-grant-writer");
+    cluster::storage::check_existing_private_file(&path)?;
+    let file = std::fs::File::open(&path)?;
+    cluster::storage::check_private_file(&file, "operator grant writer", &path)?;
+    let mut bytes = Vec::new();
+    file.take(33).read_to_end(&mut bytes)?;
+    let writer: [u8; 32] = bytes.try_into().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid operator grant writer key",
+        )
+    })?;
+    let (identity, registry) = cluster::nodes()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
+    authorize_key_in_registry(&registry, &writer)?;
+    let store = cluster::operator_grant::OperatorGrantStore::open_at(
+        &directory,
+        identity
+            .static_pubkey
+            .as_slice()
+            .try_into()
+            .map_err(io::Error::other)?,
+        Arc::new(crate::SystemWallClock::new()),
+    )?;
+    Ok((store, writer, identity))
+}
+
+fn apply_operator_grant(
+    authenticated_writer: &[u8],
+    audience: &[u8; 32],
+    client: &[u8; 32],
+    update_json: &str,
+) -> io::Result<()> {
+    if update_json.len() > 512 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "operator grant exceeds size limit",
+        ));
+    }
+    let (store, writer, identity) = operator_grant_authority()?;
+    if authenticated_writer != writer || identity.static_pubkey != audience {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "operator grant issuer or audience denied",
+        ));
+    }
+    store.apply_authenticated(&writer, client, serde_json::from_str(update_json)?)
+}
+
+fn operator_may_read(client: &[u8]) -> bool {
+    let Ok(client) = <&[u8; 32]>::try_from(client) else {
+        return false;
+    };
+    let Ok((store, writer, _)) = operator_grant_authority() else {
+        return false;
+    };
+    store.permits_read(&writer, client).unwrap_or(false)
+}
+
+fn paired_operator_may_read(state: &ListenerState, client: &[u8]) -> bool {
+    state
+        .join_tokens
+        .operator_standby(client)
+        .ok()
+        .flatten()
+        .is_some()
+        || operator_may_read(client)
+}
+
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use super::join;
     let payload = opened.payload.as_slice();
+    if (payload == join::CLIENT_CLUSTER_SESSIONS
+        || payload.starts_with(join::CLIENT_TERMINAL_SCREEN))
+        && paired_operator_may_read(state, &opened.peer_static)
+    {
+        return true;
+    }
     if [
         join::CLIENT_CONNECT,
         join::CLIENT_SESSIONS,
@@ -1626,7 +1726,9 @@ fn handle_unadmitted_peer(
         return send_encrypted_response(stream, opened, response);
     }
     if opened.payload == super::join::CLIENT_SESSIONS {
-        let response = client_sessions_reply(&state, &opened.peer_static, dispatch);
+        let response = client_sessions_reply(&opened.peer_static, dispatch, || {
+            state.join_tokens.client_is_paired(&opened.peer_static)
+        });
         let response = serde_json::to_vec(&response).unwrap_or_default();
         return send_encrypted_response(stream, opened, &response);
     }
@@ -1649,10 +1751,13 @@ fn handle_unadmitted_peer(
         .payload
         .strip_prefix(super::join::CLIENT_TERMINAL_SCREEN)
     {
-        let reply = if !state
-            .join_tokens
-            .client_may_send_terminal_input(&opened.peer_static)
-        {
+        let can_read = || {
+            state
+                .join_tokens
+                .client_may_send_terminal_input(&opened.peer_static)
+                || paired_operator_may_read(&state, &opened.peer_static)
+        };
+        let reply = if !can_read() {
             Response::error("Pair with a new invitation to open terminals.")
         } else if let Ok(target) =
             serde_json::from_slice::<super::join::ClientTerminalTarget>(payload)
@@ -1666,10 +1771,7 @@ fn handle_unadmitted_peer(
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
                 let reply =
                     client_workspace_request(&target.node, &request, &opened.peer_static, dispatch);
-                if state
-                    .join_tokens
-                    .client_may_send_terminal_input(&opened.peer_static)
-                {
+                if can_read() {
                     reply
                 } else {
                     Response::error("terminal access was revoked")
@@ -1854,19 +1956,19 @@ fn client_workspace_request(
 }
 
 fn client_sessions_reply(
-    state: &ListenerState,
     key: &[u8],
     dispatch: &FrameDispatcher,
+    can_read: impl Fn() -> bool,
 ) -> super::join::ClientSessionsReply {
     use super::join::{ClientSession, ClientSessionsReply};
-    if !state.join_tokens.client_is_paired(key) {
+    if !can_read() {
         return ClientSessionsReply::Denied;
     }
     let listed = serde_json::to_vec(&Request::List)
         .ok()
         .and_then(|payload| dispatch(&payload, key).ok())
         .and_then(|bytes| serde_json::from_slice::<Response>(&bytes).ok());
-    if !state.join_tokens.client_is_paired(key) {
+    if !can_read() {
         return ClientSessionsReply::Denied;
     }
     match listed {
@@ -1890,7 +1992,9 @@ fn client_cluster_sessions_reply(
     dispatch: &FrameDispatcher,
 ) -> super::join::ClientClusterSessionsReply {
     use super::join::{ClientClusterSessionsReply, ClientNodeSessions};
-    if !state.join_tokens.client_is_paired(key) {
+    let can_read =
+        || state.join_tokens.client_is_paired(key) || paired_operator_may_read(state, key);
+    if !can_read() {
         return ClientClusterSessionsReply::Denied;
     }
     let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
@@ -1907,7 +2011,7 @@ fn client_cluster_sessions_reply(
             .cloned()
             .unwrap_or_else(|| cluster::node_label(fp))
     };
-    let local = match client_sessions_reply(state, key, dispatch) {
+    let local = match client_sessions_reply(key, dispatch, can_read) {
         super::join::ClientSessionsReply::Sessions(sessions) => Some(sessions),
         super::join::ClientSessionsReply::Denied => return ClientClusterSessionsReply::Denied,
         super::join::ClientSessionsReply::Unavailable => None,
@@ -1977,7 +2081,7 @@ fn client_cluster_sessions_reply(
     let Ok(Some(current)) = cluster::snapshot() else {
         return ClientClusterSessionsReply::Unavailable;
     };
-    if !state.join_tokens.client_is_paired(key) {
+    if !can_read() {
         return ClientClusterSessionsReply::Denied;
     }
     nodes.extend(peers.into_iter().filter_map(|(fp, node)| {
@@ -2198,6 +2302,55 @@ fn acquire_member_permit(
     state.limiter.acquire_global()
 }
 
+fn issue_operator_standby(
+    standby: &str,
+    client: &[u8],
+) -> io::Result<super::join::OperatorGateway> {
+    use cluster::operator_grant::{
+        OperatorGrantPermission, OperatorGrantUpdate, MAX_OPERATOR_READ_LEASE_SECONDS,
+    };
+    let target = cluster::resolve_target(standby, None)?;
+    let client = client.try_into().map_err(io::Error::other)?;
+    let public_key: [u8; 32] = target
+        .pinned_static_key
+        .as_slice()
+        .try_into()
+        .map_err(io::Error::other)?;
+    let issued_at = crate::SystemWallClock::new().unix_seconds();
+    let expires_at = issued_at.saturating_add(MAX_OPERATOR_READ_LEASE_SECONDS);
+    let update_json = serde_json::to_string(&OperatorGrantUpdate {
+        revision: 1,
+        permission: OperatorGrantPermission::Read {
+            issued_at,
+            expires_at,
+        },
+    })?;
+    let private = cluster::identity::load_static_private_key()?;
+    let response = super::cluster_client::ClusterClient::system()
+        .with_request_timeout(Duration::from_secs(2))
+        .request(
+            target.address,
+            &public_key,
+            &private,
+            &Request::ClusterOperatorGrant {
+                audience: public_key,
+                client,
+                update_json,
+            },
+        )
+        .map_err(io::Error::other)?;
+    if !matches!(response, Response::Ok) || cluster::resolve_target(standby, None)? != target {
+        return Err(io::Error::other(
+            "standby did not acknowledge the operator grant",
+        ));
+    }
+    Ok(super::join::OperatorGateway {
+        address: target.address,
+        public_key,
+        expires_at,
+    })
+}
+
 fn handle_unknown_peer_join(
     stream: TcpStream,
     state: Arc<ListenerState>,
@@ -2216,11 +2369,34 @@ fn handle_unknown_peer_join(
         endpoint: Option<String>,
         #[serde(default)]
         client: bool,
+        #[serde(default)]
+        operator_standby: Option<String>,
     }
     let request: JoinRequest = match serde_json::from_slice(&opened.payload) {
         Ok(request) => request,
         Err(_) => return ignore_response_error(write_http_response(stream, 403, b"not admitted")),
     };
+    if let Some(standby) = request.join.operator_standby {
+        if request.join.client || request.join.endpoint.is_some() {
+            return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
+        }
+        let result = cluster::resolve_target(&standby, None).and_then(|_| {
+            state
+                .join_tokens
+                .pair_operator(&request.join.token, &standby, &opened.peer_static)
+        });
+        let ready = result
+            .is_ok()
+            .then(|| issue_operator_standby(&standby, &opened.peer_static).ok())
+            .flatten();
+        let response = serde_json::to_vec(&serde_json::json!({
+            "joined": result.is_ok(),
+            "retry": result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock),
+            "standby": ready,
+        }))
+        .unwrap_or_default();
+        return send_encrypted_response(stream, opened, &response);
+    }
     let result = if request.join.client {
         if request.join.endpoint.is_some() {
             return ignore_response_error(write_http_response(stream, 403, b"not admitted"));

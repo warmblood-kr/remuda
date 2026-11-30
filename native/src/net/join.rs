@@ -1,11 +1,11 @@
 //! Send the one-shot encrypted Join frame to a pinned issuer.
 
-use crate::cluster::join_line::JoinLine;
+use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
 use serde::Deserialize;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const CLIENT_CONNECT: &[u8] = b"remuda-client-connect-v1";
 pub(super) const CLIENT_SESSIONS: &[u8] = b"remuda-client-sessions-v1";
@@ -45,6 +45,98 @@ pub fn client_terminal_screen(
         &payload,
     )?;
     serde_json::from_slice(&reply).map_err(io::Error::other)
+}
+
+/// The gateway that answered a read-only terminal screen request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalScreenRoute {
+    Issuer,
+    Standby,
+}
+
+/// Read the same terminal instance through an acknowledged standby after a
+/// transport failure. Authentication, protocol, and application failures stay
+/// on the original route. This does not confer authority to send input.
+pub fn client_terminal_screen_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    target: &ClientTerminalTarget,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<(remuda_core::protocol::Response, TerminalScreenRoute)> {
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        client_terminal_screen(address, key, initiator_private, now, target)
+    })
+}
+
+/// Read cluster sessions and retain the original issuer's identity in the workspace.
+pub fn client_cluster_sessions_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<Vec<ClientNodeSessions>> {
+    let (mut nodes, route) = read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        client_cluster_sessions(address, key, initiator_private, now)
+    })?;
+    if route == TerminalScreenRoute::Standby {
+        let issuer = crate::cluster::encoding::fingerprint(issuer_public);
+        for node in &mut nodes {
+            node.issuer = node.fingerprint == issuer;
+        }
+    }
+    Ok(nodes)
+}
+
+fn read_with_standby<T>(
+    timestamp_seconds: i64,
+    standby: Option<&OperatorGateway>,
+    read: impl Fn(Option<&OperatorGateway>, i64) -> io::Result<T>,
+) -> io::Result<(T, TerminalScreenRoute)> {
+    let started = Instant::now();
+    let error = match read(None, timestamp_seconds) {
+        Ok(response) => return Ok((response, TerminalScreenRoute::Issuer)),
+        Err(error) => error,
+    };
+    let standby_time = timestamp_seconds
+        .saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX));
+    let Some(standby) = standby
+        .filter(|standby| u64::try_from(standby_time).is_ok_and(|now| now < standby.expires_at))
+    else {
+        return Err(error);
+    };
+    if !is_screen_transport_failure(&error) {
+        return Err(error);
+    }
+    read(Some(standby), standby_time).map(|response| (response, TerminalScreenRoute::Standby))
+}
+
+fn is_screen_transport_failure(error: &io::Error) -> bool {
+    use io::ErrorKind;
+
+    match error.kind() {
+        ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::NotConnected
+        | ErrorKind::NetworkDown
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::HostUnreachable
+        | ErrorKind::BrokenPipe
+        | ErrorKind::TimedOut => true,
+        // Some platforms report a blocking socket timeout as EAGAIN. An HTTP
+        // busy response also uses WouldBlock, but has no raw OS error.
+        ErrorKind::WouldBlock => error.raw_os_error().is_some(),
+        _ => false,
+    }
 }
 
 pub(super) const CLIENT_DRIVE: &[u8] = b"remuda-client-drive-v1\n";
@@ -290,6 +382,58 @@ pub fn pair_client(
     send_join(invitation, initiator_private, timestamp_seconds, None, true)
 }
 
+/// Gateway route acknowledged by a standby and returned by the pinned issuer.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorGateway {
+    pub address: SocketAddr,
+    pub public_key: [u8; 32],
+    pub expires_at: u64,
+}
+
+pub fn pair_operator(
+    pairing: &OperatorJoinLine,
+    confirmed_fingerprint: &str,
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+) -> io::Result<Option<OperatorGateway>> {
+    let invitation = &pairing.invitation;
+    invitation.verify_pin(confirmed_fingerprint)?;
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "join": {
+            "token": invitation.token.as_str(),
+            "operator_standby": pairing.standby_fingerprint,
+        }
+    }))?;
+    let reply = exchange(
+        invitation.issuer_addr,
+        &invitation.issuer_static_pubkey,
+        initiator_private,
+        timestamp_seconds,
+        &payload,
+    )?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OperatorJoinResponse {
+        joined: bool,
+        #[serde(default)]
+        retry: bool,
+        standby: Option<OperatorGateway>,
+    }
+    let reply: OperatorJoinResponse = serde_json::from_slice(&reply)?;
+    validate_join_status(reply.joined, reply.retry)?;
+    if let Some(standby) = &reply.standby {
+        crate::cluster::join_line::validate_endpoint(standby.address)?;
+        super::frame::validate_static_public_key(&standby.public_key)?;
+        if crate::cluster::encoding::fingerprint(&standby.public_key) != pairing.standby_fingerprint
+            || standby.expires_at <= timestamp_seconds.max(0) as u64
+        {
+            return Err(invalid_join_response());
+        }
+    }
+    Ok(reply.standby)
+}
+
 fn send_join(
     invitation: &JoinLine,
     initiator_private: &[u8],
@@ -398,19 +542,23 @@ fn exchange(
 fn check_join_response(opened: &[u8]) -> io::Result<()> {
     let join_response: JoinResponse =
         serde_json::from_slice(opened).map_err(|_| invalid_join_response())?;
-    if join_response.retry && !join_response.joined {
+    validate_join_status(join_response.joined, join_response.retry)
+}
+
+fn validate_join_status(joined: bool, retry: bool) -> io::Result<()> {
+    if retry && !joined {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "join issuer is busy; retry",
         ));
     }
-    if !join_response.joined {
+    if !joined {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "join was refused",
         ));
     }
-    if join_response.retry {
+    if retry {
         return Err(invalid_join_response());
     }
     Ok(())
@@ -448,6 +596,33 @@ mod tests {
             response
         );
         assert!(read_join_response(Cursor::new(vec![b'x'; MAX_JOIN_RESPONSE_BYTES + 1])).is_err());
+    }
+
+    #[test]
+    fn screen_standby_is_restricted_to_transport_failures() {
+        use io::ErrorKind;
+
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::TimedOut,
+            ErrorKind::NetworkUnreachable,
+        ] {
+            assert!(is_screen_transport_failure(&io::Error::from(kind)));
+        }
+        #[cfg(unix)]
+        assert!(is_screen_transport_failure(&io::Error::from_raw_os_error(
+            libc::EAGAIN,
+        )));
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::WouldBlock,
+            ErrorKind::InvalidData,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::Unsupported,
+        ] {
+            assert!(!is_screen_transport_failure(&io::Error::from(kind)));
+        }
     }
 
     #[test]

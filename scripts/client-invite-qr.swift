@@ -10,7 +10,7 @@ func showInvitation() throws {
         throw CocoaError(.fileReadCorruptFile)
     }
     let line = text.trimmingCharacters(in: .newlines)
-    guard line.hasPrefix("remuda-client-join-v1 "),
+    guard line.hasPrefix("remuda-client-join-v1 ") || line.hasPrefix("remuda-operator-join-v1 "),
           !line.contains(where: { $0.isNewline }),
           let encoded = line.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
     else {

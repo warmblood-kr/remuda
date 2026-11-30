@@ -7,8 +7,10 @@ use gpui::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use remuda_core::protocol::{Request, Response};
 use remuda_native::{
-    cluster::join_line::{validate_endpoint, JoinLine},
-    net::join::{self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget},
+    cluster::join_line::{validate_endpoint, JoinLine, OperatorJoinLine},
+    net::join::{
+        self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
+    },
     strict_input::InputTransport,
 };
 use security_framework::{
@@ -37,9 +39,31 @@ const ITEM_NOT_FOUND: i32 = -25300;
 pub(super) const SESSION_RESTARTED: &str =
     "This session restarted. Refresh Sessions and open it again.";
 
+pub(super) enum Invitation {
+    Client(JoinLine),
+    Operator(OperatorJoinLine),
+}
+
+impl Invitation {
+    fn decode(line: &str) -> io::Result<Self> {
+        if line.starts_with("remuda-operator-join-v1 ") {
+            OperatorJoinLine::decode(line).map(Self::Operator)
+        } else {
+            JoinLine::decode_client(line).map(Self::Client)
+        }
+    }
+
+    fn issuer(&self) -> &JoinLine {
+        match self {
+            Self::Client(invite) => invite,
+            Self::Operator(invite) => &invite.invitation,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pairing {
-    invite: Option<JoinLine>,
+    invite: Option<Invitation>,
     busy: bool,
     profiles: Profiles,
     form: Option<ClusterForm>,
@@ -115,13 +139,15 @@ impl PairedTransport {
 
     pub(super) fn screen(&self) -> io::Result<Screen> {
         let (key, private) = self.profile.credentials()?;
-        match join::client_terminal_screen(
+        let (reply, _) = join::client_terminal_screen_with_standby(
             self.profile.address,
             &key,
             &private,
             timestamp()?,
             &self.target,
-        )? {
+            self.profile.standby.as_ref(),
+        )?;
+        match reply {
             Response::Sync { snapshot, .. } => Ok(Screen {
                 rows: snapshot.rows,
                 wrapped: snapshot.wrapped,
@@ -201,6 +227,8 @@ struct Profile {
     public_key: Option<[u8; 32]>,
     #[serde(default)]
     credential_address: Option<SocketAddr>,
+    #[serde(default)]
+    standby: Option<OperatorGateway>,
 }
 
 #[derive(Clone)]
@@ -274,7 +302,11 @@ impl Profiles {
     }
 }
 
-pub(super) fn open(cx: &mut App, bounds: Bounds<Pixels>, links: async_channel::Receiver<JoinLine>) {
+pub(super) fn open(
+    cx: &mut App,
+    bounds: Bounds<Pixels>,
+    links: async_channel::Receiver<Invitation>,
+) {
     gpui_kit::init(cx);
     cx.open_window(
         WindowOptions {
@@ -317,7 +349,7 @@ pub(super) fn open(cx: &mut App, bounds: Bounds<Pixels>, links: async_channel::R
     .expect("open iPad pairing window");
 }
 
-pub(super) fn decode_qr_url(url: &str) -> Option<JoinLine> {
+pub(super) fn decode_qr_url(url: &str) -> Option<Invitation> {
     let encoded = url.strip_prefix(QR_URL_PREFIX)?;
     if encoded.len() > 768 {
         return None;
@@ -325,7 +357,7 @@ pub(super) fn decode_qr_url(url: &str) -> Option<JoinLine> {
     let line = percent_encoding::percent_decode_str(encoded)
         .decode_utf8()
         .ok()?;
-    JoinLine::decode_client(&line).ok()
+    Invitation::decode(&line).ok()
 }
 
 impl Pairing {
@@ -333,7 +365,7 @@ impl Pairing {
         self.invite = cx
             .read_from_clipboard()
             .and_then(|item| item.text())
-            .and_then(|text| JoinLine::decode_client(text.trim()).ok());
+            .and_then(|text| Invitation::decode(text.trim()).ok());
         self.status = if self.invite.is_some() {
             String::new()
         } else {
@@ -511,6 +543,7 @@ impl Pairing {
                     issuer: None,
                     public_key: None,
                     credential_address: None,
+                    standby: None,
                 });
             }
             profiles.selected = Some(address);
@@ -532,9 +565,9 @@ impl Pairing {
         if !self.storage_available {
             return;
         }
-        let address = invite.issuer_addr;
-        let issuer = invite.issuer_fingerprint.clone();
-        let public_key = invite.issuer_static_pubkey;
+        let address = invite.issuer().issuer_addr;
+        let issuer = invite.issuer().issuer_fingerprint.clone();
+        let public_key = invite.issuer().issuer_static_pubkey;
         let mut profiles = self.profiles.clone();
         if let Some(entry) = profiles
             .entries
@@ -558,6 +591,7 @@ impl Pairing {
                 issuer: None,
                 public_key: None,
                 credential_address: None,
+                standby: None,
             });
         }
         let credential_address = profiles
@@ -598,7 +632,8 @@ impl Pairing {
             let _ = view.update(cx, |view, cx| {
                 view.busy = false;
                 view.status = match outcome {
-                    Ok(()) => {
+                    Ok(standby) => {
+                        let ready = standby.is_some();
                         let mut profiles = view.profiles.clone();
                         if let Some(entry) = profiles
                             .entries
@@ -606,8 +641,12 @@ impl Pairing {
                             .find(|entry| entry.address == address)
                         {
                             entry.public_key = Some(public_key);
+                            entry.standby = standby;
                         }
                         match view.save_profiles(profiles) {
+                            Ok(()) if ready => {
+                                "Paired. Standby gateway is ready for read access.".into()
+                            }
                             Ok(()) => "Paired with the issuing node.".into(),
                             Err(error) => {
                                 format!("Paired, but could not save the connection. {error}")
@@ -867,7 +906,7 @@ impl Render for Pairing {
                 .profiles
                 .entries
                 .iter()
-                .find(|profile| profile.address == invite.issuer_addr)
+                .find(|profile| profile.address == invite.issuer().issuer_addr)
                 .map(|profile| profile.name.as_str());
             return root
                 .child(div().text_xl().child("Pair Cluster"))
@@ -875,8 +914,8 @@ impl Render for Pairing {
                     Some(name) => format!("Saved cluster: {name}"),
                     None => "This invitation will add a new saved cluster.".into(),
                 })
-                .child(format!("Peer address: {}", invite.issuer_addr))
-                .child(invite.issuer_fingerprint.clone())
+                .child(format!("Peer address: {}", invite.issuer().issuer_addr))
+                .child(invite.issuer().issuer_fingerprint.clone())
                 .child("Compare this fingerprint with the one shown on the issuing node.")
                 .child(
                     control("confirm-issuer", "Fingerprint matches · Pair")
@@ -1048,7 +1087,13 @@ impl Render for Pairing {
 impl Profile {
     fn list(&self) -> io::Result<Vec<ClientNodeSessions>> {
         let (key, private) = self.credentials()?;
-        join::client_cluster_sessions(self.address, &key, &private, timestamp()?)
+        join::client_cluster_sessions_with_standby(
+            self.address,
+            &key,
+            &private,
+            timestamp()?,
+            self.standby.as_ref(),
+        )
     }
 }
 
@@ -1305,10 +1350,18 @@ fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
         .child(title)
 }
 
-fn redeem(invite: &JoinLine, credential_address: SocketAddr) -> io::Result<()> {
-    let account = key_account(credential_address, &invite.issuer_fingerprint);
+fn redeem(
+    invite: &Invitation,
+    credential_address: SocketAddr,
+) -> io::Result<Option<OperatorGateway>> {
+    let issuer = &invite.issuer().issuer_fingerprint;
+    let account = key_account(credential_address, issuer);
     let key = client_key(&account)?;
-    remuda_native::net::join::pair_client(invite, &invite.issuer_fingerprint, &key, timestamp()?)
+    let now = timestamp()?;
+    match invite {
+        Invitation::Client(line) => join::pair_client(line, issuer, &key, now).map(|()| None),
+        Invitation::Operator(line) => join::pair_operator(line, issuer, &key, now),
+    }
 }
 
 fn timestamp() -> io::Result<i64> {
