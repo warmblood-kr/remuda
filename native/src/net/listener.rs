@@ -1929,8 +1929,7 @@ fn paired_control_reply(
     }
     if payload == super::join::CLIENT_CLUSTER_SESSIONS {
         let response = client_cluster_sessions_reply(state, key, peer_fp, dispatch);
-        let response = serde_json::to_vec(&response).unwrap_or_default();
-        return Some(response);
+        return Some(encode_client_cluster_sessions(response));
     }
     None
 }
@@ -2138,7 +2137,7 @@ fn client_sessions_reply(
     dispatch: &FrameDispatcher,
     can_read: impl Fn() -> bool,
 ) -> super::join::ClientSessionsReply {
-    use super::join::{ClientSession, ClientSessionsReply};
+    use super::join::ClientSessionsReply;
     if !can_read() {
         return ClientSessionsReply::Denied;
     }
@@ -2150,15 +2149,9 @@ fn client_sessions_reply(
         return ClientSessionsReply::Denied;
     }
     match listed {
-        Some(Response::Sessions(rows)) => ClientSessionsReply::Sessions(
-            rows.into_iter()
-                .map(|row| ClientSession {
-                    name: row.name,
-                    alive: row.alive,
-                    instance_id: row.instance_id,
-                })
-                .collect(),
-        ),
+        Some(Response::Sessions(rows)) => {
+            ClientSessionsReply::Sessions(rows.iter().map(paired_session_row).collect())
+        }
         _ => ClientSessionsReply::Unavailable,
     }
 }
@@ -2189,16 +2182,32 @@ fn client_cluster_sessions_reply(
             .cloned()
             .unwrap_or_else(|| cluster::node_label(fp))
     };
-    let local = match client_sessions_reply(key, dispatch, can_read) {
-        super::join::ClientSessionsReply::Sessions(sessions) => Some(sessions),
-        super::join::ClientSessionsReply::Denied => return ClientClusterSessionsReply::Denied,
-        super::join::ClientSessionsReply::Unavailable => None,
+    let local_view = if can_read() {
+        let request = Request::RenderedSessionList {
+            width: super::join::CLIENT_SESSION_VIEW_WIDTH,
+        };
+        serde_json::to_vec(&request)
+            .ok()
+            .and_then(|payload| dispatch(&payload, key).ok())
+            .and_then(|bytes| serde_json::from_slice::<Response>(&bytes).ok())
+            .and_then(paired_session_view)
+    } else {
+        return ClientClusterSessionsReply::Denied;
+    };
+    let (sessions, view) = match local_view {
+        Some((rows, view)) => (Some(rows), Some(view)),
+        None => match client_sessions_reply(key, dispatch, can_read) {
+            super::join::ClientSessionsReply::Sessions(rows) => (Some(rows), None),
+            super::join::ClientSessionsReply::Denied => return ClientClusterSessionsReply::Denied,
+            super::join::ClientSessionsReply::Unavailable => (None, None),
+        },
     };
     let mut nodes = vec![ClientNodeSessions {
         label: label(local_fp),
         issuer: true,
         fingerprint: local_fp.clone(),
-        sessions: local,
+        sessions,
+        view,
     }];
     let mut peers: Vec<_> = snapshot
         .entries()
@@ -2212,6 +2221,7 @@ fn client_cluster_sessions_reply(
                     issuer: false,
                     fingerprint: node.node_fp.clone(),
                     sessions: None,
+                    view: None,
                 },
             )
         })
@@ -2234,6 +2244,61 @@ fn client_cluster_sessions_reply(
     ClientClusterSessionsReply::Nodes(nodes)
 }
 
+fn encode_client_cluster_sessions(response: super::join::ClientClusterSessionsReply) -> Vec<u8> {
+    use super::join::ClientClusterSessionsReply;
+    // The pairing client uses a single-frame HTTP response with its own byte cap.
+    const LIMIT: usize = 60 * 1024;
+    let ClientClusterSessionsReply::Nodes(mut nodes) = response else {
+        return serde_json::to_vec(&response).unwrap_or_default();
+    };
+    let views: Vec<_> = nodes.iter_mut().map(|node| node.view.take()).collect();
+    let mut response = ClientClusterSessionsReply::Nodes(nodes);
+    let mut available =
+        LIMIT.saturating_sub(serde_json::to_vec(&response).map_or(LIMIT, |bytes| bytes.len()));
+    if let ClientClusterSessionsReply::Nodes(nodes) = &mut response {
+        for (node, view) in nodes.iter_mut().zip(views) {
+            if let Some(view) = view {
+                let cost = serde_json::to_vec(&view).map_or(LIMIT, |bytes| bytes.len() + 8);
+                if cost <= available {
+                    node.view = Some(view);
+                    available -= cost;
+                }
+            }
+        }
+    }
+    serde_json::to_vec(&response).unwrap_or_default()
+}
+
+fn paired_session_row(row: &remuda_core::SessionSummary) -> super::join::ClientSession {
+    super::join::ClientSession {
+        name: row.name.clone(),
+        alive: row.alive,
+        instance_id: row.instance_id.clone(),
+        unavailable: row.unavailable,
+        team: row.team.clone().filter(|team| team.validate().is_ok()),
+    }
+}
+
+fn paired_session_view(
+    response: Response,
+) -> Option<(
+    Vec<super::join::ClientSession>,
+    remuda_core::session_view::SessionView,
+)> {
+    let Response::RenderedSessionList(view) = response else {
+        return None;
+    };
+    let validated = view
+        .validate_for_display(None, super::join::CLIENT_SESSION_VIEW_WIDTH)
+        .ok()?;
+    let rows = validated
+        .sessions()
+        .iter()
+        .map(paired_session_row)
+        .collect();
+    Some((rows, view))
+}
+
 fn fetch_operator_peer_sessions(peers: &mut [(String, super::join::ClientNodeSessions)]) {
     let deadline = Instant::now() + Duration::from_secs(5);
     if let Ok(private) = cluster::identity::load_static_private_key() {
@@ -2250,24 +2315,29 @@ fn fetch_operator_peer_sessions(peers: &mut [(String, super::join::ClientNodeSes
                         };
                         let client = super::cluster_client::ClusterClient::system()
                             .with_request_timeout(Duration::from_millis(1500));
-                        let Ok(Response::Sessions(rows)) = client.request(
-                            peer.address,
-                            &peer.pinned_static_key,
-                            private,
-                            &Request::List,
-                        ) else {
-                            return;
+                        let request = |request| {
+                            client
+                                .request(peer.address, &peer.pinned_static_key, private, request)
+                                .ok()
                         };
-                        if cluster::resolve_target(fingerprint, None).is_ok() {
-                            node.sessions = Some(
-                                rows.into_iter()
-                                    .map(|row| super::join::ClientSession {
-                                        name: row.name,
-                                        alive: row.alive,
-                                        instance_id: row.instance_id,
-                                    })
-                                    .collect(),
-                            );
+                        let rich = request(&Request::RenderedSessionList {
+                            width: super::join::CLIENT_SESSION_VIEW_WIDTH,
+                        })
+                        .and_then(paired_session_view);
+                        let (sessions, view) = match rich {
+                            Some((rows, view)) => (Some(rows), Some(view)),
+                            None => match request(&Request::List) {
+                                Some(Response::Sessions(rows)) => {
+                                    (Some(rows.iter().map(paired_session_row).collect()), None)
+                                }
+                                _ => (None, None),
+                            },
+                        };
+                        if cluster::resolve_target(fingerprint, None)
+                            .is_ok_and(|current| current == peer)
+                        {
+                            node.sessions = sessions;
+                            node.view = view;
                         }
                     });
                 }
