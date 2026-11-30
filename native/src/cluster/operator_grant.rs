@@ -26,9 +26,33 @@ pub struct OperatorGrantUpdate {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OperatorGrantPermission {
-    Read { issued_at: u64, expires_at: u64 },
-    Terminal { issued_at: u64, expires_at: u64 },
+    Read {
+        issued_at: u64,
+        expires_at: u64,
+    },
+    Terminal {
+        issued_at: u64,
+        expires_at: u64,
+    },
+    Documents {
+        issued_at: u64,
+        expires_at: u64,
+        terminal: bool,
+    },
     Revoked,
+}
+
+impl OperatorGrantPermission {
+    pub(crate) fn allows_terminal_input(self) -> bool {
+        matches!(
+            self,
+            Self::Terminal { .. } | Self::Documents { terminal: true, .. }
+        )
+    }
+
+    pub(crate) fn allows_documents(self) -> bool {
+        matches!(self, Self::Documents { .. })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -110,25 +134,36 @@ impl OperatorGrantStore {
     /// writer. Callers still enforce current writer trust and operation policy.
     /// Lease times rely on the receiver's trusted wall clock.
     pub fn permits_read(&self, writer: &[u8; 32], client: &[u8; 32]) -> io::Result<bool> {
-        self.permits(writer, client, false)
+        self.permits(writer, client, |_| true)
     }
 
     pub fn permits_terminal_input(&self, writer: &[u8; 32], client: &[u8; 32]) -> io::Result<bool> {
-        self.permits(writer, client, true)
+        self.permits(
+            writer,
+            client,
+            OperatorGrantPermission::allows_terminal_input,
+        )
     }
 
-    fn permits(&self, writer: &[u8; 32], client: &[u8; 32], terminal: bool) -> io::Result<bool> {
+    pub fn permits_documents(&self, writer: &[u8; 32], client: &[u8; 32]) -> io::Result<bool> {
+        self.permits(writer, client, OperatorGrantPermission::allows_documents)
+    }
+
+    fn permits(
+        &self,
+        writer: &[u8; 32],
+        client: &[u8; 32],
+        allows: impl FnOnce(OperatorGrantPermission) -> bool,
+    ) -> io::Result<bool> {
         match storage::verify_existing_directory(&self.directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         }
 
-        Ok(self.load(writer, client)?.is_some_and(|update| {
-            self.is_current(update.permission)
-                && (!terminal
-                    || matches!(update.permission, OperatorGrantPermission::Terminal { .. }))
-        }))
+        Ok(self
+            .load(writer, client)?
+            .is_some_and(|update| self.is_current(update.permission) && allows(update.permission)))
     }
 
     fn load(
@@ -181,6 +216,11 @@ impl OperatorGrantStore {
             | OperatorGrantPermission::Terminal {
                 issued_at,
                 expires_at,
+            }
+            | OperatorGrantPermission::Documents {
+                issued_at,
+                expires_at,
+                ..
             } => {
                 issued_at < expires_at && expires_at - issued_at <= MAX_OPERATOR_READ_LEASE_SECONDS
             }
@@ -205,6 +245,11 @@ impl OperatorGrantStore {
             | OperatorGrantPermission::Terminal {
                 issued_at,
                 expires_at,
+            }
+            | OperatorGrantPermission::Documents {
+                issued_at,
+                expires_at,
+                ..
             } => issued_at <= now && now < expires_at,
             OperatorGrantPermission::Revoked => false,
         }
@@ -293,6 +338,63 @@ mod tests {
         clock.set_unix_seconds(100);
         assert!(store.apply_authenticated(WRITER, CLIENT, terminal).is_err());
         assert!(!store.permits_terminal_input(WRITER, CLIENT).unwrap());
+    }
+
+    #[test]
+    fn documents_and_terminal_can_be_granted_independently() {
+        let directory = TestDirectory::new();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = OperatorGrantStore::open_at(&directory.0, [1; 32], clock.clone()).unwrap();
+
+        store
+            .apply_authenticated(WRITER, CLIENT, read(1, 100, 130))
+            .unwrap();
+        assert!(!store.permits_documents(WRITER, CLIENT).unwrap());
+
+        let terminal = OperatorGrantUpdate {
+            revision: 2,
+            permission: OperatorGrantPermission::Terminal {
+                issued_at: 100,
+                expires_at: 130,
+            },
+        };
+        store.apply_authenticated(WRITER, CLIENT, terminal).unwrap();
+        assert!(store.permits_terminal_input(WRITER, CLIENT).unwrap());
+        assert!(!store.permits_documents(WRITER, CLIENT).unwrap());
+
+        let documents = |revision, terminal| OperatorGrantUpdate {
+            revision,
+            permission: OperatorGrantPermission::Documents {
+                issued_at: 100,
+                expires_at: 130,
+                terminal,
+            },
+        };
+        store
+            .apply_authenticated(WRITER, CLIENT, documents(3, false))
+            .unwrap();
+        assert!(store.permits_read(WRITER, CLIENT).unwrap());
+        assert!(store.permits_documents(WRITER, CLIENT).unwrap());
+        assert!(!store.permits_terminal_input(WRITER, CLIENT).unwrap());
+        assert!(!store.permits_documents(OTHER, CLIENT).unwrap());
+        assert!(!store.permits_documents(WRITER, OTHER).unwrap());
+
+        store
+            .apply_authenticated(WRITER, CLIENT, documents(4, true))
+            .unwrap();
+        assert!(store.permits_documents(WRITER, CLIENT).unwrap());
+        assert!(store.permits_terminal_input(WRITER, CLIENT).unwrap());
+        clock.set_unix_seconds(130);
+        assert!(!store.permits_documents(WRITER, CLIENT).unwrap());
+
+        store
+            .apply_authenticated(WRITER, CLIENT, revoke(5))
+            .unwrap();
+        clock.set_unix_seconds(100);
+        assert!(store
+            .apply_authenticated(WRITER, CLIENT, documents(4, true))
+            .is_err());
+        assert!(!store.permits_documents(WRITER, CLIENT).unwrap());
     }
 
     #[test]

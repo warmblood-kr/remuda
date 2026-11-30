@@ -215,6 +215,12 @@ pub enum Request {
         peer: String,
         operation: WorkspaceDocumentOp,
     },
+    /// Deliver a workspace operation under an operator device identity.
+    /// A cluster listener must independently authorize the forwarding gateway.
+    WorkspaceOperatorDocument {
+        operator_key: [u8; 32],
+        operation: WorkspaceDocumentOp,
+    },
     /// The operator explicitly chose force-close for this exact instance.
     ForceClose {
         name: String,

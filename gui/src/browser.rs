@@ -398,7 +398,7 @@ impl DocumentTab {
 
 enum BrowserMode {
     #[cfg(target_os = "ios")]
-    Paired,
+    Paired(crate::ipad_pairing::PairedDrive),
     Standalone,
     Local,
     Ssh(crate::ssh_workspace::SshWorkspace),
@@ -521,12 +521,18 @@ impl Browser {
         let (send_document, documents) = mpsc::sync_channel(1);
         let (displayed, results) = mpsc::channel();
         let remote = client.map(Arc::new);
-        if remote.is_some() || (!cfg!(test) && !matches!(mode, BrowserMode::Standalone)) {
+        let workspace_bus = match &mode {
+            BrowserMode::Standalone => false,
+            #[cfg(target_os = "ios")]
+            BrowserMode::Paired(drive) => drive.is_operator(),
+            _ => true,
+        };
+        if remote.is_some() || (!cfg!(test) && workspace_bus) {
             let poller = remote.clone();
             let origin = match &mode {
                 BrowserMode::Standalone => DeliveryConnection::Unsupported,
                 #[cfg(target_os = "ios")]
-                BrowserMode::Paired => DeliveryConnection::Unsupported,
+                BrowserMode::Paired(drive) => DeliveryConnection::Paired(drive.clone()),
                 BrowserMode::Local => DeliveryConnection::Local,
                 BrowserMode::Ssh(workspace) => DeliveryConnection::Ssh(workspace.clone()),
             };
@@ -547,7 +553,7 @@ impl Browser {
                 )),
                 BrowserMode::Standalone => None,
                 #[cfg(target_os = "ios")]
-                BrowserMode::Paired => None,
+                BrowserMode::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
             })
             .map(Arc::new);
         let drive = source.clone().map(Drive::new);
@@ -606,19 +612,15 @@ impl Browser {
         focus: FocusHandle,
         cx: &mut App,
     ) -> Self {
-        let mut browser = Self::new(
+        Self::new(
             String::new(),
-            BrowserMode::Paired,
+            BrowserMode::Paired(drive),
             None,
             None,
             Screen::default(),
             focus,
             cx,
-        );
-        let source = Arc::new(DriveSource::Paired(drive));
-        browser.drive = Some(Drive::new(source.clone()));
-        browser.assets = Some(Assets::new(source));
-        browser
+        )
     }
 
     pub(crate) fn ssh(
@@ -1980,6 +1982,8 @@ impl Drop for Browser {
 
 #[derive(Clone)]
 pub(crate) enum DeliveryConnection {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedDrive),
     Unsupported,
     Local,
     Ssh(crate::ssh_workspace::SshWorkspace),
@@ -2056,6 +2060,8 @@ impl DeliveryConnection {
                 Duration::from_secs(3),
             ),
             Self::Ssh(workspace) => workspace.request(request),
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => drive.workspace_request(request),
             _ => Err(std::io::Error::other("workspace is not connected")),
         }
     }
@@ -2135,6 +2141,15 @@ impl DeliveryConnection {
                     instance,
                 }
             }
+            #[cfg(target_os = "ios")]
+            Self::Peer {
+                via, fingerprint, ..
+            } if fingerprint == &origin.node && matches!(via.as_ref(), Self::Paired(_)) => {
+                let Self::Paired(drive) = via.as_ref() else {
+                    unreachable!()
+                };
+                FileLinkOrigin::Paired(drive.document_source(origin))
+            }
             Self::Peer { fingerprint, .. } if fingerprint == &origin.node => {
                 FileLinkOrigin::WorkspacePeer {
                     connection: self.clone(),
@@ -2143,6 +2158,8 @@ impl DeliveryConnection {
                     instance,
                 }
             }
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => FileLinkOrigin::Paired(drive.document_source(origin)),
             Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
                 return Err(String::from("Document source is not connected.").into())
             }

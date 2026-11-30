@@ -584,7 +584,7 @@ fn open_workdir_file(
 }
 
 /// Serve only VFS reads within the folder explicitly shared with paired iPads.
-pub(super) fn paired_drive(operation: Operation) -> Reply {
+pub(crate) fn paired_drive(operation: Operation) -> Reply {
     use std::io::Read as _;
 
     #[derive(Deserialize)]

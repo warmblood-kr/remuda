@@ -419,6 +419,7 @@ pub fn mint_operator_join_line(
     address: SocketAddr,
     standby: &str,
     terminal: bool,
+    documents: bool,
 ) -> io::Result<join_line::OperatorJoinLine> {
     let (local, registry) = nodes()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
@@ -432,7 +433,9 @@ pub fn mint_operator_join_line(
     let standby_fingerprint = standby.node_fp.clone();
     resolve_target(&standby_fingerprint, None)?;
     let invitation = mint_invitation(address, |store| {
-        if terminal {
+        if documents {
+            store.mint_documents_operator(&standby_fingerprint, terminal)
+        } else if terminal {
             store.mint_terminal_operator(&standby_fingerprint)
         } else {
             store.mint_operator(&standby_fingerprint)

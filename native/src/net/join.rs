@@ -139,6 +139,56 @@ fn is_screen_transport_failure(error: &io::Error) -> bool {
     }
 }
 
+pub(super) const CLIENT_WORKSPACE_DOCUMENT: &[u8] = b"remuda-operator-workspace-document-v1\n";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OperatorDocumentRequest {
+    pub source: Option<String>,
+    pub operation: remuda_core::protocol::WorkspaceDocumentOp,
+}
+
+/// Read or acknowledge a document through the same authenticated device identity
+/// when the gateway changes. The source is the publication's node fingerprint.
+pub fn operator_workspace_document(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    source: Option<&str>,
+    operation: &remuda_core::protocol::WorkspaceDocumentOp,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    use remuda_core::protocol::WorkspaceDocumentOp;
+    let mut payload = CLIENT_WORKSPACE_DOCUMENT.to_vec();
+    serde_json::to_writer(
+        &mut payload,
+        &OperatorDocumentRequest {
+            source: source.map(str::to_owned),
+            operation: operation.clone(),
+        },
+    )?;
+    let timeout = match operation {
+        WorkspaceDocumentOp::Poll { .. } | WorkspaceDocumentOp::Finish { .. } => {
+            Duration::from_millis(950)
+        }
+        _ => Duration::from_secs(5),
+    };
+    read_with_standby(
+        timestamp_seconds,
+        standby.filter(|route| route.documents),
+        |route, now| {
+            let (address, key) = route.map_or((address, issuer_public), |gateway| {
+                (gateway.address, &gateway.public_key)
+            });
+            let reply =
+                exchange_with_timeout(address, key, initiator_private, now, &payload, timeout)?;
+            serde_json::from_slice(&reply).map_err(io::Error::other)
+        },
+    )
+    .map(|(reply, _)| reply)
+}
+
 pub(super) const CLIENT_DRIVE: &[u8] = b"remuda-client-drive-v1\n";
 
 pub fn client_drive(
@@ -179,6 +229,49 @@ pub fn client_read_drive(
     })
 }
 
+/// Read Drive through a gateway that has explicitly enabled document access.
+pub fn client_drive_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    operation: &super::browser::Operation,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<super::browser::Reply> {
+    read_with_standby(
+        timestamp_seconds,
+        standby.filter(|route| route.documents),
+        |route, now| {
+            let (address, key) = route.map_or((address, issuer_public), |gateway| {
+                (gateway.address, &gateway.public_key)
+            });
+            client_drive(address, key, initiator_private, now, operation)
+        },
+    )
+    .map(|(reply, _)| reply)
+}
+
+pub fn client_read_drive_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    uri: &str,
+    standby: Option<&OperatorGateway>,
+) -> Result<Vec<u8>, super::browser::DriveReadError> {
+    super::browser::drive::read_file_using(uri, |operation| {
+        client_drive_with_standby(
+            address,
+            issuer_public,
+            initiator_private,
+            timestamp_seconds,
+            operation,
+            standby,
+        )
+        .map_err(|_| super::cluster_client::ClientError::BadResponse)
+    })
+}
+
 pub(super) const CLIENT_SESSION_FILE: &[u8] = b"remuda-client-session-file-v1\n";
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -209,6 +302,27 @@ pub fn client_session_file(
         &payload,
     )?;
     serde_json::from_slice(&reply).map_err(io::Error::other)
+}
+
+pub fn client_session_file_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    file: &ClientSessionFile,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    read_with_standby(
+        timestamp_seconds,
+        standby.filter(|route| route.documents),
+        |route, now| {
+            let (address, key) = route.map_or((address, issuer_public), |gateway| {
+                (gateway.address, &gateway.public_key)
+            });
+            client_session_file(address, key, initiator_private, now, file)
+        },
+    )
+    .map(|(reply, _)| reply)
 }
 
 pub(super) const CLIENT_TERMINAL_INPUT: &[u8] = b"remuda-client-terminal-input-v1\n";
@@ -446,6 +560,8 @@ pub struct OperatorGateway {
     pub expires_at: u64,
     #[serde(default)]
     pub terminal_input: bool,
+    #[serde(default)]
+    pub documents: bool,
 }
 
 pub(super) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";
@@ -584,11 +700,29 @@ fn exchange(
     timestamp_seconds: i64,
     payload: &[u8],
 ) -> io::Result<Vec<u8>> {
+    exchange_with_timeout(
+        address,
+        issuer_public,
+        initiator_private,
+        timestamp_seconds,
+        payload,
+        Duration::from_secs(10),
+    )
+}
+
+fn exchange_with_timeout(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    payload: &[u8],
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
     let sealed =
         super::frame::seal_request(initiator_private, issuer_public, timestamp_seconds, payload)?;
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut stream = TcpStream::connect_timeout(&address, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     write!(
         stream,
         "POST /cluster HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

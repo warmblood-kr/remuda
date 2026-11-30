@@ -133,6 +133,7 @@ type JoinAdmitter = Arc<dyn Fn(&[u8], Option<&str>) -> io::Result<()> + Send + S
 type FrameDispatcher = Arc<dyn Fn(&[u8], &[u8]) -> io::Result<Vec<u8>> + Send + Sync>;
 
 struct ListenerState {
+    daemon_path: Option<std::path::PathBuf>,
     browser: Option<Arc<super::browser::Service>>,
     responder_private: Zeroizing<Vec<u8>>,
     replay: Arc<Mutex<replay::ReplayWindow>>,
@@ -443,6 +444,7 @@ pub(crate) fn bind_with_security(
     let listener = Listener {
         socket,
         state: Arc::new(ListenerState {
+            daemon_path: Some(daemon_path.to_path_buf()),
             responder_private,
             replay: Arc::clone(&security.replay),
             unknown_replay: Arc::clone(&security.unknown_replay),
@@ -1160,6 +1162,7 @@ fn authorize_remote_request_with_control(
         Request::ClusterRegistrySync { .. }
             | Request::ClusterRegistryUpdate { .. }
             | Request::ClusterOperatorGrant { .. }
+            | Request::WorkspaceOperatorDocument { .. }
             | Request::ClusterVfsIndexSync { .. }
             | Request::ClusterVfsChanges { .. }
             | Request::ClusterVfsIndexUpdate { .. }
@@ -1410,6 +1413,23 @@ fn dispatch_payload(
             })
             .map_err(|_| io::Error::other("registry acknowledgement encode failed"))
         }
+        request @ Request::WorkspaceOperatorDocument { .. } => {
+            let result = if trusted_operator_document_gateway(peer_static) {
+                crate::remote_front::forward_request_with_timeout(
+                    daemon_path,
+                    &request,
+                    Duration::from_secs(3),
+                )
+                .map_err(io::Error::other)
+            } else {
+                Err(permission_denied())
+            };
+            match result {
+                Ok(bytes) => Ok(bytes),
+                Err(error) => serde_json::to_vec(&Response::error(error.to_string()))
+                    .map_err(io::Error::other),
+            }
+        }
         Request::WorkspaceDocument(operation) => {
             forward_workspace_document(operation, peer_static, daemon_path)
         }
@@ -1567,6 +1587,77 @@ fn handle_connection_with(stream: TcpStream, context: ConnectionHandlerContext) 
     );
 }
 
+fn trusted_operator_document_gateway(key: &[u8]) -> bool {
+    fn load(key: &[u8]) -> io::Result<bool> {
+        use std::io::Read as _;
+        let directory = cluster::storage::cluster_state_dir()?.join("cluster");
+        let path = directory.join("operator-document-gateways.json");
+        cluster::storage::check_existing_private_file(&path)?;
+        let file = std::fs::File::open(&path)?;
+        cluster::storage::check_private_file(&file, "operator document gateways", &path)?;
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        if bytes.len() > 4096 {
+            return Ok(false);
+        }
+        let allowed: Vec<String> = serde_json::from_slice(&bytes)?;
+        Ok(allowed.contains(&cluster::encoding::fingerprint(key)))
+    }
+    load(key).unwrap_or(false)
+}
+
+fn operator_document_reply(
+    state: &ListenerState,
+    peer_static: &[u8],
+    payload: &[u8],
+) -> io::Result<Response> {
+    use remuda_core::protocol::WorkspaceDocumentOp;
+    let operator_key = peer_static.try_into().map_err(io::Error::other)?;
+    let request: super::join::OperatorDocumentRequest = serde_json::from_slice(payload)?;
+    let (local, registry) = cluster::nodes()?.ok_or_else(permission_denied)?;
+    if request.operation == WorkspaceDocumentOp::Peers && request.source.is_none() {
+        let nodes = registry
+            .authorized_nodes
+            .iter()
+            .filter(|node| {
+                node.state == NodeState::Admitted
+                    && (node.endpoint.is_some() || node.node_fp == local.node_fp)
+            })
+            .take(16)
+            .map(|node| node.node_fp.clone())
+            .collect();
+        return Ok(Response::Value(serde_json::to_string(
+            &super::browser::Reply::WorkspacePeers(nodes),
+        )?));
+    }
+    let source = request.source.ok_or_else(permission_denied)?;
+    let quick = matches!(
+        request.operation,
+        WorkspaceDocumentOp::Poll { .. } | WorkspaceDocumentOp::Finish { .. }
+    );
+    let operation = Request::WorkspaceOperatorDocument {
+        operator_key,
+        operation: request.operation,
+    };
+    let timeout = if quick {
+        Duration::from_millis(725)
+    } else {
+        Duration::from_secs(4)
+    };
+    if source == local.node_fp {
+        let path = state.daemon_path.as_deref().ok_or_else(permission_denied)?;
+        let bytes = crate::remote_front::forward_request_with_timeout(path, &operation, timeout)
+            .map_err(io::Error::other)?;
+        return serde_json::from_slice(&bytes).map_err(io::Error::other);
+    }
+    let peer = cluster::resolve_target(&source, None)?;
+    let private = cluster::identity::load_static_private_key()?;
+    super::cluster_client::ClusterClient::system()
+        .with_request_timeout(timeout)
+        .request(peer.address, &peer.pinned_static_key, &private, &operation)
+        .map_err(io::Error::other)
+}
+
 fn operator_grant_authority() -> io::Result<(
     cluster::operator_grant::OperatorGrantStore,
     [u8; 32],
@@ -1661,9 +1752,30 @@ fn paired_client_may_send_terminal_input(state: &ListenerState, client: &[u8]) -
         .unwrap_or(false)
 }
 
+fn paired_client_may_read_documents(state: &ListenerState, client: &[u8]) -> bool {
+    state.join_tokens.client_may_send_terminal_input(client)
+        || paired_operator_may_read_documents(state, client)
+}
+
+fn paired_operator_may_read_documents(state: &ListenerState, client: &[u8]) -> bool {
+    if state.join_tokens.operator_may_read_documents(client) {
+        return true;
+    }
+    let Ok(client) = <&[u8; 32]>::try_from(client) else {
+        return false;
+    };
+    let Ok((store, writer, _)) = operator_grant_authority() else {
+        return false;
+    };
+    store.permits_documents(&writer, client).unwrap_or(false)
+}
+
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use super::join;
     let payload = opened.payload.as_slice();
+    if payload.starts_with(join::CLIENT_WORKSPACE_DOCUMENT) {
+        return paired_operator_may_read_documents(state, &opened.peer_static);
+    }
     if payload == join::OPERATOR_STANDBY_STATUS {
         return state
             .join_tokens
@@ -1690,13 +1802,10 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
     if payload.starts_with(join::CLIENT_TERMINAL_INPUT) {
         return paired_client_may_send_terminal_input(state, &opened.peer_static);
     }
-    [
-        join::CLIENT_TERMINAL_SCREEN,
-        join::CLIENT_SESSION_FILE,
-        join::CLIENT_DRIVE,
-    ]
-    .iter()
-    .any(|prefix| payload.starts_with(prefix))
+    if payload.starts_with(join::CLIENT_SESSION_FILE) || payload.starts_with(join::CLIENT_DRIVE) {
+        return paired_client_may_read_documents(state, &opened.peer_static);
+    }
+    payload.starts_with(join::CLIENT_TERMINAL_SCREEN)
         && state
             .join_tokens
             .client_may_send_terminal_input(&opened.peer_static)
@@ -1743,6 +1852,28 @@ fn handle_unadmitted_peer(
             }
         }
         return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
+    }
+    if let Some(payload) = opened
+        .payload
+        .strip_prefix(super::join::CLIENT_WORKSPACE_DOCUMENT)
+    {
+        let mut response = Response::error("operator document access denied");
+        if paired_operator_may_read_documents(&state, &opened.peer_static) {
+            if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
+                response = operator_document_reply(&state, &opened.peer_static, payload)
+                    .unwrap_or_else(|error| Response::error(error.to_string()));
+                if !paired_operator_may_read_documents(&state, &opened.peer_static) {
+                    response = Response::error("operator document access denied");
+                }
+            } else {
+                response = Response::RateLimited;
+            }
+        }
+        return send_encrypted_response(
+            stream,
+            opened,
+            &serde_json::to_vec(&response).unwrap_or_default(),
+        );
     }
     if opened.payload == super::join::OPERATOR_STANDBY_STATUS {
         let standby = state.limiter.acquire_peer(peer_fp).and_then(|_permit| {
@@ -1823,10 +1954,7 @@ fn handle_unadmitted_peer(
         .payload
         .strip_prefix(super::join::CLIENT_SESSION_FILE)
     {
-        let reply = if !state
-            .join_tokens
-            .client_may_send_terminal_input(&opened.peer_static)
-        {
+        let reply = if !paired_client_may_read_documents(&state, &opened.peer_static) {
             Response::error("session file access denied")
         } else if let Ok(file) = serde_json::from_slice::<super::join::ClientSessionFile>(payload) {
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
@@ -1839,10 +1967,7 @@ fn handle_unadmitted_peer(
                 };
                 let reply =
                     client_workspace_request(&file.node, &request, &opened.peer_static, dispatch);
-                if state
-                    .join_tokens
-                    .client_may_send_terminal_input(&opened.peer_static)
-                {
+                if paired_client_may_read_documents(&state, &opened.peer_static) {
                     reply
                 } else {
                     Response::error("session file access denied")
@@ -1859,19 +1984,13 @@ fn handle_unadmitted_peer(
     if let Some(payload) = opened.payload.strip_prefix(super::join::CLIENT_DRIVE) {
         use super::browser::Reply;
         let mut reply = Reply::Denied;
-        if state
-            .join_tokens
-            .client_may_send_terminal_input(&opened.peer_static)
-        {
+        if paired_client_may_read_documents(&state, &opened.peer_static) {
             if let (Some(_permit), Ok(operation)) = (
                 state.limiter.acquire_peer(peer_fp),
                 serde_json::from_slice(payload),
             ) {
                 reply = super::browser::paired_drive(operation);
-                if !state
-                    .join_tokens
-                    .client_may_send_terminal_input(&opened.peer_static)
-                {
+                if !paired_client_may_read_documents(&state, &opened.peer_static) {
                     reply = Reply::Denied;
                 }
             }
@@ -2344,9 +2463,10 @@ fn issue_operator_standby(
     let (standby, update) = store
         .prepare_operator_read_grant(client)?
         .ok_or_else(permission_denied)?;
-    let (expires_at, terminal_input) = match update.permission {
-        OperatorGrantPermission::Read { expires_at, .. } => (expires_at, false),
-        OperatorGrantPermission::Terminal { expires_at, .. } => (expires_at, true),
+    let expires_at = match update.permission {
+        OperatorGrantPermission::Read { expires_at, .. }
+        | OperatorGrantPermission::Terminal { expires_at, .. }
+        | OperatorGrantPermission::Documents { expires_at, .. } => expires_at,
         OperatorGrantPermission::Revoked => return Err(permission_denied()),
     };
     let client: [u8; 32] = client.try_into().map_err(io::Error::other)?;
@@ -2358,7 +2478,8 @@ fn issue_operator_standby(
         address,
         public_key,
         expires_at,
-        terminal_input,
+        terminal_input: update.permission.allows_terminal_input(),
+        documents: update.permission.allows_documents(),
     })
 }
 
@@ -2880,6 +3001,7 @@ mod tests {
                 JoinTokenStore::open_at(&state_dir, Arc::new(crate::SystemWallClock::new()))
                     .unwrap();
             let state = Arc::new(ListenerState {
+                daemon_path: None,
                 responder_private: Zeroizing::new(responder_private),
                 replay: Arc::new(Mutex::new(replay::ReplayWindow::new(REPLAY_CAPACITY))),
                 unknown_replay: Arc::new(Mutex::new(replay::ReplayWindow::new(
@@ -2963,6 +3085,7 @@ mod tests {
                 JoinTokenStore::open_at(&state_dir, Arc::new(crate::SystemWallClock::new()))
                     .unwrap();
             let state = Arc::new(ListenerState {
+                daemon_path: None,
                 responder_private: Zeroizing::new(responder_private),
                 replay: Arc::new(Mutex::new(replay::ReplayWindow::new(REPLAY_CAPACITY))),
                 unknown_replay: Arc::new(Mutex::new(replay::ReplayWindow::new(

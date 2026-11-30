@@ -25,7 +25,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -77,6 +77,7 @@ struct Pairing {
 
 pub(super) struct PairedWorkspace {
     profile: Profile,
+    drive_standby: Arc<RwLock<Option<OperatorGateway>>>,
     pub(super) issuer: String,
     pub(super) issuer_label: String,
     next_refresh: Instant,
@@ -118,7 +119,7 @@ impl PairedTransport {
                 else {
                     return Err(io::Error::other("Unsupported document operation."));
                 };
-                join::client_session_file(
+                join::client_session_file_with_standby(
                     self.profile.address,
                     &key,
                     &private,
@@ -131,6 +132,7 @@ impl PairedTransport {
                         offset,
                         revision,
                     },
+                    self.profile.standby.as_ref(),
                 )
             },
         )
@@ -235,18 +237,89 @@ struct Profile {
 }
 
 #[derive(Clone)]
-pub(crate) struct PairedDrive(Profile);
+pub(crate) struct PairedDrive {
+    profile: Profile,
+    standby: Arc<RwLock<Option<OperatorGateway>>>,
+}
 
 impl PairedDrive {
+    pub(crate) fn is_operator(&self) -> bool {
+        self.profile.standby_fingerprint.is_some() || self.profile.standby.is_some()
+    }
+
+    pub(crate) fn workspace_request(&self, request: &Request) -> io::Result<Response> {
+        use remuda_core::protocol::WorkspaceDocumentOp;
+        let (source, operation) = match request {
+            Request::WorkspaceDocument(WorkspaceDocumentOp::Peers) => {
+                (None, &WorkspaceDocumentOp::Peers)
+            }
+            Request::WorkspaceDocument(operation) => (self.profile.issuer.as_deref(), operation),
+            Request::WorkspacePeerDocument { peer, operation } => (Some(peer.as_str()), operation),
+            _ => return Err(io::Error::other("unsupported operator document request")),
+        };
+        let (key, private) = self.profile.credentials()?;
+        let standby = self.standby.read().ok().and_then(|route| route.clone());
+        let response = join::operator_workspace_document(
+            self.profile.address,
+            &key,
+            &private,
+            timestamp()?,
+            source,
+            operation,
+            standby.as_ref(),
+        )?;
+        if matches!(operation, WorkspaceDocumentOp::Peers) {
+            if let Response::Value(value) = response {
+                use remuda_native::net::browser::Reply;
+                if let Reply::WorkspacePeers(mut peers) = serde_json::from_str(&value)? {
+                    peers.retain(|peer| Some(peer.as_str()) != self.profile.issuer.as_deref());
+                    return Ok(Response::Value(serde_json::to_string(
+                        &Reply::WorkspacePeers(peers),
+                    )?));
+                }
+                return Ok(Response::Value(value));
+            }
+        }
+        Ok(response)
+    }
+
+    pub(crate) fn document_source(
+        &self,
+        origin: &remuda_core::protocol::BrowserDocumentOrigin,
+    ) -> PairedTransport {
+        let mut profile = self.profile.clone();
+        profile.standby = self.standby.read().ok().and_then(|route| route.clone());
+        PairedTransport {
+            profile,
+            target: ClientTerminalTarget {
+                node: origin.node.clone(),
+                name: origin.session.clone(),
+                instance_id: origin.instance_id.clone(),
+            },
+            cancelled: Default::default(),
+        }
+    }
+
     pub(crate) fn list(
         &self,
         operation: &remuda_native::net::browser::Operation,
     ) -> Result<remuda_native::net::browser::DriveListing, String> {
         use remuda_native::net::browser::Reply;
-        let (key, private) = self.0.credentials().map_err(|error| error.to_string())?;
+        let (key, private) = self
+            .profile
+            .credentials()
+            .map_err(|error| error.to_string())?;
         let now = timestamp().map_err(|error| error.to_string())?;
-        match join::client_drive(self.0.address, &key, &private, now, operation)
-            .map_err(|error| error.to_string())?
+        let standby = self.standby.read().ok().and_then(|route| route.clone());
+        match join::client_drive_with_standby(
+            self.profile.address,
+            &key,
+            &private,
+            now,
+            operation,
+            standby.as_ref(),
+        )
+        .map_err(|error| error.to_string())?
         {
             Reply::Directory(listing) => Ok(listing),
             Reply::Denied => {
@@ -257,10 +330,21 @@ impl PairedDrive {
     }
 
     pub(crate) fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
-        let (key, private) = self.0.credentials().map_err(|error| error.to_string())?;
+        let (key, private) = self
+            .profile
+            .credentials()
+            .map_err(|error| error.to_string())?;
         let now = timestamp().map_err(|error| error.to_string())?;
-        join::client_read_drive(self.0.address, &key, &private, now, uri)
-            .map_err(|error| error.to_string())
+        let standby = self.standby.read().ok().and_then(|route| route.clone());
+        join::client_read_drive_with_standby(
+            self.profile.address,
+            &key,
+            &private,
+            now,
+            uri,
+            standby.as_ref(),
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -1134,9 +1218,14 @@ fn paired_browser(
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
     let mut gui = LocalGui::new();
-    let drive = PairedDrive(profile.clone());
+    let drive_standby = Arc::new(RwLock::new(profile.standby.clone()));
+    let drive = PairedDrive {
+        profile: profile.clone(),
+        standby: drive_standby.clone(),
+    };
     gui.paired = Some(PairedWorkspace {
         profile,
+        drive_standby,
         issuer: String::new(),
         issuer_label: String::new(),
         next_refresh: Instant::now() + Duration::from_secs(12),
@@ -1304,6 +1393,9 @@ impl LocalGui {
         if let Some(refresh) = &workspace.refresh {
             let result = refresh.try_recv().map(|(standby, nodes)| {
                 if let Some(standby) = standby {
+                    if let Ok(mut route) = workspace.drive_standby.write() {
+                        *route = Some(standby.clone());
+                    }
                     workspace.profile.standby = Some(standby);
                 }
                 nodes
