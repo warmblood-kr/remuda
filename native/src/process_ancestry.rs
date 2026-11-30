@@ -920,5 +920,8 @@ mod tests {
 
 #[cfg(target_os = "ios")]
 pub(crate) fn parent_pid(_pid: u32) -> io::Result<Option<u32>> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "process ancestry on iPadOS"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process ancestry on iPadOS",
+    ))
 }

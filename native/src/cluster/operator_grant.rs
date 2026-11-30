@@ -85,11 +85,8 @@ impl OperatorGrantStore {
         })
     }
 
-    /// Apply a provision or revocation from a currently authorized grant writer.
-    ///
-    /// Callers must authenticate and authorize the writer for this receiver before
-    /// calling. Both identities are Noise static public keys. Revisions are scoped
-    /// to their pair and survive gateway restart, including revoked records.
+    /// Apply a provision or revocation from a writer authenticated by the caller.
+    /// Revisions are scoped to the writer and client and survive gateway restart.
     pub fn apply_authenticated(
         &self,
         writer: &[u8; 32],
