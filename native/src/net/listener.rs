@@ -3306,10 +3306,10 @@ mod tests {
         idle_timeout: Duration,
         read_timeout: Duration,
     ) -> (SocketTestServer, snow::Keypair, Arc<Mutex<Registry>>) {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let registry = Arc::new(Mutex::new(Registry {
@@ -3347,10 +3347,10 @@ mod tests {
 
     #[cfg(unix)]
     fn production_socket_server() -> (SocketTestServer, snow::Keypair) {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let server = SocketTestServer::start_production(
@@ -3567,10 +3567,10 @@ mod tests {
         expected_dispatches: usize,
     ) {
         let settings = TestControlSettings::new(setting);
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -3707,10 +3707,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_remote_input_dispatches_the_idempotent_batch() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let request = Request::Input {
@@ -3751,10 +3751,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_refuses_input_over_remote_batch_limit_with_typed_error() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -3793,10 +3793,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_refuses_rate_limited_input_with_typed_error() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -3833,10 +3833,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_charges_the_peer_budget_for_a_guarded_line() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -3874,10 +3874,10 @@ mod tests {
     #[test]
     fn socket_control_off_allows_input_and_refuses_resize_without_dispatch() {
         let settings = TestControlSettings::new(br#"{"allow_remote_control":false}"#);
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -3934,10 +3934,10 @@ mod tests {
         requests: &[Request],
     ) -> (Vec<u8>, Vec<cluster::audit::Entry>) {
         let settings = TestControlSettings::new(setting);
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let server = SocketTestServer::start_production_with_control_source(
@@ -4046,10 +4046,10 @@ mod tests {
     #[test]
     fn socket_malformed_setting_errors_without_dispatch() {
         let settings = TestControlSettings::new(br#"{"allow_remote_control":no}"#);
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -4083,10 +4083,10 @@ mod tests {
     #[test]
     fn socket_input_ignores_an_unreadable_control_setting() {
         let settings = TestControlSettings::new(br#"{"allow_remote_control":no}"#);
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -4271,7 +4271,7 @@ mod tests {
     fn admitted_network_peer_cannot_control_the_local_listener() {
         use crate::cluster::{AuthorizedNode, NodeState, Registry};
 
-        let pair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
@@ -4668,10 +4668,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn member_releases_ip_and_preauth_permits_before_dispatch() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let member = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let member = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
@@ -4732,10 +4732,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn production_serve_until_four_prefix_churn_preserves_member_200() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let member = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let member = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let member_public = member.public.clone();
@@ -5018,10 +5018,10 @@ mod tests {
         // A per-input bound catches a hang or a super-linear blow-up on one input
         // without failing slow, instrumented (coverage) CI builds.
         const PER_INPUT_LIMIT: Duration = Duration::from_secs(1);
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let initiator = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed = frame::seal_request(
@@ -5115,7 +5115,7 @@ mod tests {
 
     #[test]
     fn authorization_is_rechecked_after_a_held_request_before_data_returns() {
-        let pair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
@@ -5954,10 +5954,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn valid_token_admits_once_and_passes_optional_endpoint() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let admissions = Arc::new(Mutex::new(Vec::new()));
@@ -6031,7 +6031,7 @@ mod tests {
             JoinTokenStore::open_at(&server.state_dir, Arc::new(crate::SystemWallClock::new()))
                 .unwrap();
         let minted = token_store.mint().unwrap();
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let payload = serde_json::to_vec(&serde_json::json!({
@@ -6078,7 +6078,7 @@ mod tests {
             .unwrap();
         assert_eq!((status, body), (400, b"bad frame".to_vec()));
 
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let unknown_request = sealed_payload_request(
@@ -6088,7 +6088,7 @@ mod tests {
         );
         assert_eq!(server.exchange(unknown_request).0, 403);
 
-        let wrong_key = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let wrong_key = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         registry.lock().unwrap().authorized_nodes[0].static_pubkey =
@@ -6161,13 +6161,14 @@ mod tests {
         *server.state.unknown_replay.lock().unwrap() = replay::ReplayWindow::new(2);
         let join = br#"{"join":{"token":"bad"}}"#;
         for _ in 0..2 {
-            let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-                .generate_keypair()
-                .unwrap();
+            let unknown =
+                crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+                    .generate_keypair()
+                    .unwrap();
             let sealed = sealed_payload_request(&unknown, &server, join);
             assert_eq!(server.exchange(sealed).0, 200);
         }
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let (status, _) = server.exchange(sealed_payload_request(&unknown, &server, join));
@@ -6184,10 +6185,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn member_frame_seen_while_authorization_fails_cannot_replay_after_recovery() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let authorization_recovers = Arc::new(AtomicBool::new(false));
@@ -6231,7 +6232,7 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let before = server.state.replay.lock().unwrap().len();
@@ -6250,7 +6251,7 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed = sealed_payload_request(&unknown, &server, br#"{"join":{"token":"bad"}}"#);
@@ -6270,7 +6271,7 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let join = br#"{"join":{"token":"bad"}}"#;
@@ -6298,7 +6299,7 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let payload = serde_json::to_vec(&Request::List).unwrap();
@@ -6321,10 +6322,10 @@ mod tests {
     fn bad_join_tokens_are_rate_limited_without_writing_token_state() {
         use std::os::unix::fs::MetadataExt;
 
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let server = SocketTestServer::start_production(
@@ -6367,10 +6368,10 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
 
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let server = SocketTestServer::start_production(
@@ -6429,10 +6430,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn join_accepts_token_minted_by_another_store_immediately() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let server = SocketTestServer::start_with_admitter(
@@ -6469,10 +6470,10 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
 
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let admissions = Arc::new(AtomicUsize::new(0));
@@ -6565,10 +6566,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_input_is_admitted_with_control_off() {
-        let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let settings = TestControlSettings::new(br#"{"allow_remote_control":false}"#);
@@ -6762,7 +6763,7 @@ mod tests {
 
     #[test]
     fn member_authorization_refuses_unknown_and_revoked_keys() {
-        let pair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
@@ -6787,7 +6788,7 @@ mod tests {
 
     #[test]
     fn member_registry_snapshot_reloads_when_its_revision_changes() {
-        let pair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);

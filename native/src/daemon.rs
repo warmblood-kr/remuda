@@ -6260,7 +6260,7 @@ mod tests {
         let (identity, _) = crate::cluster::nodes()
             .unwrap()
             .expect("initialized local cluster identity");
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let payload = br#"{"join":{"token":"invalid"}}"#;

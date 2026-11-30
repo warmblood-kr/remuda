@@ -533,7 +533,7 @@ pub fn generate_client_key() -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     let params = "Noise_NN_25519_ChaChaPoly_SHA256"
         .parse()
         .map_err(io::Error::other)?;
-    let key = snow::Builder::new(params)
+    let key = crate::noise::builder(params)
         .generate_keypair()
         .map_err(io::Error::other)?;
     Ok(zeroize::Zeroizing::new(key.private))

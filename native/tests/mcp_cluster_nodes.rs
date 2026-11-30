@@ -254,7 +254,7 @@ impl Node {
         let params: snow::params::NoiseParams = "Noise_NN_25519_ChaChaPoly_SHA256"
             .parse()
             .expect("static Noise pattern");
-        let keypair = snow::Builder::new(params)
+        let keypair = remuda_native::noise::builder(params)
             .generate_keypair()
             .expect("generate a node keypair");
         Self {

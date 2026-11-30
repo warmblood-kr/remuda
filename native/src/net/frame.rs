@@ -42,7 +42,7 @@ pub fn seal_request(
     payload: &[u8],
 ) -> io::Result<SealedRequest> {
     let params = parse_pattern()?;
-    let mut handshake = snow::Builder::new(params)
+    let mut handshake = crate::noise::builder(params)
         .prologue(NOISE_PROLOGUE)
         .map_err(frame_error)?
         .local_private_key(initiator_private)
@@ -74,7 +74,7 @@ pub fn open_request(responder_private: &[u8], message: &[u8]) -> io::Result<Open
     let mut ephemeral = [0; 32];
     ephemeral.copy_from_slice(&message[..32]);
     reject_low_order_dh(responder_private, &ephemeral)?;
-    let mut handshake = snow::Builder::new(parse_pattern()?)
+    let mut handshake = crate::noise::builder(parse_pattern()?)
         .prologue(NOISE_PROLOGUE)
         .map_err(frame_error)?
         .local_private_key(responder_private)
@@ -114,7 +114,7 @@ pub(super) fn reject_low_order_dh(private_key: &[u8], public_key: &[u8]) -> io::
     }
     use snow::resolvers::CryptoResolver;
     let params = parse_pattern()?;
-    let resolver = snow::resolvers::DefaultResolver;
+    let resolver = crate::noise::Resolver;
     let mut dh = resolver.resolve_dh(&params.dh).ok_or_else(invalid_frame)?;
     dh.set(private_key);
     let mut shared = Zeroizing::new([0; 32]);
@@ -138,7 +138,8 @@ pub(super) fn request_with_low_order_key(
     responder_static: &[u8],
     low_order_static: bool,
 ) -> io::Result<Vec<u8>> {
-    use snow::resolvers::{CryptoResolver, DefaultResolver};
+    use crate::noise::Resolver;
+    use snow::resolvers::CryptoResolver;
     use snow::types::{Cipher, Dh, Hash, Random};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -190,7 +191,7 @@ pub(super) fn request_with_low_order_key(
 
     impl CryptoResolver for LowOrderResolver {
         fn resolve_rng(&self) -> Option<Box<dyn Random>> {
-            DefaultResolver.resolve_rng()
+            Resolver.resolve_rng()
         }
         fn resolve_dh(&self, choice: &snow::params::DHChoice) -> Option<Box<dyn Dh>> {
             let instance = self.dh_instances.fetch_add(1, Ordering::Relaxed);
@@ -200,19 +201,19 @@ pub(super) fn request_with_low_order_key(
                 instance == 1 && !self.zero_static
             };
             Some(Box::new(LowOrderDh {
-                inner: DefaultResolver.resolve_dh(choice)?,
+                inner: Resolver.resolve_dh(choice)?,
                 zero_public,
             }))
         }
         fn resolve_hash(&self, choice: &snow::params::HashChoice) -> Option<Box<dyn Hash>> {
-            DefaultResolver.resolve_hash(choice)
+            Resolver.resolve_hash(choice)
         }
         fn resolve_cipher(&self, choice: &snow::params::CipherChoice) -> Option<Box<dyn Cipher>> {
-            DefaultResolver.resolve_cipher(choice)
+            Resolver.resolve_cipher(choice)
         }
     }
 
-    let initiator = snow::Builder::new(parse_pattern()?)
+    let initiator = crate::noise::builder(parse_pattern()?)
         .generate_keypair()
         .map_err(frame_error)?;
     let resolver = LowOrderResolver {
@@ -583,10 +584,10 @@ mod tests {
 
     #[test]
     fn request_payload_limit_is_exactly_what_msg1_can_carry() {
-        let initiator = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         for (size, accepted) in [
@@ -600,10 +601,10 @@ mod tests {
 
     #[test]
     fn v1_response_payload_limit_includes_the_msg2_ephemeral_key() {
-        let initiator = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         for (size, accepted) in [(65_486, true), (65_487, true), (65_488, false)] {
@@ -622,7 +623,7 @@ mod tests {
     fn rejects_low_order_dh_result() {
         let private = [7; 32];
         assert!(reject_low_order_dh(&private, &[0; 32]).is_err());
-        let peer = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let peer = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         assert!(reject_low_order_dh(&private, &peer.public).is_ok());
@@ -630,10 +631,10 @@ mod tests {
 
     #[test]
     fn open_response_rejects_low_order_responder_ephemeral() {
-        let initiator = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed = seal_request(&initiator.private, &responder.public, 1000, b"request").unwrap();
@@ -645,7 +646,7 @@ mod tests {
 
     #[test]
     fn open_request_identifies_low_order_ephemeral_and_static_keys() {
-        let responder = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         for low_order_static in [false, true] {
@@ -658,16 +659,16 @@ mod tests {
 
     #[test]
     fn request_prologue_is_part_of_the_noise_handshake() {
-        let initiator = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed = seal_request(&initiator.private, &responder.public, 1000, b"request").unwrap();
         assert!(open_request(&responder.private, &sealed.message).is_ok());
 
-        let mut legacy = snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        let mut legacy = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .local_private_key(&initiator.private)
             .unwrap()
             .remote_public_key(&responder.public)
@@ -685,7 +686,7 @@ mod tests {
     }
 
     fn keypair() -> snow::Keypair {
-        snow::Builder::new(NOISE_PATTERN.parse().unwrap())
+        crate::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap()
     }

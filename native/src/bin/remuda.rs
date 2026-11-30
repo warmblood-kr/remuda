@@ -5510,9 +5510,10 @@ mod cluster_cli_tests {
     #[test]
     #[allow(clippy::disallowed_types)]
     fn mismatched_join_pin_fails_before_connecting() {
-        let keypair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let keypair =
+            remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+                .generate_keypair()
+                .unwrap();
         let expected = remuda_native::cluster::encoding::fingerprint(&keypair.public);
         let invitation = JoinLine {
             issuer_addr: "127.0.0.1:9".parse().unwrap(),

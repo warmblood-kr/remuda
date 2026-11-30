@@ -1,7 +1,7 @@
 //! Bounded authenticated channel. Platform verifies kernel identity first.
 //! Any framing/crypto/I/O failure consumes the connection, never resumes it.
 use super::wire::{read_frame, write_frame, MAX_HELLO};
-use snow::{Builder, HandshakeState, TransportState};
+use snow::{HandshakeState, TransportState};
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 use zeroize::Zeroize;
@@ -130,7 +130,7 @@ impl<T: LocalIo> Channel<T> {
     ) -> io::Result<Self> {
         io.prepare()?;
         let mut io = Deadline { inner: io, until };
-        let builder = Builder::new(
+        let builder = crate::noise::builder(
             "Noise_NNpsk0_25519_ChaChaPoly_SHA256"
                 .parse()
                 .map_err(error)?,

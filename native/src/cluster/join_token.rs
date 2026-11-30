@@ -773,7 +773,7 @@ fn hash_bytes(bytes: &[u8]) -> io::Result<String> {
     let params: snow::params::NoiseParams = NOISE_PATTERN
         .parse()
         .map_err(|error: snow::Error| io::Error::other(error))?;
-    let resolver = snow::resolvers::DefaultResolver;
+    let resolver = snow::resolvers::RingResolver;
     let mut hash = resolver
         .resolve_hash(&params.hash)
         .ok_or_else(|| io::Error::other("Snow SHA-256 provider is unavailable"))?;

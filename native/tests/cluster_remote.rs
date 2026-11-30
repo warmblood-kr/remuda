@@ -736,7 +736,9 @@ const RELAY_SOURCE: &str = "# Isolated design
 
 fn browser_test_key() -> snow::Keypair {
     let params = "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    snow::Builder::new(params).generate_keypair().unwrap()
+    remuda_native::noise::builder(params)
+        .generate_keypair()
+        .unwrap()
 }
 
 fn set_browser_policy(node: &mut Node, policy: serde_json::Value) {
@@ -4090,6 +4092,40 @@ fn selected_session_input_case(client_node: &Node, server_node: &Node, hosted: b
 }
 
 #[test]
+fn patched_noise_interoperates_with_the_previous_binary_in_both_directions() {
+    let Some(previous) = std::env::var_os("REMUDA_NOISE_COMPAT_BIN").map(PathBuf::from) else {
+        return;
+    };
+    let current = Node::start("patched-noise");
+    let previous = Node::start_with_binary("previous-noise", previous);
+    admit_pair(&current, &previous);
+    let current_listener = Listener::start(&current);
+    let previous_listener = Listener::start(&previous);
+    current.start_named_session("current-proof", "sleep 30");
+    previous.start_named_session("previous-proof", "sleep 30");
+    assert!(cluster_list(&current, &previous, &previous_listener)
+        .iter()
+        .any(|session| session.name == "previous-proof"));
+    let old_cli = previous
+        .command()
+        .args([
+            "cluster",
+            "call",
+            &current.fingerprint(),
+            "--addr",
+            &current_listener.address.to_string(),
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert!(old_cli.status.success(), "{old_cli:?}");
+    assert!(
+        String::from_utf8_lossy(&old_cli.stdout).contains("current-proof"),
+        "{old_cli:?}"
+    );
+}
+
+#[test]
 fn real_old_peer_rejects_the_view_and_the_tree_falls_back_to_plain_rows() {
     let Some(old) = std::env::var_os("REMUDA_OLD_PEER_BIN").map(PathBuf::from) else {
         eprintln!("skip: set REMUDA_OLD_PEER_BIN to a build that predates RenderedSessionList");
@@ -5261,7 +5297,7 @@ fn verify_rejected_peers(
     // Keep fingerprint/key consistent, but point this valid different pin at
     // the real server endpoint: authenticated Noise must reject the mismatch.
     let params = "Noise_KK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    let wrong_key = snow::Builder::new(params)
+    let wrong_key = remuda_native::noise::builder(params)
         .generate_keypair()
         .unwrap()
         .public;
