@@ -239,6 +239,21 @@ impl Document {
                             .px_3()
                             .bg(rgb(0xe8edf1))
                             .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" }),
+                        LineStyle::TableHeader => block
+                            .px_3()
+                            .bg(rgb(0xe8edf1))
+                            .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" })
+                            .font_weight(gpui::FontWeight::BOLD),
+                        LineStyle::TableRow => block.px_3().font_family(if cfg!(windows) {
+                            "Consolas"
+                        } else {
+                            "Menlo"
+                        }),
+                        LineStyle::Metadata => block
+                            .px_3()
+                            .bg(rgb(0xf1f4f7))
+                            .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" }),
+                        LineStyle::Footnote => block.pl_3().text_color(rgb(0x465565)),
                         LineStyle::Body => block,
                     };
                     body = body.child(block);
