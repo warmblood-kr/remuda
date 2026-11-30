@@ -937,9 +937,7 @@ impl Render for LocalGui {
         let layout_controls = self.selection.is_some()
             && docs.as_ref().is_some_and(|docs| {
                 let docs = docs.read(cx);
-                docs.has_document()
-                    && docs.has_split_layout()
-                    && (workspace_wide || docs.maximized().is_some())
+                docs.has_document() && workspace_wide
             });
         let pane_width = if narrow { width } else { width - sidebar - 5. };
         let (terminal_width, document_width) = if split {
@@ -977,75 +975,45 @@ impl Render for LocalGui {
             .content_tabs_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let content_tabs = docs
-            .as_ref()
-            .filter(|docs| !workspace_wide || !layout_controls || docs.read(cx).unseen_document())
-            .map(|docs| {
-                let unread = docs.read(cx).unseen_document();
-                div()
+        let content_tabs = docs.as_ref().filter(|_| !workspace_wide).map(|docs| {
+            let unread = docs.read(cx).unseen_document();
+            div().flex().gap_2().px_3().py_1().child(
+                Tabs::new("local-content-tabs")
+                    .track_focus(&content_tabs_focus)
                     .flex()
                     .gap_2()
-                    .px_3()
-                    .py_1()
                     .child(
-                        Tabs::new("local-content-tabs")
-                            .track_focus(&content_tabs_focus)
-                            .flex()
-                            .gap_2()
-                            .child(
-                                tab(
-                                    "local-terminal-tab",
-                                    "Terminal",
-                                    !document_selected,
-                                    gpui_kit::assets::IconName::Terminal,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.node_details_requested = false;
-                                        if let Some(docs) = &this.documents {
-                                            docs.update(cx, |docs, cx| docs.select_terminal(cx));
-                                        }
-                                        this.focus_terminal_input(window, cx);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                tab(
-                                    "local-document-tab",
-                                    if unread { "Document •" } else { "Document" },
-                                    document_selected,
-                                    gpui_kit::assets::IconName::FileText,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        if let Some(docs) = &this.documents {
-                                            docs.update(cx, |docs, cx| {
-                                                docs.select_document(window, cx)
-                                            });
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                        tab(
+                            "local-terminal-tab",
+                            "Terminal",
+                            !document_selected,
+                            gpui_kit::assets::IconName::Terminal,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.node_details_requested = false;
+                            if let Some(docs) = &this.documents {
+                                docs.update(cx, |docs, cx| docs.select_terminal(cx));
+                            }
+                            this.focus_terminal_input(window, cx);
+                            cx.notify();
+                        })),
                     )
-                    .when(
-                        workspace_wide
-                            && self.selection.is_some()
-                            && docs.read(cx).has_document()
-                            && !docs.read(cx).has_split_layout(),
-                        |bar| {
-                            bar.child(button("local-split-tab", "Split view", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(docs) = &this.documents {
-                                        docs.update(cx, |docs, _| docs.select_split());
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                        },
-                    )
-            });
+                    .child(
+                        tab(
+                            "local-document-tab",
+                            if unread { "Document •" } else { "Document" },
+                            document_selected,
+                            gpui_kit::assets::IconName::FileText,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(docs) = &this.documents {
+                                docs.update(cx, |docs, cx| docs.select_document(window, cx));
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            )
+        });
         let entries = self.entries();
         let empty = entries.is_empty();
         let show_help = self.show_help;

@@ -47,6 +47,7 @@ gpui_kit::assets::icon_assets!(
         ChevronRight,
         Close,
         Database,
+        Download,
         File,
         FileCode,
         FileImage,
@@ -56,7 +57,7 @@ gpui_kit::assets::icon_assets!(
         MessageSquare,
         Minimize,
         RefreshCw,
-        Scan,
+        Image,
         ZoomIn,
     ]
 );
@@ -1836,6 +1837,9 @@ mod tests {
         view.update(cx, |_, cx| cx.notify());
         assert!(cx.debug_bounds("browser-document-body").unwrap().size.width > px(1000.));
 
+        assert!(cx.debug_bounds("local-terminal-tab").is_none());
+        assert!(cx.debug_bounds("document-layout").is_none());
+        cx.simulate_resize(gpui::size(px(840.), px(620.)));
         let terminal = cx.debug_bounds("local-terminal-tab").unwrap();
         cx.simulate_click(terminal.center(), gpui::Modifiers::none());
         assert!(cx.read(|app| {
@@ -1971,8 +1975,10 @@ mod tests {
         assert!(cx.debug_bounds("browser-document-body").is_some());
         assert!(cx.debug_bounds("session-pane").is_none());
         cx.simulate_resize(gpui::size(px(1120.), px(720.)));
-        let split = cx.debug_bounds("local-split-tab").unwrap();
-        cx.simulate_click(split.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("local-split-tab").is_none());
+        assert!(cx.debug_bounds("terminal-layout").is_some());
+        let tabs = cx.debug_bounds("document-tab-bar").unwrap();
+        assert!(tabs.contains(&cx.debug_bounds("document-layout").unwrap().center()));
         let divider = cx.debug_bounds("document-split-divider").unwrap();
         let document = cx.debug_bounds("browser-document-body").unwrap();
         let terminal_pane = cx.debug_bounds("session-pane").unwrap();
