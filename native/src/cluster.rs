@@ -12,6 +12,7 @@ pub mod leave;
 pub mod listener_config;
 pub mod listener_control;
 pub mod nodes;
+pub mod operator_grant;
 pub mod registry;
 pub mod replication;
 mod sealed;
@@ -405,6 +406,51 @@ fn record_join_success_with_schedule(
 
 /// Mint a join line for an explicitly selected listener endpoint.
 pub fn mint_join_line(address: std::net::SocketAddr) -> io::Result<join_line::JoinLine> {
+    mint_invitation(address, join_token::JoinTokenStore::mint)
+}
+
+/// Mint an invitation that can only be redeemed for scoped client access.
+pub fn mint_client_join_line(address: std::net::SocketAddr) -> io::Result<join_line::JoinLine> {
+    mint_invitation(address, join_token::JoinTokenStore::mint_client)
+}
+
+/// Mint an operator invitation bound to one admitted standby gateway.
+pub fn mint_operator_join_line(
+    address: SocketAddr,
+    standby: &str,
+    terminal: bool,
+    documents: bool,
+) -> io::Result<join_line::OperatorJoinLine> {
+    let (local, registry) = nodes()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
+    let standby = resolve_node(&registry.authorized_nodes, standby)?;
+    if standby.node_fp == local.node_fp || standby.state != NodeState::Admitted {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "standby must be another admitted node",
+        ));
+    }
+    let standby_fingerprint = standby.node_fp.clone();
+    resolve_target(&standby_fingerprint, None)?;
+    let invitation = mint_invitation(address, |store| {
+        if documents {
+            store.mint_documents_operator(&standby_fingerprint, terminal)
+        } else if terminal {
+            store.mint_terminal_operator(&standby_fingerprint)
+        } else {
+            store.mint_operator(&standby_fingerprint)
+        }
+    })?;
+    Ok(join_line::OperatorJoinLine {
+        invitation,
+        standby_fingerprint,
+    })
+}
+
+fn mint_invitation(
+    address: std::net::SocketAddr,
+    mint: impl FnOnce(&join_token::JoinTokenStore) -> io::Result<join_token::MintedJoinToken>,
+) -> io::Result<join_line::JoinLine> {
     {
         let dir = storage::cluster_state_dir()?.join("cluster");
         let node = identity::load_identity_at(&dir)?;
@@ -412,7 +458,7 @@ pub fn mint_join_line(address: std::net::SocketAddr) -> io::Result<join_line::Jo
             &dir,
             std::sync::Arc::new(crate::SystemWallClock::new()),
         )?;
-        let token = token_store.mint()?;
+        let token = mint(&token_store)?;
         Ok(join_line::JoinLine {
             issuer_addr: address,
             issuer_fingerprint: node.node_fp,

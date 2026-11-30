@@ -85,7 +85,7 @@ pub fn fingerprint(public_key: &[u8]) -> String {
     let params: snow::params::NoiseParams = "Noise_NN_25519_ChaChaPoly_SHA256"
         .parse()
         .expect("static Noise pattern");
-    let resolver = snow::resolvers::DefaultResolver;
+    let resolver = snow::resolvers::RingResolver;
     let mut hash = resolver
         .resolve_hash(&params.hash)
         .expect("Snow SHA-256 provider");

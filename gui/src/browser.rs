@@ -39,6 +39,8 @@ struct Document {
 }
 
 enum DriveSource {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedDrive),
     Remote(Arc<Client>),
     Local,
     Workspace(DeliveryConnection),
@@ -52,6 +54,8 @@ impl DriveSource {
                     connection.workspace_request(op)
                 })
             }
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => return drive.read(uri),
             Self::Remote(client) => client.read_file(uri),
             Self::Local => remuda_native::net::browser::read_local_drive(uri),
         }
@@ -70,6 +74,11 @@ impl DriveSource {
                     _ => Err("Drive listing is unavailable on the connected node.".into()),
                 }
             }
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => drive.list(&match after {
+                Some(after) => Operation::ListMore { directory, after },
+                None => Operation::List { directory },
+            }),
             Self::Remote(client) => list(
                 client,
                 match after {
@@ -88,6 +97,8 @@ impl DriveSource {
 
 #[derive(Clone)]
 pub(crate) enum FileLinkOrigin {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedTransport),
     Local,
     ClusterPeer {
         peer: String,
@@ -386,6 +397,8 @@ impl DocumentTab {
 }
 
 enum BrowserMode {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedDrive),
     Standalone,
     Local,
     Ssh(crate::ssh_workspace::SshWorkspace),
@@ -508,10 +521,18 @@ impl Browser {
         let (send_document, documents) = mpsc::sync_channel(1);
         let (displayed, results) = mpsc::channel();
         let remote = client.map(Arc::new);
-        if remote.is_some() || (!cfg!(test) && !matches!(mode, BrowserMode::Standalone)) {
+        let workspace_bus = match &mode {
+            BrowserMode::Standalone => false,
+            #[cfg(target_os = "ios")]
+            BrowserMode::Paired(drive) => drive.is_operator(),
+            _ => true,
+        };
+        if remote.is_some() || (!cfg!(test) && workspace_bus) {
             let poller = remote.clone();
             let origin = match &mode {
                 BrowserMode::Standalone => DeliveryConnection::Unsupported,
+                #[cfg(target_os = "ios")]
+                BrowserMode::Paired(drive) => DeliveryConnection::Paired(drive.clone()),
                 BrowserMode::Local => DeliveryConnection::Local,
                 BrowserMode::Ssh(workspace) => DeliveryConnection::Ssh(workspace.clone()),
             };
@@ -531,6 +552,8 @@ impl Browser {
                     DeliveryConnection::Ssh(workspace.clone()),
                 )),
                 BrowserMode::Standalone => None,
+                #[cfg(target_os = "ios")]
+                BrowserMode::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
             })
             .map(Arc::new);
         let drive = source.clone().map(Drive::new);
@@ -576,6 +599,23 @@ impl Browser {
             String::new(),
             BrowserMode::Local,
             client,
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        )
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn paired(
+        drive: crate::ipad_pairing::PairedDrive,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        Self::new(
+            String::new(),
+            BrowserMode::Paired(drive),
+            None,
             None,
             Screen::default(),
             focus,
@@ -1617,9 +1657,6 @@ impl Browser {
                     .selected(selected)
                     .accessibility_label(full_name.clone())
                     .set_position(index + 1, count)
-                    .styles(|style| {
-                        style.selected(|style| style.bg(rgb(0x365370)).text_color(rgb(0xf4f6fc)))
-                    })
                     .pl_2()
                     .pr_1()
                     .py_1()
@@ -1627,7 +1664,7 @@ impl Browser {
                     .flex_none()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
                     .child(div().truncate().child(label))
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::session_tree::FullName(full_name.clone()))
@@ -1643,19 +1680,25 @@ impl Browser {
                             cx.notify();
                         }
                     }));
-                let close =
-                    styled_action_button(Button::new(("close-document-tab", generation as usize)))
-                        .debug_selector(move || {
-                            if selected {
-                                "close-document".into()
-                            } else {
-                                format!("close-document-{generation}")
-                            }
-                        })
-                        .flex_none()
-                        .accessibility_label(close_label)
-                        .child(IconName::Close);
+                let close = Button::new(("close-document-tab", generation as usize))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .line_height(gpui::TextStyle::default().line_height)
+                    .cursor_pointer()
+                    .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    .debug_selector(move || {
+                        if selected {
+                            "close-document".into()
+                        } else {
+                            format!("close-document-{generation}")
+                        }
+                    })
+                    .flex_none()
+                    .accessibility_label(close_label)
+                    .child(IconName::Close);
                 div()
+                    .id(("document-tab-group", generation as usize))
                     .debug_selector(move || format!("document-tab-group-{generation}"))
                     .flex()
                     .items_center()
@@ -1663,6 +1706,9 @@ impl Browser {
                     .rounded_sm()
                     .bg(rgb(if selected { 0x365370 } else { 0xd7dcde }))
                     .text_color(rgb(if selected { 0xf4f6fc } else { 0x1c2327 }))
+                    .when(!selected, |group| {
+                        group.hover(|style| style.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    })
                     .child(tab)
                     .child(close.on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this
@@ -1942,6 +1988,8 @@ impl Drop for Browser {
 
 #[derive(Clone)]
 pub(crate) enum DeliveryConnection {
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedDrive),
     Unsupported,
     Local,
     Ssh(crate::ssh_workspace::SshWorkspace),
@@ -2018,6 +2066,8 @@ impl DeliveryConnection {
                 Duration::from_secs(3),
             ),
             Self::Ssh(workspace) => workspace.request(request),
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => drive.workspace_request(request),
             _ => Err(std::io::Error::other("workspace is not connected")),
         }
     }
@@ -2097,6 +2147,15 @@ impl DeliveryConnection {
                     instance,
                 }
             }
+            #[cfg(target_os = "ios")]
+            Self::Peer {
+                via, fingerprint, ..
+            } if fingerprint == &origin.node && matches!(via.as_ref(), Self::Paired(_)) => {
+                let Self::Paired(drive) = via.as_ref() else {
+                    unreachable!()
+                };
+                FileLinkOrigin::Paired(drive.document_source(origin))
+            }
             Self::Peer { fingerprint, .. } if fingerprint == &origin.node => {
                 FileLinkOrigin::WorkspacePeer {
                     connection: self.clone(),
@@ -2105,6 +2164,8 @@ impl DeliveryConnection {
                     instance,
                 }
             }
+            #[cfg(target_os = "ios")]
+            Self::Paired(drive) => FileLinkOrigin::Paired(drive.document_source(origin)),
             Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
                 return Err(String::from("Document source is not connected.").into())
             }
@@ -2381,6 +2442,11 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             .map_err(|error| error.to_string())?;
             (Some(peer), bytes)
         }
+        #[cfg(target_os = "ios")]
+        FileLinkOrigin::Paired(transport) => (
+            Some(transport.source_node().to_owned()),
+            transport.read_session_file(url.as_str())?,
+        ),
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };
     #[cfg(any(target_os = "macos", windows))]
@@ -2512,7 +2578,7 @@ pub(crate) fn pane_layout_button(id: &'static str, maximized: bool) -> Button {
     }
 }
 
-fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+pub(crate) fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
     styled_action_button(Button::new(id).debug_selector(move || id.into()))
         .flex_none()
         .accessibility_label(label)
@@ -2685,6 +2751,12 @@ impl Render for Browser {
         div()
             .flex()
             .size_full()
+            .when(cfg!(target_os = "ios"), |root| {
+                let visible = crate::usable_workspace_bounds(window);
+                let top = visible.origin.y;
+                let bottom = window.viewport_size().height - visible.bottom();
+                root.pt(top).pb(bottom)
+            })
             .text_color(rgb(0x1c2327))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {

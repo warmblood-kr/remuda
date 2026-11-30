@@ -55,7 +55,7 @@ pub(super) fn check_identity_path(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, unix))]
-pub(super) fn init_identity_at(dir: &Path) -> io::Result<(NodeIdentity, bool)> {
+pub(crate) fn init_identity_at(dir: &Path) -> io::Result<(NodeIdentity, bool)> {
     match fs::symlink_metadata(dir) {
         Ok(_) => {
             check_identity_path(dir)?;
@@ -100,7 +100,7 @@ pub(super) fn init_identity_locked(dir: &Path) -> io::Result<(NodeIdentity, bool
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let keypair =
-                    snow::Builder::new(NOISE_PATTERN.parse().expect("static Noise pattern"))
+                    crate::noise::builder(NOISE_PATTERN.parse().expect("static Noise pattern"))
                         .generate_keypair()
                         .map_err(io::Error::other)?;
                 let private = Zeroizing::new(keypair.private);
@@ -132,7 +132,7 @@ pub(super) fn rotate_identity_locked(dir: &Path) -> io::Result<NodeIdentity> {
         }
         Err(error) => return Err(error),
     }
-    let keypair = snow::Builder::new(NOISE_PATTERN.parse().expect("static Noise pattern"))
+    let keypair = crate::noise::builder(NOISE_PATTERN.parse().expect("static Noise pattern"))
         .generate_keypair()
         .map_err(io::Error::other)?;
     let private = Zeroizing::new(keypair.private);
@@ -273,7 +273,7 @@ fn identity_from_parts(bytes: &[u8]) -> io::Result<NodeIdentity> {
     }
     use snow::resolvers::CryptoResolver;
     let params: snow::params::NoiseParams = NOISE_PATTERN.parse().expect("static Noise pattern");
-    let resolver = snow::resolvers::DefaultResolver;
+    let resolver = crate::noise::Resolver;
     let mut dh = resolver
         .resolve_dh(&params.dh)
         .expect("Snow Curve25519 provider");

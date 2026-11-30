@@ -481,6 +481,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::HostStoragePaths => Err(refusal("HostStoragePaths")),
         Request::WorkspaceDocument(_) => Err(refusal("WorkspaceDocument")),
         Request::WorkspacePeerDocument { .. } => Err(refusal("WorkspacePeerDocument")),
+        Request::WorkspaceOperatorDocument { .. } => Err(refusal("WorkspaceOperatorDocument")),
         Request::ForceClose {
             instance_id,
             confirm: true,
@@ -493,6 +494,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::SocketPublication => Err(refusal("SocketPublication")),
         Request::ClusterRegistrySync { .. } => Err(refusal("ClusterRegistrySync")),
         Request::ClusterRegistryUpdate { .. } => Err(refusal("ClusterRegistryUpdate")),
+        Request::ClusterOperatorGrant { .. } => Err(refusal("ClusterOperatorGrant")),
         Request::ClusterVfsIndexSync { .. } => Err(refusal("ClusterVfsIndexSync")),
         Request::ClusterVfsChanges { .. } => Err(refusal("ClusterVfsChanges")),
         Request::ClusterVfsIndexUpdate { .. } => Err(refusal("ClusterVfsIndexUpdate")),
@@ -921,6 +923,12 @@ mod tests {
             Request::ClusterRegistrySync {
                 digest: None,
                 offset: 0,
+            },
+            Request::WorkspaceOperatorDocument {
+                operator_key: [9; 32],
+                operation: remuda_core::protocol::WorkspaceDocumentOp::Poll {
+                    instance: "window".into(),
+                },
             },
             Request::ClusterRegistryUpdate {
                 update_json: "private-registry-update".into(),

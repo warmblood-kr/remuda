@@ -2,10 +2,13 @@ use objc2::{
     define_class, msg_send, rc::Retained, runtime::AnyObject, sel, DefinedClass, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSMenu, NSStatusBar,
-    NSVariableStatusItemLength,
+    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSCIImageRep, NSImage,
+    NSImageView, NSMenu, NSStatusBar, NSVariableStatusItemLength,
 };
-use objc2_foundation::{ns_string, MainThreadMarker, NSObject};
+use objc2_core_image::{CIColor, CIFilter, CIImage};
+use objc2_foundation::{
+    ns_string, MainThreadMarker, NSData, NSObject, NSPoint, NSRect, NSSize, NSString,
+};
 use std::io;
 
 define_class!(
@@ -25,6 +28,13 @@ define_class!(
         #[unsafe(method(openRemudaBrowser:))]
         fn open_browser(&self, _sender: &AnyObject) {
             super::open_browser();
+        }
+
+        #[unsafe(method(inviteIpad:))]
+        fn invite_ipad(&self, _sender: &AnyObject) {
+            if let Err(error) = show_client_invite(self.mtm()) {
+                show_dialog("Could not create an iPad invitation", &error.to_string(), true);
+            }
         }
 
         #[unsafe(method(aboutRemuda:))]
@@ -78,6 +88,12 @@ pub(super) fn run() -> io::Result<super::Action> {
             ns_string!(""),
         );
         browser.setTarget(Some(&target));
+        let invite = menu.addItemWithTitle_action_keyEquivalent(
+            ns_string!("Pair iPad…"),
+            Some(sel!(inviteIpad:)),
+            ns_string!(""),
+        );
+        invite.setTarget(Some(&target));
         let upgrade = menu.addItemWithTitle_action_keyEquivalent(
             ns_string!("Upgrade Remuda"),
             Some(sel!(upgradeRemuda:)),
@@ -111,6 +127,63 @@ pub(super) fn run() -> io::Result<super::Action> {
     app.run();
     status_bar.removeStatusItem(&item);
     Ok(target.ivars().get())
+}
+
+fn show_client_invite(mtm: MainThreadMarker) -> io::Result<()> {
+    use remuda_native::cluster::join_line::JoinLine;
+    let cli = super::installed_cli()?;
+    let result = super::cli_command(&cli, &["cluster", "invite", "--client"]).output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(
+            "The installed Remuda CLI could not create a client invitation.",
+        ));
+    }
+    let line = std::str::from_utf8(&result.stdout)
+        .map_err(io::Error::other)?
+        .trim_end();
+    let invite = JoinLine::decode_client(line)?;
+    let url = format!(
+        "remuda-ipad://pair?invite={}",
+        percent_encoding::utf8_percent_encode(line, percent_encoding::NON_ALPHANUMERIC)
+    );
+    let message = NSData::with_bytes(url.as_bytes());
+    // Core Image's QR generator implements setMessage:. Render with a white
+    // four-module border so Camera can distinguish the code on any appearance.
+    let qr = unsafe {
+        let filter = CIFilter::QRCodeGenerator();
+        let _: () = msg_send![&filter, setMessage: &*message];
+        let image: Option<Retained<CIImage>> = msg_send![&filter, outputImage];
+        let image =
+            image.ok_or_else(|| io::Error::other("Core Image could not generate the QR code."))?;
+        let extent = image.extent();
+        let border = 4.;
+        let padded = NSRect::new(
+            NSPoint::new(extent.origin.x - border, extent.origin.y - border),
+            NSSize::new(
+                extent.size.width + 2. * border,
+                extent.size.height + 2. * border,
+            ),
+        );
+        let white = CIImage::imageWithColor(&CIColor::whiteColor()).imageByCroppingToRect(padded);
+        image
+            .imageByCompositingOverImage(&white)
+            .imageBySamplingNearest()
+    };
+    let rep = NSCIImageRep::initWithCIImage(mtm.alloc(), &qr);
+    let size = NSSize::new(320., 320.);
+    let image = NSImage::initWithSize(mtm.alloc(), size);
+    image.addRepresentation(&rep);
+    let view = NSImageView::initWithFrame(mtm.alloc(), NSRect::new(NSPoint::new(0., 0.), size));
+    view.setImage(Some(&image));
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(ns_string!("Pair iPad"));
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "Scan with iPad Camera. This invitation can be used once within 10 minutes.\n\nFingerprint: {}",
+        invite.issuer_fingerprint
+    )));
+    alert.setAccessoryView(Some(&view));
+    alert.runModal();
+    Ok(())
 }
 
 pub(super) fn show_dialog(title: &str, message: &str, warning: bool) {
