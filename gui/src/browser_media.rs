@@ -126,6 +126,23 @@ fn raster_format(bytes: &[u8]) -> Option<ImageFormat> {
     })
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn native_html_fallback(path: &str, error: String) -> Document {
+    let title = path.rsplit('/').next().unwrap_or(path).to_owned();
+    Document {
+        title: title.clone(),
+        body: Body::Text(
+            document_html::Document {
+                title,
+                lines: vec![format!("Reader preview unavailable: {error}")],
+                links: Vec::new(),
+            },
+            Vec::new(),
+            Vec::new(),
+        ),
+    }
+}
+
 impl Document {
     /// Release uploaded textures when replacing this document. CPU pixels
     /// are reclaimed when the document and any in-flight references drop.

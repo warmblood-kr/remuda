@@ -33,6 +33,8 @@ struct Document {
     request: Option<DocumentRequest>,
     #[cfg(any(target_os = "macos", windows))]
     html: Option<Arc<[u8]>>,
+    #[cfg(any(target_os = "macos", windows))]
+    reader_available: bool,
 }
 
 enum DriveSource {
@@ -1630,7 +1632,7 @@ impl Browser {
         };
         let document = &tab.document;
         #[cfg(any(target_os = "macos", windows))]
-        let reader_active = !tab.native_html.selected;
+        let reader_active = !tab.native_html.selected && document.reader_available;
         #[cfg(not(any(target_os = "macos", windows)))]
         let reader_active = true;
         let presentation = (reader_active && tab.unseen()).then(|| {
@@ -2126,7 +2128,10 @@ fn serve(
                     Err(mpsc::TrySendError::Disconnected(_)) => return,
                     Err(mpsc::TrySendError::Full(_)) => outcome = Some(Outcome::ReadFailed),
                 },
-                Err(_) => outcome = Some(Outcome::ReadFailed),
+                Err(error) => {
+                    eprintln!("remuda: Open Document {}: {error}", loaded_request.id);
+                    outcome = Some(Outcome::ReadFailed);
+                }
             }
         }
         if let (Some(request), Some(outcome)) = (pending, outcome) {
@@ -2276,6 +2281,8 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         request: None,
         #[cfg(any(target_os = "macos", windows))]
         html: None,
+        #[cfg(any(target_os = "macos", windows))]
+        reader_available: true,
     })
 }
 
@@ -2288,15 +2295,20 @@ fn read(
         .map_err(|error| error.to_string())?
         .path;
     let bytes = load(&uri)?;
-    let media = browser_media::decode(&path, &bytes)?;
+    let decoded = browser_media::decode(&path, &bytes);
+    #[cfg(any(target_os = "macos", windows))]
+    let (media, reader_available) = match decoded {
+        Ok(media) => (media, true),
+        Err(error) if is_html_path(&path) && std::str::from_utf8(&bytes).is_ok() => {
+            (browser_media::native_html_fallback(&path, error), false)
+        }
+        Err(error) => return Err(error),
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let media = decoded?;
     let revision = remuda_native::cluster::vfs::sha256_hex(&bytes);
     #[cfg(any(target_os = "macos", windows))]
-    let html = path
-        .rsplit_once('.')
-        .is_some_and(|(_, extension)| {
-            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-        })
-        .then(|| Arc::from(bytes));
+    let html = is_html_path(&path).then(|| Arc::from(bytes));
     Ok(Document {
         uri,
         source_node: None,
@@ -2305,6 +2317,15 @@ fn read(
         request,
         #[cfg(any(target_os = "macos", windows))]
         html,
+        #[cfg(any(target_os = "macos", windows))]
+        reader_available,
+    })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn is_html_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
     })
 }
 
@@ -2617,6 +2638,17 @@ mod tests {
             assert_eq!(result.html.as_deref(), Some(html.as_slice()));
             assert_eq!(result.request, source);
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_preview_retains_html_that_exceeds_the_reader_limit() {
+        let html = format!("<html><p>Plan</p><!--{}--></html>", "a".repeat(849_561));
+        let uri = "remuda:///pilot/large.html";
+        assert!(browser_media::decode("large.html", html.as_bytes()).is_err());
+        let document = read(|_| Ok(html.as_bytes().to_vec()), uri.into(), None).unwrap();
+        assert_eq!(document.html.as_deref(), Some(html.as_bytes()));
+        assert!(!document.reader_available);
     }
 
     #[gpui::test]

@@ -138,7 +138,7 @@ impl Origin {
         };
         format!(
             "default-src 'none'; script-src {origin} 'unsafe-inline'; \
-            style-src {origin} 'unsafe-inline'; img-src {origin}; font-src {origin}; \
+            style-src {origin} 'unsafe-inline'; img-src {origin} data:; font-src {origin}; \
             base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
     }
