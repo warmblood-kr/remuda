@@ -226,7 +226,7 @@ fn client_wrong_pinned_key_fails_as_crypto() {
     let (client_node, server) = pair();
     let (_listener, address) = start_listener(&server);
     let (proxy_address, captured) = capture_proxy(address);
-    let wrong = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+    let wrong = remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
         .generate_keypair()
         .unwrap();
     let input = Request::Input {
@@ -276,9 +276,10 @@ fn test_server(
 ) -> (SocketAddr, snow::Keypair, std::thread::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
@@ -366,9 +367,10 @@ fn response_test_client() -> ClusterClient {
 #[test]
 fn client_obeys_total_timeout() {
     let (address, responder, task) = test_server(Vec::new(), Duration::from_millis(400));
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let started = Instant::now();
     let result = short_client().request(
         address,
@@ -389,9 +391,10 @@ fn client_obeys_total_timeout() {
 fn client_rejects_plaintext_200_as_crypto() {
     let (address, responder, task) =
         test_server(http_response(br#"{"Sessions":[]}"#), Duration::ZERO);
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -406,9 +409,10 @@ fn client_rejects_plaintext_200_as_crypto() {
 fn client_rejects_a_tampered_noise_message_two() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -419,9 +423,10 @@ fn client_rejects_a_tampered_noise_message_two() {
         *body.last_mut().unwrap() ^= 1;
         stream.write_all(&http_response(&body)).unwrap();
     });
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -434,9 +439,10 @@ fn client_rejects_a_tampered_noise_message_two() {
 
 #[test]
 fn client_rejects_a_low_order_pinned_key_before_connecting() {
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let address = "127.0.0.1:9".parse().unwrap();
     let result = short_client().request(address, &[0; 32], &initiator.private, &Request::List);
     assert!(matches!(result, Err(ClientError::Crypto)), "{result:?}");
@@ -447,12 +453,14 @@ fn client_reports_a_peer_that_is_not_listening() {
     let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let result = short_client().request(
         address,
         &responder.public,
@@ -466,9 +474,10 @@ fn client_reports_a_peer_that_is_not_listening() {
 fn client_uses_the_injected_wall_clock_for_msg1() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let responder_private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -505,9 +514,10 @@ fn client_uses_the_injected_wall_clock_for_msg1() {
     });
     let clock = std::sync::Arc::new(ManualWallClock::new(123_456));
     let client = ClusterClient::new(clock);
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let result = client.request(
         address,
         &responder.public,
@@ -527,9 +537,10 @@ fn client_rejects_oversized_response() {
         b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n".to_vec(),
         Duration::ZERO,
     );
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -549,9 +560,10 @@ fn client_rejects_a_real_oversized_response_body_before_reading_it() {
         b"HTTP/1.1 200 OK\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n".to_vec();
     response.extend(std::iter::repeat_n(b'x', 70_000));
     let (address, responder, task) = test_server(response, Duration::ZERO);
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -569,9 +581,10 @@ fn client_rejects_a_real_oversized_response_body_before_reading_it() {
 fn client_total_deadline_wins_over_a_slow_drip_below_the_read_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
@@ -583,9 +596,10 @@ fn client_total_deadline_wins_over_a_slow_drip_below_the_read_timeout() {
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let client = ClusterClient::with_timeouts(
         std::sync::Arc::new(ManualWallClock::new(1_800_000_000)),
         ClientTimeouts {
@@ -617,9 +631,10 @@ fn streaming_server(
 ) -> (SocketAddr, snow::Keypair, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -666,9 +681,10 @@ fn call(
     address: SocketAddr,
     responder: &snow::Keypair,
 ) -> Result<Response, ClientError> {
-    let initiator = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     client.request(
         address,
         &responder.public,

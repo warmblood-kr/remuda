@@ -1,8 +1,11 @@
+#[path = "../src/noise.rs"]
+mod noise;
+
 #[path = "../src/net/frame.rs"]
 mod frame;
 
 fn keypair() -> snow::Keypair {
-    snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+    remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
         .generate_keypair()
         .unwrap()
 }

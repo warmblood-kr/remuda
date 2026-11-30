@@ -67,7 +67,44 @@ impl Screen {
         })
     }
 
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn reflow(&self, columns: usize) -> Self {
+        let columns = columns.max(2);
+        let mut reflowed = Self {
+            text: self.text.clone(),
+            resize_refused: self.resize_refused,
+            scrollback_len: self.scrollback_len,
+            ..Self::default()
+        };
+        let mut row = Vec::new();
+        let mut used = 0;
+        for (index, source) in self.rows.iter().enumerate() {
+            for run in source {
+                let width = if run.wide { 2 } else { 1 };
+                let mut start = 0;
+                for (offset, _) in run.text.grapheme_indices(true) {
+                    if used + width > columns {
+                        push_run_fragment(&mut row, run, start..offset);
+                        reflowed.rows.push(std::mem::take(&mut row));
+                        reflowed.wrapped.push(true);
+                        start = offset;
+                        used = 0;
+                    }
+                    used += width;
+                }
+                push_run_fragment(&mut row, run, start..run.text.len());
+            }
+            if !self.wrapped.get(index).copied().unwrap_or(false) || index + 1 == self.rows.len() {
+                reflowed.rows.push(std::mem::take(&mut row));
+                reflowed.wrapped.push(false);
+                used = 0;
+            }
+        }
+        reflowed
+    }
+
     pub(crate) fn view(&self, selection: &TextSelection, open: Option<LinkHandler>) -> AnyElement {
+        let line_height = LINE_HEIGHT;
         let snapshot = selection.0.borrow();
         let frame = snapshot
             .as_ref()
@@ -83,7 +120,7 @@ impl Screen {
             .relative()
             .font_family(FONT)
             .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .line_height(px(line_height))
             .text_color(rgb(FG))
             .bg(rgb(BG))
             .whitespace_nowrap()
@@ -119,12 +156,13 @@ impl Screen {
                     })
                     .collect::<Vec<_>>();
                 hit_rows.push(hit_runs);
-                div().flex().h(px(LINE_HEIGHT)).children(elements)
+                div().flex().h(px(line_height)).children(elements)
             })
             .collect::<Vec<_>>();
         let layout = Rc::new(HitLayout {
             bounds,
             rows: hit_rows,
+            line_height,
         });
         let frame = frame.clone();
         let start_selection = selection.clone();
@@ -171,6 +209,15 @@ impl Screen {
             }
         })
         .into_any_element()
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn push_run_fragment(row: &mut Vec<StyledRun>, run: &StyledRun, range: Range<usize>) {
+    if !range.is_empty() {
+        let mut fragment = run.clone();
+        fragment.text = run.text[range].to_owned();
+        row.push(fragment);
     }
 }
 
@@ -262,12 +309,14 @@ struct HitRun {
 struct HitLayout {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     rows: Vec<Vec<HitRun>>,
+    line_height: f32,
 }
 
 impl HitLayout {
     fn hit(&self, position: Point<Pixels>) -> TextPoint {
         let top = self.bounds.get().map_or(px(0.), |bounds| bounds.top());
-        let row = ((f32::from(position.y - top) / LINE_HEIGHT) as usize).min(self.rows.len() - 1);
+        let row =
+            ((f32::from(position.y - top) / self.line_height) as usize).min(self.rows.len() - 1);
         let byte = self.rows[row]
             .iter()
             .flat_map(|run| {
@@ -509,6 +558,27 @@ mod tests {
                 ..Default::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn reflow_preserves_wide_glyphs_soft_wraps_and_terminal_links() {
+        let mut cells = row("ab한");
+        cells[2].wide = true;
+        cells[2].hyperlink = Some("remuda:///docs/guide.md".into());
+        let mut frame = Screen::from_cells(vec![cells, row("cd"), row("end")]).unwrap();
+        frame.wrapped = vec![true, false, false];
+        let frame = frame.reflow(3);
+        let text: Vec<String> = frame
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|run| run.text.as_str()).collect())
+            .collect();
+        assert_eq!(text, ["ab", "한c", "d", "end"]);
+        assert_eq!(frame.wrapped, [true, true, false, false]);
+        assert_eq!(
+            frame.rows[1][0].hyperlink.as_deref(),
+            Some("remuda:///docs/guide.md")
+        );
     }
 
     #[test]

@@ -591,10 +591,14 @@ impl Listener {
 }
 
 fn admit_pair(left: &Node, right: &Node) {
-    for node in [left, right] {
+    admit_nodes(&[left, right]);
+}
+
+fn admit_nodes(nodes: &[&Node]) {
+    for node in nodes {
         let registry = Registry {
-            authorized_nodes: [left, right]
-                .into_iter()
+            authorized_nodes: nodes
+                .iter()
                 .map(|member| AuthorizedNode {
                     node_fp: member.fingerprint(),
                     static_pubkey: encoding::encode_base64(&member.public),
@@ -605,7 +609,7 @@ fn admit_pair(left: &Node, right: &Node) {
                     optional_fields: Default::default(),
                     state: NodeState::Admitted,
                     version: 1,
-                    by: left.fingerprint(),
+                    by: nodes[0].fingerprint(),
                 })
                 .collect(),
         };
@@ -732,7 +736,9 @@ const RELAY_SOURCE: &str = "# Isolated design
 
 fn browser_test_key() -> snow::Keypair {
     let params = "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    snow::Builder::new(params).generate_keypair().unwrap()
+    remuda_native::noise::builder(params)
+        .generate_keypair()
+        .unwrap()
 }
 
 fn set_browser_policy(node: &mut Node, policy: serde_json::Value) {
@@ -3280,6 +3286,728 @@ fn real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault() 
 }
 
 #[test]
+fn ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer() {
+    ipad_operator_standby_case(false, false);
+}
+
+#[test]
+fn ipad_terminal_operator_can_send_fresh_input_after_gateway_loss() {
+    ipad_operator_standby_case(true, false);
+}
+
+#[test]
+fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
+    ipad_operator_standby_case(false, true);
+}
+
+// Keep issuance, outage, the selected operation and the final revocation in one fixture.
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+fn ipad_operator_standby_case(terminal: bool, documents: bool) {
+    use remuda_core::WallClock;
+    use remuda_native::cluster::join_line::OperatorJoinLine;
+    use remuda_native::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
+    use remuda_native::net::join::{self, ClientTerminalTarget};
+
+    let mut primary = Node::start("ipad-primary");
+    let standby = Node::start("ipad-standby");
+    let mut session_node = Node::start_with_binary_env_named(
+        "ipad-session-node",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    admit_nodes(&[&primary, &standby, &session_node]);
+    let primary_listener = Listener::start(&primary);
+    let standby_listener = Listener::start(&standby);
+    let session_listener = Listener::start(&session_node);
+    point_client_at(&primary, &session_node, &session_listener);
+    point_client_at(&primary, &standby, &standby_listener);
+    point_client_at(&standby, &session_node, &session_listener);
+    session_node.start_session(
+        r#"printf 'standby proof\n'; while IFS= read -r line; do printf 'accepted:%s\n' "$line"; done"#,
+    );
+
+    let invitation = {
+        let mut command = primary.command();
+        command.args([
+            "cluster",
+            "invite",
+            "--standby",
+            &standby.fingerprint(),
+            "--addr",
+            &primary_listener.address.to_string(),
+        ]);
+        if terminal {
+            command.arg("--terminal");
+        }
+        if documents {
+            command.arg("--documents");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        OperatorJoinLine::decode(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap()
+    };
+    let primary_invite = &invitation.invitation;
+    let client = browser_test_key();
+    let key = &client.private;
+    let read_pin: &[u8; 32] = standby.public.as_slice().try_into().unwrap();
+    let writer_pin = standby.state.join("remuda/cluster/operator-grant-writer");
+    fs::write(&writer_pin, &primary.public).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&writer_pin, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let timestamp = || SystemWallClock::new().unix_seconds() as i64;
+    let list = |address, public: &[u8; 32]| {
+        join::client_cluster_sessions(address, public, key, timestamp())
+    };
+    let update = |sender: &Node, audience, revision, permission| {
+        ClusterClient::system()
+            .request(
+                standby_listener.address,
+                read_pin,
+                &sender.private,
+                &Request::ClusterOperatorGrant {
+                    audience,
+                    client: client.public.as_slice().try_into().unwrap(),
+                    update_json: serde_json::to_string(&OperatorGrantUpdate {
+                        revision,
+                        permission,
+                    })
+                    .unwrap(),
+                },
+            )
+            .unwrap()
+    };
+
+    let fingerprint = session_node.fingerprint();
+    let session_instance = |nodes: Vec<join::ClientNodeSessions>| {
+        nodes
+            .into_iter()
+            .find(|node| node.fingerprint == fingerprint)
+            .unwrap()
+            .sessions
+            .unwrap()
+            .into_iter()
+            .find(|session| session.name == "proof")
+            .unwrap()
+            .instance_id
+            .unwrap()
+    };
+    assert!(
+        matches!(list(standby_listener.address, read_pin), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    );
+    let now = timestamp() as u64;
+    let read = OperatorGrantPermission::Read {
+        issued_at: now,
+        expires_at: now + 60,
+    };
+    assert!(matches!(
+        update(&session_node, *read_pin, 1, read),
+        Response::Error(_)
+    ));
+    assert!(matches!(
+        update(&primary, [0; 32], 1, read),
+        Response::Error(_)
+    ));
+    let acknowledged = join::pair_operator(
+        &invitation,
+        &primary_invite.issuer_fingerprint,
+        key,
+        timestamp(),
+    )
+    .unwrap()
+    .expect("standby must durably acknowledge the grant");
+    assert_eq!(acknowledged.address, standby_listener.address);
+    assert_eq!(acknowledged.terminal_input, terminal);
+    assert_eq!(acknowledged.documents, documents);
+    assert_eq!(&acknowledged.public_key, read_pin);
+    let recovered_lease = join::operator_standby_status(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey,
+        key,
+        timestamp(),
+        &standby.fingerprint(),
+    )
+    .unwrap()
+    .expect("authenticated client can recover the same acknowledged lease");
+    assert_eq!(recovered_lease.expires_at, acknowledged.expires_at);
+    assert!(join::operator_standby_status(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey,
+        &browser_test_key().private,
+        timestamp(),
+        &standby.fingerprint(),
+    )
+    .unwrap()
+    .is_none());
+
+    let instance_id = session_instance(
+        list(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+        )
+        .unwrap(),
+    );
+    let mut input = join::ClientTerminalInput {
+        node: fingerprint.clone(),
+        name: "proof".into(),
+        instance_id: instance_id.clone(),
+        client_id: "0123456789abcdef0123456789abcdef".into(),
+        seq: 1,
+        bytes: b"before-outage".to_vec(),
+        line: true,
+    };
+    let submit = |input: &join::ClientTerminalInput| {
+        join::client_terminal_input_via_ready_gateway(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+            key,
+            timestamp(),
+            input,
+            Some(&acknowledged),
+        )
+        .unwrap()
+    };
+    if terminal {
+        assert!(matches!(submit(&input), Response::Ack { duplicate: false }));
+    } else {
+        assert!(matches!(
+            join::client_terminal_input(
+                standby_listener.address,
+                read_pin,
+                key,
+                timestamp(),
+                &input
+            )
+            .unwrap(),
+            Response::Error(_)
+        ));
+    }
+
+    use remuda_core::protocol::WorkspaceDocumentOp;
+    let open_uri = "remuda:///shared/operator-open.md";
+    let open_poll = || WorkspaceDocumentOp::Poll {
+        instance: "ipad-window".into(),
+    };
+    let open_request = |address, operation: &WorkspaceDocumentOp| {
+        join::operator_workspace_document(
+            address,
+            &primary_invite.issuer_static_pubkey,
+            key,
+            timestamp(),
+            Some(&fingerprint),
+            operation,
+            Some(&acknowledged),
+        )
+        .and_then(|response| match response {
+            Response::Value(value) => {
+                serde_json::from_str::<Reply>(&value).map_err(std::io::Error::other)
+            }
+            other => Err(std::io::Error::other(format!("{other:?}"))),
+        })
+    };
+    let open_from_primary =
+        |op: &WorkspaceDocumentOp| open_request(primary_invite.issuer_addr, op).unwrap();
+    let receipt = session_node.root.join("operator-open-receipt.json");
+    let pending_document = if documents {
+        use std::os::unix::fs::OpenOptionsExt;
+        let source = session_node.root.join("operator-open.md");
+        fs::write(&source, b"# Operator document").unwrap();
+        put_fixture_doc(&session_node, &source, open_uri, false);
+        for (path, config) in [
+            (
+                session_node
+                    .state
+                    .join("remuda/cluster/operator-document-gateways.json"),
+                serde_json::to_vec(&[primary.fingerprint(), standby.fingerprint()]).unwrap(),
+            ),
+            (
+                session_node.root.join("config/remuda/ipad-drive.json"),
+                br#"{"directory":"remuda:///shared"}"#.to_vec(),
+            ),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::OpenOptions::new()
+                .mode(0o600)
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap()
+                .write_all(&config)
+                .unwrap();
+        }
+        assert!(matches!(
+            open_from_primary(&open_poll()),
+            Reply::Event(None)
+        ));
+        session_node.start_named_session(
+            "writer",
+            &format!(
+                "'{}' browser open-document --session operator-open '{}' > '{}'",
+                session_node.binary.display(),
+                open_uri,
+                receipt.display(),
+            ),
+        );
+        let mut pending = None;
+        assert!(wait_for_marker(
+            || {
+                if let Reply::Event(event) = open_from_primary(&open_poll()) {
+                    pending = event;
+                }
+                pending.is_some()
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        pending
+    } else {
+        assert!(open_request(primary_invite.issuer_addr, &open_poll()).is_err());
+        None
+    };
+
+    primary.stop_daemon();
+    assert!(list(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey
+    )
+    .is_err());
+    let recovered = join::client_cluster_sessions_with_standby(
+        primary_invite.issuer_addr,
+        &primary_invite.issuer_static_pubkey,
+        key,
+        timestamp(),
+        Some(&acknowledged),
+    )
+    .unwrap();
+    assert!(recovered
+        .iter()
+        .any(|node| node.issuer && node.fingerprint == primary.fingerprint()));
+    assert_eq!(instance_id, session_instance(recovered));
+    let target = ClientTerminalTarget {
+        node: fingerprint.clone(),
+        name: "proof".into(),
+        instance_id,
+    };
+    assert!(matches!(
+        join::client_terminal_screen_with_standby(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+            key,
+            timestamp(),
+            &target,
+            Some(&acknowledged),
+        )
+        .unwrap(),
+        (Response::Sync { .. }, join::TerminalScreenRoute::Standby)
+    ));
+    if terminal {
+        // A deliberate repeat in the test proves daemon dedup is gateway-independent.
+        assert!(matches!(submit(&input), Response::Ack { duplicate: true }));
+        input.seq = 2;
+        input.bytes = b"after-outage".to_vec();
+        assert!(matches!(submit(&input), Response::Ack { duplicate: false }));
+        let snapshot = || {
+            join::client_terminal_screen(
+                standby_listener.address,
+                read_pin,
+                key,
+                timestamp(),
+                &target,
+            )
+            .unwrap()
+        };
+        wait_for(
+            "fresh input reached the original session",
+            Duration::from_secs(3),
+            || {
+                let Response::Sync { snapshot, .. } = snapshot() else {
+                    return false;
+                };
+                let text: String = snapshot
+                    .rows
+                    .iter()
+                    .flatten()
+                    .map(|run| run.text.as_str())
+                    .collect();
+                text.matches("accepted:before-outage").count() == 1
+                    && text.matches("accepted:after-outage").count() == 1
+            },
+        );
+    } else {
+        assert!(matches!(submit(&input), Response::Error(_)));
+    }
+    {
+        use remuda_native::net::browser::{Operation, Reply};
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = standby.root.join("drive.md");
+        fs::write(&file, b"# Standby document").unwrap();
+        put_fixture_doc(&standby, &file, "remuda:///shared/drive.md", false);
+        put_fixture_doc(&standby, &file, "remuda:///other/private.md", false);
+        let policy = standby.root.join("config/remuda/ipad-drive.json");
+        fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        fs::OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(policy)
+            .unwrap()
+            .write_all(br#"{"directory":"remuda:///shared"}"#)
+            .unwrap();
+        let list_drive = |directory| {
+            join::client_drive_with_standby(
+                primary_invite.issuer_addr,
+                &primary_invite.issuer_static_pubkey,
+                key,
+                timestamp(),
+                &Operation::List { directory },
+                Some(&acknowledged),
+            )
+        };
+        if documents {
+            let Reply::Directory(listing) = list_drive(None).unwrap() else {
+                panic!("standby did not list its shared folder");
+            };
+            assert_eq!(listing.entries.len(), 1);
+            assert_eq!(listing.entries[0].uri, "remuda:///shared/drive.md");
+            assert!(matches!(
+                list_drive(Some("remuda:///other".into())),
+                Ok(Reply::Denied)
+            ));
+            assert_eq!(
+                join::client_read_drive_with_standby(
+                    primary_invite.issuer_addr,
+                    &primary_invite.issuer_static_pubkey,
+                    key,
+                    timestamp(),
+                    "remuda:///shared/drive.md",
+                    Some(&acknowledged),
+                )
+                .unwrap(),
+                b"# Standby document",
+            );
+        } else {
+            let reply = join::client_drive(
+                standby_listener.address,
+                read_pin,
+                key,
+                timestamp(),
+                &Operation::List { directory: None },
+            )
+            .unwrap();
+            assert!(matches!(reply, Reply::Denied));
+        }
+    }
+    if let Some(request) = pending_document {
+        let blackhole = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let unreachable = blackhole.local_addr().unwrap();
+        let blocked = std::thread::spawn(move || {
+            let (_socket, _) = blackhole.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(1200));
+        });
+        let finish = WorkspaceDocumentOp::Finish {
+            instance: "ipad-window".into(),
+            request,
+            outcome: Outcome::Displayed,
+        };
+        assert_eq!(
+            remuda_native::net::browser::read_workspace_open_document(open_uri, |operation| {
+                open_request(primary_invite.issuer_addr, &operation)
+            })
+            .unwrap(),
+            b"# Operator document",
+        );
+        assert!(matches!(
+            open_request(unreachable, &finish).unwrap(),
+            Reply::Accepted
+        ));
+        blocked.join().unwrap();
+        assert!(wait_for_marker(
+            || {
+                fs::read(&receipt)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|receipt| receipt["status"] == "displayed")
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
+            Reply::Event(None)
+        ));
+    }
+    session_node.stop_daemon();
+    let nodes = list(standby_listener.address, read_pin).unwrap();
+    assert!(nodes
+        .iter()
+        .any(|node| node.issuer && node.sessions.is_some()));
+    assert!(nodes
+        .iter()
+        .any(|node| node.fingerprint == target.node && node.sessions.is_none()));
+    let revoked = primary
+        .command()
+        .args([
+            "cluster",
+            "revoke-operator",
+            &encoding::encode_base64(&client.public),
+        ])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert!(matches!(
+        update(&primary, *read_pin, 1, read),
+        Response::Error(_)
+    ));
+    assert!(matches!(
+        list(standby_listener.address, read_pin),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Legacy connection, terminal and document share the fixture.
+fn ipad_pairing_can_open_peer_terminal_and_document() {
+    use remuda_core::WallClock;
+    use remuda_native::cluster::join_line::JoinLine;
+    use remuda_native::net::join::{self, ClientTerminalInput, ClientTerminalTarget};
+
+    let gateway = Node::start("ipad-gateway");
+    let peer = Node::start_with_env(
+        "ipad-peer",
+        vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())],
+    );
+    admit_pair(&gateway, &peer);
+    let gateway_listener = Listener::start(&gateway);
+    let peer_listener = Listener::start(&peer);
+    point_client_at(&gateway, &peer, &peer_listener);
+    let work = peer.root.join("workdir");
+    fs::create_dir(&work).unwrap();
+    let doc = work.join("welcome.md");
+    fs::write(&doc, b"# Peer document").unwrap();
+    let url = url::Url::from_file_path(&doc).unwrap();
+    let script = r#"printf 'ready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let lua = format!(
+        "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
+        serde_json::to_string(script).unwrap(),
+        serde_json::to_string(&work).unwrap()
+    );
+    let started = peer.command().args(["-e", &lua]).output().unwrap();
+    assert!(started.status.success(), "peer session failed to start");
+
+    let output = gateway
+        .command()
+        .args([
+            "cluster",
+            "invite",
+            "--client",
+            "--addr",
+            &gateway_listener.address.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "client invite command failed");
+    let invite =
+        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
+    let key = join::generate_client_key().unwrap();
+    let timestamp = || SystemWallClock::new().unix_seconds() as i64;
+    join::pair_client(&invite, &invite.issuer_fingerprint, &key, timestamp()).unwrap();
+    let nodes = join::client_cluster_sessions(
+        invite.issuer_addr,
+        &invite.issuer_static_pubkey,
+        &key,
+        timestamp(),
+    )
+    .unwrap();
+    let fingerprint = peer.fingerprint();
+    let node = nodes
+        .iter()
+        .find(|node| node.fingerprint == fingerprint)
+        .unwrap();
+    let session = node
+        .sessions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|session| session.name == "proof")
+        .unwrap();
+    let target = ClientTerminalTarget {
+        node: fingerprint,
+        name: session.name.clone(),
+        instance_id: session.instance_id.clone().unwrap(),
+    };
+    let screen = || {
+        join::client_terminal_screen(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            timestamp(),
+            &target,
+        )
+        .unwrap()
+    };
+    let contains = |needle: &str| match screen() {
+        Response::Sync { snapshot, .. } => snapshot
+            .rows
+            .iter()
+            .flatten()
+            .map(|run| run.text.as_str())
+            .collect::<String>()
+            .contains(needle),
+        other => panic!("unexpected iPad terminal screen: {other:?}"),
+    };
+    wait_for("peer terminal ready", Duration::from_secs(3), || {
+        contains("ready")
+    });
+    let input = ClientTerminalInput {
+        node: target.node.clone(),
+        name: target.name.clone(),
+        instance_id: target.instance_id.clone(),
+        client_id: "0123456789abcdef0123456789abcdef".into(),
+        seq: 1,
+        bytes: b"ipad-test".to_vec(),
+        line: true,
+    };
+    assert!(matches!(
+        join::client_terminal_input(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            timestamp(),
+            &input
+        )
+        .unwrap(),
+        Response::Ack { duplicate: false }
+    ));
+    wait_for(
+        "input reflected on iPad terminal",
+        Duration::from_secs(3),
+        || contains("received:ipad-test"),
+    );
+    for _ in 0..12 {
+        assert!(contains("received:ipad-test"));
+    }
+    let file = remuda_native::net::browser::read_session_file_using(
+        &target.name,
+        &target.instance_id,
+        url.as_str(),
+        |request| {
+            let Request::ReadSessionFile {
+                name,
+                instance_id,
+                uri,
+                offset,
+                revision,
+            } = request
+            else {
+                panic!("unexpected document request")
+            };
+            join::client_session_file(
+                invite.issuer_addr,
+                &invite.issuer_static_pubkey,
+                &key,
+                timestamp(),
+                &join::ClientSessionFile {
+                    node: target.node.clone(),
+                    name,
+                    instance_id,
+                    uri,
+                    offset,
+                    revision,
+                },
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(file, b"# Peer document");
+    use remuda_native::net::browser::{Operation, Reply};
+    let listing = |directory| {
+        join::client_drive(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            timestamp(),
+            &Operation::List { directory },
+        )
+        .unwrap()
+    };
+    assert!(matches!(listing(None), Reply::Denied));
+    let file_path = gateway.root.join("drive.md");
+    fs::write(&file_path, b"# Shared Drive document").unwrap();
+    put_fixture_doc(&gateway, &file_path, "remuda:///shared/drive.md", false);
+    put_fixture_doc(&gateway, &file_path, "remuda:///other/private.md", false);
+    let policy_dir = gateway.root.join("config/remuda");
+    fs::create_dir_all(&policy_dir).unwrap();
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut policy = fs::OpenOptions::new()
+        .mode(0o600)
+        .write(true)
+        .create_new(true)
+        .open(policy_dir.join("ipad-drive.json"))
+        .unwrap();
+    policy
+        .write_all(br#"{"directory":"remuda:///shared"}"#)
+        .unwrap();
+    let Reply::Directory(page) = listing(None) else {
+        panic!("paired Drive could not list its share")
+    };
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].uri, "remuda:///shared/drive.md");
+    assert!(matches!(
+        listing(Some("remuda:///other".into())),
+        Reply::Denied
+    ));
+    assert_eq!(
+        join::client_read_drive(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            timestamp(),
+            "remuda:///shared/drive.md"
+        )
+        .unwrap(),
+        b"# Shared Drive document"
+    );
+    assert!(join::client_read_drive(
+        invite.issuer_addr,
+        &invite.issuer_static_pubkey,
+        &key,
+        timestamp(),
+        "remuda:///other/private.md"
+    )
+    .is_err());
+    fs::write(
+        policy_dir.join("ipad-drive.json"),
+        br#"{"directory":"remuda:///"}"#,
+    )
+    .unwrap();
+    let Reply::Directory(root) = listing(None) else {
+        panic!("paired Drive could not list root")
+    };
+    assert!(root
+        .entries
+        .iter()
+        .any(|entry| entry.name == "shared" && entry.is_directory));
+    assert!(root
+        .entries
+        .iter()
+        .any(|entry| entry.name == "other" && entry.is_directory));
+    assert_eq!(
+        join::client_read_drive(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            timestamp(),
+            "remuda:///other/private.md"
+        )
+        .unwrap(),
+        b"# Shared Drive document"
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn real_remote_cluster_tree_selected_session_input_reaches_the_peer() {
     // The daemon is forced non-hosted below, so this test always runs on the
@@ -3361,6 +4089,40 @@ fn selected_session_input_case(client_node: &Node, server_node: &Node, hosted: b
     let output_start = tui.output_len();
     tui.writer.write_all(b"y\r").unwrap();
     tui.wait_for_from(output_start, "got=y", Duration::from_secs(10));
+}
+
+#[test]
+fn patched_noise_interoperates_with_the_previous_binary_in_both_directions() {
+    let Some(previous) = std::env::var_os("REMUDA_NOISE_COMPAT_BIN").map(PathBuf::from) else {
+        return;
+    };
+    let current = Node::start("patched-noise");
+    let previous = Node::start_with_binary("previous-noise", previous);
+    admit_pair(&current, &previous);
+    let current_listener = Listener::start(&current);
+    let previous_listener = Listener::start(&previous);
+    current.start_named_session("current-proof", "sleep 30");
+    previous.start_named_session("previous-proof", "sleep 30");
+    assert!(cluster_list(&current, &previous, &previous_listener)
+        .iter()
+        .any(|session| session.name == "previous-proof"));
+    let old_cli = previous
+        .command()
+        .args([
+            "cluster",
+            "call",
+            &current.fingerprint(),
+            "--addr",
+            &current_listener.address.to_string(),
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert!(old_cli.status.success(), "{old_cli:?}");
+    assert!(
+        String::from_utf8_lossy(&old_cli.stdout).contains("current-proof"),
+        "{old_cli:?}"
+    );
 }
 
 #[test]
@@ -4535,7 +5297,7 @@ fn verify_rejected_peers(
     // Keep fingerprint/key consistent, but point this valid different pin at
     // the real server endpoint: authenticated Noise must reject the mismatch.
     let params = "Noise_KK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    let wrong_key = snow::Builder::new(params)
+    let wrong_key = remuda_native::noise::builder(params)
         .generate_keypair()
         .unwrap()
         .public;

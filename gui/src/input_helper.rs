@@ -280,6 +280,16 @@ impl InputHelper {
             workspace,
             cancelled: cancelled.clone(),
         };
+        Self::with_input_transport(transport, cancelled, name, instance, compose)
+    }
+
+    pub(crate) fn with_input_transport<T: InputTransport + Send + 'static>(
+        transport: T,
+        cancelled: Arc<AtomicBool>,
+        name: String,
+        instance: String,
+        compose: bool,
+    ) -> std::io::Result<Self> {
         let mut input = StrictInput::new(transport, name, instance)?;
         let mut helper = Self::start_worker(move |rx, state, events| {
             for frame in rx {

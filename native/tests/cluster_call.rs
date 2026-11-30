@@ -247,9 +247,10 @@ fn fake_peer(
 ) -> FakePeer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let public = responder.public.clone();
     let private = responder.private.clone();
     let task = std::thread::spawn(move || {
@@ -1289,9 +1290,10 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
         drop(listener);
         address
     };
-    let keypair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let keypair =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let refused_fp = admit_peer(&client, &keypair.public, Some(refused_address));
     let refused_label = remuda_native::cluster::node_label(&refused_fp);
     let refused = call(&refused_label);
@@ -1362,7 +1364,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
     // A fingerprint/pinned-key mismatch is typed before any connection.
     let path = client.state.join("remuda/cluster/authorized_nodes.json");
     let mut registry: Registry = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let wrong = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+    let wrong = remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
         .generate_keypair()
         .unwrap()
         .public;
@@ -1384,9 +1386,10 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
 #[test]
 fn support_json_reports_no_endpoint_and_protocol_failures() {
     let client = Node::start("support-json-client");
-    let keypair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let keypair =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let no_endpoint_fp = admit_peer(&client, &keypair.public, None);
     let no_endpoint_label = remuda_native::cluster::node_label(&no_endpoint_fp);
     let call = client

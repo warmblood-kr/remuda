@@ -2407,6 +2407,7 @@ fn handle_request(
 
         Request::ClusterRegistrySync { .. }
         | Request::ClusterRegistryUpdate { .. }
+        | Request::ClusterOperatorGrant { .. }
         | Request::ClusterVfsIndexSync { .. }
         | Request::ClusterVfsChanges { .. }
         | Request::ClusterVfsIndexUpdate { .. }
@@ -2682,8 +2683,25 @@ fn handle_request(
             reply(&stream, &result)
         }
         Request::WorkspaceDocument(operation) => {
+            use remuda_core::protocol::WorkspaceDocumentOp;
+            if matches!(&operation,
+                WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. }
+                    if instance.starts_with(OPERATOR_SUBSCRIBER_PREFIX)
+            ) {
+                return reply(
+                    &stream,
+                    &workspace_document_reply(crate::net::browser::Reply::Denied),
+                );
+            }
             reply(&stream, &workspace_document(&listener_task, operation))
         }
+        Request::WorkspaceOperatorDocument {
+            operator_key,
+            operation,
+        } => reply(
+            &stream,
+            &workspace_operator_document(&listener_task, &operator_key, operation),
+        ),
         Request::BrowserPublishDocument { id, uri } => {
             let caller = caller_context(&stream, registry, accepted);
             let response = publish_browser_document(&listener_task, registry, caller, id, uri);
@@ -2913,6 +2931,55 @@ fn publish_browser_document(
     Response::BrowserDocumentPublished { origin, outcome }
 }
 
+const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
+
+fn operator_subscriber_id(key: &[u8; 32], window: &str) -> Option<String> {
+    use std::fmt::Write as _;
+
+    if !crate::net::browser::valid_id(window) {
+        return None;
+    }
+    let mut instance = OPERATOR_SUBSCRIBER_PREFIX.to_owned();
+    for byte in key {
+        write!(instance, "{byte:02x}").expect("formatting into a String cannot fail");
+    }
+    instance.push('-');
+    instance.push_str(window);
+    crate::net::browser::valid_id(&instance).then_some(instance)
+}
+
+fn workspace_operator_document(
+    listener: &DaemonListenerControl,
+    operator_key: &[u8; 32],
+    mut operation: remuda_core::protocol::WorkspaceDocumentOp,
+) -> Response {
+    use crate::net::browser::{self, Operation, Reply};
+    use remuda_core::protocol::WorkspaceDocumentOp;
+
+    match operation {
+        WorkspaceDocumentOp::Poll { ref mut instance }
+        | WorkspaceDocumentOp::Finish {
+            ref mut instance, ..
+        } => {
+            let Some(principal) = operator_subscriber_id(operator_key, instance) else {
+                return workspace_document_reply(Reply::Invalid);
+            };
+            *instance = principal;
+            workspace_document(listener, operation)
+        }
+        WorkspaceDocumentOp::ReadChunk {
+            uri,
+            offset,
+            revision,
+        } => workspace_document_reply(browser::paired_drive(Operation::ReadChunk {
+            uri,
+            offset,
+            revision,
+        })),
+        _ => workspace_document_reply(Reply::Denied),
+    }
+}
+
 fn workspace_document(
     listener: &DaemonListenerControl,
     operation: remuda_core::protocol::WorkspaceDocumentOp,
@@ -2978,6 +3045,10 @@ fn workspace_document(
         }
         _ => Reply::Invalid,
     };
+    workspace_document_reply(answer)
+}
+
+fn workspace_document_reply(answer: crate::net::browser::Reply) -> Response {
     serde_json::to_string(&answer)
         .map_or_else(|error| Response::error(error.to_string()), Response::Value)
 }
@@ -5110,6 +5181,48 @@ fn reply(mut stream: &Stream, response: &Response) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn workspace_operator_subscribers_are_stable_and_device_scoped() {
+        let id = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
+        assert_eq!(
+            id,
+            super::operator_subscriber_id(&[1; 32], "window-1").unwrap()
+        );
+        assert_ne!(
+            id,
+            super::operator_subscriber_id(&[2; 32], "window-1").unwrap()
+        );
+        assert_ne!(
+            id,
+            super::operator_subscriber_id(&[1; 32], "window-2").unwrap()
+        );
+        assert!(id.starts_with(super::OPERATOR_SUBSCRIBER_PREFIX));
+        assert!(super::operator_subscriber_id(&[1; 32], "").is_none());
+        assert!(super::operator_subscriber_id(&[1; 32], "path/window").is_none());
+        assert!(super::operator_subscriber_id(&[1; 32], &"x".repeat(55)).is_none());
+
+        use crate::net::browser_delivery::{Delivery, DocumentRequest, Outcome};
+        let mut delivery = Delivery::default();
+        let now = std::time::Instant::now();
+        let request = DocumentRequest {
+            id: "open-1".into(),
+            uri: "remuda:///shared/test.md".into(),
+            origin: None,
+        };
+        assert_eq!(delivery.poll(&id, now), Ok(None));
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), now),
+            Outcome::Pending
+        );
+        assert_eq!(delivery.poll(&id, now), Ok(Some(request.clone())));
+        let different_device = super::operator_subscriber_id(&[2; 32], "window-1").unwrap();
+        assert!(!delivery.finish(&different_device, &request, Outcome::Displayed, now));
+        let same_device_after_switch = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
+        assert!(delivery.finish(&same_device_after_switch, &request, Outcome::Displayed, now));
+        assert_eq!(delivery.poll(&id, now), Ok(None));
+    }
+
     /// A pid rewritten in the lock file is never seen half written: a
     /// reader always parses one whole pid (#713 reload_faults flake).
     #[cfg(unix)]
@@ -6147,7 +6260,7 @@ mod tests {
         let (identity, _) = crate::cluster::nodes()
             .unwrap()
             .expect("initialized local cluster identity");
-        let peer = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .generate_keypair()
             .unwrap();
         let payload = br#"{"join":{"token":"invalid"}}"#;

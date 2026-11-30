@@ -215,6 +215,12 @@ pub enum Request {
         peer: String,
         operation: WorkspaceDocumentOp,
     },
+    /// Deliver a workspace operation under an operator device identity.
+    /// A cluster listener must independently authorize the forwarding gateway.
+    WorkspaceOperatorDocument {
+        operator_key: [u8; 32],
+        operation: WorkspaceDocumentOp,
+    },
     /// The operator explicitly chose force-close for this exact instance.
     ForceClose {
         name: String,
@@ -468,6 +474,12 @@ pub enum Request {
     },
     /// Apply one bounded, canonical registry update from an authenticated peer.
     ClusterRegistryUpdate {
+        update_json: String,
+    },
+    /// Install or revoke one short-lived operator read grant at a designated gateway.
+    ClusterOperatorGrant {
+        audience: [u8; 32],
+        client: [u8; 32],
         update_json: String,
     },
     /// Read a page of the authenticated peer's virtual file index (#742).

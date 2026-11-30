@@ -480,10 +480,10 @@ mod tests {
     const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_SHA256";
 
     fn pair() -> (frame::SealedRequest, frame::OpenedRequest) {
-        let initiator = snow::Builder::new(PATTERN.parse().unwrap())
+        let initiator = crate::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = snow::Builder::new(PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed =
@@ -705,16 +705,16 @@ mod tests {
 
     #[test]
     fn newer_format_version_is_peer_too_new() {
-        let initiator = snow::Builder::new(PATTERN.parse().unwrap())
+        let initiator = crate::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = snow::Builder::new(PATTERN.parse().unwrap())
+        let responder = crate::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed =
             frame::seal_request(&initiator.private, &responder.public, 1_800_000_000, b"{}")
                 .unwrap();
-        let mut server = snow::Builder::new(PATTERN.parse().unwrap())
+        let mut server = crate::noise::builder(PATTERN.parse().unwrap())
             .prologue(b"remuda-cluster-v1")
             .unwrap()
             .local_private_key(&responder.private)

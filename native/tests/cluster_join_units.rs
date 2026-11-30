@@ -46,7 +46,7 @@ fn remove_dir(dir: &Path) {
 fn fingerprint(public_key: &[u8]) -> String {
     use snow::resolvers::CryptoResolver;
     let params: snow::params::NoiseParams = "Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap();
-    let resolver = snow::resolvers::DefaultResolver;
+    let resolver = snow::resolvers::RingResolver;
     let mut hash = resolver.resolve_hash(&params.hash).unwrap();
     hash.input(public_key);
     let mut digest = vec![0; hash.hash_len()];
@@ -382,9 +382,10 @@ fn join_line_rejects_known_low_order_static_key() {
 
 #[test]
 fn join_line_pin_check_matches_and_rejects_mismatch() {
-    let keypair = snow::Builder::new("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let keypair =
+        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
     let expected_fp = fingerprint(&keypair.public);
     let line = JoinLine {
         issuer_addr: "10.0.0.1:443".parse().unwrap(),

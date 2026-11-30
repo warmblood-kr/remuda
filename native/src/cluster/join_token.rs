@@ -1,6 +1,9 @@
 //! Hash-only, single-use join tokens with persistent expiry.
 
 use super::encoding;
+use super::operator_grant::{
+    OperatorGrantPermission, OperatorGrantUpdate, MAX_OPERATOR_READ_LEASE_SECONDS,
+};
 use super::storage;
 use remuda_core::WallClock;
 use serde::{Deserialize, Serialize};
@@ -18,7 +21,10 @@ const TOKEN_LIFETIME_SECONDS: u64 = 10 * 60;
 const MAX_OUTSTANDING_TOKENS: usize = 16;
 const MAX_TOKEN_FILE_SIZE: usize = 8 * 1024;
 const JOIN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const TERMINAL_INPUT_GRANT: u8 = 1;
 const NOISE_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_SHA256";
+const MAX_OPERATOR_ENROLLMENT_SIZE: u64 = 512;
+const OPERATOR_RENEWAL_AGE_SECONDS: u64 = MAX_OPERATOR_READ_LEASE_SECONDS / 2;
 
 /// A newly minted bearer token. Keep `token` secret; the state file stores only its hash.
 pub struct MintedJoinToken {
@@ -65,6 +71,19 @@ struct TokenRecord {
     expires_at_unix_seconds: u64,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorEnrollment {
+    client_key: [u8; 32],
+    standby_fingerprint: String,
+    #[serde(default)]
+    grant: Option<OperatorGrantUpdate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    terminal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    documents: bool,
+}
+
 impl JoinTokenStore {
     /// Open token state in the local initialized cluster directory.
     pub fn open(clock: Arc<dyn WallClock>) -> io::Result<Self> {
@@ -85,6 +104,37 @@ impl JoinTokenStore {
 
     /// Mint a 256-bit token, storing only its SHA-256 digest and 10-minute expiry.
     pub fn mint(&self) -> io::Result<MintedJoinToken> {
+        self.mint_with_hash(token_hash)
+    }
+
+    pub(crate) fn mint_client(&self) -> io::Result<MintedJoinToken> {
+        self.mint_with_hash(client_terminal_token_hash)
+    }
+
+    /// Mint a single-use operator invitation bound to the selected standby.
+    pub fn mint_operator(&self, standby_fingerprint: &str) -> io::Result<MintedJoinToken> {
+        validate_standby_fingerprint(standby_fingerprint)?;
+        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint, false, false))
+    }
+
+    pub fn mint_terminal_operator(&self, standby_fingerprint: &str) -> io::Result<MintedJoinToken> {
+        validate_standby_fingerprint(standby_fingerprint)?;
+        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint, true, false))
+    }
+
+    pub fn mint_documents_operator(
+        &self,
+        standby_fingerprint: &str,
+        terminal: bool,
+    ) -> io::Result<MintedJoinToken> {
+        validate_standby_fingerprint(standby_fingerprint)?;
+        self.mint_with_hash(|token| operator_token_hash(token, standby_fingerprint, terminal, true))
+    }
+
+    fn mint_with_hash(
+        &self,
+        hash_token: impl FnOnce(&str) -> io::Result<String>,
+    ) -> io::Result<MintedJoinToken> {
         {
             let _guard = storage::StateLock::acquire(&self.directory)?;
             let now = self.clock.unix_seconds();
@@ -102,7 +152,7 @@ impl JoinTokenStore {
                 .checked_add(TOKEN_LIFETIME_SECONDS)
                 .ok_or_else(|| io::Error::other("join token expiry is out of range"))?;
             let token = random_token()?;
-            let hash = token_hash(&token)?;
+            let hash = hash_token(&token)?;
             state.tokens.push(TokenRecord {
                 hash,
                 expires_at_unix_seconds,
@@ -128,7 +178,290 @@ impl JoinTokenStore {
         token: &str,
         admit: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
-        let hash = token_hash(token)?;
+        self.consume_hash(token_hash(token)?, admit)
+    }
+
+    pub(crate) fn consume_client_with<T>(
+        &self,
+        token: &str,
+        admit: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.consume_hash(client_terminal_token_hash(token)?, admit)
+    }
+
+    /// Bind a redeemed invitation and its issuer-selected permissions to the authenticated key.
+    pub(crate) fn pair_client(&self, token: &str, peer_key: &[u8]) -> io::Result<()> {
+        if peer_key.len() != 32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid client public key",
+            ));
+        }
+        let terminal = self.consume_client_with(token, || {
+            let mut grant = peer_key.to_vec();
+            grant.push(TERMINAL_INPUT_GRANT);
+            storage::atomic_write(&self.client_path(peer_key)?, &grant)
+        });
+        match terminal {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                self.consume_hash(client_token_hash(token)?, || {
+                    if self.client_may_send_terminal_input(peer_key) {
+                        return Ok(());
+                    }
+                    storage::atomic_write(&self.client_path(peer_key)?, peer_key)
+                })
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn client_is_paired(&self, peer_key: &[u8]) -> bool {
+        self.client_terminal_grant(peer_key).is_some()
+    }
+
+    pub(crate) fn client_may_send_terminal_input(&self, peer_key: &[u8]) -> bool {
+        self.client_terminal_grant(peer_key) == Some(true)
+    }
+
+    /// Enroll an authenticated client for operator read access. This does not
+    /// change legacy pairing and does not install a grant on the standby.
+    pub fn pair_operator(
+        &self,
+        token: &str,
+        standby_fingerprint: &str,
+        peer_key: &[u8],
+    ) -> io::Result<()> {
+        let client_key = operator_client_key(peer_key)?;
+        let enroll = |hash, terminal, documents| {
+            self.consume_hash(hash, || {
+                let mut record = self.operator_enrollment(peer_key)?.unwrap_or_else(|| OperatorEnrollment {
+                    client_key,
+                    standby_fingerprint: standby_fingerprint.to_owned(),
+                    grant: None,
+                    terminal,
+                    documents,
+                });
+                if matches!(record.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "operator key was revoked"));
+                }
+                if record.standby_fingerprint != standby_fingerprint {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "operator is already enrolled with a different standby",
+                    ));
+                }
+                if (record.terminal && !terminal) || (record.documents && !documents) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "operator invitation omits an existing permission"));
+                }
+                record.terminal = terminal;
+                record.documents = documents;
+                self.save_operator_enrollment(peer_key, &record)
+            })
+        };
+        // Preserve the original reader and terminal invitation domains.
+        for (terminal, documents) in [(false, false), (true, false), (false, true), (true, true)] {
+            let hash = operator_token_hash(token, standby_fingerprint, terminal, documents)?;
+            if self.may_hold(&hash)? {
+                return enroll(hash, terminal, documents);
+            }
+        }
+        Err(refused_token())
+    }
+
+    pub(crate) fn operator_may_send_terminal_input(&self, peer_key: &[u8]) -> bool {
+        self.operator_permissions(peer_key, |record| record.terminal)
+    }
+
+    pub(crate) fn operator_may_read_documents(&self, peer_key: &[u8]) -> bool {
+        self.operator_permissions(peer_key, |record| record.documents)
+    }
+
+    fn operator_permissions(
+        &self,
+        peer_key: &[u8],
+        permits: impl FnOnce(OperatorEnrollment) -> bool,
+    ) -> bool {
+        self.operator_enrollment(peer_key).ok().flatten().is_some_and(|record| {
+            !matches!(record.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked)
+                && permits(record)
+        })
+    }
+
+    /// Recover the standby for this authenticated key after a lost pairing
+    /// reply. The record identifies the enrollment and implies no standby ACK.
+    pub fn operator_standby(&self, peer_key: &[u8]) -> io::Result<Option<String>> {
+        Ok(self.operator_enrollment(peer_key)?.and_then(|record| {
+            (!matches!(record.grant, Some(update) if update.permission == OperatorGrantPermission::Revoked))
+                .then_some(record.standby_fingerprint)
+        }))
+    }
+
+    /// Persist a read grant before returning it to the caller for network delivery.
+    /// During the first half of the lease, retries reuse the exact update and revision.
+    pub fn prepare_operator_read_grant(
+        &self,
+        peer_key: &[u8],
+    ) -> io::Result<Option<(String, OperatorGrantUpdate)>> {
+        let _guard = storage::lock_with_deadline(&self.directory, JOIN_LOCK_WAIT)?;
+        let Some(mut record) = self.operator_enrollment(peer_key)? else {
+            return Ok(None);
+        };
+        let now = self.clock.unix_seconds();
+        if let Some(update) = record.grant {
+            match update.permission {
+                OperatorGrantPermission::Revoked => return Ok(None),
+                OperatorGrantPermission::Read { issued_at, .. }
+                | OperatorGrantPermission::Terminal { issued_at, .. }
+                | OperatorGrantPermission::Documents { issued_at, .. } => {
+                    let age = now.checked_sub(issued_at).ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "operator grant clock moved backwards",
+                        )
+                    })?;
+                    if age < OPERATOR_RENEWAL_AGE_SECONDS
+                        && record.terminal == update.permission.allows_terminal_input()
+                        && record.documents == update.permission.allows_documents()
+                    {
+                        return Ok(Some((record.standby_fingerprint, update)));
+                    }
+                }
+            }
+        }
+        let expires_at = now
+            .checked_add(MAX_OPERATOR_READ_LEASE_SECONDS)
+            .ok_or_else(|| io::Error::other("operator grant expiry is out of range"))?;
+        let permission = if record.documents {
+            OperatorGrantPermission::Documents {
+                issued_at: now,
+                expires_at,
+                terminal: record.terminal,
+            }
+        } else if record.terminal {
+            OperatorGrantPermission::Terminal {
+                issued_at: now,
+                expires_at,
+            }
+        } else {
+            OperatorGrantPermission::Read {
+                issued_at: now,
+                expires_at,
+            }
+        };
+        let update = OperatorGrantUpdate {
+            revision: next_operator_revision(record.grant)?,
+            permission,
+        };
+        record.grant = Some(update);
+        self.save_operator_enrollment(peer_key, &record)?;
+        Ok(Some((record.standby_fingerprint, update)))
+    }
+
+    /// Persist a tombstone before returning it for delivery to the standby.
+    /// Repeated revocations return the same tombstone.
+    pub fn revoke_operator(
+        &self,
+        peer_key: &[u8],
+    ) -> io::Result<Option<(String, OperatorGrantUpdate)>> {
+        let _guard = storage::lock_with_deadline(&self.directory, JOIN_LOCK_WAIT)?;
+        let Some(mut record) = self.operator_enrollment(peer_key)? else {
+            return Ok(None);
+        };
+        if let Some(update) = record.grant {
+            if update.permission == OperatorGrantPermission::Revoked {
+                return Ok(Some((record.standby_fingerprint, update)));
+            }
+        }
+        let update = OperatorGrantUpdate {
+            revision: next_operator_revision(record.grant)?,
+            permission: OperatorGrantPermission::Revoked,
+        };
+        record.grant = Some(update);
+        self.save_operator_enrollment(peer_key, &record)?;
+        Ok(Some((record.standby_fingerprint, update)))
+    }
+
+    fn operator_enrollment(&self, peer_key: &[u8]) -> io::Result<Option<OperatorEnrollment>> {
+        let client_key = operator_client_key(peer_key)?;
+        let path = self.operator_path(peer_key)?;
+        match storage::check_existing_private_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let file = std::fs::File::open(&path)?;
+        storage::check_private_file(&file, "operator enrollment", &path)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_OPERATOR_ENROLLMENT_SIZE + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_OPERATOR_ENROLLMENT_SIZE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "operator enrollment exceeds its size limit",
+            ));
+        }
+        let record: OperatorEnrollment =
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if record.client_key != client_key {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "operator enrollment belongs to a different key",
+            ));
+        }
+        validate_standby_fingerprint(&record.standby_fingerprint)?;
+        Ok(Some(record))
+    }
+
+    fn save_operator_enrollment(
+        &self,
+        peer_key: &[u8],
+        record: &OperatorEnrollment,
+    ) -> io::Result<()> {
+        storage::atomic_write(&self.operator_path(peer_key)?, &serde_json::to_vec(record)?)
+    }
+
+    fn operator_path(&self, peer_key: &[u8]) -> io::Result<PathBuf> {
+        Ok(self.client_path(peer_key)?.with_extension("operator"))
+    }
+
+    fn client_terminal_grant(&self, peer_key: &[u8]) -> Option<bool> {
+        let key = self
+            .client_path(peer_key)
+            .and_then(|path| {
+                storage::check_existing_private_file(&path)?;
+                let mut key = Vec::new();
+                std::fs::File::open(path)?.take(34).read_to_end(&mut key)?;
+                Ok(key)
+            })
+            .ok()?;
+        if peer_key.len() != 32 || !key.starts_with(peer_key) {
+            return None;
+        }
+        match &key[32..] {
+            [] => Some(false),
+            [TERMINAL_INPUT_GRANT] => Some(true),
+            _ => None,
+        }
+    }
+
+    fn client_path(&self, peer_key: &[u8]) -> io::Result<PathBuf> {
+        let issuer = super::identity::load_identity_at(&self.directory)?;
+        let key_hash = hash_bytes(encoding::encode_base64(peer_key).as_bytes())?
+            .replace('/', "_")
+            .replace('+', "-");
+        let issuer_hash = hash_bytes(&issuer.static_pubkey)?
+            .replace('/', "_")
+            .replace('+', "-");
+        Ok(self
+            .directory
+            .join(format!("client-{issuer_hash}-{key_hash}.key")))
+    }
+
+    fn consume_hash<T>(
+        &self,
+        hash: String,
+        admit: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
         if !self.may_hold(&hash)? {
             return Err(refused_token());
         }
@@ -390,12 +723,57 @@ fn token_hash(token: &str) -> io::Result<String> {
     hash_bytes(&bytes)
 }
 
+fn client_token_hash(token: &str) -> io::Result<String> {
+    let digest = token_hash(token)?;
+    hash_bytes(format!("remuda-client-invite-v1:{digest}").as_bytes())
+}
+
+fn client_terminal_token_hash(token: &str) -> io::Result<String> {
+    let digest = token_hash(token)?;
+    hash_bytes(format!("remuda-client-terminal-invite-v1:{digest}").as_bytes())
+}
+
+fn operator_token_hash(
+    token: &str,
+    standby_fingerprint: &str,
+    terminal: bool,
+    documents: bool,
+) -> io::Result<String> {
+    validate_standby_fingerprint(standby_fingerprint)?;
+    let digest = token_hash(token)?;
+    let scope = match (terminal, documents) {
+        (false, false) => "remuda-operator-invite-v1",
+        (true, false) => "remuda-operator-terminal-invite-v1",
+        (false, true) => "remuda-operator-documents-invite-v1",
+        (true, true) => "remuda-operator-terminal-documents-invite-v1",
+    };
+    hash_bytes(format!("{scope}:{standby_fingerprint}:{digest}").as_bytes())
+}
+
+fn validate_standby_fingerprint(fingerprint: &str) -> io::Result<()> {
+    if let Some(digest) = fingerprint.strip_prefix("SHA256:") {
+        if digest.len() == 43 && decode_hash(&format!("{digest}=")).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "invalid operator standby fingerprint",
+    ))
+}
+
+fn operator_client_key(peer_key: &[u8]) -> io::Result<[u8; 32]> {
+    peer_key
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid operator client key"))
+}
+
 fn hash_bytes(bytes: &[u8]) -> io::Result<String> {
     use snow::resolvers::CryptoResolver;
     let params: snow::params::NoiseParams = NOISE_PATTERN
         .parse()
         .map_err(|error: snow::Error| io::Error::other(error))?;
-    let resolver = snow::resolvers::DefaultResolver;
+    let resolver = snow::resolvers::RingResolver;
     let mut hash = resolver
         .resolve_hash(&params.hash)
         .ok_or_else(|| io::Error::other("Snow SHA-256 provider is unavailable"))?;
@@ -429,6 +807,14 @@ fn hashes_equal(first: &str, second: &str) -> bool {
     }
 }
 
+fn next_operator_revision(previous: Option<OperatorGrantUpdate>) -> io::Result<u64> {
+    // Older issuer builds sent a non-persistent revision 1.
+    previous
+        .map_or(1, |update| update.revision)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("operator grant revision exhausted"))
+}
+
 fn refused_token() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -441,6 +827,265 @@ mod tests {
     use super::*;
     use remuda_core::ManualWallClock;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn client_tokens_are_single_use_and_do_not_admit_nodes() {
+        let dir = TestDirectory::new();
+        let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let client = store.mint_client().unwrap();
+        let node = store.mint().unwrap();
+
+        assert!(store.verify_and_consume(&client.token).is_err());
+        assert!(store.consume_client_with(&node.token, || Ok(())).is_err());
+        store.consume_client_with(&client.token, || Ok(())).unwrap();
+        assert!(store.consume_client_with(&client.token, || Ok(())).is_err());
+        store.verify_and_consume(&node.token).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_operator_scope_requires_an_explicit_invite_and_survives_renewal() {
+        let directory = TestDirectory::new();
+        super::super::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let standby = super::super::encoding::fingerprint(&[4; 32]);
+        let client = [7; 32];
+
+        let read = store.mint_operator(&standby).unwrap();
+        store.pair_operator(&read.token, &standby, &client).unwrap();
+        let (_, read) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(!store.operator_may_send_terminal_input(&client));
+
+        let terminal = store.mint_terminal_operator(&standby).unwrap();
+        assert!(store.pair_client(&terminal.token, &client).is_err());
+        store
+            .pair_operator(&terminal.token, &standby, &client)
+            .unwrap();
+        let (_, terminal) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(terminal.revision > read.revision);
+        assert!(matches!(
+            terminal.permission,
+            OperatorGrantPermission::Terminal { .. }
+        ));
+        assert!(store.operator_may_send_terminal_input(&client));
+        assert!(!store.client_may_send_terminal_input(&client));
+        assert!(!store.operator_may_send_terminal_input(&[8; 32]));
+
+        let read_only = store.mint_operator(&standby).unwrap();
+        assert!(store
+            .pair_operator(&read_only.token, &standby, &client)
+            .is_err());
+        assert_eq!(
+            store
+                .prepare_operator_read_grant(&client)
+                .unwrap()
+                .unwrap()
+                .1,
+            terminal
+        );
+
+        clock.set_unix_seconds(500);
+        let (_, renewed) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(renewed.revision > terminal.revision);
+        assert!(matches!(
+            renewed.permission,
+            OperatorGrantPermission::Terminal { .. }
+        ));
+        let (_, revoked) = store.revoke_operator(&client).unwrap().unwrap();
+        assert!(revoked.revision > renewed.revision);
+        assert!(!store.operator_may_send_terminal_input(&client));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn documents_operator_invitation_does_not_imply_terminal_access() {
+        let directory = TestDirectory::new();
+        super::super::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let standby = encoding::fingerprint(&[4; 32]);
+        let client = [7; 32];
+
+        let documents = store.mint_documents_operator(&standby, false).unwrap();
+        assert!(store.pair_client(&documents.token, &client).is_err());
+        store
+            .pair_operator(&documents.token, &standby, &client)
+            .unwrap();
+        let (_, original) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(original.permission.allows_documents());
+        assert!(!original.permission.allows_terminal_input());
+        assert!(store.operator_may_read_documents(&client));
+        assert!(!store.operator_may_send_terminal_input(&client));
+
+        let terminal = store.mint_terminal_operator(&standby).unwrap();
+        assert!(store
+            .pair_operator(&terminal.token, &standby, &client)
+            .is_err());
+
+        let both = store.mint_documents_operator(&standby, true).unwrap();
+        store.pair_operator(&both.token, &standby, &client).unwrap();
+        let (_, upgraded) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(upgraded.revision > original.revision);
+        assert!(upgraded.permission.allows_documents());
+        assert!(upgraded.permission.allows_terminal_input());
+
+        clock.set_unix_seconds(500);
+        let (_, renewed) = store.prepare_operator_read_grant(&client).unwrap().unwrap();
+        assert!(renewed.permission.allows_documents());
+        assert!(renewed.permission.allows_terminal_input());
+        store.revoke_operator(&client).unwrap().unwrap();
+        assert!(!store.operator_may_read_documents(&client));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_invite_is_bound_to_its_standby_and_survives_reopen() {
+        let directory = TestDirectory::new();
+        super::super::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let standby = encoding::fingerprint(&[9; 32]);
+        let other_standby = encoding::fingerprint(&[10; 32]);
+        let peer = [7; 32];
+        assert!(store.mint_operator("invalid").is_err());
+        let invite = store.mint_operator(&standby).unwrap();
+        let client = store.mint_client().unwrap();
+        assert!(store.verify_and_consume(&invite.token).is_err());
+        assert!(store.pair_client(&invite.token, &peer).is_err());
+        assert!(store.pair_operator(&client.token, &standby, &peer).is_err());
+        assert!(store
+            .pair_operator(&invite.token, &other_standby, &peer)
+            .is_err());
+        assert_eq!(store.operator_standby(&peer).unwrap(), None);
+        store.pair_operator(&invite.token, &standby, &peer).unwrap();
+        assert!(store
+            .pair_operator(&invite.token, &standby, &[8; 32])
+            .is_err());
+
+        let reopened = JoinTokenStore::open_at(&directory.0, clock).unwrap();
+        assert_eq!(
+            reopened.operator_standby(&peer).unwrap(),
+            Some(standby.clone())
+        );
+        assert_eq!(reopened.operator_standby(&[8; 32]).unwrap(), None);
+        assert!(!reopened.client_is_paired(&peer));
+        assert!(!reopened.client_may_send_terminal_input(&peer));
+        reopened.pair_client(&client.token, &peer).unwrap();
+        assert!(reopened.client_may_send_terminal_input(&peer));
+
+        let replacement = reopened.mint_operator(&other_standby).unwrap();
+        assert!(reopened
+            .pair_operator(&replacement.token, &other_standby, &peer)
+            .is_err());
+        assert_eq!(reopened.operator_standby(&peer).unwrap(), Some(standby));
+        reopened
+            .pair_operator(&replacement.token, &other_standby, &[8; 32])
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_renewal_retries_and_revocation_survive_restart() {
+        use super::super::operator_grant::OperatorGrantStore;
+
+        let issuer = TestDirectory::new();
+        let receiver = TestDirectory::new();
+        super::super::identity::init_identity_at(&issuer.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&issuer.0, clock.clone()).unwrap();
+        let writer = [6; 32];
+        let peer = [7; 32];
+        let standby_key = [9; 32];
+        let standby = encoding::fingerprint(&standby_key);
+        let destination =
+            OperatorGrantStore::open_at(&receiver.0, standby_key, clock.clone()).unwrap();
+
+        assert_eq!(store.prepare_operator_read_grant(&peer).unwrap(), None);
+        let invite = store.mint_operator(&standby).unwrap();
+        store.pair_operator(&invite.token, &standby, &peer).unwrap();
+        let (issuer_standby, first) = store.prepare_operator_read_grant(&peer).unwrap().unwrap();
+        assert_eq!(issuer_standby, standby);
+        assert_eq!(first.revision, 2);
+        destination
+            .apply_authenticated(&writer, &peer, first)
+            .unwrap();
+
+        let store = JoinTokenStore::open_at(&issuer.0, clock.clone()).unwrap();
+        clock.set_unix_seconds(100 + OPERATOR_RENEWAL_AGE_SECONDS - 1);
+        assert_eq!(
+            store.prepare_operator_read_grant(&peer).unwrap(),
+            Some((standby.clone(), first))
+        );
+        clock.set_unix_seconds(99);
+        assert!(store.prepare_operator_read_grant(&peer).is_err());
+        clock.set_unix_seconds(100 + MAX_OPERATOR_READ_LEASE_SECONDS);
+        assert!(!destination.permits_read(&writer, &peer).unwrap());
+        let (_, renewed) = store.prepare_operator_read_grant(&peer).unwrap().unwrap();
+        assert_eq!(renewed.revision, first.revision + 1);
+        destination
+            .apply_authenticated(&writer, &peer, renewed)
+            .unwrap();
+        assert!(destination.permits_read(&writer, &peer).unwrap());
+
+        let (_, tombstone) = store.revoke_operator(&peer).unwrap().unwrap();
+        destination
+            .apply_authenticated(&writer, &peer, tombstone)
+            .unwrap();
+        assert!(destination
+            .apply_authenticated(&writer, &peer, renewed)
+            .is_err());
+        assert!(!destination.permits_read(&writer, &peer).unwrap());
+        let store = JoinTokenStore::open_at(&issuer.0, clock).unwrap();
+        assert_eq!(
+            store.revoke_operator(&peer).unwrap(),
+            Some((standby.clone(), tombstone))
+        );
+        assert_eq!(store.operator_standby(&peer).unwrap(), None);
+        assert_eq!(store.prepare_operator_read_grant(&peer).unwrap(), None);
+        let fresh_invite = store.mint_operator(&standby).unwrap();
+        assert!(store
+            .pair_operator(&fresh_invite.token, &standby, &peer)
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_connection_requires_the_paired_public_key() {
+        let dir = TestDirectory::new();
+        super::super::identity::init_identity_at(&dir.0).unwrap();
+        let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let token = store.mint_client().unwrap();
+        let peer = [7; 32];
+        assert!(!store.client_is_paired(&peer));
+        store.pair_client(&token.token, &peer).unwrap();
+        assert!(store.client_is_paired(&peer));
+        assert!(!store.client_is_paired(&[9; 32]));
+        std::fs::remove_file(store.client_path(&peer).unwrap()).unwrap();
+        assert!(!store.client_is_paired(&peer));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_input_requires_a_new_client_invitation() {
+        let dir = TestDirectory::new();
+        super::super::identity::init_identity_at(&dir.0).unwrap();
+        let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let peer = [7; 32];
+        let old = store.mint_with_hash(client_token_hash).unwrap();
+        let new = store.mint_client().unwrap();
+
+        store.pair_client(&old.token, &peer).unwrap();
+        assert!(store.client_is_paired(&peer));
+        assert!(!store.client_may_send_terminal_input(&peer));
+        assert!(store.verify_and_consume(&new.token).is_err());
+        store.pair_client(&new.token, &peer).unwrap();
+        assert!(store.client_may_send_terminal_input(&peer));
+        assert!(!store.client_may_send_terminal_input(&[8; 32]));
+        assert!(store.pair_client(&new.token, &[8; 32]).is_err());
+        std::fs::remove_file(store.client_path(&peer).unwrap()).unwrap();
+        assert!(!store.client_may_send_terminal_input(&peer));
+    }
 
     static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 

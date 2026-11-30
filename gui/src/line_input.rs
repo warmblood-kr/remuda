@@ -50,8 +50,12 @@ impl LineInput {
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 7)
-                .placeholder("Type locally · Enter sends · Esc closes")
-                .submit_on_enter(true)
+                .placeholder(if cfg!(target_os = "ios") {
+                    "Type terminal input"
+                } else {
+                    "Type locally · Enter sends · Esc closes"
+                })
+                .submit_on_enter(!cfg!(target_os = "ios"))
         });
         Self {
             state,
@@ -191,12 +195,16 @@ impl LineInput {
             .id("line-composer")
             .debug_selector(|| "line-composer".into())
             .w_full()
+            .when(cfg!(target_os = "ios"), |composer| composer.flex_none())
             .px_2()
             .py_1()
             .text_sm()
             .bg(rgb(0x233145))
             .capture_key_down(cx.listener(|gui, _, _, cx| gui.mark_terminal_input(cx)))
             .capture_action(cx.listener(|gui, action: &Enter, window, cx| {
+                if cfg!(target_os = "ios") {
+                    return;
+                }
                 if action.secondary {
                     cx.stop_propagation();
                 } else if !action.shift {
@@ -248,7 +256,39 @@ impl LineInput {
                 }
                 cx.stop_propagation();
             }))
-            .child(Textarea::new(&self.state))
+            .when(cfg!(target_os = "ios"), |composer| {
+                composer
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.state)))
+                    .child(
+                        div()
+                            .id("send-terminal-line")
+                            .aria_label("Send terminal input")
+                            .debug_selector(|| "send-terminal-line".into())
+                            .w(gpui::px(44.))
+                            .h(gpui::px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(0x346a9f))
+                            .text_color(rgb(0xffffff))
+                            .text_xl()
+                            .child("↑")
+                            .on_click(cx.listener(|gui, _, window, cx| {
+                                gui.submit_composer(window, cx);
+                                if gui.line_input.is_some() {
+                                    gui.focus_terminal_input(window, cx);
+                                }
+                            })),
+                    )
+            })
+            .when(!cfg!(target_os = "ios"), |composer| {
+                composer.child(Textarea::new(&self.state))
+            })
     }
 }
 
