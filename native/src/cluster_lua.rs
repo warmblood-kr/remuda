@@ -1,15 +1,19 @@
-//! Lua cluster discovery and the typed Butler mail transport.
+//! Lua cluster discovery and typed Butler cluster operations.
 
 use crate::cluster::{self, ClusterSnapshot, NodeState};
-use crate::text::strip_terminal_controls;
+use crate::cluster_api::{pinned_instance, resolve_call, ResolvedCall};
+use crate::text::{is_terminal_control, strip_terminal_controls};
 use mlua::{Lua, Table, Value};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::registry::{RemoteTeamLeader, TeamLeader};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const MAIL_TIMEOUT: Duration = Duration::from_secs(8);
-const MAIL_JOB_LIMIT: usize = 32;
+const PEER_TIMEOUT: Duration = Duration::from_secs(8);
+const PEER_JOB_LIMIT: usize = 32;
 
 pub(crate) fn receive_butler_mail(
     image: &crate::image::Image,
@@ -36,23 +40,97 @@ pub(crate) fn receive_butler_mail(
     }
 }
 
-type MailJob = (Instant, Option<Result<String, String>>);
+type PeerJob<T> = (Instant, Option<Result<T, String>>);
+
+struct PeerJobs<T> {
+    active: Arc<Mutex<HashMap<u64, PeerJob<T>>>>,
+    next: Cell<u64>,
+}
+
+impl<T: Send + 'static> PeerJobs<T> {
+    fn new() -> Self {
+        Self {
+            active: Arc::new(Mutex::new(HashMap::new())),
+            next: Cell::new(0),
+        }
+    }
+
+    fn start(
+        &self,
+        queue_full: &str,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> mlua::Result<u64> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        active.retain(|_, (started, _)| started.elapsed() < PEER_TIMEOUT * 2);
+        if active.len() >= PEER_JOB_LIMIT {
+            return Err(mlua::Error::runtime(queue_full));
+        }
+        let id = self.next.get() + 1;
+        self.next.set(id);
+        active.insert(id, (Instant::now(), None));
+        drop(active);
+        let jobs = self.active.clone();
+        if let Err(error) = std::thread::Builder::new().spawn(move || {
+            let result = work();
+            if let Some((_, slot)) = jobs
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_mut(&id)
+            {
+                *slot = Some(result);
+            }
+        }) {
+            self.active
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&id);
+            return Err(mlua::Error::external(error));
+        }
+        Ok(id)
+    }
+
+    fn poll(&self, id: u64, unknown: &str, timed_out: &str) -> (Option<T>, Option<String>) {
+        let mut jobs = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some((started, result)) = jobs.get_mut(&id) else {
+            return (None, Some(unknown.to_owned()));
+        };
+        let result = result
+            .take()
+            .or_else(|| (started.elapsed() >= PEER_TIMEOUT * 2).then(|| Err(timed_out.to_owned())));
+        if result.is_some() {
+            jobs.remove(&id);
+        }
+        match result {
+            Some(Ok(value)) => (Some(value), None),
+            Some(Err(reason)) => (None, Some(reason)),
+            None => (None, None),
+        }
+    }
+}
+
+fn resolve_peer_fingerprint(target: &str, local_error: &str) -> mlua::Result<String> {
+    match resolve_call(target, None).map_err(mlua::Error::external)? {
+        ResolvedCall::Remote { fingerprint, .. } => Ok(fingerprint),
+        ResolvedCall::Local => Err(mlua::Error::runtime(local_error)),
+    }
+}
 
 fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
-    let jobs = Arc::new(Mutex::new(HashMap::<u64, MailJob>::new()));
+    let jobs = Rc::new(PeerJobs::new());
     let completed = jobs.clone();
-    let next = std::cell::Cell::new(0_u64);
     cluster.set(
         "_butler_mail_start",
         lua.create_function(move |_, (target, envelope): (String, String)| {
-            use crate::cluster_api::{resolve_call, ResolvedCall};
-            let ResolvedCall::Remote { fingerprint, .. } =
-                resolve_call(&target, None).map_err(mlua::Error::external)?
-            else {
-                return Err(mlua::Error::runtime(
-                    "use the bare member name for local Butler mail",
-                ));
-            };
+            let fingerprint = resolve_peer_fingerprint(
+                &target,
+                "use the bare member name for local Butler mail",
+            )?;
             let request = Request::ClusterButlerMail { envelope };
             if serde_json::to_vec(&request)
                 .map_err(mlua::Error::external)?
@@ -63,60 +141,83 @@ fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
                     "Butler message exceeds the cluster frame limit",
                 ));
             }
-            let mut active = jobs.lock().unwrap_or_else(|error| error.into_inner());
-            active.retain(|_, (started, _)| started.elapsed() < MAIL_TIMEOUT * 2);
-            if active.len() >= MAIL_JOB_LIMIT {
-                return Err(mlua::Error::runtime("Butler cluster mail queue is full"));
-            }
-            let id = next.get() + 1;
-            next.set(id);
-            active.insert(id, (Instant::now(), None));
-            drop(active);
-            let worker_jobs = jobs.clone();
-            if let Err(error) = std::thread::Builder::new().spawn(move || {
-                let result =
-                    match crate::node_status::request_peer(&fingerprint, &request, MAIL_TIMEOUT) {
-                        Ok(Response::Value(receipt)) => Ok(receipt),
-                        Ok(Response::Error(reason)) => Err(reason),
-                        Ok(_) => Err("unexpected Butler cluster mail response".into()),
-                        Err(error) => Err(error.to_string()),
-                    };
-                if let Some((_, slot)) = worker_jobs
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .get_mut(&id)
-                {
-                    *slot = Some(result);
+            jobs.start("Butler cluster mail queue is full", move || {
+                match crate::node_status::request_peer(&fingerprint, &request, PEER_TIMEOUT) {
+                    Ok(Response::Value(receipt)) => Ok(receipt),
+                    Ok(Response::Error(reason)) => Err(reason),
+                    Ok(_) => Err("unexpected Butler cluster mail response".into()),
+                    Err(error) => Err(error.to_string()),
                 }
-            }) {
-                jobs.lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .remove(&id);
-                return Err(mlua::Error::external(error));
-            }
-            Ok(id)
+            })
         })?,
     )?;
     cluster.set(
         "_butler_mail_poll",
         lua.create_function(move |_, id: u64| {
-            let mut jobs = completed.lock().unwrap_or_else(|error| error.into_inner());
-            let Some((started, result)) = jobs.get_mut(&id) else {
-                return Ok((None, Some("unknown Butler cluster mail job".to_owned())));
-            };
-            let result = result.take().or_else(|| {
-                (started.elapsed() >= MAIL_TIMEOUT * 2).then(|| {
-                    Err("Butler cluster mail timed out; delivery is unconfirmed".to_owned())
-                })
-            });
-            if result.is_some() {
-                jobs.remove(&id);
+            Ok(completed.poll(
+                id,
+                "unknown Butler cluster mail job",
+                "Butler cluster mail timed out; delivery is unconfirmed",
+            ))
+        })?,
+    )?;
+    Ok(())
+}
+
+fn verified_session_reference(
+    fingerprint: String,
+    name: String,
+) -> Result<RemoteTeamLeader, String> {
+    let response = crate::node_status::request_peer(&fingerprint, &Request::List, PEER_TIMEOUT)
+        .map_err(|error| strip_terminal_controls(&error.to_string()).into_owned())?;
+    let Response::Sessions(rows) = response else {
+        return Err("the admitted peer did not return its session list".into());
+    };
+    let instance_id = pinned_instance(&rows, &name)?;
+    let reference = RemoteTeamLeader {
+        node_fingerprint: fingerprint,
+        leader: TeamLeader { name, instance_id },
+    };
+    reference.validate()?;
+    Ok(reference)
+}
+
+fn session_reference_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
+    let jobs = Rc::new(PeerJobs::new());
+    let completed = jobs.clone();
+    cluster.set(
+        "_session_reference_start",
+        lua.create_function(move |_, (target, name): (String, String)| {
+            if [&target, &name].iter().any(|value| {
+                value.is_empty() || value.len() > 256 || value.chars().any(is_terminal_control)
+            }) {
+                return Err(mlua::Error::runtime("invalid node or session reference"));
             }
-            Ok(match result {
-                Some(Ok(receipt)) => (Some(receipt), None),
-                Some(Err(reason)) => (None, Some(reason)),
-                None => (None, None),
+            let fingerprint =
+                resolve_peer_fingerprint(&target, "a remote session reference requires a peer")?;
+            jobs.start("cluster session reference queue is full", move || {
+                verified_session_reference(fingerprint, name)
             })
+        })?,
+    )?;
+    cluster.set(
+        "_session_reference_poll",
+        lua.create_function(move |lua, id: u64| {
+            let (reference, reason) = completed.poll(
+                id,
+                "unknown cluster session reference job",
+                "cluster session reference timed out",
+            );
+            let table = if let Some(reference) = reference {
+                let table = lua.create_table()?;
+                table.set("node_fingerprint", reference.node_fingerprint)?;
+                table.set("name", reference.leader.name)?;
+                table.set("instance_id", reference.leader.instance_id)?;
+                Some(table)
+            } else {
+                None
+            };
+            Ok((table, reason))
         })?,
     )?;
     Ok(())
@@ -189,6 +290,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     butler_mail_bindings(lua, &cluster_table)?;
+    session_reference_bindings(lua, &cluster_table)?;
     Ok(cluster_table)
 }
 

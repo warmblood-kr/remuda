@@ -6453,6 +6453,104 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
 }
 
 #[test]
+fn lua_resolves_only_a_live_session_at_the_admitted_peer() {
+    let operator = Node::start("team-operator");
+    let peer = Node::start("team-peer");
+    admit_pair(&operator, &peer);
+    let local_listener = Listener::start(&operator);
+    let listener = Listener::start(&peer);
+    register_endpoint(&operator, &peer, listener.address);
+    operator.start_session("sleep 60");
+    peer.start_session("sleep 60");
+
+    let instance = |node: &Node| {
+        let socket = remuda_native::daemon::socket_path_in(&node.runtime, &node.name);
+        local_rows(&socket)
+            .into_iter()
+            .find(|row| row.name == "proof")
+            .unwrap()
+            .instance_id
+            .unwrap()
+    };
+    let expected = remuda_core::registry::RemoteTeamLeader {
+        node_fingerprint: peer.fingerprint(),
+        leader: remuda_core::registry::TeamLeader {
+            name: "proof".into(),
+            instance_id: instance(&peer),
+        },
+    };
+    assert_ne!(expected.leader.instance_id, instance(&operator));
+    let alias = |target: &str, value: &str| {
+        let result = operator
+            .command()
+            .args(["cluster", "alias", target, value])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    let fp = &expected.node_fingerprint;
+    alias(fp, "team-lead");
+    assert_eq!(
+        lua_session_reference(&operator, "team-lead", "proof"),
+        Ok(expected.clone())
+    );
+    alias(fp, "renamed");
+    alias(&operator.fingerprint(), "team-lead");
+    assert!(lua_session_reference(&operator, "team-lead", "proof").is_err());
+    assert_eq!(
+        lua_session_reference(&operator, fp, "proof"),
+        Ok(expected.clone())
+    );
+    assert!(lua_session_reference(&operator, fp, "missing").is_err());
+    assert!(lua_session_reference(&operator, "unknown-node", "proof").is_err());
+
+    // This endpoint has a live session with the right name, and the wrong key.
+    register_endpoint(&operator, &peer, local_listener.address);
+    assert!(lua_session_reference(&operator, fp, "proof").is_err());
+    register_endpoint(&operator, &peer, listener.address);
+    drop(peer);
+    assert!(lua_session_reference(&operator, fp, "proof").is_err());
+}
+
+fn lua_session_reference(
+    node: &Node,
+    target: &str,
+    name: &str,
+) -> Result<remuda_core::registry::RemoteTeamLeader, String> {
+    let start = format!(
+        "local ok, result = pcall(remuda.cluster._session_reference_start, {}, {}); \
+         return remuda.json.encode(ok and {{id = result}} or {{reason = tostring(result)}})",
+        serde_json::to_string(target).unwrap(),
+        serde_json::to_string(name).unwrap()
+    );
+    let result: serde_json::Value = serde_json::from_str(&eval_node(node, &start)).unwrap();
+    let id = result["id"]
+        .as_u64()
+        .ok_or_else(|| result["reason"].as_str().unwrap().to_owned())?;
+    let poll = format!(
+        "local reference, reason = remuda.cluster._session_reference_poll({id}); \
+         return remuda.json.encode(remuda.json.object({{reference = reference, reason = reason}}))"
+    );
+    let mut answer = None;
+    wait_for(
+        "authenticated peer session reference",
+        Duration::from_secs(12),
+        || {
+            let result: serde_json::Value = serde_json::from_str(&eval_node(node, &poll)).unwrap();
+            answer = if let Some(reference) = result.get("reference") {
+                Some(Ok(serde_json::from_value(reference.clone()).unwrap()))
+            } else {
+                result["reason"]
+                    .as_str()
+                    .map(|reason| Err(reason.to_owned()))
+            };
+            answer.is_some()
+        },
+    );
+    answer.unwrap()
+}
+
+#[test]
 fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     let sender = Node::start("mail-sender");
     let receiver = Node::start("mail-receiver");
