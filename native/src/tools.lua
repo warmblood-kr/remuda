@@ -1919,7 +1919,7 @@ register("session.new", "Start a session and return its name and registered inst
 register("session.close", "End a session, live or already self-exited.", "session.close(name) -> nil")
 register("session.attach", "Enter raw mode on a session.", "session.attach(name) -> nil")
 register("session.resize", "Resize a session's terminal (cols 20..1000, rows 24..500).", "session.resize(name, cols, rows) -> true | nil, err")
-register("session.team", "Set optional advisory team metadata (agent_kind, model, leader, depth) for one exact live instance. Invalid metadata is refused as a whole and never grants authority.", "session.team(name, instance_id, team | nil) -> true | nil, err")
+register("session.team", "Set optional advisory team metadata (agent_kind, model, leader, remote_leader, depth) for one exact live instance. A remote_leader supplies node_fingerprint, name and instance_id. Invalid metadata is refused as a whole and never grants authority.", "session.team(name, instance_id, team | nil) -> true | nil, err")
 
 remuda.ls = deprecated_alias("ls", "list", flat_session_words.ls)
 remuda.new = deprecated_alias("new", "new", flat_session_words.new)

@@ -4578,6 +4578,13 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
             name: "proof".into(),
             instance_id: instance.clone(),
         }),
+        remote_leader: Some(remuda_core::registry::RemoteTeamLeader {
+            node_fingerprint: client_node.fingerprint(),
+            leader: remuda_core::registry::TeamLeader {
+                name: "remote-lead".into(),
+                instance_id: "remote-instance".into(),
+            },
+        }),
         depth: 1,
     };
     assert_eq!(

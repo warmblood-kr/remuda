@@ -135,6 +135,32 @@ pub struct TeamLeader {
     pub instance_id: String,
 }
 
+/// A cross-node affiliation claim. Catalogs must confirm this exact remote
+/// node and team leader before display. This data grants no authority.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RemoteTeamLeader {
+    pub node_fingerprint: String,
+    #[serde(flatten)]
+    pub leader: TeamLeader,
+}
+
+impl RemoteTeamLeader {
+    pub fn validate(&self) -> core::result::Result<(), &'static str> {
+        use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
+
+        let valid_node = self
+            .node_fingerprint
+            .strip_prefix("SHA256:")
+            .filter(|encoded| encoded.len() == 43)
+            .is_some_and(|encoded| STANDARD_NO_PAD.decode_slice(encoded, &mut [0; 33]) == Ok(32));
+        if !valid_node {
+            return Err("invalid team leader node fingerprint");
+        }
+        bounded_team_text(&self.leader.name, 256)?;
+        bounded_team_text(&self.leader.instance_id, 256)
+    }
+}
+
 /// Bounded, advisory team metadata. Unknown parts stay `None`.
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -145,6 +171,8 @@ pub struct SessionTeam {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leader: Option<TeamLeader>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_leader: Option<RemoteTeamLeader>,
     #[serde(skip_serializing_if = "is_zero")]
     pub depth: u16,
 }
@@ -166,6 +194,9 @@ impl SessionTeam {
             bounded_team_text(&leader.name, 256)?;
             bounded_team_text(&leader.instance_id, 256)?;
         }
+        if let Some(leader) = &self.remote_leader {
+            leader.validate()?;
+        }
         if self.depth > 20 {
             return Err("team depth out of range");
         }
@@ -176,6 +207,7 @@ impl SessionTeam {
         self.agent_kind.is_none()
             && self.model.is_none()
             && self.leader.is_none()
+            && self.remote_leader.is_none()
             && self.depth == 0
     }
 }
@@ -1742,6 +1774,7 @@ mod team_tests {
                 name: "lead".into(),
                 instance_id: "lead-instance".into(),
             }),
+            remote_leader: None,
             depth: 1,
         };
         assert_eq!(

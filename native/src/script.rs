@@ -1530,7 +1530,7 @@ fn session_team_binding(lua: &Lua, table: &Table, path: std::path::PathBuf) -> m
 
 /// Parse a Lua team table strictly; invalid metadata is refused as a whole.
 fn team_from_table(table: Table) -> Result<remuda_core::registry::SessionTeam, String> {
-    use remuda_core::registry::{SessionTeam, TeamLeader};
+    use remuda_core::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
     let mut team = SessionTeam::default();
     for pair in table.pairs::<mlua::Value, mlua::Value>() {
         let (key, value) = pair.map_err(|error| error.to_string())?;
@@ -1557,6 +1557,24 @@ fn team_from_table(table: Table) -> Result<remuda_core::registry::SessionTeam, S
                     "leader.instance_id",
                 )?;
                 team.leader = Some(TeamLeader { name, instance_id });
+            }
+            "remote_leader" => {
+                let mlua::Value::Table(leader) = value else {
+                    return Err("team.remote_leader must be a table".into());
+                };
+                let field = |key, label| {
+                    team_string(
+                        leader.raw_get(key).map_err(|error| error.to_string())?,
+                        label,
+                    )
+                };
+                team.remote_leader = Some(RemoteTeamLeader {
+                    node_fingerprint: field("node_fingerprint", "remote_leader.node_fingerprint")?,
+                    leader: TeamLeader {
+                        name: field("name", "remote_leader.name")?,
+                        instance_id: field("instance_id", "remote_leader.instance_id")?,
+                    },
+                });
             }
             "depth" => {
                 let depth = value.as_i64().ok_or("team.depth must be an integer")?;
@@ -2689,6 +2707,13 @@ pub(crate) fn session_rows(
                 leader_table.set("instance_id", leader.instance_id)?;
                 table.set("leader", leader_table)?;
             }
+            if let Some(remote) = team.remote_leader {
+                let leader_table = lua.create_table()?;
+                leader_table.set("node_fingerprint", remote.node_fingerprint)?;
+                leader_table.set("name", remote.leader.name)?;
+                leader_table.set("instance_id", remote.leader.instance_id)?;
+                table.set("remote_leader", leader_table)?;
+            }
             if team.depth != 0 {
                 table.set("depth", team.depth)?;
             }
@@ -2846,6 +2871,49 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
 
 #[cfg(test)]
 mod binding_tests {
+
+    #[test]
+    fn team_accepts_cross_node_leader_without_assigning_a_local_leader() {
+        let lua = mlua::Lua::new();
+        let table = lua
+            .load(
+                r#"return {remote_leader = {
+                node_fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                name = "team-lead",
+                instance_id = "lead-instance"
+            }}"#,
+            )
+            .eval()
+            .unwrap();
+        let team = super::team_from_table(table).unwrap();
+        assert!(!team.is_empty());
+        assert!(team.leader.is_none());
+        let encoded = serde_json::to_value(&team).unwrap();
+        assert_eq!(encoded["remote_leader"]["name"], "team-lead");
+        assert!(encoded.get("leader").is_none());
+
+        #[derive(serde::Deserialize)]
+        struct OldTeam {
+            leader: Option<remuda_core::registry::TeamLeader>,
+        }
+        let old_team: OldTeam = serde_json::from_value(encoded.clone()).unwrap();
+        assert!(old_team.leader.is_none());
+        assert_eq!(
+            serde_json::from_value::<remuda_core::registry::SessionTeam>(encoded.clone()).unwrap(),
+            team
+        );
+
+        for bad in [
+            "node-name",
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+        ] {
+            let mut malformed = encoded.clone();
+            malformed["remote_leader"]["node_fingerprint"] = bad.into();
+            let parsed: remuda_core::registry::SessionTeam =
+                serde_json::from_value(malformed).unwrap();
+            assert!(parsed.validate().is_err(), "{bad}");
+        }
+    }
     use super::{
         cli_parse_bindings, cli_spec_from_lua, fs_bindings, lua_steps_to_wire, new_binding, value,
         BINDINGS,

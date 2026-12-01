@@ -3630,6 +3630,18 @@ fn sanitize_peer_response(
                         strip(&mut leader.name);
                         strip(&mut leader.instance_id);
                     }
+                    // An identity with unsafe text must never be normalized into a match.
+                    if team.remote_leader.as_ref().is_some_and(|remote| {
+                        remote.validate().is_err()
+                            || [&remote.leader.name, &remote.leader.instance_id]
+                                .into_iter()
+                                .any(|text| {
+                                    remuda_native::text::strip_terminal_controls(text)
+                                        != text.as_str()
+                                })
+                    }) {
+                        team.remote_leader = None;
+                    }
                 }
             }
         }
