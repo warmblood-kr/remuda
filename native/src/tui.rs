@@ -3697,8 +3697,8 @@ pub(crate) fn paste_input(text: &str, bracketed: bool) -> Vec<u8> {
     bytes
 }
 
-struct HerdDocuments {
-    subscription: tui_documents::Subscription,
+struct HerdDocuments<'a> {
+    subscription: &'a tui_documents::Subscription,
     active: Option<HerdDocument>,
 }
 
@@ -3709,8 +3709,8 @@ struct HerdDocument {
     offset: usize,
 }
 
-impl HerdDocuments {
-    fn new(subscription: tui_documents::Subscription) -> Self {
+impl<'a> HerdDocuments<'a> {
+    fn new(subscription: &'a tui_documents::Subscription) -> Self {
         Self {
             subscription,
             active: None,
@@ -3735,7 +3735,7 @@ impl HerdDocuments {
 
     fn paint(&mut self, painted: &mut String) -> Option<std::io::Result<(u16, u16)>> {
         let document = self.active.as_mut()?;
-        Some(document.paint(&self.subscription, painted))
+        Some(document.paint(self.subscription, painted))
     }
 
     fn event(&mut self, event: &Event, rows: u16, painted: &mut String) -> bool {
@@ -3809,7 +3809,16 @@ fn poll_herd_documents(
 /// moves between the panes, and the terminal is never handed over, so the
 /// alternate screen is entered exactly once. `notice` is what stderr cannot reach.
 pub fn run(path: &Path, server: &str, notice: Option<String>) -> std::io::Result<()> {
-    run_node_port(NodeEndpoint::Daemon(path), path, server, notice, None, true).map(|_| ())
+    let documents = tui_documents::Subscription::new(path, tui_documents::Scope::Local);
+    run_node_port(
+        NodeEndpoint::Daemon(path),
+        path,
+        server,
+        notice,
+        None,
+        Some(&documents),
+    )
+    .map(|_| ())
 }
 
 /// The session screen for PORT's node. LOCAL is this machine's daemon, which
@@ -3828,7 +3837,7 @@ pub fn run_port<P: SessionPort + ?Sized>(
         server,
         notice,
         browser,
-        false,
+        None,
     )
     .map(|_| ())
 }
@@ -3840,13 +3849,14 @@ pub fn run_local_browser(
     notice: Option<String>,
     cluster_browser: bool,
 ) -> std::io::Result<bool> {
+    let documents = tui_documents::Subscription::new(path, tui_documents::Scope::Local);
     run_node_port(
         NodeEndpoint::Daemon(path),
         path,
         server,
         notice,
         Some(cluster_browser),
-        true,
+        Some(&documents),
     )
 }
 
@@ -3856,6 +3866,10 @@ pub fn run_ssh_browser(workspace: crate::ssh_workspace::SshWorkspace) -> std::io
         workspace.destination(),
         std::sync::Arc::new(workspace.clone()),
     ));
+    let documents = tui_documents::Subscription::subscribe(
+        tui_documents::TerminalConnection::ssh(workspace.clone()),
+        tui_documents::Scope::Local,
+    );
     let result = (|| {
         while run_node_port(
             NodeEndpoint::Ssh(&workspace),
@@ -3863,12 +3877,15 @@ pub fn run_ssh_browser(workspace: crate::ssh_workspace::SshWorkspace) -> std::io
             "default",
             None,
             Some(workspace.source_node().is_some()),
-            true,
+            Some(&documents),
         )? {
-            crate::cluster_tui::run_ssh(&workspace, root.clone())?;
+            documents.set_scope(tui_documents::Scope::Cluster);
+            crate::cluster_tui::run_ssh(&workspace, root.clone(), &documents)?;
+            documents.set_scope(tui_documents::Scope::Local);
         }
         Ok(())
     })();
+    drop(documents);
     drop(root);
     workspace.disconnect();
     result
@@ -3885,15 +3902,6 @@ impl NodeEndpoint<'_> {
         match self {
             Self::Daemon(path) => crate::keybindings::fetch(path, Duration::from_secs(3)),
             Self::Ssh(workspace) => workspace.keymap(),
-        }
-    }
-
-    fn documents(self) -> tui_documents::Subscription {
-        match self {
-            Self::Daemon(path) => {
-                tui_documents::Subscription::new(path, tui_documents::Scope::Local)
-            }
-            Self::Ssh(workspace) => tui_documents::Subscription::ssh(workspace.clone()),
         }
     }
 
@@ -3943,7 +3951,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     server: &str,
     notice: Option<String>,
     browser: Option<bool>,
-    receive_documents: bool,
+    documents: Option<&tui_documents::Subscription>,
 ) -> std::io::Result<bool> {
     let path = port;
     let keymap = endpoint
@@ -3974,7 +3982,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
         .as_ref()
         .map_or(ui.node_header_label, |_| "Remote node");
     let mut painted = String::new();
-    let mut documents = receive_documents.then(|| HerdDocuments::new(endpoint.documents()));
+    let mut documents = documents.map(HerdDocuments::new);
     // The exclusive hold on the focused session, and the name it was taken on.
     // Its `Drop` is the detach, so letting it fall out of scope is the release.
     let mut held: Option<(String, P::Keys)> = None;

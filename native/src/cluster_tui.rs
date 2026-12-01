@@ -4469,6 +4469,7 @@ pub fn run_with_remote_selection_and_input(
     selection: &RemotePollSelection,
     remote_input: Option<Arc<dyn RemoteInputTransport>>,
 ) -> io::Result<()> {
+    let documents = tui_documents::Subscription::new(path, tui_documents::Scope::Cluster);
     run_endpoint(
         Endpoint::daemon(path),
         node,
@@ -4476,12 +4477,14 @@ pub fn run_with_remote_selection_and_input(
         source,
         selection,
         remote_input,
+        &documents,
     )
 }
 
 pub(crate) fn run_ssh(
     workspace: &crate::ssh_workspace::SshWorkspace,
     root: Arc<crate::tui::RemotePort>,
+    documents: &tui_documents::Subscription,
 ) -> io::Result<()> {
     use crate::cluster_remote::{RemotePoller, SshRemoteTransport};
     let transport = Arc::new(SshRemoteTransport(workspace.clone()));
@@ -4498,6 +4501,7 @@ pub(crate) fn run_ssh(
         poller.source().as_ref(),
         &poller.selection(),
         Some(transport),
+        documents,
     )
 }
 
@@ -4508,6 +4512,7 @@ fn run_endpoint(
     source: &dyn RemoteSource,
     selection: &RemotePollSelection,
     remote_input: Option<Arc<dyn RemoteInputTransport>>,
+    documents: &tui_documents::Subscription,
 ) -> io::Result<()> {
     let terminal_mode = RawMode::enable()?;
     let sync_reset = SyncReset(io::stdout());
@@ -4517,6 +4522,7 @@ fn run_endpoint(
         let mut runtime = ClusterTuiRuntime {
             clock: &clock,
             paste_capture: &mut paste_capture,
+            documents,
         };
         run_loop(
             &endpoint,
@@ -4571,6 +4577,7 @@ pub fn read_frame(
 struct ClusterTuiRuntime<'a> {
     clock: &'a dyn Clock,
     paste_capture: &'a mut crate::tui::BracketedPasteCapture<io::Stdout>,
+    documents: &'a tui_documents::Subscription,
 }
 
 fn capture_local_pane(
@@ -5122,10 +5129,7 @@ fn run_loop(
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
-    let documents = tui_documents::Subscription::subscribe(
-        document_connection.clone(),
-        tui_documents::Scope::Cluster,
-    );
+    let documents = runtime.documents;
     let mut link_press = None;
     let mut last_full_repaint = clock.now();
     let mut frames = frame_writer()?;
