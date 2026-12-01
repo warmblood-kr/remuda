@@ -84,21 +84,3 @@ fn osc_targets_follow_their_cells_through_overwrite_and_scrollback() {
     assert_eq!(overwritten.hyperlink(), None);
     assert_eq!(parser.screen().cell(0, 1).unwrap().hyperlink(), Some(uri));
 }
-
-#[cfg(test)]
-#[test]
-fn parsed_links_pass_through_styled_wire_and_render_with_the_same_width() {
-    use remuda_core::{
-        agent::Size,
-        protocol::{collapse_runs, expand_runs, StyledRun},
-    };
-    let uri = "https://github.com/org/repo";
-    let mut parser = vt100::Parser::new(2, 5, 0);
-    parser.process(format!("\x1b]8;;{uri}\x07Hi\x1b]8;;\x07!").as_bytes());
-    let cells = crate::pty::styled_cells(parser.screen(), Size::new(5, 2));
-    let serialized = serde_json::to_string(&collapse_runs(&cells[0][..3])).unwrap();
-    let runs: Vec<StyledRun> = serde_json::from_str(&serialized).unwrap();
-    let rendered = crate::tui::render_styled_row(&expand_runs(&runs));
-    assert_eq!(rendered, format!("\x1b]8;;{uri}\x1b\\Hi\x1b]8;;\x1b\\!"));
-    assert_eq!(crate::tui::visible_width(&rendered), 3);
-}

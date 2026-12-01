@@ -20,8 +20,11 @@ use crate::client;
 use crate::client::RawMode;
 use crate::mcp;
 use crate::net::browser::DocumentRequest;
+use crate::terminal_output::{render_styled_row, visible_width};
 use crate::tui_documents;
-use remuda_core::agent::{Color, Cursor, StyledCell};
+#[cfg(test)]
+use remuda_core::agent::Color;
+use remuda_core::agent::{Cursor, StyledCell};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::SessionSummary;
 use remuda_core::session_identity::{
@@ -2549,128 +2552,6 @@ fn render_permissions(ui: &Ui, cols: u16, rows: u16) -> String {
     out
 }
 
-/// True when a cell carries no colour or attribute at all — the case that
-/// must emit no SGR, so an all-default grid renders byte-identical to `crop`.
-fn is_plain(c: &StyledCell) -> bool {
-    c.fg == Color::Default
-        && c.bg == Color::Default
-        && !c.bold
-        && !c.dim
-        && !c.italic
-        && !c.underline
-        && !c.inverse
-}
-
-/// Every non-default attribute of `cell`, regenerated from scratch. Simpler
-/// and correct: a style change resets first, so no per-attribute "turn this
-/// back off" code is ever needed.
-fn sgr_codes(cell: &StyledCell) -> String {
-    let mut out = String::new();
-    if cell.bold {
-        out.push_str("\x1b[1m");
-    }
-    if cell.dim {
-        out.push_str("\x1b[2m");
-    }
-    if cell.italic {
-        out.push_str("\x1b[3m");
-    }
-    if cell.underline {
-        out.push_str("\x1b[4m");
-    }
-    if cell.inverse {
-        out.push_str("\x1b[7m");
-    }
-    push_color(&mut out, cell.fg, true);
-    push_color(&mut out, cell.bg, false);
-    out
-}
-
-/// One half (fg or bg) of a cell's colour, in the convention this codebase
-/// already writes raw escapes in — see steps/020 for why not `crossterm::style`.
-fn push_color(out: &mut String, color: Color, fg: bool) {
-    match color {
-        Color::Default => {}
-        Color::Idx(n) if n < 8 => out.push_str(&format!("\x1b[{}{n}m", if fg { 3 } else { 4 })),
-        Color::Idx(n) if n < 16 => {
-            out.push_str(&format!("\x1b[{}{}m", if fg { 9 } else { 10 }, n - 8))
-        }
-        Color::Idx(n) => out.push_str(&format!("\x1b[{};5;{n}m", if fg { 38 } else { 48 })),
-        Color::Rgb(r, g, b) => {
-            out.push_str(&format!("\x1b[{};2;{r};{g};{b}m", if fg { 38 } else { 48 }))
-        }
-    }
-}
-
-/// One row of styled cells as text plus minimal SGR — see steps/020 for the
-/// shape this has to satisfy (byte-identity when plain; minimal when not).
-pub(crate) fn render_styled_row(cells: &[StyledCell]) -> String {
-    render_preview_row(cells, false)
-}
-
-/// File targets may travel inside a Remuda frame, where Remuda can resolve the
-/// originating node. Do not emit them back out as host-terminal hyperlinks.
-pub(crate) fn render_preview_row(cells: &[StyledCell], file_links: bool) -> String {
-    let mut out = String::new();
-    let mut current: Option<&StyledCell> = None;
-    let mut styled_at_all = false;
-    let mut link = None;
-    for cell in cells {
-        if !cell.text.is_empty() {
-            let candidate = cell.hyperlink.as_deref();
-            if candidate != link {
-                let next = candidate.filter(|uri| {
-                    use crate::terminal_link::Target;
-                    match Target::parse(uri) {
-                        Some(Target::Drive(_) | Target::Web(_)) => true,
-                        Some(Target::File(_)) => file_links,
-                        None => false,
-                    }
-                });
-                if link.is_some() {
-                    out.push_str("\x1b]8;;\x1b\\");
-                }
-                if let Some(uri) = next {
-                    out.push_str("\x1b]8;;");
-                    out.push_str(uri);
-                    out.push_str("\x1b\\");
-                }
-                link = next;
-            }
-        }
-
-        let changed = match current {
-            None => !is_plain(cell),
-            Some(prev) => !same_style(prev, cell),
-        };
-        if changed {
-            out.push_str("\x1b[0m");
-            out.push_str(&sgr_codes(cell));
-            styled_at_all |= !is_plain(cell);
-        }
-        out.push_str(&cell.text);
-        current = Some(cell);
-    }
-    if link.is_some() {
-        out.push_str("\x1b]8;;\x1b\\");
-    }
-    if styled_at_all {
-        out.push_str("\x1b[0m");
-    }
-    out
-}
-
-/// Whether two cells would emit the same SGR — everything but `text`.
-fn same_style(a: &StyledCell, b: &StyledCell) -> bool {
-    a.fg == b.fg
-        && a.bg == b.bg
-        && a.bold == b.bold
-        && a.dim == b.dim
-        && a.italic == b.italic
-        && a.underline == b.underline
-        && a.inverse == b.inverse
-}
-
 /// The styled counterpart of the free `crop`, byte-identical to it when
 /// every cell is plain — see steps/020's oracle.
 #[cfg(test)]
@@ -2767,40 +2648,6 @@ fn scrollback_indicator(ui: &Ui) -> Option<String> {
         .and_then(|session| ui.scrollback.get(&session.name))
         .map_or(0, |state| state.offset);
     (offset > 0).then(|| format!("[scrollback: {offset} rows — any key returns]"))
-}
-
-/// The one text-width rule the list renderer uses. Ambiguous-width
-/// characters (East Asian Width A, e.g. the status dot) count as narrow.
-fn char_width(c: char) -> usize {
-    // Ambiguous-width is treated as narrow by owner choice.
-    unicode_width::UnicodeWidthChar::width(c).unwrap_or(1)
-}
-
-/// A styled row's display width, ignoring the SGR bytes riding along with
-/// it, and counting a wide (CJK) character as the 2 columns it actually
-/// draws — `fit`'s plain char count would under-count it by 1. See steps/023.
-pub(crate) fn visible_width(s: &str) -> usize {
-    let mut width = 0;
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&']') {
-            chars.next();
-            while let Some(skip) = chars.next() {
-                if skip == '\x07' || (skip == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                    break;
-                }
-            }
-        } else if c == '\x1b' {
-            for skip in chars.by_ref() {
-                if skip == 'm' {
-                    break;
-                }
-            }
-        } else {
-            width += char_width(c);
-        }
-    }
-    width
 }
 
 /// `fit`'s padding step for a styled row: pad to `width` visible columns

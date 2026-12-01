@@ -1845,87 +1845,6 @@ fn session_order_header_makes_selection_follow_the_rendered_session() {
     );
 }
 
-/// Two style groups must emit exactly two style-change points, not one
-/// per cell — and a trailing reset only because the row used colour.
-#[test]
-fn render_styled_row_only_emits_sgr_on_a_style_change() {
-    let red = StyledCell {
-        text: "r".into(),
-        fg: Color::Idx(1),
-        ..Default::default()
-    };
-    let blue = StyledCell {
-        text: "b".into(),
-        fg: Color::Idx(4),
-        ..Default::default()
-    };
-    let row = [
-        StyledCell {
-            text: "a".into(),
-            ..red.clone()
-        },
-        StyledCell {
-            text: "b".into(),
-            ..red.clone()
-        },
-        StyledCell {
-            text: "c".into(),
-            ..red.clone()
-        },
-        StyledCell {
-            text: "d".into(),
-            ..blue.clone()
-        },
-        StyledCell {
-            text: "e".into(),
-            ..blue.clone()
-        },
-        StyledCell {
-            text: "f".into(),
-            ..blue.clone()
-        },
-    ];
-    let out = render_styled_row(&row);
-    assert_eq!(
-        out.matches("\x1b[0m").count(),
-        3,
-        "one reset before each of the 2 style changes, plus the trailing \
-             reset — not one per cell: {out:?}"
-    );
-    assert!(
-        out.ends_with("\x1b[0m"),
-        "row used colour, so it must reset at the end: {out:?}"
-    );
-
-    let plain_row = [
-        StyledCell {
-            text: "x".into(),
-            ..Default::default()
-        },
-        StyledCell {
-            text: "y".into(),
-            ..Default::default()
-        },
-    ];
-    let out = render_styled_row(&plain_row);
-    assert_eq!(out, "xy", "no style used, no SGR at all");
-}
-
-#[test]
-fn indexed_256_colors_use_the_extended_sgr_form() {
-    let mut foreground = String::new();
-    push_color(&mut foreground, Color::Idx(208), true);
-    assert_eq!(foreground, "\x1b[38;5;208m");
-
-    let mut background = String::new();
-    push_color(&mut background, Color::Idx(208), false);
-    assert_eq!(background, "\x1b[48;5;208m");
-
-    let mut bright = String::new();
-    push_color(&mut bright, Color::Idx(9), true);
-    assert_eq!(bright, "\x1b[91m");
-}
-
 /// The flicker steps/026 fixes: a full erase repaints every cell on every
 /// frame, which is what a real terminal shows as flashing. Row-local
 /// clears (`\x1b[K`) replace it; nothing here erases the whole screen.
@@ -2462,7 +2381,7 @@ fn the_status_dot_counts_as_one_column() {
     // Owner choice: ambiguous-width characters (East Asian Width A) such as
     // "●" count as narrow. Pinned so a change to that rule fails loudly
     // here instead of silently shifting the list divider.
-    assert_eq!(char_width('●'), 1);
+    assert_eq!(visible_width("●"), 1);
     let path = scratch_socket("status-dot-width");
     let _daemon = daemon_at(&path);
     eval(
