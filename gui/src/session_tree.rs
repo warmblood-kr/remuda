@@ -1521,6 +1521,15 @@ impl Render for LocalGui {
                                                         .child(crate::terminal_view::measure(
                                                             self.viewport.clone(),
                                                         ))
+                                                        .child({
+                                                            let bounds = self.terminal_bounds.clone();
+                                                            gpui::canvas(
+                                                                move |area, _, _| bounds.set(Some(area)),
+                                                                |_, _, _, _| {},
+                                                            )
+                                                            .absolute()
+                                                            .size_full()
+                                                        })
                                                         .child(
                                                             div()
                                                                 .id("terminal-cells")
