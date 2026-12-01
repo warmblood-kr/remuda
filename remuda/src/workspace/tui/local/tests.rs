@@ -179,7 +179,7 @@ fn row(name: &str, alive: bool, attached: bool) -> SessionSummary {
 
 fn make_keymap_ui(rows: Vec<SessionSummary>) -> Ui {
     let mut ui = Ui::new(rows, "/bin/sh", None);
-    ui.set_keymap(crate::keybindings::Snapshot::from_json(r#"{"generation":1,"ready":true,"rows":[{"context":"session.list.browse","key":"l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
+    ui.set_keymap(crate::terminal::keybindings::Snapshot::from_json(r#"{"generation":1,"ready":true,"rows":[{"context":"session.list.browse","key":"l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
     ui
 }
 
@@ -591,7 +591,7 @@ fn a_click_inside_the_session_pane_is_forwarded_to_the_child_as_a_click() {
         row: 4,     // screen row 5, 1-based
         modifiers: KeyModifiers::NONE,
     };
-    let expected = remuda_core::keys::mouse("left", 3, 6).unwrap();
+    let expected = remuda_core::terminal::keys::mouse("left", 3, 6).unwrap();
     assert_eq!(
         ui.on_mouse(event, 80, 24),
         Action::Type(expected),
@@ -672,7 +672,7 @@ fn shift_wheel_is_forwarded_to_the_child_tui() {
     };
     assert_eq!(
         ui.on_mouse(wheel, 80, 24),
-        Action::Type(remuda_core::keys::mouse("wheel-down", 3, 5).unwrap())
+        Action::Type(remuda_core::terminal::keys::mouse("wheel-down", 3, 5).unwrap())
     );
 }
 

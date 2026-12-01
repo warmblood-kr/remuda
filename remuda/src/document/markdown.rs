@@ -393,7 +393,7 @@ impl BlockProjection<'_> {
 }
 
 fn push(document: &mut Document, line: &str, collapse: bool) -> Result<(), String> {
-    let clean = crate::text::strip_terminal_controls(line);
+    let clean = crate::terminal::text::strip_terminal_controls(line);
     if collapse && clean.trim().is_empty() && document.lines.last().is_some_and(|l| l.is_empty()) {
         return Ok(());
     }
@@ -424,7 +424,8 @@ fn project_line(
     if indent <= 3 {
         if let Some((level, text)) = heading(rest) {
             if level == 1 && document.title.is_empty() {
-                document.title = crate::text::strip_terminal_controls(text.trim()).into_owned();
+                document.title =
+                    crate::terminal::text::strip_terminal_controls(text.trim()).into_owned();
             }
             return Ok(Some(inline(path, text, definitions, document, images)?));
         }
@@ -843,7 +844,7 @@ fn repeat(out: &mut String, ch: char, count: usize) {
 /// data: strip controls/bidi and collapse whitespace before any adapter,
 /// including a GUI, can read it directly.
 fn shared_label(label: &str) -> String {
-    let clean = crate::text::strip_terminal_controls(label);
+    let clean = crate::terminal::text::strip_terminal_controls(label);
     let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         "(link)".to_owned()
@@ -1092,10 +1093,10 @@ mod tests {
         .unwrap();
         assert_eq!(document.links[0].label, "badlabel");
         assert_eq!(document.links[1].label, "two");
-        assert!(document
-            .links
-            .iter()
-            .all(|link| !link.label.chars().any(crate::text::is_terminal_control)));
+        assert!(document.links.iter().all(|link| !link
+            .label
+            .chars()
+            .any(crate::terminal::text::is_terminal_control)));
         assert!(document.lines[0].contains("badlabel [1]"));
     }
 

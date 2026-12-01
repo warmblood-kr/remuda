@@ -3,15 +3,15 @@
 
 use crate::connection::local::RawMode;
 use crate::net::browser::DocumentRequest;
-use crate::terminal_input::{
+use crate::terminal::input::{
     paste_input, to_bytes, unsupported_request_reason, BracketedPasteCapture,
 };
-use crate::terminal_output::{render_preview_row, visible_width};
-use crate::tui_documents;
+use crate::terminal::output::{render_preview_row, visible_width};
 use crate::workspace::catalog::remote::{
     RemoteInputTransport, RemoteNodeSnapshot, RemoteSelection as RemotePollSelection,
     RemoteSessionSnapshot, RemoteSnapshot, RemoteSource, RemoteState,
 };
+use crate::workspace::tui::documents as tui_documents;
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
 use confirm::{Confirmation, Decision};
@@ -86,7 +86,7 @@ const REMOTE_PASTE_FAILURE_NOTICE: &str =
 const REMOTE_PARTIAL_INPUT_NOTICE: &str =
     "partial input may remain at the remote prompt; your new line would be appended to the leftover fragment and run with it — confirm sending again to send anyway";
 // Retain the original public paths for existing TUI input users.
-pub use crate::terminal_input::{composer, queue, sender};
+pub use crate::terminal::input::{composer, queue, sender};
 pub mod confirm;
 mod drive;
 mod endpoint;
@@ -196,7 +196,7 @@ pub struct ClusterUi {
     query: Option<String>,
     attention_only: bool,
     composer: LineComposer,
-    keymap: crate::keybindings::Snapshot,
+    keymap: crate::terminal::keybindings::Snapshot,
     composer_focused: bool,
     composer_target: Option<(String, String)>,
     input_sender: InputSender,
@@ -576,7 +576,7 @@ impl ClusterUi {
             query: None,
             attention_only: false,
             composer: LineComposer::default(),
-            keymap: crate::keybindings::Snapshot::default(),
+            keymap: crate::terminal::keybindings::Snapshot::default(),
             composer_focused: false,
             composer_target: None,
             input_sender,
@@ -621,7 +621,7 @@ impl ClusterUi {
                 && self.keymap.resolve("cluster.runtime", *key) == Some("cluster.redraw"))
     }
 
-    pub fn set_keymap(&mut self, keymap: crate::keybindings::Snapshot) {
+    pub fn set_keymap(&mut self, keymap: crate::terminal::keybindings::Snapshot) {
         self.keymap = keymap;
     }
 
@@ -1918,7 +1918,7 @@ impl ClusterUi {
                     || now.saturating_sub(*at) < Duration::from_secs(5)
             })
             .map_or_else(Vec::new, |(notice, at)| {
-                let safe = crate::text::strip_terminal_controls(notice);
+                let safe = crate::terminal::text::strip_terminal_controls(notice);
                 let notice = if safe.starts_with("sending input to ") {
                     format!("{safe} · {}s", age_seconds(now, *at))
                 } else {
@@ -2023,8 +2023,8 @@ impl ClusterUi {
         .then(|| {
             format!(
                 "Led by {} / {}",
-                crate::text::strip_terminal_controls(label),
-                crate::text::strip_terminal_controls(&claim.leader.name)
+                crate::terminal::text::strip_terminal_controls(label),
+                crate::terminal::text::strip_terminal_controls(&claim.leader.name)
             )
         })
     }
@@ -3430,7 +3430,7 @@ impl ClusterUi {
 
     #[cfg(test)]
     fn composer_line(&self) -> String {
-        crate::text::strip_terminal_controls(
+        crate::terminal::text::strip_terminal_controls(
             &self
                 .composer
                 .display_lines(&self.composer_prefix(), usize::MAX, 1)
@@ -3823,7 +3823,7 @@ fn remote_state_label(
         if error.contains("supply --addr") {
             "no address known".to_owned()
         } else {
-            crate::text::strip_terminal_controls(error)
+            crate::terminal::text::strip_terminal_controls(error)
                 .chars()
                 .take(80)
                 .collect()
@@ -3875,7 +3875,7 @@ fn reason_suffix(reason: Option<&str>) -> String {
 
 fn session_error_suffix(error: Option<&str>) -> String {
     error.map_or_else(String::new, |error| {
-        let safe: String = crate::text::strip_terminal_controls(error)
+        let safe: String = crate::terminal::text::strip_terminal_controls(error)
             .chars()
             .take(80)
             .collect();
@@ -3904,12 +3904,12 @@ fn preview_screen_row(row: &[StyledCell], file_links: bool) -> String {
         .iter()
         .map(|cell| {
             let mut cell = cell.clone();
-            cell.text = crate::text::strip_terminal_controls(&cell.text).into_owned();
+            cell.text = crate::terminal::text::strip_terminal_controls(&cell.text).into_owned();
             if file_links
                 && cell.hyperlink.as_deref().is_some_and(|uri| {
                     matches!(
-                        crate::terminal_link::Target::parse(uri),
-                        Some(crate::terminal_link::Target::File(_))
+                        crate::terminal::links::Target::parse(uri),
+                        Some(crate::terminal::links::Target::File(_))
                     )
                 })
             {
@@ -4068,7 +4068,7 @@ fn tree_label_line(prefix: &str, label: &str, status: &str, width: usize) -> Str
     let prefix_width = UnicodeWidthStr::width(prefix);
     let available = width.saturating_sub(prefix_width + 1 + visible_width(status));
     let label = ellipsize(label, available);
-    let label = crate::text::strip_terminal_controls(&label);
+    let label = crate::terminal::text::strip_terminal_controls(&label);
     let label_style = if prefix.starts_with('>') {
         "\x1b[1;7;36m"
     } else {
@@ -4179,7 +4179,7 @@ pub fn legend_lines(width: usize) -> Vec<String> {
 }
 
 /// Every cluster binding plus the status legend, wrapped for `width`.
-pub fn help_lines(keymap: &crate::keybindings::Snapshot, width: usize) -> Vec<String> {
+pub fn help_lines(keymap: &crate::terminal::keybindings::Snapshot, width: usize) -> Vec<String> {
     const CONTEXTS: [&str; 7] = [
         "cluster.tree",
         "cluster.search",
@@ -4327,7 +4327,7 @@ fn queue_identity(batch: &PendingBatch) -> QueueIdentity {
 fn queue_line(batch: &PendingBatch) -> String {
     let bytes = batch.bytes.strip_suffix(b"\r").unwrap_or(&batch.bytes);
     let text = String::from_utf8_lossy(bytes);
-    let text = crate::text::strip_terminal_controls(&text);
+    let text = crate::terminal::text::strip_terminal_controls(&text);
     let label = match batch.state {
         QueueState::Waiting => "waiting",
         QueueState::Sending => "sending",
@@ -4336,7 +4336,7 @@ fn queue_line(batch: &PendingBatch) -> String {
         QueueState::Dropped => "dropped",
         QueueState::Failed => "failed",
     };
-    let status = crate::text::strip_terminal_controls(&batch.status);
+    let status = crate::terminal::text::strip_terminal_controls(&batch.status);
     let detail = match batch.state {
         QueueState::Waiting if status == "waiting to send" => "".to_string(),
         QueueState::Sending | QueueState::Sent => "".to_string(),
@@ -4615,7 +4615,8 @@ pub fn read_frame(
     let endpoint = Endpoint::daemon(path);
     let mut ui = ClusterUi::new(node, list(&endpoint)?, clock.now());
     ui.set_keymap(
-        crate::keybindings::fetch(path, Duration::from_secs(3)).map_err(io::Error::other)?,
+        crate::terminal::keybindings::fetch(path, Duration::from_secs(3))
+            .map_err(io::Error::other)?,
     );
     if let Some(view) = local_session_view(&endpoint, LOCAL_VIEW_WIDTH) {
         ui.local_view_synced(view, clock.now());
@@ -5137,8 +5138,8 @@ fn workspace_event(
 fn is_file_link(cell: &vt100::Cell) -> bool {
     cell.hyperlink().is_some_and(|uri| {
         matches!(
-            crate::terminal_link::Target::parse(uri),
-            Some(crate::terminal_link::Target::File(_))
+            crate::terminal::links::Target::parse(uri),
+            Some(crate::terminal::links::Target::File(_))
         )
     })
 }
@@ -5478,8 +5479,8 @@ mod tests {
         TreeSelection, ERROR_GLYPH, LOCAL_VIEW_REFRESH, LOCAL_VIEW_TTL, REMOTE_VIEW_RETRY_BASE,
         REMOTE_VIEW_UNSUPPORTED_BACKOFF,
     };
-    use crate::terminal_input::BracketedPasteCapture;
-    use crate::terminal_output::visible_width;
+    use crate::terminal::input::BracketedPasteCapture;
+    use crate::terminal::output::visible_width;
     use crate::workspace::catalog::remote::{
         RemoteNodeSnapshot, RemoteSessionSnapshot, RemoteSnapshot, RemoteState,
     };
@@ -5550,7 +5551,7 @@ mod tests {
 
     fn make_ui(node: &str, sessions: Vec<SessionSummary>, at: Duration) -> ClusterUi {
         let mut ui = ClusterUi::new(node, sessions, at);
-        ui.set_keymap(crate::keybindings::test_snapshot(""));
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(""));
         ui
     }
 
@@ -5966,7 +5967,7 @@ mod tests {
     fn registry_cluster_rebinds_tree_search_and_composer_without_stealing_text() {
         use crossterm::event::{KeyCode, KeyModifiers};
         let mut ui = make_ui("studio", vec![session("dev", true)], Duration::ZERO);
-        ui.set_keymap(crate::keybindings::test_snapshot(
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(
             r#"
             remuda.rebind('cluster.tree', 'cluster.detach', 'M-q')
             remuda.rebind('cluster.tree', 'cluster.search', 'z')
@@ -6017,7 +6018,7 @@ mod tests {
     fn registry_cluster_confirmation_rebind_cancels_every_other_key() {
         use crossterm::event::{KeyCode, KeyModifiers};
         let mut ui = make_ui("studio", sessions(), Duration::ZERO);
-        ui.set_keymap(crate::keybindings::test_snapshot(
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(
             r#"
             remuda.rebind('cluster.confirm', 'cluster.confirm.accept', 'M-y')
             remuda.unbind('cluster.confirm', 'Y')
@@ -6046,7 +6047,7 @@ mod tests {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
         let clock = ManualClock::new();
         let mut ui = selected_remote_ui(&clock, remote_screen("remote"));
-        ui.set_keymap(crate::keybindings::test_snapshot(
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(
             r#"
             remuda.rebind('cluster.remote.keys', 'cluster.remote.back', 'M-e')
             remuda.rebind('cluster.tree', 'cluster.remote.keys', 'M-k')
@@ -6108,7 +6109,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyModifiers};
         let clock = ManualClock::new();
         let mut ui = selected_remote_ui(&clock, remote_screen("remote"));
-        ui.set_keymap(crate::keybindings::test_snapshot(
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(
             r#"
             remuda.rebind('cluster.remote.keys', 'cluster.remote.back', 'M-e')
         "#,
@@ -6157,7 +6158,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyModifiers};
         let clock = ManualClock::new();
         let mut ui = selected_remote_ui(&clock, remote_screen("remote"));
-        ui.set_keymap(crate::keybindings::test_snapshot(r#"
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(r#"
             remuda.unbind('cluster.remote.keys', 'C-4')
             remuda.define_key{context='cluster.remote.keys', key='C-M-e', action='cluster.remote.back',
                 help='돌아가기 long effective exit description that requires wrapping'}
@@ -7308,7 +7309,7 @@ mod tests {
     }
 
     fn glyph_column(line: &str, glyph: char) -> usize {
-        let plain = crate::text::strip_terminal_controls(line);
+        let plain = crate::terminal::text::strip_terminal_controls(line);
         let byte = plain
             .find(glyph)
             .unwrap_or_else(|| panic!("{glyph} missing from {plain:?}"));
@@ -7337,7 +7338,7 @@ mod tests {
             ];
             for (needle, glyph) in cases {
                 let line = rows.iter().find(|line| line.contains(needle)).unwrap();
-                let plain = crate::text::strip_terminal_controls(line);
+                let plain = crate::terminal::text::strip_terminal_controls(line);
                 assert!(plain.find(glyph).unwrap() < plain.find(needle).unwrap());
             }
         }
@@ -7437,7 +7438,7 @@ mod tests {
 
     #[test]
     fn help_lists_every_context_and_the_status_legend_at_narrow_width() {
-        let keymap = crate::keybindings::test_snapshot("");
+        let keymap = crate::terminal::keybindings::test_snapshot("");
         for width in [40usize, 80, 100] {
             let lines = help_lines(&keymap, width);
             for context in [
@@ -9263,7 +9264,7 @@ mod tests {
         assert_eq!(glyph_column(local, '●'), glyph_column(remote, '●'));
         for (line, label) in [(local, "studio"), (remote, "laptop")] {
             assert!(line.contains("\x1b[1;32m●"));
-            let plain = crate::text::strip_terminal_controls(line);
+            let plain = crate::terminal::text::strip_terminal_controls(line);
             assert!(plain.find('●').unwrap() < plain.find(label).unwrap());
         }
     }

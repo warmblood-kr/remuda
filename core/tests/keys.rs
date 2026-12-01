@@ -5,7 +5,7 @@
 //! then *arrive* is `remuda/tests/live_sessions.rs`; whether they are the right
 //! bytes is here.
 
-use remuda_core::keys::{key, mouse, RETURN_BYTES};
+use remuda_core::terminal::keys::{key, mouse, RETURN_BYTES};
 
 fn bytes(spec: &str) -> Vec<u8> {
     key(spec).unwrap_or_else(|| panic!("{spec:?} should be a key we know"))

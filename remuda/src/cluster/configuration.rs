@@ -103,7 +103,7 @@ pub(in crate::cluster) fn valid_alias(alias: &str) -> bool {
         && alias.len() <= 64
         && alias == alias.trim()
         && !alias.contains('/')
-        && crate::text::strip_terminal_controls(alias) == alias
+        && crate::terminal::text::strip_terminal_controls(alias) == alias
 }
 
 /// Write an alias record into the registry (caller holds the state lock).

@@ -480,7 +480,7 @@ impl Image {
                     )
                     .and_then(|table| {
                         let config = Arc::clone(&handle.user_config);
-                        crate::keybindings::install(&lua, &table, move || {
+                        crate::terminal::keybindings::install(&lua, &table, move || {
                             let status = config.lock().unwrap();
                             (
                                 status.is_some(),

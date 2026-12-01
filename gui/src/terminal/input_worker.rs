@@ -158,7 +158,7 @@ fn wheel_frame(up: bool, count: usize, column: u16, row: u16) -> [u8; WHEEL_FRAM
 /// Encode a wheel frame for the child's current mouse mode. A child that
 /// stopped asking for mouse reports gets nothing.
 fn wheel_bytes(frame: &[u8], state: remuda_core::session::agent::MouseState) -> Option<Vec<u8>> {
-    use remuda::mouse::{encode_for_child, SgrMouse};
+    use remuda::terminal::mouse::{encode_for_child, SgrMouse};
     let &[button @ (64 | 65), count @ 1..=MAX_WHEEL_REPORTS, x0, x1, y0, y1] = frame else {
         return None;
     };

@@ -215,8 +215,8 @@ fn a_peer_close_is_confirmed_and_bound_to_the_instance() {
 
 #[test]
 fn a_peer_line_is_submitted_once_and_finished_by_its_reply() {
-    use crate::terminal_input::queue::{InputQueue, InputTarget, QueueEvent};
-    use crate::terminal_input::sender::InputSender;
+    use crate::terminal::input::queue::{InputQueue, InputTarget, QueueEvent};
+    use crate::terminal::input::sender::InputSender;
     let port = PeerPort {
         sent: Mutex::new(Vec::new()),
         replies: Mutex::new(Vec::new()),

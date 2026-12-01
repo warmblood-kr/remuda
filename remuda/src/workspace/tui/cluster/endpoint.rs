@@ -1,7 +1,7 @@
 use crate::daemon::status::{Node, Status};
 use crate::session::port::{RemotePort, SessionPort};
 use crate::ssh_workspace::SshWorkspace;
-use crate::tui_documents::TerminalConnection;
+use crate::workspace::tui::documents::TerminalConnection;
 use remuda_core::protocol::{Request, Response};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -54,9 +54,9 @@ impl Endpoint {
         }
     }
 
-    pub(super) fn keymap(&self) -> Result<crate::keybindings::Snapshot, String> {
+    pub(super) fn keymap(&self) -> Result<crate::terminal::keybindings::Snapshot, String> {
         match self {
-            Self::Daemon(path) => crate::keybindings::fetch(path, Duration::from_secs(3)),
+            Self::Daemon(path) => crate::terminal::keybindings::fetch(path, Duration::from_secs(3)),
             Self::Ssh { workspace, .. } => workspace.keymap(),
         }
     }

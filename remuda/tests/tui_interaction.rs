@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use remuda::tui::{pane_size, render, Action, Ui};
+use remuda::workspace::tui::local::{pane_size, render, Action, Ui};
 use remuda_core::{SessionSummary, Size};
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ fn ui_with_mouse_tracking(mouse_tracking: bool) -> Ui {
         "sh",
         None,
     );
-    ui.set_keymap(remuda::keybindings::Snapshot::from_json(r#"{"generation":1,"ready":true,"rows":[{"context":"session.list.browse","key":"l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
+    ui.set_keymap(remuda::terminal::keybindings::Snapshot::from_json(r#"{"generation":1,"ready":true,"rows":[{"context":"session.list.browse","key":"l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
     ui
 }
 
@@ -143,6 +143,6 @@ fn wheel_reaches_a_focused_agent_but_scrolls_remuda_history_in_browse_mode() {
     );
     assert_eq!(
         tracking.on_mouse(wheel, 80, 24),
-        Action::Type(remuda_core::keys::mouse("wheel-down", 3, 5).unwrap())
+        Action::Type(remuda_core::terminal::keys::mouse("wheel-down", 3, 5).unwrap())
     );
 }

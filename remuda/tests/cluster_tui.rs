@@ -3,9 +3,9 @@
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use remuda::cluster_tui::composer::{ComposerAction, LineComposer};
-use remuda::cluster_tui::queue::{InputQueue, QueueEvent, QueueState, MAX_IO_RETRIES};
-use remuda::cluster_tui::sender::InputSender;
+use remuda::workspace::tui::cluster::composer::{ComposerAction, LineComposer};
+use remuda::workspace::tui::cluster::queue::{InputQueue, QueueEvent, QueueState, MAX_IO_RETRIES};
+use remuda::workspace::tui::cluster::sender::InputSender;
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
 use std::path::PathBuf;
@@ -349,7 +349,7 @@ fn local_tree_lists_and_captures_a_session_from_a_private_daemon() {
     .unwrap();
     assert!(matches!(response, Response::Value(name) if name == "tree-session"));
 
-    let frame = remuda::cluster_tui::read_frame(
+    let frame = remuda::workspace::tui::cluster::read_frame(
         &daemon.path(),
         "studio",
         Some("studio/tree-session"),
@@ -400,7 +400,7 @@ fn local_tree_frame_uses_daemon_registered_decorations_and_depth() {
         assert!(matches!(response, Response::Value(got) if got == name));
     }
 
-    let frame = remuda::cluster_tui::read_frame(
+    let frame = remuda::workspace::tui::cluster::read_frame(
         &daemon.path(),
         "studio",
         Some("studio/tree-parent"),
@@ -507,7 +507,8 @@ fn local_daemon_composer_input_appears_once_in_capture() {
             other => panic!("unexpected List response: {other:?}"),
         };
 
-    let keymap = remuda::keybindings::fetch(&daemon.path(), Duration::from_secs(3)).unwrap();
+    let keymap =
+        remuda::terminal::keybindings::fetch(&daemon.path(), Duration::from_secs(3)).unwrap();
     let mut composer = LineComposer::default();
     for character in "once only".chars() {
         composer.handle_key(

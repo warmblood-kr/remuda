@@ -5616,7 +5616,7 @@ struct PreviewPeer<'a> {
     server_key: &'a [u8],
     client_key: &'a [u8],
 }
-impl remuda::tui::SessionPort for PreviewPeer<'_> {
+impl remuda::workspace::tui::local::SessionPort for PreviewPeer<'_> {
     type Keys = remuda::connection::local::Hold;
     fn request(&self, request: &Request) -> std::io::Result<Response> {
         ClusterClient::system()

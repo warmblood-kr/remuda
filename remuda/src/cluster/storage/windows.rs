@@ -567,7 +567,7 @@ pub(in crate::cluster) fn check_base_directory(path: &Path) -> io::Result<()> {
             io::ErrorKind::PermissionDenied,
             format!(
                 "cluster refused: account {sid} {what} {}\nNext: remove that access from this directory, or set LOCALAPPDATA to a directory only you can change",
-                crate::text::strip_terminal_controls(&shown)
+                crate::terminal::text::strip_terminal_controls(&shown)
             ),
         )
     };

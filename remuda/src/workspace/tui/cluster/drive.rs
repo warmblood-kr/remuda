@@ -1,6 +1,6 @@
 use super::{pad_to, truncate};
 use crate::net::browser::{DriveEntry, DriveListing, DriveReadError};
-use crate::tui_documents::TerminalConnection;
+use crate::workspace::tui::documents::TerminalConnection;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -205,7 +205,7 @@ impl Sidebar {
                         "▸"
                     };
                     let indent = " ".repeat((depth * 2).min(width.saturating_sub(6)));
-                    let name = crate::text::strip_terminal_controls(&entry.name);
+                    let name = crate::terminal::text::strip_terminal_controls(&entry.name);
                     let label = format!("{marker}{indent} {glyph} {name}");
                     if let Some(size) = entry.size.filter(|_| width >= 14) {
                         let size = size_label(size);

@@ -457,7 +457,7 @@ mod submit_window_tests {
         fn write(&mut self, bytes: &[u8]) -> Result<()> {
             let now = self.clock.now();
             let mut script = self.script.lock().unwrap();
-            if bytes == crate::keys::RETURN_BYTES {
+            if bytes == crate::terminal::keys::RETURN_BYTES {
                 script.returns.push(now);
             } else {
                 script.typed = String::from_utf8_lossy(bytes).into_owned();
@@ -1138,12 +1138,12 @@ impl Session {
             if let Ok(mut pending) = self.pending_input.lock() {
                 *pending = None;
             }
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
         if self.output_version().is_none() || self.screen_text().is_err() {
             let mut bytes = body.into_bytes();
-            bytes.extend_from_slice(crate::keys::RETURN_BYTES);
+            bytes.extend_from_slice(crate::terminal::keys::RETURN_BYTES);
             self.write_one_burst(&bytes)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
@@ -1165,7 +1165,7 @@ impl Session {
                         .input_writer()
                         .map(|writer| {
                             writer.chain_after_stalled(
-                                crate::keys::RETURN_BYTES,
+                                crate::terminal::keys::RETURN_BYTES,
                                 settle.max(DEFAULT_INPUT_SETTLE),
                             )
                         })
@@ -1235,15 +1235,15 @@ impl Session {
         retry_return: bool,
     ) -> Result<InputSubmitOutcome> {
         if tail.is_empty() {
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
         let Some(mut version) = self.output_version() else {
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         };
         if self.screen_text().is_err() {
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
         let echo_started = self.clock.now();
@@ -1255,7 +1255,7 @@ impl Session {
         let before_raw = self.screen_text().unwrap_or_default();
         let before_compact = compact_screen(&before_raw);
         let before_version = self.output_version().unwrap_or(version);
-        self.write_one_burst(crate::keys::RETURN_BYTES)?;
+        self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
         if !visible {
             return Ok(InputSubmitOutcome::Unverified);
         }
@@ -1277,7 +1277,7 @@ impl Session {
         // that proof the delivery stays unverified.
         let newline_raw = self.screen_text().unwrap_or_default();
         let newline_compact = compact_screen(&newline_raw);
-        self.write_one_burst(crate::keys::RETURN_BYTES)?;
+        self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
         let left = budget_end.saturating_sub(self.clock.now());
         let window = submit_window(echo).min(left);
         let (submitted, _, _) =

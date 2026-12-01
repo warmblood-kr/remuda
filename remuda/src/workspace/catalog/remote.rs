@@ -911,7 +911,7 @@ fn listed_instance_id(session: &remuda_core::session::registry::SessionSummary) 
 }
 
 fn display_name(name: &str) -> String {
-    crate::text::strip_terminal_controls(name).into_owned()
+    crate::terminal::text::strip_terminal_controls(name).into_owned()
 }
 
 fn previous_session<'a>(

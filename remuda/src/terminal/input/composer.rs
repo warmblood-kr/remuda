@@ -153,7 +153,7 @@ impl LineComposer {
     pub fn handle_key(
         &mut self,
         event: KeyEvent,
-        keymap: &crate::keybindings::Snapshot,
+        keymap: &crate::terminal::keybindings::Snapshot,
     ) -> ComposerAction {
         match keymap.resolve("cluster.composer", event) {
             Some("cluster.composer.clear") => {
@@ -245,7 +245,7 @@ impl LineComposer {
     }
 
     pub(crate) fn display_lines(&self, prefix: &str, width: usize, limit: usize) -> Vec<String> {
-        let safe_prefix = crate::text::strip_terminal_controls(prefix);
+        let safe_prefix = crate::terminal::text::strip_terminal_controls(prefix);
         let mut cells: Vec<(String, bool)> = safe_prefix
             .graphemes(true)
             .map(|g| (g.to_owned(), false))
@@ -292,7 +292,7 @@ impl LineComposer {
             "\r" => "␍".into(),
             "\n" => "↵".into(),
             "\t" => "⇥".into(),
-            _ => crate::text::strip_terminal_controls(grapheme).into_owned(),
+            _ => crate::terminal::text::strip_terminal_controls(grapheme).into_owned(),
         }
     }
 
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn emacs_keys_and_grapheme_navigation_edit_the_draft() {
-        let keymap = crate::keybindings::test_snapshot("");
+        let keymap = crate::terminal::keybindings::test_snapshot("");
         let mut composer = LineComposer::default();
         composer.restore_draft("a한e\u{301}👩‍💻z");
         composer.handle_key(
@@ -745,7 +745,7 @@ mod tests {
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> ComposerAction {
-        let keymap = crate::keybindings::test_snapshot("");
+        let keymap = crate::terminal::keybindings::test_snapshot("");
         composer.handle_key(KeyEvent::new(code, modifiers), &keymap)
     }
 
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn viewport_wraps_and_scrolls_around_cursor_without_shifting_glyphs() {
-        let keymap = crate::keybindings::test_snapshot("");
+        let keymap = crate::terminal::keybindings::test_snapshot("");
         let mut composer = LineComposer::default();
         composer.restore_draft(&"한글abc".repeat(20));
         let rows = composer.display_lines("$ ", 12, 3);
@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn line_composer_edits_and_submits_cr() {
-        let keymap = crate::keybindings::test_snapshot("");
+        let keymap = crate::terminal::keybindings::test_snapshot("");
         let mut composer = LineComposer::default();
         composer.handle_key(
             KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_clears_while_ctrl_backslash_detaches_and_q_is_text() {
-        let keymap = crate::keybindings::test_snapshot("");
+        let keymap = crate::terminal::keybindings::test_snapshot("");
         let mut composer = LineComposer::default();
         composer.handle_key(
             KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),

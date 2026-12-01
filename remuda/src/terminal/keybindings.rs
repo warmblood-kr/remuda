@@ -143,7 +143,7 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
             ""
         }
     );
-    if remuda_core::keys::key(&normalized).is_none() {
+    if remuda_core::terminal::keys::key(&normalized).is_none() {
         return Err(format!("unknown key: {spec}"));
     }
     let code = match base.trim_matches(['<', '>']) {
@@ -384,7 +384,7 @@ pub(crate) fn bundled_snapshot(overrides: &str) -> Result<Snapshot, String> {
         table.set("_registry", lua.create_table()?)?;
         table.set("json", crate::json::bindings(&lua)?)?;
         lua.globals().set("remuda", table)?;
-        lua.load(include_str!("tools.lua")).exec()?;
+        lua.load(include_str!("../tools.lua")).exec()?;
         lua.load(overrides).exec()?;
         lua.load(SNAPSHOT_LUA).eval()
     };
@@ -436,7 +436,7 @@ pub(crate) fn install(
 ) -> mlua::Result<()> {
     table.set(
         "_keymap_factory",
-        lua.load(include_str!("keybindings.lua"))
+        lua.load(include_str!("../keybindings.lua"))
             .set_name("@remuda/keybindings.lua")
             .eval::<mlua::Function>()?,
     )?;
@@ -465,7 +465,7 @@ mod tests {
         let table = lua.globals().get::<mlua::Table>("remuda").unwrap();
         super::install(&lua, &table, || (true, None)).unwrap();
         let factory = lua
-            .load(include_str!("keybindings.lua"))
+            .load(include_str!("../keybindings.lua"))
             .eval::<mlua::Function>()
             .unwrap();
         lua.globals()
@@ -481,7 +481,7 @@ mod tests {
                 super::help_validator(&lua).unwrap(),
             )
             .unwrap();
-        lua.load(include_str!("tools.lua")).exec().unwrap();
+        lua.load(include_str!("../tools.lua")).exec().unwrap();
         lua.load(
             r#"
             local snapshot = remuda.keymap_snapshot
@@ -671,7 +671,7 @@ mod native_tests {
             .set("json", crate::json::bindings(&lua).unwrap())
             .unwrap();
         lua.globals().set("remuda", table).unwrap();
-        lua.load(include_str!("tools.lua")).exec().unwrap();
+        lua.load(include_str!("../tools.lua")).exec().unwrap();
         assert!(!lua
             .load("return remuda.keymap_snapshot().ready")
             .eval::<bool>()

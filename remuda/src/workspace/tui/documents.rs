@@ -79,7 +79,7 @@ pub(crate) fn lines(title: &str, body: &str, offset: usize, cols: u16, rows: u16
         use unicode_width::UnicodeWidthChar;
 
         let mut remaining = usize::from(cols);
-        crate::text::strip_terminal_controls(text)
+        crate::terminal::text::strip_terminal_controls(text)
             .chars()
             .take_while(|ch| match remaining.checked_sub(ch.width().unwrap_or(0)) {
                 Some(width) => {

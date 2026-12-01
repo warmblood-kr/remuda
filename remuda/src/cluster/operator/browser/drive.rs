@@ -281,7 +281,7 @@ impl DriveGrant {
         revision: Option<&str>,
         cluster: bool,
     ) -> Result<DriveChunk, DriveReadError> {
-        use crate::terminal_link::Target;
+        use crate::terminal::links::Target;
         let Some(Target::File(url)) = Target::parse(uri) else {
             return Err(DriveReadError::Denied);
         };

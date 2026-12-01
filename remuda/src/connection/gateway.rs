@@ -454,7 +454,7 @@ fn serve_workspace_stream(
             };
             serde_json::to_vec(&value).map_err(|error| error.to_string())
         } else if frame == WORKSPACE_KEYMAP_REQUEST {
-            dispatch(crate::keybindings::snapshot_request()).map_err(str::to_owned)
+            dispatch(crate::terminal::keybindings::snapshot_request()).map_err(str::to_owned)
         } else if let Ok(WorkspacePeerRequest::WorkspacePeer(operation)) =
             serde_json::from_slice(&frame)
         {

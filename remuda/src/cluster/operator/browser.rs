@@ -227,8 +227,8 @@ impl Service {
     fn authorizes_session_document(&self, uri: &str) -> bool {
         self.drive.authorizes_document(uri)
             || matches!(
-                crate::terminal_link::Target::parse(uri),
-                Some(crate::terminal_link::Target::File(_))
+                crate::terminal::links::Target::parse(uri),
+                Some(crate::terminal::links::Target::File(_))
             )
     }
 
@@ -587,7 +587,8 @@ fn open_workdir_file(
     if !session_file_enabled(session) {
         return denied();
     }
-    let Some(crate::terminal_link::Target::File(url)) = crate::terminal_link::Target::parse(uri)
+    let Some(crate::terminal::links::Target::File(url)) =
+        crate::terminal::links::Target::parse(uri)
     else {
         return denied();
     };

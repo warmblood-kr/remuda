@@ -20,15 +20,15 @@ use crate::connection::local as client;
 use crate::connection::local::RawMode;
 use crate::mcp;
 use crate::net::browser::DocumentRequest;
-use crate::terminal_input::{
+use crate::terminal::input::{
     composer::{ComposerAction, LineComposer},
     paste_input,
     queue::{InputQueue, InputTarget, QueueEvent},
     sender::{InputSender, RemoteStarted, INPUT_SEND_TIMEOUT},
     to_bytes, BracketedPasteCapture,
 };
-use crate::terminal_output::{render_styled_row, visible_width};
-use crate::tui_documents;
+use crate::terminal::output::{render_styled_row, visible_width};
+use crate::workspace::tui::documents as tui_documents;
 use remuda_core::protocol::{Request, Response};
 #[cfg(test)]
 use remuda_core::session::agent::Color;
@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::native_permissions::Scan;
-use crate::permission_overlay::Overlay;
+use crate::workspace::tui::permissions::Overlay;
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -154,7 +154,7 @@ pub struct Ui {
     /// `None` follows the normal content-aware width; `Some` is a user drag.
     pub list_width: Option<u16>,
     list_visible: bool,
-    keymap: crate::keybindings::Snapshot,
+    keymap: crate::terminal::keybindings::Snapshot,
     dragging_divider: bool,
     selecting_text: bool,
     text_selection: Option<TextSelection>,
@@ -238,7 +238,7 @@ impl Ui {
             pan: 0,
             list_width: None,
             list_visible: true,
-            keymap: crate::keybindings::Snapshot::default(),
+            keymap: crate::terminal::keybindings::Snapshot::default(),
             dragging_divider: false,
             selecting_text: false,
             text_selection: None,
@@ -361,7 +361,7 @@ impl Ui {
     }
 
     /// Inject one effective map; dispatch and help always share this snapshot.
-    pub fn set_keymap(&mut self, keymap: crate::keybindings::Snapshot) {
+    pub fn set_keymap(&mut self, keymap: crate::terminal::keybindings::Snapshot) {
         self.keymap = keymap;
     }
 
@@ -438,7 +438,7 @@ impl Ui {
                 KeyCode::Enter => self.node_selected,
                 KeyCode::Char('c') => self
                     .keymap
-                    .resolve(crate::keybindings::LIST_CONTEXT, key)
+                    .resolve(crate::terminal::keybindings::LIST_CONTEXT, key)
                     .is_none(),
                 _ => false,
             }
@@ -705,7 +705,7 @@ impl Ui {
         if child_row > session.size.rows() as usize || child_col > session.size.cols() as usize {
             return Action::Nothing;
         }
-        match remuda_core::keys::mouse("left", child_col as u16, child_row as u16) {
+        match remuda_core::terminal::keys::mouse("left", child_col as u16, child_row as u16) {
             Some(bytes) => Action::Type(bytes),
             None => Action::Nothing,
         }
@@ -732,7 +732,7 @@ impl Ui {
         };
         let child_row = row_offset + pane_row as usize;
         let child_col = self.pan as usize + pane_col as usize;
-        remuda_core::keys::mouse(button, child_col as u16, child_row as u16)
+        remuda_core::terminal::keys::mouse(button, child_col as u16, child_row as u16)
             .map_or(Action::Nothing, Action::Type)
     }
 
@@ -775,14 +775,18 @@ impl Ui {
         if self.toggle_list_key(key) {
             return Some(Action::Nothing);
         }
-        if self.keymap.resolve(crate::keybindings::LIST_CONTEXT, key)
-            == Some(crate::keybindings::PERMISSIONS)
+        if self
+            .keymap
+            .resolve(crate::terminal::keybindings::LIST_CONTEXT, key)
+            == Some(crate::terminal::keybindings::PERMISSIONS)
         {
             self.toggle_permissions();
             return Some(Action::Nothing);
         }
-        (self.keymap.resolve(crate::keybindings::LIST_CONTEXT, key)
-            == Some(crate::keybindings::COMPOSE))
+        (self
+            .keymap
+            .resolve(crate::terminal::keybindings::LIST_CONTEXT, key)
+            == Some(crate::terminal::keybindings::COMPOSE))
         .then(|| self.open_composer())
     }
 
@@ -892,8 +896,10 @@ impl Ui {
     }
 
     fn toggle_list_key(&mut self, key: KeyEvent) -> bool {
-        if self.keymap.resolve(crate::keybindings::LIST_CONTEXT, key)
-            != Some(crate::keybindings::TOGGLE_LIST)
+        if self
+            .keymap
+            .resolve(crate::terminal::keybindings::LIST_CONTEXT, key)
+            != Some(crate::terminal::keybindings::TOGGLE_LIST)
         {
             return false;
         }
@@ -2159,10 +2165,9 @@ mod visual_mode_tests {
     #[test]
     fn permissions_overlay_renders_a_read_only_list() {
         let mut ui = ui();
-        ui.permissions = Some(crate::permission_overlay::Overlay::new(permission_scan(
-            vec![permission_row("per_1", "bash")],
-            false,
-        )));
+        ui.permissions = Some(crate::workspace::tui::permissions::Overlay::new(
+            permission_scan(vec![permission_row("per_1", "bash")], false),
+        ));
         let frame = super::render(&ui, "hello world", "s", 100, 30);
         assert!(frame.contains("Permissions (read-only)"));
         assert!(frame.contains("per_1"));
@@ -2173,10 +2178,9 @@ mod visual_mode_tests {
     #[test]
     fn permissions_unavailable_is_not_an_empty_list() {
         let mut ui = ui();
-        ui.permissions = Some(crate::permission_overlay::Overlay::new(permission_scan(
-            Vec::new(),
-            true,
-        )));
+        ui.permissions = Some(crate::workspace::tui::permissions::Overlay::new(
+            permission_scan(Vec::new(), true),
+        ));
         let frame = super::render(&ui, "hello world", "s", 100, 30);
         assert!(frame.contains("unavailable"));
         assert!(!frame.contains("No pending permission requests"));
@@ -2185,13 +2189,15 @@ mod visual_mode_tests {
     #[test]
     fn permissions_keys_move_and_close() {
         let mut ui = ui();
-        ui.permissions = Some(crate::permission_overlay::Overlay::new(permission_scan(
-            vec![
-                permission_row("per_1", "bash"),
-                permission_row("per_2", "edit"),
-            ],
-            false,
-        )));
+        ui.permissions = Some(crate::workspace::tui::permissions::Overlay::new(
+            permission_scan(
+                vec![
+                    permission_row("per_1", "bash"),
+                    permission_row("per_2", "edit"),
+                ],
+                false,
+            ),
+        ));
         ui.permissions_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
         assert_eq!(ui.permissions.as_ref().unwrap().selected(), 1);
         ui.permissions_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -2201,10 +2207,9 @@ mod visual_mode_tests {
     #[test]
     fn permissions_overlay_still_quits_on_ctrl_c() {
         let mut ui = ui();
-        ui.permissions = Some(crate::permission_overlay::Overlay::new(permission_scan(
-            vec![permission_row("per_1", "bash")],
-            false,
-        )));
+        ui.permissions = Some(crate::workspace::tui::permissions::Overlay::new(
+            permission_scan(vec![permission_row("per_1", "bash")], false),
+        ));
         let action = ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert_eq!(action, Action::Quit);
         assert!(
@@ -2240,7 +2245,7 @@ mod visual_mode_tests {
         assert_eq!(ui.on_key(cluster_key), Action::BrowseCluster);
         let alias = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
         assert_eq!(ui.on_key(alias), Action::BrowseCluster);
-        ui.set_keymap(crate::keybindings::test_snapshot(
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(
             "remuda.rebind('session.list.browse', 'session.toggle_list', 'c')",
         ));
         assert_eq!(ui.on_key(alias), Action::Nothing);
@@ -2275,10 +2280,9 @@ mod visual_mode_tests {
     fn permissions_overlay_is_modal_for_the_mouse() {
         let mut ui = ui();
         ui.focus = Focus::List;
-        ui.permissions = Some(crate::permission_overlay::Overlay::new(permission_scan(
-            vec![permission_row("per_1", "bash")],
-            false,
-        )));
+        ui.permissions = Some(crate::workspace::tui::permissions::Overlay::new(
+            permission_scan(vec![permission_row("per_1", "bash")], false),
+        ));
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 0,
@@ -2909,7 +2913,7 @@ fn validated_peer_view(
 /// Quote and escape invisible or ambiguous names without changing their identity.
 fn safe_session_label(name: &str) -> String {
     let hidden = |ch: char| {
-        crate::text::is_terminal_control(ch)
+        crate::terminal::text::is_terminal_control(ch)
             || unicode_width::UnicodeWidthChar::width(ch) == Some(0)
             || (ch.is_whitespace() && ch != ' ')
     };
@@ -2936,7 +2940,7 @@ fn safe_session_label(name: &str) -> String {
 fn safe_display_text(text: &str) -> String {
     text.chars()
         .map(|ch| {
-            if crate::text::is_terminal_control(ch) {
+            if crate::terminal::text::is_terminal_control(ch) {
                 ' '
             } else {
                 ch
@@ -2949,7 +2953,7 @@ fn safe_display_text(text: &str) -> String {
 /// reads as absence is the failure this repo keeps re-discovering, and the
 /// footer is the only band left that is not the session's own screen.
 fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String {
-    let binding_help = ui.keymap.help(crate::keybindings::LIST_CONTEXT);
+    let binding_help = ui.keymap.help(crate::terminal::keybindings::LIST_CONTEXT);
     let status = match &ui.mode {
         Mode::Prompt(buffer) => format!("start: {buffer}▏   ⏎ run · esc cancel"),
         Mode::Confirm(name) => format!("kill {}? it is running — y / n", safe_session_label(name)),
@@ -3641,9 +3645,9 @@ enum NodeEndpoint<'a> {
 }
 
 impl NodeEndpoint<'_> {
-    fn keymap(self) -> Result<crate::keybindings::Snapshot, String> {
+    fn keymap(self) -> Result<crate::terminal::keybindings::Snapshot, String> {
         match self {
-            Self::Daemon(path) => crate::keybindings::fetch(path, Duration::from_secs(3)),
+            Self::Daemon(path) => crate::terminal::keybindings::fetch(path, Duration::from_secs(3)),
             Self::Ssh(workspace) => workspace.keymap(),
         }
     }
@@ -4187,7 +4191,12 @@ fn anchor_offset_to_new_history(
     current_total: usize,
     current_rows: usize,
 ) -> usize {
-    crate::mouse::anchor_offset_to_new_history(offset, previous_total, current_total, current_rows)
+    crate::terminal::mouse::anchor_offset_to_new_history(
+        offset,
+        previous_total,
+        current_total,
+        current_rows,
+    )
 }
 
 /// Capture at the offset computed from the history total in that capture.
@@ -4691,7 +4700,7 @@ impl Drop for ScratchEnv {
 
 /// Stops the session hosts a test daemon started (#713).
 #[cfg(test)]
-#[path = "../tests/daemon_support/hosts.rs"]
+#[path = "../../../tests/daemon_support/hosts.rs"]
 mod test_hosts;
 
 /// Starts a private daemon at `path` and returns once it answers. The guard
@@ -4770,7 +4779,7 @@ mod keybindings_adopter_tests {
             program_status_age_ms: None,
         }];
         let mut ui = Ui::new(sessions, "sh", None);
-        ui.set_keymap(crate::keybindings::Snapshot::from_json(r#"{"generation":2,"ready":true,"rows":[{"context":"session.list.browse","key":"M-l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
+        ui.set_keymap(crate::terminal::keybindings::Snapshot::from_json(r#"{"generation":2,"ready":true,"rows":[{"context":"session.list.browse","key":"M-l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
         ui
     }
 
@@ -4803,7 +4812,10 @@ mod keybindings_adopter_tests {
         ui.notice = None;
         assert!(footer(&ui, "test", false, 80, 180).contains("M-l list"));
         assert!(footer(&ui, "test", true, 63, 180).contains("M-l list"));
-        assert_eq!(ui.keymap.help(crate::keybindings::LIST_CONTEXT), "M-l list");
+        assert_eq!(
+            ui.keymap.help(crate::terminal::keybindings::LIST_CONTEXT),
+            "M-l list"
+        );
         ui.keymap.diagnostic = Some("bad init.lua".into());
         assert!(footer(&ui, "test", false, 80, 180).contains("bad init.lua"));
     }
@@ -4845,7 +4857,7 @@ mod composer_tests {
             "sh",
             None,
         );
-        ui.set_keymap(crate::keybindings::test_snapshot(""));
+        ui.set_keymap(crate::terminal::keybindings::test_snapshot(""));
         ui
     }
 
@@ -5127,7 +5139,7 @@ mod peer_view_fit_acceptance {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../tools.lua")).exec().unwrap();
         lua.globals().set("compact", compact).unwrap();
         let view: mlua::Table = lua.load(r#"
             remuda.session_order = function(rows) return {{name='한글', depth=1}} end
@@ -5814,7 +5826,7 @@ mod peer_view_fit_acceptance {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../tools.lua")).exec().unwrap();
         let view: mlua::Table = lua
             .load(
                 r#"

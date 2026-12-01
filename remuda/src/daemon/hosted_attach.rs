@@ -6,7 +6,7 @@
 //! through a human grant (one per attach; a newer attach takes over). A host
 //! too old to grant gets a read-only view, and the first key shows a notice.
 use crate::connection::ipc::{self, Stream, TryClone};
-use crate::terminal_output::render_styled_row;
+use crate::terminal::output::render_styled_row;
 use remuda_core::protocol::Response;
 use remuda_core::session::agent::{
     Cursor, MouseEncoding, MouseMode, ScreenSnapshot, StyledCell, TerminalModes,

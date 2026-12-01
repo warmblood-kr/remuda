@@ -543,7 +543,7 @@ fn increment_client_id(mut client_id: [u8; 16]) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::InputSender;
-    use crate::terminal_input::queue::{InputQueue, QueueEvent, QueueState, MAX_QUEUED_BATCHES};
+    use crate::terminal::input::queue::{InputQueue, QueueEvent, QueueState, MAX_QUEUED_BATCHES};
     use remuda_core::protocol::{Request, Response};
     use remuda_core::session::input::MAX_INPUT_BYTES;
     use std::collections::HashSet;
@@ -667,7 +667,7 @@ mod tests {
 
     #[test]
     fn old_receiver_rejection_is_reported_unsupported_without_retry_or_partial_warning() {
-        use crate::terminal_input::queue::InputTarget;
+        use crate::terminal::input::queue::InputTarget;
 
         let now = Instant::now();
         let mut sender = InputSender::with_client_id([7; 16]);

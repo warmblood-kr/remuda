@@ -9,10 +9,10 @@ pub mod cli_parse;
 pub mod cli_spec_check;
 pub mod cluster;
 pub mod platform;
+pub mod terminal;
 pub use cluster::queries as cluster_api;
 mod cluster_lua;
 pub mod cluster_remote;
-pub mod cluster_tui;
 pub mod cmd_arguments;
 #[doc(hidden)]
 pub mod codex_observer;
@@ -25,26 +25,16 @@ pub mod document;
 pub mod drive;
 pub mod image;
 pub mod json;
-pub mod keybindings;
 pub mod mcp;
-pub mod mouse;
 pub mod native_permissions;
 pub mod net;
 #[doc(hidden)]
 pub use cluster::transport::noise;
 pub mod packages;
-pub mod permission_overlay;
 pub mod script;
 pub mod session;
 pub use connection::ssh as ssh_workspace;
-mod terminal_input;
-pub mod terminal_link;
-mod terminal_output;
-pub mod text;
 pub mod tick;
-pub mod tui;
-mod tui_documents;
-pub mod tui_workspace;
 mod vfs_lua;
 pub mod workspace;
 
@@ -91,7 +81,16 @@ pub use session::preview as session_preview;
 pub use session::program_status;
 pub use session::pty;
 pub use session::pty::PtyAgent;
+pub use terminal::keybindings;
+pub use terminal::links as terminal_link;
+pub use terminal::mouse;
+pub use terminal::text;
 pub use workspace::catalog as catalog_observation;
+pub use workspace::tui as tui_workspace;
+pub use workspace::tui::cluster as cluster_tui;
+pub(crate) use workspace::tui::documents as tui_documents;
+pub use workspace::tui::local as tui;
+pub use workspace::tui::permissions as permission_overlay;
 
 /// Shared guidance for input writes refused because the session is busy.
 pub const BUSY_RETRY_MESSAGE: &str = "session input is busy; nothing was written, retry\nNext: wait for the previous write to finish (see it with remuda capture NAME), then run the command again.";

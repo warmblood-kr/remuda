@@ -20,8 +20,8 @@ mod http;
 
 use crate::connection::local as client;
 use mlua::{Lua, Table, Value};
-use remuda_core::keys;
 use remuda_core::protocol::{Request, Response, Step};
+use remuda_core::terminal::keys;
 use remuda_core::{InputSubmitOutcome, DEFAULT_INPUT_SETTLE};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -3868,11 +3868,13 @@ mod binding_tests {
         let wire = lua_steps_to_wire(steps).unwrap();
         assert_eq!(
             wire,
-            [Step::Burst(remuda_core::keys::RETURN_BYTES.to_vec())]
+            [Step::Burst(
+                remuda_core::terminal::keys::RETURN_BYTES.to_vec()
+            )]
         );
         assert_eq!(
-            remuda_core::keys::key("RET").as_deref(),
-            Some(remuda_core::keys::RETURN_BYTES)
+            remuda_core::terminal::keys::key("RET").as_deref(),
+            Some(remuda_core::terminal::keys::RETURN_BYTES)
         );
     }
 }

@@ -21,9 +21,9 @@
 
 pub mod clock;
 pub mod drive;
-pub mod keys;
 pub mod protocol;
 pub mod session;
+pub mod terminal;
 pub mod workspace;
 
 pub use clock::{Clock, ManualClock, ManualWallClock, WallClock};
@@ -37,6 +37,7 @@ pub use session::registry;
 pub use session::registry::{Registry, SessionSummary};
 pub use session::screen_sync as sync;
 pub use session::{InputSubmitOutcome, Session, DEFAULT_INPUT_SETTLE};
+pub use terminal::keys;
 pub use workspace::catalog as workspace_catalog;
 pub use workspace::line_submission;
 pub use workspace::refresh as workspace_refresh;

@@ -2820,8 +2820,8 @@ fn publish_browser_document(
         return Response::error("invalid document request ID");
     }
     if !matches!(
-        crate::terminal_link::Target::parse(&uri),
-        Some(crate::terminal_link::Target::File(_) | crate::terminal_link::Target::Drive(_))
+        crate::terminal::links::Target::parse(&uri),
+        Some(crate::terminal::links::Target::File(_) | crate::terminal::links::Target::Drive(_))
     ) {
         return Response::error("invalid document URI");
     }

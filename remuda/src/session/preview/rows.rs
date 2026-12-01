@@ -72,7 +72,8 @@ pub(crate) fn expand_preview_rows(
     let mut cells: Vec<Vec<StyledCell>> = rows.iter().map(|row| expand_runs(row)).collect();
     if remote || strict {
         for cell in cells.iter_mut().flatten() {
-            if let std::borrow::Cow::Owned(text) = crate::text::strip_terminal_controls(&cell.text)
+            if let std::borrow::Cow::Owned(text) =
+                crate::terminal::text::strip_terminal_controls(&cell.text)
             {
                 cell.text = text;
             }

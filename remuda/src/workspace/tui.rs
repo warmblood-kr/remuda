@@ -1,5 +1,9 @@
 //! Compose a single terminal workspace from the SSH session and cluster views.
 
+pub mod cluster;
+pub(crate) mod documents;
+pub mod local;
+pub mod permissions;
 use crate::session::port::RemotePort;
 use crate::ssh_workspace::SshWorkspace;
 use crate::{cluster_tui, tui, tui_documents};

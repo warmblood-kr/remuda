@@ -73,7 +73,7 @@ pub(crate) fn render_preview_row(cells: &[StyledCell], file_links: bool) -> Stri
             let candidate = cell.hyperlink.as_deref();
             if candidate != link {
                 let next = candidate.filter(|uri| {
-                    use crate::terminal_link::Target;
+                    use crate::terminal::links::Target;
                     match Target::parse(uri) {
                         Some(Target::Drive(_) | Target::Web(_)) => true,
                         Some(Target::File(_)) => file_links,

@@ -207,7 +207,7 @@ fn block(name: &str) -> bool {
 
 fn clean(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    crate::text::strip_terminal_controls(&collapsed).into_owned()
+    crate::terminal::text::strip_terminal_controls(&collapsed).into_owned()
 }
 
 fn flush(result: &mut Document, text: &mut String) -> Result<(), String> {

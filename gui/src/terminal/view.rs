@@ -291,7 +291,7 @@ fn render_run(
         .child(text);
     let element = match (link, run.hyperlink.as_deref()) {
         (Some((open, selection)), Some(uri))
-            if remuda::terminal_link::Target::parse(uri).is_some() =>
+            if remuda::terminal::links::Target::parse(uri).is_some() =>
         {
             let open = open.clone();
             let selection = selection.clone();
@@ -521,7 +521,7 @@ impl HistoryScroll {
     }
 
     pub(crate) fn shift(&mut self, whole: isize, limit: usize) -> bool {
-        let next = remuda::mouse::scroll_offset(self.offset, whole, limit).min(limit);
+        let next = remuda::terminal::mouse::scroll_offset(self.offset, whole, limit).min(limit);
         std::mem::replace(&mut self.offset, next) != next
     }
 }

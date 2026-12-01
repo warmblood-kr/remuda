@@ -215,12 +215,16 @@ impl AttachInputQueue {
     }
 
     fn force_paste_close(&self) {
-        let len = crate::mouse::PASTE_END.len();
+        let len = crate::terminal::mouse::PASTE_END.len();
         // This one protocol marker may exceed the byte cap by six bytes. It
         // follows all queued data so the child cannot remain in paste mode.
         self.queued_bytes
             .fetch_add(len, std::sync::atomic::Ordering::SeqCst);
-        if self.sender.send(crate::mouse::PASTE_END.to_vec()).is_err() {
+        if self
+            .sender
+            .send(crate::terminal::mouse::PASTE_END.to_vec())
+            .is_err()
+        {
             self.queued_bytes
                 .fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
             self.dropped
@@ -1357,7 +1361,7 @@ pub fn attach_with_mouse(path: &Path, name: &str, mouse: bool) -> std::io::Resul
             let _writer_stream_lifetime = writer_stream;
             let mut stdin = std::io::stdin().lock();
             let mut buf = [0u8; 1024];
-            let mut parser = crate::mouse::SgrParser::default();
+            let mut parser = crate::terminal::mouse::SgrParser::default();
             let mut mouse_on = mouse;
             let mut route = AttachRoute {
                 path: &path,
@@ -1670,8 +1674,8 @@ struct AttachRoute<'a> {
     discarding_paste: bool,
 }
 
-fn route_tokens(route: &mut AttachRoute<'_>, tokens: Vec<crate::mouse::InputToken>) {
-    use crate::mouse::{route_mouse_event, InputToken, MouseAction};
+fn route_tokens(route: &mut AttachRoute<'_>, tokens: Vec<crate::terminal::mouse::InputToken>) {
+    use crate::terminal::mouse::{route_mouse_event, InputToken, MouseAction};
     use remuda_core::session::agent::MouseState;
     use std::sync::atomic::Ordering;
 
@@ -1817,11 +1821,11 @@ fn route_scrollback_page(
 fn route_scrollback_wheel(
     path: &Path,
     name: &str,
-    event: crate::mouse::SgrMouse,
+    event: crate::terminal::mouse::SgrMouse,
     scrollback: &AttachScrollback,
     output_lock: &std::sync::Mutex<()>,
 ) -> bool {
-    use crate::mouse::{scroll_offset, wheel_delta};
+    use crate::terminal::mouse::{scroll_offset, wheel_delta};
     use std::sync::atomic::Ordering;
 
     let Some(delta) = wheel_delta(event) else {
@@ -1884,7 +1888,7 @@ fn exit_history_if_needed(route: &mut AttachRoute<'_>, bytes: &[u8]) -> bool {
     dropped
 }
 
-fn detach_offset(parser: &crate::mouse::SgrParser, bytes: &[u8]) -> Option<usize> {
+fn detach_offset(parser: &crate::terminal::mouse::SgrParser, bytes: &[u8]) -> Option<usize> {
     if parser.paste_open()
         && bytes == [DETACH]
         && parser.paste_idle_at_least(std::time::Duration::from_secs(1))
@@ -2177,7 +2181,7 @@ fn sync_scrollback_anchor(path: &Path, name: &str, scrollback: &AttachScrollback
     let Some((history_rows, current_total)) = history_metadata(path, name) else {
         return;
     };
-    let next = crate::mouse::anchor_offset_to_new_history(
+    let next = crate::terminal::mouse::anchor_offset_to_new_history(
         offset,
         previous_total,
         current_total,
@@ -2192,7 +2196,7 @@ fn sync_scrollback_anchor(path: &Path, name: &str, scrollback: &AttachScrollback
     }
 
     if let Some((paint_rows, painted_total)) = paint_history(path, name, next) {
-        let anchored = crate::mouse::anchor_offset_to_new_history(
+        let anchored = crate::terminal::mouse::anchor_offset_to_new_history(
             next,
             current_total,
             painted_total,
@@ -3123,26 +3127,32 @@ mod tests {
         };
         route_tokens(
             &mut route,
-            vec![crate::mouse::InputToken::Paste(crate::mouse::PasteChunk {
-                bytes: b"\x1b[200~ab".to_vec(),
-                starts: true,
-                ends: false,
-            })],
+            vec![crate::terminal::mouse::InputToken::Paste(
+                crate::terminal::mouse::PasteChunk {
+                    bytes: b"\x1b[200~ab".to_vec(),
+                    starts: true,
+                    ends: false,
+                },
+            )],
         );
         assert!(route.discarding_paste);
         route_tokens(
             &mut route,
-            vec![crate::mouse::InputToken::Paste(crate::mouse::PasteChunk {
-                bytes: b"cd\n\x1b[201~".to_vec(),
-                starts: false,
-                ends: true,
-            })],
+            vec![crate::terminal::mouse::InputToken::Paste(
+                crate::terminal::mouse::PasteChunk {
+                    bytes: b"cd\n\x1b[201~".to_vec(),
+                    starts: false,
+                    ends: true,
+                },
+            )],
         );
         assert!(!route.discarding_paste);
         queue.writer().delivered(10);
         route_tokens(
             &mut route,
-            vec![crate::mouse::InputToken::Bytes(b"typed\n".to_vec())],
+            vec![crate::terminal::mouse::InputToken::Bytes(
+                b"typed\n".to_vec(),
+            )],
         );
         assert_eq!(rx.try_recv().unwrap(), b"0123456789");
         assert_eq!(rx.try_recv().unwrap(), b"typed\n");
@@ -3151,39 +3161,39 @@ mod tests {
 
     #[test]
     fn detach_inside_paste_requires_a_lone_ctrl_backslash_after_idle() {
-        let mut parser = crate::mouse::SgrParser::default();
+        let mut parser = crate::terminal::mouse::SgrParser::default();
         assert!(parser.feed(b"\x1b[200~payload").is_empty());
         assert_eq!(detach_offset(&parser, &[DETACH]), None);
         assert_eq!(detach_offset(&parser, &[b'x', DETACH]), None);
         std::thread::sleep(Duration::from_millis(1010));
         assert_eq!(detach_offset(&parser, &[DETACH]), Some(0));
         assert!(
-            matches!(parser.finish().last(), Some(crate::mouse::InputToken::Paste(chunk)) if chunk.ends && chunk.bytes.ends_with(crate::mouse::PASTE_END))
+            matches!(parser.finish().last(), Some(crate::terminal::mouse::InputToken::Paste(chunk)) if chunk.ends && chunk.bytes.ends_with(crate::terminal::mouse::PASTE_END))
         );
     }
 
     #[test]
     fn detach_byte_inside_single_read_paste_is_data() {
-        let parser = crate::mouse::SgrParser::default();
+        let parser = crate::terminal::mouse::SgrParser::default();
         let paste = b"\x1b[200~ab\x1ccd\x1b[201~";
         assert_eq!(detach_offset(&parser, paste), None);
     }
 
     #[test]
     fn detach_byte_inside_paste_after_split_start_marker_is_data() {
-        let mut parser = crate::mouse::SgrParser::default();
+        let mut parser = crate::terminal::mouse::SgrParser::default();
         assert!(parser.feed(b"\x1b[20").is_empty());
         let tail = b"0~ab\x1ccd\x1b[201~";
         assert_eq!(detach_offset(&parser, tail), None);
         assert!(parser
             .feed(tail)
             .iter()
-            .all(|token| matches!(token, crate::mouse::InputToken::Paste(_))));
+            .all(|token| matches!(token, crate::terminal::mouse::InputToken::Paste(_))));
     }
 
     #[test]
     fn detach_after_paste_end_in_the_same_read_is_still_a_hotkey() {
-        let mut parser = crate::mouse::SgrParser::default();
+        let mut parser = crate::terminal::mouse::SgrParser::default();
         assert!(parser.feed(b"\x1b[200~body").is_empty());
         let input = b"tail\x1b[201~x\x1c";
         assert_eq!(detach_offset(&parser, input), Some(input.len() - 1));
@@ -3191,12 +3201,12 @@ mod tests {
 
     #[test]
     fn raw_mouse_disabled_recovery_closes_child_paste_after_timeout() {
-        let mut parser = crate::mouse::SgrParser::default();
+        let mut parser = crate::terminal::mouse::SgrParser::default();
         assert!(parser.feed(b"\x1b[200~raw bytes").is_empty());
         let tokens = parser.finish();
         assert!(matches!(
             tokens.last(),
-            Some(crate::mouse::InputToken::Paste(chunk)) if chunk.ends && chunk.bytes.ends_with(crate::mouse::PASTE_END)
+            Some(crate::terminal::mouse::InputToken::Paste(chunk)) if chunk.ends && chunk.bytes.ends_with(crate::terminal::mouse::PASTE_END)
         ));
     }
 
@@ -3591,7 +3601,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn paste_while_scrolled_returns_live_and_reaches_child_unchanged() {
-        use crate::mouse::{InputToken, PasteChunk};
+        use crate::terminal::mouse::{InputToken, PasteChunk};
 
         let daemon_path =
             std::env::temp_dir().join(format!("r-no-daemon-{}.sock", std::process::id()));

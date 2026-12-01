@@ -948,7 +948,7 @@ impl Browser {
     }
 
     fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        use remuda::mouse::{route_mouse_event, MouseAction, SgrMouse};
+        use remuda::terminal::mouse::{route_mouse_event, MouseAction, SgrMouse};
         use remuda_core::session::agent::MouseMode;
 
         let Some(terminal) = &mut self.terminal else {
@@ -1318,7 +1318,7 @@ impl Browser {
     ) -> terminal_view::LinkHandler {
         let selection = selection.cloned();
         std::rc::Rc::new(move |uri, _, cx| {
-            use remuda::terminal_link::Target;
+            use remuda::terminal::links::Target;
             match Target::parse(uri) {
                 Some(Target::Drive(_)) => {
                     let _ = browser.update(cx, |this, cx| {
@@ -2120,8 +2120,8 @@ impl DeliveryConnection {
                 return Err(String::from("Document source is not connected.").into())
             }
         };
-        let Some(remuda::terminal_link::Target::File(url)) =
-            remuda::terminal_link::Target::parse(&request.uri)
+        let Some(remuda::terminal::links::Target::File(url)) =
+            remuda::terminal::links::Target::parse(&request.uri)
         else {
             return Err(String::from("Invalid source file URI.").into());
         };

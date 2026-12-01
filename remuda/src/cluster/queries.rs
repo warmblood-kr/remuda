@@ -7,7 +7,7 @@
 
 use crate::cluster::{self, NodeState};
 use crate::net::cluster_client::{ClientError, ClusterClient};
-use crate::text::{is_terminal_control, strip_terminal_controls};
+use crate::terminal::text::{is_terminal_control, strip_terminal_controls};
 use remuda_core::protocol::{Request, Response, StyledRun};
 use std::collections::BTreeMap;
 use std::io;

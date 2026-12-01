@@ -253,16 +253,16 @@ impl SshWorkspace {
         Ok(())
     }
 
-    pub(crate) fn keymap(&self) -> Result<crate::keybindings::Snapshot, String> {
-        crate::keybindings::wait_for_snapshot(Duration::from_secs(3), |remaining| {
+    pub(crate) fn keymap(&self) -> Result<crate::terminal::keybindings::Snapshot, String> {
+        crate::terminal::keybindings::wait_for_snapshot(Duration::from_secs(3), |remaining| {
             match self
                 .dispatch_frame_with_timeout(WORKSPACE_KEYMAP_REQUEST.to_vec(), None, remaining)
                 .map_err(|error| error.to_string())?
             {
-                Response::Value(json) => crate::keybindings::Snapshot::from_json(&json),
+                Response::Value(json) => crate::terminal::keybindings::Snapshot::from_json(&json),
                 // Older structured helpers can still use the same bundled TUI defaults.
                 Response::Error(reason) if reason == "invalid workspace request" => {
-                    crate::keybindings::bundled_snapshot("")
+                    crate::terminal::keybindings::bundled_snapshot("")
                 }
                 Response::Error(reason) => Err(reason),
                 _ => Err("unexpected SSH keymap reply".into()),
