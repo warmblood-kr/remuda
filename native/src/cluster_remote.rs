@@ -1,12 +1,13 @@
 //! Bounded remote-node polling state, separate from the cluster tree renderer.
 
+use crate::catalog_observation::ObservedCatalog;
+pub use crate::catalog_observation::REMOTE_RETENTION;
 use remuda_core::agent::{ProgramStatus, ScreenSnapshot};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, SelectedSession as ObservedSession, SessionAvailability, SnapshotFreshness,
 };
-use remuda_core::workspace_catalog::CatalogSnapshot;
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -25,11 +26,6 @@ const SELECTED_SYNC_SPACING: Duration = Duration::from_millis(150);
 const SELECTED_SYNC_WAIT: Duration = POLL_INTERVAL;
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// How long a node's last successful list survives failing collection. A blip
-/// keeps rows labelled stale; past this window they drop so old rows cannot
-/// pass for live ones. The poller retries every 2 s, backing off to 30 s.
-pub const REMOTE_RETENTION: Duration = Duration::from_secs(180);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteState {
     Reachable,
@@ -409,8 +405,8 @@ pub trait RemoteTransport: Send + Sync + 'static {
 pub struct RemoteNode {
     key: String,
     name: String,
-    sessions: CatalogSnapshot<RemoteSessionSnapshot>,
-    list: Option<CatalogObservation>,
+    sessions: ObservedCatalog<RemoteSessionSnapshot>,
+    list: Option<Arc<[ListedSession]>>,
     /// Monotonic collection time: retention and expiry are measured from this,
     /// so a backward wall-clock jump cannot extend the window.
     last_sync: Option<Instant>,
@@ -426,26 +422,6 @@ pub struct RemoteNode {
     published: NodeView,
 }
 
-struct CatalogObservation {
-    rows: Arc<[ListedSession]>,
-    at: Instant,
-    wall_at: SystemTime,
-}
-
-impl CatalogObservation {
-    fn within_retention(
-        &self,
-        now: Instant,
-        wall_now: Option<SystemTime>,
-        retention: Duration,
-    ) -> bool {
-        now.saturating_duration_since(self.at) < retention
-            && wall_now
-                .and_then(|wall_now| wall_now.duration_since(self.wall_at).ok())
-                .is_none_or(|age| age < retention)
-    }
-}
-
 type NodeView = (RemoteState, Option<Instant>, Option<String>);
 
 impl RemoteNode {
@@ -458,7 +434,7 @@ impl RemoteNode {
         Self {
             key,
             name,
-            sessions: CatalogSnapshot::default(),
+            sessions: ObservedCatalog::default(),
             list: None,
             last_sync: None,
             last_sync_wall: None,
@@ -537,12 +513,8 @@ impl RemoteNode {
             .or_else(|| selected_session.and_then(|session| session.last_error.clone()));
         let follow = selected_session.is_some_and(|session| should_sync(Some(session)));
         if listed {
-            self.list = listed_sessions.map(|rows| CatalogObservation {
-                rows,
-                at: now,
-                wall_at: wall_now,
-            });
-            self.sessions.replace(sessions);
+            self.list = listed_sessions;
+            self.sessions.replace_at(sessions, now, wall_now);
         } else {
             // A screen update carries forward peer list rows but cannot
             // attest to the catalog's membership or restore its authority.
@@ -581,10 +553,8 @@ impl RemoteNode {
         if listed {
             self.list_cadence.request_now();
         }
-        if self
-            .list
-            .as_ref()
-            .is_some_and(|list| now.saturating_duration_since(list.at) >= POLL_INTERVAL * 2)
+        if self.list.is_some()
+            && self.sessions.freshness_at(now, None, POLL_INTERVAL * 2) == SnapshotFreshness::Stale
         {
             self.sessions.mark_stale();
         }
@@ -701,8 +671,11 @@ impl RemoteNode {
             listed_sessions: self
                 .list
                 .as_ref()
-                .filter(|list| list.within_retention(now, wall_now, self.retention))
-                .map(|list| Arc::clone(&list.rows)),
+                .filter(|_| {
+                    self.sessions.freshness_at(now, wall_now, self.retention)
+                        == SnapshotFreshness::Fresh
+                })
+                .cloned(),
         }
     }
 }

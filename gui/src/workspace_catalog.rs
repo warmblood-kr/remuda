@@ -8,6 +8,7 @@ use remuda_core::session_identity::{
 };
 use remuda_core::workspace_catalog::CatalogSnapshot;
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
+use remuda_native::catalog_observation::{ObservedCatalog, REMOTE_RETENTION};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
@@ -186,7 +187,7 @@ type RemoteResult = (PeerJob, Result<Vec<Session>, String>);
 
 #[derive(Default)]
 pub(super) struct PeerSessions {
-    pub(super) rows: CatalogSnapshot<Session>,
+    pub(super) rows: ObservedCatalog<Session>,
     pub(super) loading: bool,
     pub(super) refresh: RefreshLane,
     pub(super) status: PeerStatus,
@@ -200,13 +201,26 @@ impl PeerSessions {
         }
     }
 
+    pub(super) fn rows_are_current(&self) -> bool {
+        self.rows
+            .freshness_at(Instant::now(), Some(SystemTime::now()), REMOTE_RETENTION)
+            == SnapshotFreshness::Fresh
+    }
+
+    pub(super) fn observe_rows<Error>(
+        &mut self,
+        result: Result<Vec<Session>, Error>,
+    ) -> Result<(), Error> {
+        let wall_now = SystemTime::now();
+        self.rows.observe_at(result, Instant::now(), wall_now)?;
+        self.status.last_updated_at = Some(wall_now);
+        Ok(())
+    }
+
     fn observe(&mut self, result: Result<Vec<Session>, String>) -> Result<(), String> {
-        let result = self.rows.observe(result);
+        let result = self.observe_rows(result);
         if result.is_ok() {
-            self.status = PeerStatus {
-                state: Reachability::Reachable,
-                last_updated_at: Some(SystemTime::now()),
-            };
+            self.status.state = Reachability::Reachable;
         } else {
             self.status.state = if self.status.last_updated_at.is_some() {
                 Reachability::Connecting
@@ -304,7 +318,7 @@ impl CatalogState {
             };
             (
                 sessions.rows.rows(),
-                self.peer_current(fp) && !sessions.loading && sessions.rows.is_current(),
+                self.peer_current(fp) && sessions.rows_are_current(),
             )
         } else {
             (
@@ -349,12 +363,7 @@ impl CatalogState {
         } else {
             let peer = self.peers.iter().find(|peer| peer.fingerprint == target)?;
             let status = self.peer_status(target)?;
-            if status.state != Reachability::Reachable
-                || !status.last_updated_at.is_some_and(|last| {
-                    last.elapsed()
-                        .is_ok_and(|age| age < remuda_native::cluster_remote::REMOTE_RETENTION)
-                })
-            {
+            if status.state != Reachability::Reachable {
                 return None;
             }
             (Some(target), peer.label.as_str())
@@ -413,12 +422,15 @@ impl CatalogState {
     }
 
     pub(super) fn peer_status(&self, fingerprint: &str) -> Option<PeerStatus> {
-        let mut status = self.remote_sessions.get(fingerprint)?.status;
-        if status.state == Reachability::Connecting
+        let peer = self.remote_sessions.get(fingerprint)?;
+        let mut status = peer.status;
+        if status.state == Reachability::Reachable && !peer.rows_are_current() {
+            status.state = Reachability::Connecting;
+        } else if status.state == Reachability::Connecting
             && status
                 .last_updated_at
                 .and_then(|last| SystemTime::now().duration_since(last).ok())
-                .is_some_and(|age| age >= remuda_native::cluster_remote::REMOTE_RETENTION)
+                .is_some_and(|age| age >= REMOTE_RETENTION)
         {
             status.state = Reachability::Offline;
         }
@@ -689,7 +701,9 @@ mod tests {
             None
         );
         let remote = state.remote_sessions.get_mut(PEER).unwrap();
-        remote.rows.replace(vec![row("current"), row("restarted")]);
+        remote
+            .observe(Ok(vec![row("current"), row("restarted")]))
+            .unwrap();
         assert_eq!(
             state.remote_leader_label(None, &relation(PEER), "Primary"),
             None
@@ -698,15 +712,15 @@ mod tests {
             .remote_sessions
             .get_mut(PEER)
             .unwrap()
-            .rows
-            .replace(vec![row("restarted")]);
+            .observe(Ok(vec![row("restarted")]))
+            .unwrap();
         assert_eq!(
             state.remote_leader_label(None, &relation(PEER), "Primary"),
             None
         );
 
         let remote = state.remote_sessions.get_mut(PEER).unwrap();
-        remote.rows.replace(vec![row("current")]);
+        remote.observe(Ok(vec![row("current")])).unwrap();
         remote.rows.mark_stale();
         assert_eq!(
             state.remote_leader_label(None, &relation(PEER), "Primary"),
@@ -714,9 +728,11 @@ mod tests {
         );
 
         let remote = state.remote_sessions.get_mut(PEER).unwrap();
-        remote.rows.replace(vec![row("current")]);
-        remote.status.last_updated_at =
-            Some(SystemTime::now() - remuda_native::cluster_remote::REMOTE_RETENTION);
+        remote.rows.replace_at(
+            vec![row("current")],
+            Instant::now(),
+            SystemTime::now() - REMOTE_RETENTION,
+        );
         assert_eq!(
             state.remote_leader_label(None, &relation(PEER), "Primary"),
             None
@@ -805,8 +821,8 @@ mod tests {
             .remote_sessions
             .entry("old".into())
             .or_default()
-            .rows
-            .replace(vec![session()]);
+            .observe(Ok(vec![session()]))
+            .unwrap();
         let expanded = HashSet::new();
         let interest = CatalogInterest::new(Some(&selection), &expanded);
         let now = Instant::now() + DIRECTORY_PERIOD;
