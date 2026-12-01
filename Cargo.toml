@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "native"]
+members = ["core", "remuda"]
 exclude = ["vendor/portable-pty", "vendor/vt100"]
 
 [patch.crates-io]

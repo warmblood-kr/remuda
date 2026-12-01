@@ -37,7 +37,7 @@ fn embed_utf8_manifest() {
 fn watch_git_head() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("Cargo sets manifest"))
         .parent()
-        .expect("native has a workspace parent")
+        .expect("remuda has a workspace parent")
         .to_path_buf();
     let Some(git_dir) = git_path(&root, ["rev-parse", "--git-dir"]) else {
         return;

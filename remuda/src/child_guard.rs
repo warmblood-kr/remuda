@@ -9,7 +9,7 @@
 //! the pty's session-leader child) — not by anything in this module. That
 //! path calls `documented_pty_hangup_accident()` at its spawn site so the
 //! decision not to add a guard there is visible, not merely absent, and is
-//! pinned by a real test: native/tests/pty_survives_daemon_death.rs.
+//! pinned by a real test: remuda/tests/pty_survives_daemon_death.rs.
 //! On Windows the assigned pty child and descendants it starts after
 //! assignment end with the session or daemon through the session's job object
 //! (`session_job.rs`, kill on close); plain-pipe children remain unguarded.

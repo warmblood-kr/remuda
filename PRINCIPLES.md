@@ -233,7 +233,7 @@ what a screenshot is for a UI.
 ## 10. The embedded language's API is frozen by a script, not by intent
 
 Every version of the Lua surface has a script written against it in
-`native/tests/api/`, and CI runs all of them on every commit. Widening the API
+`remuda/tests/api/`, and CI runs all of them on every commit. Widening the API
 means adding `v2.lua`; it never means editing `v1.lua`.
 
 Capability metadata lists (spec/report versions, features) are extensible:
@@ -259,7 +259,7 @@ cannot keep `v1.lua` running, the honest act is to delete the file in the open,
 not to adjust it.
 
 **Enforced by:** CI job `test` (runs `every_frozen_api_version_still_runs`) ·
-CI job `gates-can-fail` · `native/tests/api/v1.lua`
+CI job `gates-can-fail` · `remuda/tests/api/v1.lua`
 
 ## 11. The two ends of a download must be checked against each other
 

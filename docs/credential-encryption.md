@@ -106,12 +106,12 @@ already have been copied, rotate it with `remuda cluster init --new-identity`.
 
 ## Tests
 
-- Unit (`native/src/cluster/sealed.rs`, `identity.rs`): round trip; a fresh
+- Unit (`remuda/src/cluster/sealed.rs`, `identity.rs`): round trip; a fresh
   nonce each write; any flipped byte, a truncated file, a wrong slot label,
   and another node's key are each refused; node key permissions and
   stability; a missing node key is not `NotFound`; migration seals once,
   keeps the fingerprint, and leaves no plaintext copy.
-- Integration (`native/tests/credential_encryption.rs`): a state directory
+- Integration (`remuda/tests/credential_encryption.rs`): a state directory
   copied without `keys/` contains the private key in no form (raw, hex,
   base64), and the copied node refuses to read or replace its identity; a
   daemon start migrates a plaintext identity once and reports it.

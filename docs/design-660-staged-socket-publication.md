@@ -11,14 +11,14 @@ acceptance remains outstanding.
 
 ## Current behavior and required invariant
 
-**Facts:** [`native/src/daemon.rs:258`](../native/src/daemon.rs) holds
+**Facts:** [`native/src/daemon.rs:258`](../remuda/src/daemon.rs) holds
 `SocketLock`, probes the public address, installs signals, then calls
 `ipc::listen` at :272. Preparation at :1362 disables name reclamation before
 nonblocking setup and pathname chmod. Capture at :277 follows task startup;
 `ListenerTask::start` can wait 30 seconds (:507). Capture (:1066) records
 pathname `(dev, ino)` without checking type or correspondence to the listener.
 `ipc::listen` probes before stale removal
-([`native/src/ipc.rs:116`](../native/src/ipc.rs)); interprocess 2.4.4's
+([`native/src/ipc.rs:116`](../remuda/src/ipc.rs)); interprocess 2.4.4's
 `src/os/unix/c_wrappers.rs:235–252` combines bind and listen (:247–248).
 Its reclamation guard is installed only after that helper succeeds
 (`src/os/unix/uds_local_socket/listener.rs:32–47`).

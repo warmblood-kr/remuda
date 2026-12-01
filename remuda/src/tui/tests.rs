@@ -1883,7 +1883,7 @@ fn render_styled_of_the_empty_session_list_moves_the_brand_to_the_footer() {
     );
 }
 
-/// Creates a real session the same way `native/tests/daemon.rs` does —
+/// Creates a real session the same way `remuda/tests/daemon.rs` does —
 /// `sh`, no pty features exercised, just something alive to list.
 fn new_session(path: &std::path::Path, name: &str) {
     let response = client::request(
@@ -3452,7 +3452,7 @@ fn refresh_skips_the_herd_relist_only_when_asked() {
 }
 
 /// `request_counts()`'s three fields read back through one `Eval` — the
-/// same shape `native/tests/script.rs`'s sibling helper reads.
+/// same shape `remuda/tests/script.rs`'s sibling helper reads.
 fn request_counts(path: &std::path::Path) -> (u64, u64, u64) {
     let code = "local c = remuda.request_counts(); \
                      return c.list .. ',' .. c.eval .. ',' .. c.capture_styled";

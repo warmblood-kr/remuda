@@ -22,8 +22,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "docs" / "install-butler.sh"
-DAEMON_RS = ROOT / "native" / "src" / "daemon.rs"
-STORAGE_RS = ROOT / "native" / "src" / "storage.rs"
+DAEMON_RS = ROOT / "remuda" / "src" / "daemon.rs"
+STORAGE_RS = ROOT / "remuda" / "src" / "storage.rs"
 
 for path in (INSTALLER, DAEMON_RS, STORAGE_RS):
     if not path.is_file():

@@ -100,7 +100,7 @@ for line in "\"$py\" -c 1" "$(printf 'echo `%s -c 1`' "$py")" "pi""p.exe install
 	printf '%s\n' "$line" >"$fixture/repo/.github/workflows/extra.yml"
 	expect_rejected 'quoted command' 'Python invocation at .github/workflows/extra.yml:1'
 done
-for file in Makefile Dockerfile docs/install.sh native/src/probe.rs .github/actions/probe/action.yml; do
+for file in Makefile Dockerfile docs/install.sh remuda/src/probe.rs .github/actions/probe/action.yml; do
 	reset_fixture
 	mkdir -p "$(dirname "$fixture/repo/$file")"
 	printf '%s -c 1\n' "$py" >"$fixture/repo/$file"
@@ -123,9 +123,9 @@ expect_ok
 
 # 6. An execution sink or a shell wrapper still fails on the same token.
 reset_fixture
-mkdir -p "$fixture/repo/native/src" "$fixture/repo/scripts"
-printf 'let child = Command::new("%s");\n' "$py" >"$fixture/repo/native/src/probe.rs"
-expect_rejected 'Command::new sink' 'Python invocation at native/src/probe.rs:1'
+mkdir -p "$fixture/repo/remuda/src" "$fixture/repo/scripts"
+printf 'let child = Command::new("%s");\n' "$py" >"$fixture/repo/remuda/src/probe.rs"
+expect_rejected 'Command::new sink' 'Python invocation at remuda/src/probe.rs:1'
 reset_fixture
 printf 'subprocess.run(["%s"]);\n' "$py" >"$fixture/repo/scripts/probe.js"
 expect_rejected 'subprocess.run sink' 'Python invocation at scripts/probe.js:1'
@@ -245,12 +245,12 @@ reset_fixture
 printf '%s-config --includes\n' "$py" >"$fixture/repo/scripts/probe.sh"
 expect_ok
 reset_fixture
-mkdir -p "$fixture/repo/native/src"
+mkdir -p "$fixture/repo/remuda/src"
 {
 	printf '// the guard rejects %s invocations, not prose\n' "$py"
 	printf ' * %s is mentioned only in this block comment\n' "${py%3}"
-} >"$fixture/repo/native/src/probe.rs"
-printf -- '-- %s is not called from this module\n' "$py" >"$fixture/repo/native/src/probe.lua"
+} >"$fixture/repo/remuda/src/probe.rs"
+printf -- '-- %s is not called from this module\n' "$py" >"$fixture/repo/remuda/src/probe.lua"
 printf 'echo "%s -c 1 is forbidden"\n' "$py" >"$fixture/repo/scripts/probe.sh"
 expect_ok
 

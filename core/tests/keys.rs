@@ -2,7 +2,7 @@
 //!
 //! These are pure functions, so this suite needs no pty and no process — which
 //! is the point of putting the encoders in the policy layer. Whether the bytes
-//! then *arrive* is `native/tests/live_sessions.rs`; whether they are the right
+//! then *arrive* is `remuda/tests/live_sessions.rs`; whether they are the right
 //! bytes is here.
 
 use remuda_core::keys::{key, mouse, RETURN_BYTES};

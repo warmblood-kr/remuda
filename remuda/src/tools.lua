@@ -1949,7 +1949,7 @@ register("window", "Namespace for the current screen window.", "table")
 
 -- The one window that exists before anything ever splits: today's whole
 -- screen, in the vocabulary this module adds. Nothing renders through it
--- yet (`native/src/tui.rs` still owns the real screen) — it exists so a
+-- yet (`remuda/src/tui.rs` still owns the real screen) — it exists so a
 -- script can hold a handle without special-casing "there's no window yet".
 function remuda.window.current()
   local w = remuda.windows["main"]

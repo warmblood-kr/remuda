@@ -519,7 +519,7 @@ jobs:
         run: |
           cargo install rust-code-analysis-cli --locked
           mkdir -p rca-out
-          rust-code-analysis-cli -p core/src -p native/src -m -O json -o rca-out
+          rust-code-analysis-cli -p core/src -p remuda/src -m -O json -o rca-out
           {
             echo "## Complexity"
             echo '```'
@@ -585,7 +585,7 @@ jobs:
         # above, which is why both jobs exist.
         run: |
           cp core/Cargo.toml /tmp/Cargo.toml.bak
-          sed -i 's|^\[dependencies\]$|[dependencies]\nremuda = { path = "../native" }|' core/Cargo.toml
+          sed -i 's|^\[dependencies\]$|[dependencies]\nremuda = { path = "../remuda" }|' core/Cargo.toml
           cargo check -p remuda-core 2>&1 | tee /tmp/out || true
           cp /tmp/Cargo.toml.bak core/Cargo.toml
           grep -q "cyclic package dependency" /tmp/out \
@@ -596,13 +596,13 @@ jobs:
         # entry in BINDINGS — the tidy thing a developer does — and the surface
         # test still passes, because both sides moved together. Only a script
         # written against the old API notices, which is why one is frozen in
-        # native/tests/api/ and never edited to make it pass.
+        # remuda/tests/api/ and never edited to make it pass.
         run: |
-          cp native/src/script.rs /tmp/script.rs.bak
-          sed -i 's/"insert"/"insert_bytes"/g' native/src/script.rs
+          cp remuda/src/script.rs /tmp/script.rs.bak
+          sed -i 's/"insert"/"insert_bytes"/g' remuda/src/script.rs
           CARGO_TARGET_DIR="${RUNNER_TEMP}/frozen-api-mutation-target" \
             cargo test -p remuda --test script 2>&1 | tee /tmp/out || true
-          cp /tmp/script.rs.bak native/src/script.rs
+          cp /tmp/script.rs.bak remuda/src/script.rs
           grep -q "the_bound_surface_is_exactly_the_protocols ... ok" /tmp/out \
             || { echo "::error::the surface test was supposed to STAY GREEN under a clean rename"; exit 1; }
           grep -q "remuda.insert is gone" /tmp/out \

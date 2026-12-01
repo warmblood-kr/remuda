@@ -14,7 +14,7 @@ cargo run --locked --manifest-path tools/dependency-graph/Cargo.toml -- /tmp/rem
 | `internal.dot`, `.svg`, `.png` | File-to-file references across Remuda packages. |
 | `external.dot`, `.svg`, `.png` | File-to-crate references to direct third-party Cargo dependencies. Standard-library edges are available in the data. |
 
-Use `rg '^native/src/ssh_workspace\.rs\t' /tmp/remuda-dependencies/dependencies.tsv` to read a file's outgoing references. The rows also support reverse lookups by filtering the destination column. Use `--focus native/src/ssh_workspace.rs` to produce smaller pictures for a file's incoming and outgoing edges. The JSON and TSV remain complete. Use `--data-only` on a machine without Graphviz to get JSON, TSV, and DOT.
+Use `rg '^remuda/src/ssh_workspace\.rs\t' /tmp/remuda-dependencies/dependencies.tsv` to read a file's outgoing references. The rows also support reverse lookups by filtering the destination column. Use `--focus remuda/src/ssh_workspace.rs` to produce smaller pictures for a file's incoming and outgoing edges. The JSON and TSV remain complete. Use `--data-only` on a machine without Graphviz to get JSON, TSV, and DOT.
 
 The **Rust dependency graph** workflow publishes the report as the `rust-dependency-graph` artifact on pull requests, merge queues, and pushes to `devel` or `main`. It builds the analysis utility independently of the product. Edges describe references and carry no architecture threshold.
 

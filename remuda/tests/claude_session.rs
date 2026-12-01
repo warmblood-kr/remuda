@@ -232,7 +232,7 @@ fn typing_into_a_real_claude_session_survives_the_trust_dialog() {
 ///
 /// `mcp::TOOLS` inverts routing on membership: a name IN that list is
 /// intercepted by the typed surface and never reaches Lua; a name ABSENT
-/// falls through `remuda._call` into Lua (`native/src/mcp.rs`). Calling one
+/// falls through `remuda._call` into Lua (`remuda/src/mcp.rs`). Calling one
 /// of the five would prove nothing about that fallthrough — so `name` below
 /// is asserted absent from `TOOLS` before anything else runs, the same
 /// "prove the hazard is real" discipline as the sibling test's step 1.
@@ -240,7 +240,7 @@ fn typing_into_a_real_claude_session_survives_the_trust_dialog() {
 /// The tool is defined directly against the daemon (`Request::Eval`), never
 /// by asking claude to define it. That isolates ⒟'s actual claim — a session
 /// reaching an *already-registered* Lua tool through MCP — from "can claude
-/// itself define one", a different claim `native/tests/mcp.rs`'s
+/// itself define one", a different claim `remuda/tests/mcp.rs`'s
 /// `a_tool_defined_in_lua_is_listed_and_dispatched` already covers.
 ///
 /// PRINCIPLES.md §4 applies to a tool call the same way it applies to an
@@ -250,7 +250,7 @@ fn typing_into_a_real_claude_session_survives_the_trust_dialog() {
 ///
 /// Measured manually before writing this, with a throwaway daemon and a
 /// disposable `claude` invocation, none of it committed:
-/// - `remuda mcp` (`native/src/bin/remuda.rs`'s `mcp` verb) is a stdio
+/// - `remuda mcp` (`remuda/src/bin/remuda.rs`'s `mcp` verb) is a stdio
 ///   JSON-RPC bridge that is itself a client of the daemon over the same
 ///   `ipc.rs` socket this test already uses — so pointing `--mcp-config` at
 ///   `remuda -s <name> mcp` with `REMUDA_RUNTIME_DIR` set reaches this exact

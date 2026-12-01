@@ -6,7 +6,7 @@ on:
       - '.github/workflows/browser-gui.yml'
       - 'gui/**'
       - 'core/**'
-      - 'native/**'
+      - 'remuda/**'
       - 'vendor/**'
       - 'Cargo.*'
   push:
