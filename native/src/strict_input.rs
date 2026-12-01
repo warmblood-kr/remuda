@@ -2,9 +2,11 @@
 //!
 //! Call from a worker: a transport may block. This type does not provide a
 //! queue or cancel an in-flight write. Any non-acknowledgement permanently
-//! stops this controller because delivery may have happened.
+//! stops this controller. A composed line can distinguish a pre-write
+//! rejection from an unconfirmed result.
 use remuda_core::{
-    input::InputOutcome,
+    input::{InputError, InputOutcome},
+    line_submission::LineRejection,
     protocol::{Request, Response},
 };
 use std::{io, path::PathBuf, time::Duration};
@@ -59,6 +61,7 @@ impl InputTransport for PeerInput {
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputResult {
     Applied,
+    LineRejected(LineRejection),
     InvalidBatch,
     Stopped,
     NotAcknowledged,
@@ -148,20 +151,24 @@ impl<T: InputTransport> StrictInput<T> {
                 bytes,
             },
         };
-        match self
+        let receipt = self
             .transport
             .send(&request)
             .ok()
-            .and_then(|reply| reply.input_receipt())
-        {
-            Some(Ok(InputOutcome::Ack { duplicate: false })) => {
-                self.next = next;
-                InputResult::Applied
+            .and_then(|reply| reply.input_receipt());
+        if matches!(receipt, Some(Ok(InputOutcome::Ack { duplicate: false }))) {
+            self.next = next;
+            return InputResult::Applied;
+        }
+        self.stopped = true;
+        match (line, receipt) {
+            (Some(_), Some(Err(InputError::Busy))) => {
+                InputResult::LineRejected(LineRejection::Busy)
             }
-            _ => {
-                self.stopped = true;
-                InputResult::NotAcknowledged
+            (Some(_), Some(Err(InputError::RateLimited))) => {
+                InputResult::LineRejected(LineRejection::RateLimited)
             }
+            _ => InputResult::NotAcknowledged,
         }
     }
     pub fn stop(&mut self) {

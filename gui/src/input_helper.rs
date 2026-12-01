@@ -1,5 +1,6 @@
 //! Bounded, single-flight subprocess bridge for instance-bound input.
 //! Selection/focus currentness is the caller's responsibility.
+use remuda_core::line_submission::LineRejection;
 use remuda_native::strict_input::{
     InputResult, InputTransport, LocalInput, PeerInput, StrictInput, MAX_BATCH,
 };
@@ -220,6 +221,7 @@ pub fn worker(args: &[String]) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Applied,
+    LineRejected(LineRejection),
     NotAcknowledged,
     PasteUnavailable,
     /// The wheel was not forwarded. The session input stays usable.
@@ -247,7 +249,7 @@ impl State {
             self.completed = true;
             let _ = events.try_send(result);
         }
-        if result == Event::NotAcknowledged {
+        if matches!(result, Event::NotAcknowledged | Event::LineRejected(_)) {
             self.stopped = true;
         }
     }
@@ -377,10 +379,10 @@ impl InputHelper {
                         } else {
                             input.send(&frame[4..])
                         };
-                        if result == InputResult::Applied {
-                            Event::Applied
-                        } else {
-                            Event::NotAcknowledged
+                        match result {
+                            InputResult::Applied => Event::Applied,
+                            InputResult::LineRejected(reason) => Event::LineRejected(reason),
+                            _ => Event::NotAcknowledged,
                         }
                     }
                     None => Event::NotAcknowledged,

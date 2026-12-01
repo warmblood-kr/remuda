@@ -1541,16 +1541,24 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
         .output()
         .unwrap();
     assert!(bind.status.success(), "gateway key binding: {bind:?}");
-    let (mut tui, runtime) = start_ssh_browser(&gateway);
+    let (mut tui, runtime, requests) = start_ssh_browser(&gateway);
     tui.wait_for("SSH_READY", Duration::from_secs(8));
     tui.writer.write_all(b"u").unwrap();
     tui.wait_for("✎ proof ›", Duration::from_secs(5));
     tui.writer.write_all(b"client-side-line\r").unwrap();
     tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
-    tui.writer.write_all(b"\x1c\x1b[17~").unwrap();
+    tui.writer.write_all(b"\x1c").unwrap();
+    let herd_subscriber = ssh_document_subscriber(&requests, 0);
+    tui.writer.write_all(b"\x1b[17~").unwrap();
     tui.wait_for(
         &remuda_native::cluster::node_label(&peer.fingerprint()),
         Duration::from_secs(6),
+    );
+    let cluster_subscriber =
+        ssh_document_subscriber(&requests, fs::metadata(&requests).unwrap().len());
+    assert_eq!(
+        cluster_subscriber, herd_subscriber,
+        "F6 must retain the current window's document registration"
     );
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("Remuda >", Duration::from_secs(5));
@@ -1570,6 +1578,20 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("PEER_ACK:peer-line", Duration::from_secs(5));
     tui.writer.write_all(b"\x1c").unwrap();
+    check_ssh_peer_document(&gateway, &peer, &mut tui, uri);
+    tui.writer.write_all(b"q").unwrap();
+    tui.wait_for("SSH_READY", Duration::from_secs(5));
+    tui.writer.write_all(b"q").unwrap();
+    let mut exit = None;
+    wait_for("Browser terminal exit", Duration::from_secs(5), || {
+        exit = tui.child.try_wait().unwrap();
+        exit.is_some()
+    });
+    assert!(exit.unwrap().success());
+    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+}
+
+fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri: &str) {
     let receipt = peer.root.join("ssh-tree-receipt.json");
     peer.start_named_session(
         "doc-writer",
@@ -1604,19 +1626,36 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     wait_for("peer document dismissed", Duration::from_secs(5), || {
         !tui.screen_text().contains("ssh-tree-document.md")
     });
-    tui.writer.write_all(b"q").unwrap();
-    tui.wait_for("SSH_READY", Duration::from_secs(5));
-    tui.writer.write_all(b"q").unwrap();
-    let mut exit = None;
-    wait_for("Browser terminal exit", Duration::from_secs(5), || {
-        exit = tui.child.try_wait().unwrap();
-        exit.is_some()
-    });
-    assert!(exit.unwrap().success());
-    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
 }
 
-fn start_ssh_browser(gateway: &Node) -> (RemoteTui, PathBuf) {
+fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
+    let mut instance = None;
+    wait_for(
+        "gateway document subscription poll",
+        Duration::from_secs(8),
+        || {
+            instance = fs::read(requests).ok().and_then(|bytes| {
+                bytes
+                    .get(usize::try_from(after).ok()?..)?
+                    .split(|byte| *byte == b'\n')
+                    .find_map(|line| {
+                        let request = serde_json::from_slice::<Request>(line).ok()?;
+                        let Request::WorkspaceDocument(
+                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance },
+                        ) = request
+                        else {
+                            return None;
+                        };
+                        Some(instance)
+                    })
+            });
+            instance.is_some()
+        },
+    );
+    instance.unwrap()
+}
+
+fn start_ssh_browser(gateway: &Node) -> (RemoteTui, PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
     let client = gateway.root.join("client");
@@ -1628,7 +1667,7 @@ fn start_ssh_browser(gateway: &Node) -> (RemoteTui, PathBuf) {
 for last do :; done
 printf '%s\n' "$last" > "$FIXTURE_MODE"
 if [ "$last" = 'remuda _browser-workspace' ]; then
-    exec env REMUDA_RUNTIME_DIR="$FIXTURE_RUNTIME" XDG_STATE_HOME="$FIXTURE_STATE" \
+    /usr/bin/tee "$FIXTURE_REQUESTS" | env REMUDA_RUNTIME_DIR="$FIXTURE_RUNTIME" XDG_STATE_HOME="$FIXTURE_STATE" \
         "$FIXTURE_REMUDA" -s "$FIXTURE_NODE" _browser-workspace
 fi
 "#,
@@ -1636,6 +1675,7 @@ fi
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     let mode = client.join("ssh-mode");
+    let requests = client.join("ssh-requests");
     let runtime = client.join("runtime");
     let mut command = portable_pty::CommandBuilder::new(&gateway.binary);
     command.args(["browser", "fixture"]);
@@ -1648,6 +1688,7 @@ fi
     command.env("XDG_STATE_HOME", client.join("state"));
     command.env("REMUDA_RUNTIME_DIR", &runtime);
     command.env("FIXTURE_MODE", &mode);
+    command.env("FIXTURE_REQUESTS", &requests);
     command.env("FIXTURE_RUNTIME", &gateway.runtime);
     command.env("FIXTURE_STATE", &gateway.state);
     command.env("FIXTURE_REMUDA", &gateway.binary);
@@ -1658,7 +1699,7 @@ fi
         fs::read_to_string(mode).unwrap().trim(),
         "remuda _browser-workspace"
     );
-    (tui, runtime)
+    (tui, runtime, requests)
 }
 
 struct RemoteTui {

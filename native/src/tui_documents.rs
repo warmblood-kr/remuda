@@ -7,6 +7,7 @@ use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ pub(crate) enum Scope {
 pub(crate) struct Subscription {
     documents: mpsc::Receiver<(DocumentRequest, String)>,
     receipts: mpsc::Sender<Receipt>,
+    discover_peers: Arc<AtomicBool>,
 }
 
 impl Subscription {
@@ -28,18 +30,15 @@ impl Subscription {
         Self::subscribe(TerminalConnection::Daemon(socket.to_path_buf()), scope)
     }
 
-    pub(crate) fn ssh(workspace: crate::ssh_workspace::SshWorkspace) -> Self {
-        Self::subscribe(TerminalConnection::ssh(workspace), Scope::Local)
-    }
-
     pub(crate) fn subscribe(connection: TerminalConnection, scope: Scope) -> Self {
         let (loaded, documents) = mpsc::sync_channel(1);
         let (receipts, results) = mpsc::channel();
+        let discover_peers = Arc::new(AtomicBool::new(scope == Scope::Cluster));
         workspace_documents::subscribe(
             TerminalDocuments {
                 connection,
                 peer: None,
-                scope,
+                discover_peers: Arc::clone(&discover_peers),
             },
             loaded,
             results,
@@ -47,7 +46,13 @@ impl Subscription {
         Self {
             documents,
             receipts,
+            discover_peers,
         }
+    }
+
+    pub(crate) fn set_scope(&self, scope: Scope) {
+        self.discover_peers
+            .store(scope == Scope::Cluster, Ordering::Release);
     }
 
     pub(crate) fn next(&self) -> Option<(DocumentRequest, String)> {
@@ -114,7 +119,7 @@ pub(crate) fn scroll(body: &str, offset: usize, key: KeyCode, rows: u16) -> usiz
 struct TerminalDocuments {
     connection: TerminalConnection,
     peer: Option<String>,
-    scope: Scope,
+    discover_peers: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -327,7 +332,7 @@ impl DocumentSource for TerminalDocuments {
     }
 
     fn discover(&self) -> io::Result<Vec<String>> {
-        if self.scope == Scope::Local {
+        if !self.discover_peers.load(Ordering::Acquire) {
             return Ok(Vec::new());
         }
         match self.workspace(WorkspaceDocumentOp::Peers)? {
@@ -340,7 +345,7 @@ impl DocumentSource for TerminalDocuments {
         Some(Self {
             connection: self.connection.clone(),
             peer: Some(fingerprint),
-            scope: self.scope,
+            discover_peers: Arc::clone(&self.discover_peers),
         })
     }
 }
