@@ -1230,6 +1230,13 @@ impl Render for LocalGui {
                                 ),
                             )
                             .child(
+                                button("tree-theme", crate::theme::preference().label(), false)
+                                    .on_click(|_, _, cx| {
+                                        crate::theme::cycle();
+                                        cx.refresh_windows();
+                                    }),
+                            )
+                            .child(
                                 sidebar_toggle("tree-filter", "Attention !", filtered)
                                     .track_focus(&attention_focus)
                                     .on_change({
@@ -1673,7 +1680,7 @@ fn tab(
         .hover(|d| d.bg(rgb(theme().control_hover)))
         .focus_visible(|d| {
             d.bg(rgb(theme().control_hover))
-                .text_color(rgb(theme().on_primary))
+                .text_color(rgb(theme().on_control))
         })
         .child(icon)
         .child(text)
@@ -1699,7 +1706,7 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
         .hover(|d| d.bg(rgb(theme().control_hover)))
         .focus_visible(|d| {
             d.bg(rgb(theme().control_hover))
-                .text_color(rgb(theme().on_primary))
+                .text_color(rgb(theme().on_control))
         })
         .child(text)
 }
@@ -1721,7 +1728,7 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
         .hover(|d| d.bg(rgb(theme().control_hover)))
         .focus_visible(|d| {
             d.bg(rgb(theme().control_hover))
-                .text_color(rgb(theme().on_primary))
+                .text_color(rgb(theme().on_control))
         })
         .child(text)
 }

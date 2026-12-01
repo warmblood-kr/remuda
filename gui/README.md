@@ -38,6 +38,13 @@ local session whose program asked for mouse reports, such as a full-screen
 agent, the wheel goes to that program instead, as it does in `remuda attach`.
 Sessions on a peer or over SSH keep scrolling history.
 
+The **Theme** button next to **Find /** cycles System, Light and Dark and
+applies at once, terminal included. System follows the OS light or dark
+appearance. The choice is saved in `$XDG_STATE_HOME/remuda/gui-theme` (or
+`~/.local/state/remuda/gui-theme`) and restored on the next launch; a missing
+or unreadable file means System. The document reader keeps its light page in
+both themes.
+
 Use `remuda gui` on macOS or Windows to open this view. With a configured
 cluster, expand an admitted node to browse its sessions. Each node folds
 independently, and folding leaves the open snapshot in place. Use Up and Down

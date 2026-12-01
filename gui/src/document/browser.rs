@@ -1218,7 +1218,7 @@ impl Browser {
                     .hover(|row| row.bg(rgb(theme().control_hover)))
                     .when(selected, |row| {
                         row.bg(rgb(theme().selected))
-                            .text_color(rgb(theme().on_selected))
+                            .text_color(rgb(theme().on_row))
                     })
                     .child(
                         div()

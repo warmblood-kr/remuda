@@ -266,7 +266,7 @@ fn render_run(
             range,
             HighlightStyle {
                 background_color: Some(rgb(theme().selection).into()),
-                color: Some(rgb(theme().on_primary).into()),
+                color: Some(rgb(theme().on_selection).into()),
                 ..HighlightStyle::default()
             },
         )

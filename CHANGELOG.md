@@ -1,5 +1,9 @@
 # Changelog
 
+- GUI: a light theme. The **Theme** button in the session sidebar cycles
+  System, Light and Dark without reopening the window, and the choice is kept
+  across launches. System follows the OS appearance. The dark colors are
+  unchanged; it was the only theme before.
 - GUI: faint terminal text is drawn dimmer than normal text, so an agent's
   suggested prompt reads apart from what was typed. It was drawn at full
   brightness before.
