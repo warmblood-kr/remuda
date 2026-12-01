@@ -3,7 +3,7 @@
 //! runs this one, so a real reload happens without a second build.
 #![cfg(unix)]
 
-use remuda::reload::upgrade::{after_upgrade, AfterUpgrade};
+use remuda::daemon::reload::upgrade::{after_upgrade, AfterUpgrade};
 use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;

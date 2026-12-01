@@ -1745,7 +1745,7 @@ fn hostname_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
 fn pending_bindings(
     lua: &Lua,
     table: &Table,
-    pending: crate::pending::PendingReplies,
+    pending: crate::daemon::pending::PendingReplies,
     caller: Rc<RefCell<crate::image::CallerContext>>,
 ) -> mlua::Result<()> {
     let create = pending.clone();

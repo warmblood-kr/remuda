@@ -3,7 +3,7 @@ use gpui::{
     WindowOptions,
 };
 use remuda::connection::gateway::WorkspacePeerInfo as Peer;
-use remuda::node_status::Status as NodeMetricsStatus;
+use remuda::daemon::status::Status as NodeMetricsStatus;
 use remuda::session::identity::SelectedSession;
 use remuda_core::workspace::refresh::{RefreshTicket, SelectedRefresh};
 use std::{

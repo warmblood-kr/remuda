@@ -2501,7 +2501,7 @@ enum PromptLineError {
 }
 
 fn sanitize_prompt_line_preface(preface: &[String]) -> Result<Vec<String>, PromptLineError> {
-    if preface.len() > crate::pending::PREFACE_MAX_LINES {
+    if preface.len() > crate::daemon::pending::PREFACE_MAX_LINES {
         return Err(PromptLineError::InvalidPreface);
     }
     let safe: Vec<String> = preface
@@ -2510,7 +2510,7 @@ fn sanitize_prompt_line_preface(preface: &[String]) -> Result<Vec<String>, Promp
         .collect();
     if safe
         .iter()
-        .any(|line| line.chars().count() > crate::pending::PREFACE_MAX_LINE_CHARS)
+        .any(|line| line.chars().count() > crate::daemon::pending::PREFACE_MAX_LINE_CHARS)
     {
         return Err(PromptLineError::InvalidPreface);
     }
@@ -4230,7 +4230,8 @@ mod tests {
         };
 
         let mut too_many_lines = vec!["safe\u{202e}".to_string()];
-        too_many_lines.extend((1..=crate::pending::PREFACE_MAX_LINES).map(|n| n.to_string()));
+        too_many_lines
+            .extend((1..=crate::daemon::pending::PREFACE_MAX_LINES).map(|n| n.to_string()));
         let (answer, output) = run_frame(too_many_lines);
         assert_eq!(answer, Err(super::PromptLineError::InvalidPreface));
         assert!(
@@ -4240,7 +4241,7 @@ mod tests {
 
         let too_long_line = format!(
             "safe\u{202e}{}",
-            "x".repeat(crate::pending::PREFACE_MAX_LINE_CHARS)
+            "x".repeat(crate::daemon::pending::PREFACE_MAX_LINE_CHARS)
         );
         let (answer, output) = run_frame(vec![too_long_line]);
         assert_eq!(answer, Err(super::PromptLineError::InvalidPreface));
@@ -4752,8 +4753,8 @@ mod tests {
 
         let terminal = RecordingSecretTerminal::default();
         let preface = vec![
-            "x".repeat(crate::pending::PREFACE_MAX_LINE_CHARS);
-            crate::pending::PREFACE_MAX_LINES
+            "x".repeat(crate::daemon::pending::PREFACE_MAX_LINE_CHARS);
+            crate::daemon::pending::PREFACE_MAX_LINES
         ];
         let answer = super::prompt_line_with_events(
             terminal.clone(),
@@ -4767,8 +4768,8 @@ mod tests {
         assert_eq!(answer, Ok(Some(String::new())));
         let output = String::from_utf8(terminal.output()).unwrap();
         let content_width = terminal.columns().max(20) - 2;
-        let rows_per_line = crate::pending::PREFACE_MAX_LINE_CHARS.div_ceil(content_width);
-        let preface_rows = crate::pending::PREFACE_MAX_LINES * rows_per_line;
+        let rows_per_line = crate::daemon::pending::PREFACE_MAX_LINE_CHARS.div_ceil(content_width);
+        let preface_rows = crate::daemon::pending::PREFACE_MAX_LINES * rows_per_line;
         let visible_preface = output
             .split("\r\n")
             .take(preface_rows)
@@ -4777,7 +4778,10 @@ mod tests {
             .concat();
         assert_eq!(
             visible_preface,
-            "x".repeat(crate::pending::PREFACE_MAX_LINES * crate::pending::PREFACE_MAX_LINE_CHARS)
+            "x".repeat(
+                crate::daemon::pending::PREFACE_MAX_LINES
+                    * crate::daemon::pending::PREFACE_MAX_LINE_CHARS
+            )
         );
         assert_eq!(output.matches("\r\n").count(), preface_rows + 1);
     }

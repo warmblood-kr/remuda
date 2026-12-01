@@ -30,19 +30,13 @@ pub mod mcp;
 pub mod mouse;
 pub mod native_permissions;
 pub mod net;
-pub mod node_status;
 #[doc(hidden)]
 pub use cluster::transport::noise;
 pub mod packages;
-pub mod pending;
 pub mod permission_overlay;
-#[cfg(unix)]
-pub mod reload;
 pub mod script;
 pub mod session;
 pub use connection::ssh as ssh_workspace;
-#[cfg(unix)]
-mod staged_socket;
 mod terminal_input;
 pub mod terminal_link;
 mod terminal_output;
@@ -69,6 +63,10 @@ pub use connection::gateway as remote_front;
 pub use connection::ipc;
 pub use connection::local as client;
 pub use connection::reply_limit;
+pub use daemon::pending;
+#[cfg(unix)]
+pub use daemon::reload;
+pub use daemon::status as node_status;
 pub use document::{
     delivery as document_delivery, html as document_html, markdown as document_markdown,
 };

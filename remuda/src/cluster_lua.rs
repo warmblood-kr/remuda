@@ -142,7 +142,7 @@ fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
                 ));
             }
             jobs.start("Butler cluster mail queue is full", move || {
-                match crate::node_status::request_peer(&fingerprint, &request, PEER_TIMEOUT) {
+                match crate::daemon::status::request_peer(&fingerprint, &request, PEER_TIMEOUT) {
                     Ok(Response::Value(receipt)) => Ok(receipt),
                     Ok(Response::Error(reason)) => Err(reason),
                     Ok(_) => Err("unexpected Butler cluster mail response".into()),
@@ -168,7 +168,7 @@ fn verified_session_reference(
     fingerprint: String,
     name: String,
 ) -> Result<RemoteTeamLeader, String> {
-    let response = crate::node_status::request_peer(&fingerprint, &Request::List, PEER_TIMEOUT)
+    let response = crate::daemon::status::request_peer(&fingerprint, &Request::List, PEER_TIMEOUT)
         .map_err(|error| strip_terminal_controls(&error.to_string()).into_owned())?;
     let Response::Sessions(rows) = response else {
         return Err("the admitted peer did not return its session list".into());

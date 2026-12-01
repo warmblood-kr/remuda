@@ -2,7 +2,7 @@
 //! receipted on a private name, then published by exclusive rename.
 
 use super::*;
-use crate::staged_socket::{
+use crate::daemon::socket_publication::{
     owner::{self, Owner},
     probe::{self, Unsupported},
     startup::{self, Controls, Failure},
@@ -146,7 +146,7 @@ pub(super) fn bind_endpoint(
 
 fn legacy(path: &Path, mode: Mode) -> std::io::Result<(Listener, Arc<SocketOwnership>, Mode)> {
     // Over the hard limit the bind below refuses with its own clear error.
-    let fits = path.as_os_str().len() <= crate::staged_socket::SOCKET_PATH_LIMIT;
+    let fits = path.as_os_str().len() <= crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
     if let (Mode::Legacy(reason), true) = (&mode, fits) {
         eprintln!("remuda daemon: legacy socket bind ({reason})");
     }

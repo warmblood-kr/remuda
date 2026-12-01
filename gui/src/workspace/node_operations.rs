@@ -5,7 +5,7 @@ use crate::workspace::worker::{
     self as provider, read_worker_reply, worker_deadline, write_worker_reply, WORKER_ABI,
 };
 use remuda::connection::gateway::WorkspacePeerSessionOp;
-use remuda::node_status::Node;
+use remuda::daemon::status::Node;
 use remuda_core::protocol::{NodeMetrics, Request, Response};
 use std::io;
 

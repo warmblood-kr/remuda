@@ -271,7 +271,7 @@ fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
         }
         _ => std::time::Duration::from_secs(2),
     };
-    let reply = match crate::node_status::request_peer(&peer, &request, timeout) {
+    let reply = match crate::daemon::status::request_peer(&peer, &request, timeout) {
         Ok(reply) => reply,
         Err(_) if matches!(request, Request::Close { .. }) => Response::Uncertain,
         Err(error) => return Err(error.to_string()),

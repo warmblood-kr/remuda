@@ -416,7 +416,7 @@ fn deliver_session_output(lua: &Lua, notifier: &SessionOutputNotifier, version: 
 pub struct Image {
     jobs: Sender<Job>,
     user_config: Arc<Mutex<Option<Result<(), String>>>>,
-    pending: crate::pending::PendingReplies,
+    pending: crate::daemon::pending::PendingReplies,
     http: crate::net::HttpClient,
     session_outputs: Arc<Mutex<HashMap<String, SessionOutputNotifier>>>,
     /// This daemon's opt-in host-backed sessions (#713); opened lazily.
@@ -446,7 +446,7 @@ impl Image {
         let image = Self {
             jobs,
             user_config: Arc::new(Mutex::new(None)),
-            pending: crate::pending::PendingReplies::default(),
+            pending: crate::daemon::pending::PendingReplies::default(),
             http: crate::net::HttpClient::default(),
             session_outputs: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(unix)]
@@ -594,7 +594,7 @@ impl Image {
         Ok(answer)
     }
 
-    pub fn pending_replies(&self) -> crate::pending::PendingReplies {
+    pub fn pending_replies(&self) -> crate::daemon::pending::PendingReplies {
         self.pending.clone()
     }
 
@@ -1303,7 +1303,7 @@ fn eval(lua: &Lua, code: &str, name: Option<&str>) -> Result<String, String> {
 fn pending_marker(value: &mlua::Value) -> Option<String> {
     match value {
         mlua::Value::UserData(data) => data
-            .borrow::<crate::pending::PendingHandle>()
+            .borrow::<crate::daemon::pending::PendingHandle>()
             .ok()
             .map(|handle| handle.marker().to_string()),
         mlua::Value::Table(table) => {
@@ -1315,7 +1315,7 @@ fn pending_marker(value: &mlua::Value) -> Option<String> {
                 _ => return None,
             };
             handle
-                .borrow::<crate::pending::PendingHandle>()
+                .borrow::<crate::daemon::pending::PendingHandle>()
                 .ok()
                 .map(|handle| handle.marker().to_string())
         }

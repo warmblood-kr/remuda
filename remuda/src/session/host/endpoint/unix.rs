@@ -207,7 +207,7 @@ fn publish_capability(directory: &File, key: &Key) -> io::Result<()> {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.write_all(&key.0)?;
         file.sync_all()?;
-        crate::staged_socket::rename_noreplace(
+        crate::daemon::socket_publication::rename_noreplace(
             directory,
             OsStr::new(&name),
             OsStr::new("capability"),
@@ -230,7 +230,7 @@ fn publish_capability(directory: &File, key: &Key) -> io::Result<()> {
 fn socket_path_bytes(socket: &Path) -> io::Result<()> {
     let bytes = socket.as_os_str().as_bytes();
     if !socket.is_absolute()
-        || bytes.len() > crate::staged_socket::SOCKET_PATH_LIMIT
+        || bytes.len() > crate::daemon::socket_publication::SOCKET_PATH_LIMIT
         || bytes.contains(&0)
     {
         return Err(denied());
@@ -248,7 +248,7 @@ fn socket_path(path: &Path) -> io::Result<PathBuf> {
         Err(error) => return Err(error),
     };
     let info = file.metadata()?;
-    let limit = crate::staged_socket::SOCKET_PATH_LIMIT;
+    let limit = crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
     if !info.is_file()
         || info.uid() != uid()
         || info.mode() & 0o7777 != 0o600

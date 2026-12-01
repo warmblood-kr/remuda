@@ -142,7 +142,7 @@ pub struct Ui {
     node_header: bool,
     node_header_label: &'static str,
     node_selected: bool,
-    node_status: crate::node_status::Status,
+    node_status: crate::daemon::status::Status,
     cluster_browser: bool,
     pub sessions: CatalogSnapshot<SessionSummary>,
     catalog_refresh: RefreshLane,
@@ -229,7 +229,7 @@ impl Ui {
             node_header: false,
             node_header_label: "This device",
             node_selected: false,
-            node_status: crate::node_status::Status::default(),
+            node_status: crate::daemon::status::Status::default(),
             cluster_browser: false,
             sessions: CatalogSnapshot::new(sessions),
             catalog_refresh: RefreshLane::default(),
@@ -3660,22 +3660,22 @@ impl NodeEndpoint<'_> {
 
     fn update_status(
         self,
-        status: &mut crate::node_status::Status,
+        status: &mut crate::daemon::status::Status,
         visible: bool,
         peer: Option<&str>,
     ) {
         match self {
             Self::Daemon(local) => status.update(visible.then(|| {
                 peer.map_or_else(
-                    || crate::node_status::Node::local(local),
-                    |node| crate::node_status::Node::Peer(node.to_owned()),
+                    || crate::daemon::status::Node::local(local),
+                    |node| crate::daemon::status::Node::Peer(node.to_owned()),
                 )
             })),
             Self::Ssh(workspace) => {
                 let workspace = workspace.clone();
                 status.update_with(
                     visible.then(|| {
-                        crate::node_status::Node::Peer(workspace.destination().to_owned())
+                        crate::daemon::status::Node::Peer(workspace.destination().to_owned())
                     }),
                     move |_| match workspace.request(&Request::NodeStatus)? {
                         Response::NodeStatus(sample) => Ok(sample),

@@ -1,4 +1,4 @@
-use crate::node_status::{Node, Status};
+use crate::daemon::status::{Node, Status};
 use crate::session::port::{RemotePort, SessionPort};
 use crate::ssh_workspace::SshWorkspace;
 use crate::tui_documents::TerminalConnection;

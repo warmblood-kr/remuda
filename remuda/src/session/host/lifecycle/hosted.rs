@@ -401,7 +401,7 @@ impl Hosting {
         }
         // A self-link at the destination is only staging. After the exchange
         // each open descriptor still refers to the same original inode.
-        crate::staged_socket::exchange(
+        crate::daemon::socket_publication::exchange(
             &source_dir,
             self.socket_root.file_name().unwrap(),
             &target_dir,
@@ -1407,7 +1407,7 @@ mod start_tests {
 fn socket_fits(socket: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let len = socket.as_os_str().as_bytes().len();
-    let limit = crate::staged_socket::SOCKET_PATH_LIMIT;
+    let limit = crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
     if len > limit {
         return Err(format!(
             "session host socket path too long ({len} bytes, limit {limit}): {}\nNext: set a shorter REMUDA_RUNTIME_DIR",
@@ -1421,7 +1421,7 @@ fn socket_fits(socket: &Path) -> Result<(), String> {
 mod socket_path_tests {
     #[test]
     fn a_host_socket_too_long_for_the_kernel_is_refused_with_the_remedy() {
-        let limit = crate::staged_socket::SOCKET_PATH_LIMIT;
+        let limit = crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
         let fits = format!("/{}", "a".repeat(limit - 1));
         assert!(super::socket_fits(std::path::Path::new(&fits)).is_ok());
         let long = format!("/{}", "a".repeat(limit));

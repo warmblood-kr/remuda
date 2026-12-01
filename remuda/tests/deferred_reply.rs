@@ -9,9 +9,9 @@ use autostart_daemon_guard::AutostartDaemonGuard;
 
 #[test]
 fn pending_handle_count_is_bounded_and_overflow_fails_immediately() {
-    let pending = remuda::pending::PendingReplies::default();
+    let pending = remuda::daemon::pending::PendingReplies::default();
     let mut handles = Vec::new();
-    for _ in 0..remuda::pending::MAX_PENDING_REPLIES {
+    for _ in 0..remuda::daemon::pending::MAX_PENDING_REPLIES {
         handles.push(pending.create(std::time::Duration::from_secs(1)).unwrap());
     }
     assert!(matches!(

@@ -12,6 +12,12 @@
 //! connection stops speaking the protocol and becomes a raw byte pipe, in both
 //! directions, until either end hangs up.
 
+pub mod pending;
+#[cfg(unix)]
+pub mod reload;
+#[cfg(unix)]
+pub(crate) mod socket_publication;
+pub mod status;
 use crate::connection::ipc::{self, Listener, Stream, TryClone};
 pub use crate::connection::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::image::Image;
@@ -1399,7 +1405,7 @@ fn socket_lock_timeout_message(lock_path: &Path, holder: Option<u32>) -> String 
 /// replacement endpoint installed at the same pathname belongs to its creator.
 struct SocketOwnership {
     #[cfg(unix)]
-    owner: crate::staged_socket::owner::Owner,
+    owner: crate::daemon::socket_publication::owner::Owner,
     #[cfg(windows)]
     path: PathBuf,
 }
@@ -1409,7 +1415,7 @@ impl SocketOwnership {
         #[cfg(unix)]
         {
             Ok(Self {
-                owner: crate::staged_socket::owner::Owner::capture(path)?,
+                owner: crate::daemon::socket_publication::owner::Owner::capture(path)?,
             })
         }
         #[cfg(windows)]
@@ -1430,7 +1436,7 @@ impl SocketOwnership {
     }
 
     #[cfg(unix)]
-    fn from_owner(owner: crate::staged_socket::owner::Owner) -> Self {
+    fn from_owner(owner: crate::daemon::socket_publication::owner::Owner) -> Self {
         Self { owner }
     }
 
@@ -1889,9 +1895,9 @@ fn reload(
                 false,
             );
         };
-        let deadlines = crate::reload::Deadlines::default();
+        let deadlines = crate::daemon::reload::Deadlines::default();
         let busy = mods_busy(image);
-        let mut candidate = match crate::reload::start(
+        let mut candidate = match crate::daemon::reload::start(
             socket,
             Path::new(binary),
             image.session_hosts(),
@@ -1969,7 +1975,7 @@ const RELOAD_DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 fn cut_over(
     image: &Image,
     listener_task: &DaemonListenerControl,
-    candidate: crate::reload::Candidate,
+    candidate: crate::daemon::reload::Candidate,
     serving: std::time::Duration,
 ) -> Result<String, String> {
     let (Some(gate), Some(&lock)) = (accept_gate(), SOCKET_LOCK_FD.get()) else {
@@ -2190,7 +2196,7 @@ fn handle_request(
             let host_storage = || (None, None);
             reply(
                 &stream,
-                &Response::NodeStatus(crate::node_status::metrics(host_storage)),
+                &Response::NodeStatus(crate::daemon::status::metrics(host_storage)),
             )
         }
         Request::ForceClose { confirm: false, .. } => reply(
@@ -2594,7 +2600,7 @@ fn handle_request(
                 },
                 operation => Request::WorkspaceDocument(operation),
             };
-            let result = crate::node_status::request_peer(&peer, &remote, timeout)
+            let result = crate::daemon::status::request_peer(&peer, &remote, timeout)
                 .unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &result)
         }
@@ -3202,12 +3208,16 @@ fn deferred_reply(
     match result {
         Ok(result) => {
             let response = match result.completion {
-                Ok(crate::pending::Completion::Result(result)) => Some(Response::CommandResult {
-                    exit_code: result.exit_code,
-                    stdout_base64: crate::cluster::encoding::encode_base64(&result.stdout),
-                    stderr_base64: crate::cluster::encoding::encode_base64(&result.stderr),
-                }),
-                Ok(crate::pending::Completion::Failure(error)) => Some(Response::error(error)),
+                Ok(crate::daemon::pending::Completion::Result(result)) => {
+                    Some(Response::CommandResult {
+                        exit_code: result.exit_code,
+                        stdout_base64: crate::cluster::encoding::encode_base64(&result.stdout),
+                        stderr_base64: crate::cluster::encoding::encode_base64(&result.stderr),
+                    })
+                }
+                Ok(crate::daemon::pending::Completion::Failure(error)) => {
+                    Some(Response::error(error))
+                }
                 Err(error) if error == "client disconnected" => None,
                 Err(error) => Some(Response::error(error)),
             };
@@ -6592,7 +6602,7 @@ mod tests {
         let error = super::read_secret_answer_for(
             &mut frame.as_slice(),
             7,
-            crate::pending::SECRET_PROMPT_TIMEOUT,
+            crate::daemon::pending::SECRET_PROMPT_TIMEOUT,
         )
         .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -6614,7 +6624,7 @@ mod tests {
             super::read_secret_answer_for(
                 &mut frame.as_slice(),
                 7,
-                crate::pending::SECRET_PROMPT_TIMEOUT,
+                crate::daemon::pending::SECRET_PROMPT_TIMEOUT,
             )
             .unwrap(),
             (None, Some(SecretAnswerRefusal::TooLong))
@@ -6627,7 +6637,7 @@ mod tests {
         let error = super::read_secret_answer_for(
             &mut frame.as_slice(),
             7,
-            crate::pending::SECRET_PROMPT_TIMEOUT,
+            crate::daemon::pending::SECRET_PROMPT_TIMEOUT,
         )
         .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -6635,9 +6645,12 @@ mod tests {
 
     #[test]
     fn secret_answer_reader_reports_eof() {
-        let error =
-            super::read_secret_answer_for(&mut &b""[..], 7, crate::pending::SECRET_PROMPT_TIMEOUT)
-                .unwrap_err();
+        let error = super::read_secret_answer_for(
+            &mut &b""[..],
+            7,
+            crate::daemon::pending::SECRET_PROMPT_TIMEOUT,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
     }
 

@@ -1,7 +1,7 @@
 //! Bounded startup publication regressions; no hooks exist in ordinary builds.
 
 use super::*;
-use crate::staged_socket::startup::{Boundary, Controls, Failure, Pause};
+use crate::daemon::socket_publication::startup::{Boundary, Controls, Failure, Pause};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -356,7 +356,7 @@ fn staged_startup_preserves_occupied_symlink() {
 
 #[test]
 fn staged_startup_over_budget_path_mutates_nothing() {
-    use crate::staged_socket::SOCKET_PATH_LIMIT;
+    use crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
     let scratch = Scratch::new();
     // Public path sits exactly at the limit; the staging path (extra stage
     // component) cannot fit, so preflight must refuse before any mutation.
@@ -372,12 +372,15 @@ fn staged_startup_over_budget_path_mutates_nothing() {
 fn open_with(
     scratch: &Scratch,
     failure: Failure,
-) -> Result<crate::staged_socket::startup::Opened, crate::staged_socket::startup::OpenError> {
+) -> Result<
+    crate::daemon::socket_publication::startup::Opened,
+    crate::daemon::socket_publication::startup::OpenError,
+> {
     let controls = Controls {
         failure: Some(failure),
         ..Controls::default()
     };
-    crate::staged_socket::startup::open(&scratch.public(), &controls)
+    crate::daemon::socket_publication::startup::open(&scratch.public(), &controls)
 }
 
 #[test]
@@ -472,7 +475,7 @@ fn staged_startup_finalizes_owner_mode_without_touching_umask() {
             directory_mode: Some(mode),
             ..Controls::default()
         };
-        let opened = crate::staged_socket::startup::open(&scratch.public(), &controls)
+        let opened = crate::daemon::socket_publication::startup::open(&scratch.public(), &controls)
             .map_err(|e| e.error)
             .unwrap_or_else(|e| panic!("mode {mode:o}: {e}"));
         assert!(opened.residue.is_empty(), "{:?}", opened.residue);
@@ -493,7 +496,7 @@ fn staged_startup_rejects_bad_leaf_before_any_mutation() {
 
 /// Staging path is `<dir>/.r660-<8hex>-<16hex>/s` = dir + 1 + 31 + 2 bytes.
 fn exact_budget_dir(scratch: &Scratch, glyph: &str, slack: usize) -> PathBuf {
-    use crate::staged_socket::SOCKET_PATH_LIMIT;
+    use crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
     let fixed =
         scratch.0.as_os_str().len() + "/".len() + "/.r660-00000000-0000000000000000/s".len();
     let room = SOCKET_PATH_LIMIT + slack - fixed;
@@ -518,7 +521,8 @@ fn staged_startup_exact_byte_budget_replies_and_one_over_is_refused() {
         std::mem::forget(inner); // the outer scratch removes the tree
         let scratch_over = Scratch::new();
         let over = exact_budget_dir(&scratch_over, glyph, 1);
-        let refused = crate::staged_socket::startup::open(&over.join("p"), &Controls::default());
+        let refused =
+            crate::daemon::socket_publication::startup::open(&over.join("p"), &Controls::default());
         assert!(refused.is_err(), "{glyph}");
         assert!(std::fs::read_dir(&over).unwrap().next().is_none());
     }
@@ -539,7 +543,7 @@ fn staged_startup_bound_checkpoint_failure_recovers_the_leaf() {
         }),
         ..Controls::default()
     };
-    let error = crate::staged_socket::startup::open(&scratch.public(), &controls)
+    let error = crate::daemon::socket_publication::startup::open(&scratch.public(), &controls)
         .err()
         .unwrap();
     assert!(error.residue.is_empty(), "{:?}", error.residue);
@@ -610,9 +614,10 @@ impl Drop for Mode<'_> {
     }
 }
 
-fn published_in(scratch: &Scratch) -> crate::staged_socket::startup::Published {
+fn published_in(scratch: &Scratch) -> crate::daemon::socket_publication::startup::Published {
     let opened =
-        crate::staged_socket::startup::open(&scratch.public(), &Controls::default()).unwrap();
+        crate::daemon::socket_publication::startup::open(&scratch.public(), &Controls::default())
+            .unwrap();
     let _listener = opened.listener; // dropped: the node stays on disk
     opened.published
 }
@@ -679,7 +684,11 @@ fn path_based_abort(path: &Path, opened: (u64, u64), residue: &mut Vec<String>) 
 /// Swap the parent directory for a lookalike holding a decoy, then abort.
 /// A correct abort removes the real node and leaves the decoy alone.
 fn abort_after_parent_swap(
-    abort: impl FnOnce(&Scratch, crate::staged_socket::startup::Published, &mut Vec<String>),
+    abort: impl FnOnce(
+        &Scratch,
+        crate::daemon::socket_publication::startup::Published,
+        &mut Vec<String>,
+    ),
 ) {
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -795,21 +804,21 @@ fn staged_startup_queued_clients_are_served_after_publish() {
 /// Clears the thread-local refresh fault even when an assertion panics.
 struct Armed;
 impl Armed {
-    fn new(fault: crate::staged_socket::owner::Fault) -> Self {
-        crate::staged_socket::owner::FAULT.with(|f| f.set(Some(fault)));
+    fn new(fault: crate::daemon::socket_publication::owner::Fault) -> Self {
+        crate::daemon::socket_publication::owner::FAULT.with(|f| f.set(Some(fault)));
         Self
     }
 }
 impl Drop for Armed {
     fn drop(&mut self) {
-        crate::staged_socket::owner::FAULT.with(|f| f.set(None));
+        crate::daemon::socket_publication::owner::FAULT.with(|f| f.set(None));
     }
 }
 
 /// A daemon whose socket node vanished, then a SIGUSR1 rebind with `fault`.
 /// Returns the scratch, public path, old fd, new fd and the owner.
 fn sigusr1_rebind(
-    fault: Option<crate::staged_socket::owner::Fault>,
+    fault: Option<crate::daemon::socket_publication::owner::Fault>,
 ) -> (Scratch, PathBuf, i32, i32, Arc<SocketOwnership>) {
     let scratch = Scratch::new();
     let public = scratch.public();
@@ -830,8 +839,9 @@ fn sigusr1_rebind(
 
 #[test]
 fn sigusr1_refresh_failure_keeps_old_listener_and_removes_the_candidate() {
-    let (_scratch, public, before, after, owner) =
-        sigusr1_rebind(Some(crate::staged_socket::owner::Fault::Install));
+    let (_scratch, public, before, after, owner) = sigusr1_rebind(Some(
+        crate::daemon::socket_publication::owner::Fault::Install,
+    ));
     assert_eq!(before, after, "the previous listener keeps serving");
     assert!(!public.exists(), "candidate node removed by its receipt");
     owner.cleanup();
@@ -840,11 +850,12 @@ fn sigusr1_refresh_failure_keeps_old_listener_and_removes_the_candidate() {
 
 #[test]
 fn sigusr1_unreceiptable_candidate_is_dropped_and_reported_not_adopted() {
-    let (_scratch, public, before, after, owner) =
-        sigusr1_rebind(Some(crate::staged_socket::owner::Fault::Capture));
+    let (_scratch, public, before, after, owner) = sigusr1_rebind(Some(
+        crate::daemon::socket_publication::owner::Fault::Capture,
+    ));
     assert_eq!(before, after);
     // Not provably ours, so it stays and the owner reports it instead.
-    let _armed = Armed::new(crate::staged_socket::owner::Fault::Capture);
+    let _armed = Armed::new(crate::daemon::socket_publication::owner::Fault::Capture);
     let error = owner.refresh().unwrap_err().to_string();
     assert!(error.contains("left in place"), "{error}");
     assert!(public.exists());

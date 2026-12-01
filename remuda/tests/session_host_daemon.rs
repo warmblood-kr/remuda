@@ -715,7 +715,7 @@ fn a_rediscovered_hosted_session_still_wakes_output_hooks() {
 /// installed build, and the session lives on. Only a handoff version bump
 /// may keep the old daemon.
 fn upgrade_across_builds(daemon_exe: &Path, installed: &Path) {
-    use remuda::reload::upgrade::{after_upgrade, AfterUpgrade};
+    use remuda::daemon::reload::upgrade::{after_upgrade, AfterUpgrade};
     let root = Root::new();
     let path = root.socket();
     let daemon = Daemon::spawn_exe(&root, daemon_exe, true);
