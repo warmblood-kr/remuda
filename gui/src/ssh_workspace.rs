@@ -1,10 +1,7 @@
 //! The GUI catalog and preview presentation for a shared SSH workspace.
 
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{
-    remote_front::{WorkspacePeerInfo, WorkspacePeerSessionOp},
-    session_preview::CaptureFailure,
-};
+use remuda_native::{remote_front::WorkspacePeerSessionOp, session_preview::CaptureFailure};
 use std::{
     io,
     ops::Deref,
@@ -165,8 +162,11 @@ impl crate::SessionCatalogSource for SshWorkspace {
         SshWorkspace::sessions(self)
     }
 
-    fn peers(&self) -> Result<Vec<WorkspacePeerInfo>, String> {
-        self.0.peers()
+    fn directory(&self) -> Result<crate::CatalogDirectory, String> {
+        Ok(crate::CatalogDirectory {
+            primary_fingerprint: self.0.source_node().map(str::to_owned),
+            peers: self.0.peers()?,
+        })
     }
 
     fn peer_sessions(&self, peer: &str) -> Result<Vec<crate::Session>, String> {

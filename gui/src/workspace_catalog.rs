@@ -1,6 +1,7 @@
 //! Workspace catalog state and polling strategies, separate from window effects.
 use crate::cluster_status::{PeerStatus, Reachability};
 use crate::{peer_is_unique, Peer, Selection, Session, STALE_HELPER};
+use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, SelectedSession, SessionAvailability, SnapshotFreshness,
 };
@@ -15,9 +16,15 @@ use std::{
 const DIRECTORY_PERIOD: Duration = Duration::from_secs(2);
 const SESSION_PERIOD: Duration = Duration::from_secs(5);
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct CatalogDirectory {
+    pub(super) primary_fingerprint: Option<String>,
+    pub(super) peers: Vec<Peer>,
+}
+
 pub(super) trait SessionCatalogSource: Send + Sync {
     fn sessions(&self) -> Result<Vec<Session>, String>;
-    fn peers(&self) -> Result<Vec<Peer>, String>;
+    fn directory(&self) -> Result<CatalogDirectory, String>;
     fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String>;
 }
 
@@ -217,11 +224,12 @@ pub(super) struct CatalogState {
     pub(super) sender: mpsc::Sender<(RefreshTicket, Result<Vec<Session>, String>)>,
     results: mpsc::Receiver<(RefreshTicket, Result<Vec<Session>, String>)>,
     pub(super) peers: Vec<Peer>,
+    pub(super) primary_fingerprint: Option<String>,
     pub(super) nodes_loading: bool,
     pub(super) nodes_error: bool,
     pub(super) node_refresh: RefreshLane,
-    pub(super) nodes_sender: mpsc::Sender<(RefreshTicket, Result<Vec<Peer>, String>)>,
-    nodes_results: mpsc::Receiver<(RefreshTicket, Result<Vec<Peer>, String>)>,
+    pub(super) nodes_sender: mpsc::Sender<(RefreshTicket, Result<CatalogDirectory, String>)>,
+    nodes_results: mpsc::Receiver<(RefreshTicket, Result<CatalogDirectory, String>)>,
     pub(super) remote_sessions: HashMap<String, PeerSessions>,
     remote_active: Option<PeerJob>,
     remote_pending: VecDeque<PeerJob>,
@@ -246,6 +254,7 @@ impl CatalogState {
             sender,
             results,
             peers: vec![],
+            primary_fingerprint: None,
             nodes_loading: false,
             nodes_error: false,
             node_refresh: RefreshLane::default(),
@@ -279,7 +288,11 @@ impl CatalogState {
     }
 
     pub(super) fn selection_state(&self, s: &Selection) -> SelectedSession {
-        let (rows, fresh) = if let Some(fp) = &s.peer {
+        self.observed_session(s.peer.as_deref(), &s.name, &s.instance)
+    }
+
+    fn observed_session(&self, peer: Option<&str>, name: &str, instance: &str) -> SelectedSession {
+        let (rows, fresh) = if let Some(fp) = peer {
             let Some(sessions) = self.remote_sessions.get(fp) else {
                 return SelectedSession::Stale;
             };
@@ -306,9 +319,53 @@ impl CatalogState {
                     SessionAvailability::from_flags(row.alive, row.unavailable),
                 )
             }),
-            &s.name,
-            Some(&s.instance),
+            name,
+            Some(instance),
         )
+    }
+
+    pub(super) fn remote_leader_label<'a>(
+        &'a self,
+        source_peer: Option<&str>,
+        relation: &RemoteTeamLeader,
+        primary_label: &'a str,
+    ) -> Option<&'a str> {
+        let primary = self.primary_fingerprint.as_deref();
+        let target = relation.node_fingerprint.as_str();
+        if self.nodes_loading
+            || self.nodes_error
+            || source_peer.or(primary)? == target
+            || relation.validate().is_err()
+        {
+            return None;
+        }
+        let (target_peer, label) = if primary == Some(target) {
+            if self.peers.iter().any(|peer| peer.fingerprint == target) {
+                return None;
+            }
+            (None, primary_label)
+        } else {
+            let peer = self.peers.iter().find(|peer| peer.fingerprint == target)?;
+            let status = self.peer_status(target)?;
+            if status.state != Reachability::Reachable
+                || !status.last_updated_at.is_some_and(|last| {
+                    last.elapsed()
+                        .is_ok_and(|age| age < remuda_native::cluster_remote::REMOTE_RETENTION)
+                })
+            {
+                return None;
+            }
+            (Some(target), peer.label.as_str())
+        };
+        matches!(
+            self.observed_session(
+                target_peer,
+                &relation.leader.name,
+                &relation.leader.instance_id
+            ),
+            SelectedSession::Current(_)
+        )
+        .then_some(label)
     }
 
     fn invalidate_peer_rows(&mut self) {
@@ -346,7 +403,7 @@ impl CatalogState {
         let sender = self.nodes_sender.clone();
         let catalog = catalog.clone();
         std::thread::spawn(move || {
-            let result = catalog.peers();
+            let result = catalog.directory();
             let _ = sender.send((ticket, result));
         });
     }
@@ -512,7 +569,11 @@ impl CatalogState {
                 let was_unavailable = self.nodes_loading || self.nodes_error;
                 self.nodes_loading = false;
                 match result {
-                    Ok(peers) => {
+                    Ok(CatalogDirectory {
+                        primary_fingerprint,
+                        peers,
+                    }) => {
+                        self.primary_fingerprint = primary_fingerprint;
                         let new_member = peers.iter().any(|peer| {
                             peer.admitted && !peer_is_unique(&self.peers, &peer.fingerprint)
                         });
@@ -579,6 +640,102 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_leader_uses_only_current_unique_instances_on_the_claimed_node() {
+        use remuda_core::registry::TeamLeader;
+        const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const PEER: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+        let row = |instance: &str| Session {
+            name: "leader".into(),
+            instance_id: Some(instance.into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        let relation = |target: &str| RemoteTeamLeader {
+            node_fingerprint: target.into(),
+            leader: TeamLeader {
+                name: "leader".into(),
+                instance_id: "current".into(),
+            },
+        };
+        let mut state = CatalogState::new();
+        state.primary_fingerprint = Some(PRIMARY.into());
+        state.peers = vec![Peer {
+            fingerprint: PEER.into(),
+            label: "Peer".into(),
+            admitted: true,
+        }];
+        state.sessions.replace(vec![row("current")]);
+        state
+            .remote_sessions
+            .entry(PEER.into())
+            .or_default()
+            .observe(Ok(vec![row("current")]))
+            .unwrap();
+
+        assert_eq!(
+            state.remote_leader_label(None, &relation(PEER), "Primary"),
+            Some("Peer")
+        );
+        assert_eq!(
+            state.remote_leader_label(Some(PEER), &relation(PRIMARY), "Primary"),
+            Some("Primary")
+        );
+        assert_eq!(
+            state.remote_leader_label(Some(PEER), &relation(PEER), "Primary"),
+            None
+        );
+        let remote = state.remote_sessions.get_mut(PEER).unwrap();
+        remote.rows.replace(vec![row("current"), row("restarted")]);
+        assert_eq!(
+            state.remote_leader_label(None, &relation(PEER), "Primary"),
+            None
+        );
+        state
+            .remote_sessions
+            .get_mut(PEER)
+            .unwrap()
+            .rows
+            .replace(vec![row("restarted")]);
+        assert_eq!(
+            state.remote_leader_label(None, &relation(PEER), "Primary"),
+            None
+        );
+
+        let remote = state.remote_sessions.get_mut(PEER).unwrap();
+        remote.rows.replace(vec![row("current")]);
+        remote.rows.mark_stale();
+        assert_eq!(
+            state.remote_leader_label(None, &relation(PEER), "Primary"),
+            None
+        );
+
+        let remote = state.remote_sessions.get_mut(PEER).unwrap();
+        remote.rows.replace(vec![row("current")]);
+        remote.status.last_updated_at =
+            Some(SystemTime::now() - remuda_native::cluster_remote::REMOTE_RETENTION);
+        assert_eq!(
+            state.remote_leader_label(None, &relation(PEER), "Primary"),
+            None
+        );
+
+        state
+            .remote_sessions
+            .get_mut(PEER)
+            .unwrap()
+            .observe(Ok(vec![row("current")]))
+            .unwrap();
+        state.peers[0].admitted = false;
+        assert_eq!(
+            state.remote_leader_label(None, &relation(PEER), "Primary"),
+            None
+        );
+    }
+
+    #[test]
     fn periodic_catalog_discovers_new_peers_and_revokes_old_authority() {
         use crate::cluster_status::Reachability;
         use std::sync::{Arc, Mutex};
@@ -594,8 +751,11 @@ mod tests {
                 Ok(Vec::new())
             }
 
-            fn peers(&self) -> Result<Vec<Peer>, String> {
-                Ok(self.members.lock().unwrap().clone())
+            fn directory(&self) -> Result<CatalogDirectory, String> {
+                Ok(CatalogDirectory {
+                    peers: self.members.lock().unwrap().clone(),
+                    ..Default::default()
+                })
             }
 
             fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String> {
@@ -625,6 +785,7 @@ mod tests {
                 mouse_tracking: false,
                 decoration: None,
                 leader: None,
+                remote_leader: None,
             }
         }
 
