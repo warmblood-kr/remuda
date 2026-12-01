@@ -4674,18 +4674,6 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
 #[ignore = "requires a separate remuda-butler checkout"]
 #[allow(clippy::too_many_lines)] // One assembled path: boot, launch, reparent, remote list.
 fn real_butler_launch_publishes_team_metadata_to_a_remote_list() {
-    let butler_src = std::env::var_os("REMUDA_BUTLER_SRC")
-        .map(PathBuf::from)
-        .expect("set REMUDA_BUTLER_SRC to the remuda-butler checkout with the team producer");
-    assert!(
-        butler_src.join("extension.toml").is_file(),
-        "REMUDA_BUTLER_SRC has no extension.toml"
-    );
-    assert!(
-        butler_src.join("packages/butler/init.lua").is_file(),
-        "REMUDA_BUTLER_SRC has no packages/butler/init.lua"
-    );
-
     let client_node = Node::start_with_env(
         "team-live-client",
         vec![("REMUDA_NO_UPDATE_CHECK".into(), "1".into())],
@@ -4694,48 +4682,10 @@ fn real_butler_launch_publishes_team_metadata_to_a_remote_list() {
         "team-live-server",
         vec![("REMUDA_NO_UPDATE_CHECK".into(), "1".into())],
     );
-    install_butler_mod(&server_node, &butler_src);
-    server_node.restart_daemon();
+    boot_butler_fixture(&mut server_node);
     admit_pair(&client_node, &server_node);
     let listener = Listener::start(&server_node);
     point_client_at(&client_node, &server_node, &listener);
-
-    // The private argv seam keeps the launch path real (remuda.new, roster
-    // registration, producer) while the agent process is a harmless shell.
-    let boot = server_node
-        .command()
-        .args([
-            "-e",
-            "remuda._butler_argv = {'sh', '-c', 'while :; do sleep 1; done'}; \
-             remuda._butler_skip_relay = true",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        boot.status.success(),
-        "butler argv setup failed: {}",
-        String::from_utf8_lossy(&boot.stderr)
-    );
-    let exec = server_node
-        .command()
-        .args(["exec", "butler"])
-        .output()
-        .unwrap();
-    assert!(
-        exec.status.success(),
-        "butler boot failed: {}",
-        String::from_utf8_lossy(&exec.stderr)
-    );
-    wait_for("butler bus", Duration::from_secs(15), || {
-        eval_node(&server_node, "return remuda._butler_bus ~= nil") == "true"
-    });
-    wait_for("butler root instance", Duration::from_secs(30), || {
-        eval_node(
-            &server_node,
-            "local a = remuda._butler_bus.agents.butler; \
-             return type(a) == 'table' and type(a.instance_id) == 'string' and a.instance_id ~= ''",
-        ) == "true"
-    });
 
     let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
     let rows = local_rows(&socket);
@@ -4800,9 +4750,17 @@ fn real_butler_launch_publishes_team_metadata_to_a_remote_list() {
     // Closing the leader reparents the child to the root; the exited instance
     // must not keep a leader relation in the next list.
     eval_node(&server_node, "return remuda.close('member')");
-    wait_for("member exit", Duration::from_secs(20), || {
-        !local_rows(&socket).iter().any(|row| row.name == "member")
-    });
+    wait_for(
+        "child adoption after member exit",
+        Duration::from_secs(20),
+        || {
+            let rows = local_rows(&socket);
+            !rows.iter().any(|row| row.name == "member")
+                && rows.iter().any(|row| {
+                    row.name == "child" && row.team.as_ref().is_some_and(|team| team.depth == 1)
+                })
+        },
+    );
     let rows = local_rows(&socket);
     assert!(
         !rows.iter().any(|row| row.name == "member"),
@@ -4834,6 +4792,109 @@ fn real_butler_launch_publishes_team_metadata_to_a_remote_list() {
         Some(root_instance.as_str())
     );
     assert!(!peer.iter().any(|row| row.name == "member"));
+}
+
+/// Uses the real `team` command from the Butler checkout in `REMUDA_BUTLER_SRC`.
+#[test]
+#[ignore = "requires a remuda-butler checkout with the cross-node team command"]
+fn real_butler_team_link_is_visible_to_a_remote_list() {
+    use remuda_core::registry::{RemoteTeamLeader, TeamLeader};
+
+    let lead = Node::start("team-remote-lead");
+    let mut member = Node::start("team-operator-member");
+    boot_butler_fixture(&mut member);
+    admit_pair(&member, &lead);
+    let lead_inbound = Listener::start(&lead);
+    let member_inbound = Listener::start(&member);
+    point_client_at(&member, &lead, &lead_inbound);
+    point_client_at(&lead, &member, &member_inbound);
+
+    lead.start_named_session("remote-lead", "while :; do sleep 1; done");
+    eval_node(
+        &member,
+        "return remuda._butler_launch('codex', 'local-member', 'gpt-6.1', 'butler')",
+    );
+    let socket = remuda_native::daemon::socket_path_in(&member.runtime, &member.name);
+    wait_for("managed member", Duration::from_secs(15), || {
+        local_rows(&socket)
+            .iter()
+            .any(|row| row.name == "local-member" && row.team.is_some())
+    });
+    let exact_leader = cluster_list(&member, &lead, &lead_inbound)
+        .into_iter()
+        .find(|row| row.name == "remote-lead" && row.alive && !row.unavailable)
+        .expect("live leader returned by its node");
+    let remote_leader = RemoteTeamLeader {
+        node_fingerprint: lead.fingerprint(),
+        leader: TeamLeader {
+            name: exact_leader.name,
+            instance_id: exact_leader.instance_id.expect("leader instance"),
+        },
+    };
+    let read_team = || {
+        cluster_list(&lead, &member, &member_inbound)
+            .into_iter()
+            .find(|row| row.name == "local-member")
+            .and_then(|row| row.team)
+            .expect("member metadata returned by its node")
+    };
+    let before = read_team();
+    assert!(before.remote_leader.is_none());
+    assert_eq!(before.leader.as_ref().unwrap().name, "butler");
+
+    let leader_arg = format!("remote-lead@{}", remote_leader.node_fingerprint);
+    let linked = member
+        .command()
+        .args(["butler", "team", "link", "local-member", &leader_arg])
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "team link failed: {linked:?}");
+    let mut expected = before.clone();
+    expected.remote_leader = Some(remote_leader);
+    assert_eq!(read_team(), expected);
+
+    let cleared = member
+        .command()
+        .args(["butler", "team", "clear", "local-member"])
+        .output()
+        .unwrap();
+    assert!(cleared.status.success(), "team clear failed: {cleared:?}");
+    assert_eq!(read_team(), before);
+}
+
+fn boot_butler_fixture(node: &mut Node) {
+    let butler_src = std::env::var_os("REMUDA_BUTLER_SRC")
+        .map(PathBuf::from)
+        .expect("set REMUDA_BUTLER_SRC to the remuda-butler checkout with the team producer");
+    assert!(
+        butler_src.join("extension.toml").is_file(),
+        "REMUDA_BUTLER_SRC has no extension.toml"
+    );
+    assert!(
+        butler_src.join("packages/butler/init.lua").is_file(),
+        "REMUDA_BUTLER_SRC has no packages/butler/init.lua"
+    );
+    install_butler_mod(node, &butler_src);
+    node.restart_daemon();
+
+    // Use the real launcher and roster with harmless shells as agent processes.
+    eval_node(
+        node,
+        "remuda._butler_argv = {'sh', '-c', 'while :; do sleep 1; done'}; \
+         remuda._butler_skip_relay = true",
+    );
+    let exec = node.command().args(["exec", "butler"]).output().unwrap();
+    assert!(exec.status.success(), "butler boot failed: {exec:?}");
+    wait_for("butler bus", Duration::from_secs(15), || {
+        eval_node(node, "return remuda._butler_bus ~= nil") == "true"
+    });
+    wait_for("butler root instance", Duration::from_secs(30), || {
+        eval_node(
+            node,
+            "local a = remuda._butler_bus.agents.butler; \
+             return type(a) == 'table' and type(a.instance_id) == 'string' and a.instance_id ~= ''",
+        ) == "true"
+    });
 }
 
 fn install_butler_mod(node: &Node, source: &Path) {
@@ -6454,6 +6515,104 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
         Duration::from_secs(8),
         Duration::from_millis(50)
     ));
+}
+
+#[test]
+fn lua_resolves_only_a_live_session_at_the_admitted_peer() {
+    let operator = Node::start("team-operator");
+    let peer = Node::start("team-peer");
+    admit_pair(&operator, &peer);
+    let local_listener = Listener::start(&operator);
+    let listener = Listener::start(&peer);
+    register_endpoint(&operator, &peer, listener.address);
+    operator.start_session("sleep 60");
+    peer.start_session("sleep 60");
+
+    let instance = |node: &Node| {
+        let socket = remuda_native::daemon::socket_path_in(&node.runtime, &node.name);
+        local_rows(&socket)
+            .into_iter()
+            .find(|row| row.name == "proof")
+            .unwrap()
+            .instance_id
+            .unwrap()
+    };
+    let expected = remuda_core::registry::RemoteTeamLeader {
+        node_fingerprint: peer.fingerprint(),
+        leader: remuda_core::registry::TeamLeader {
+            name: "proof".into(),
+            instance_id: instance(&peer),
+        },
+    };
+    assert_ne!(expected.leader.instance_id, instance(&operator));
+    let alias = |target: &str, value: &str| {
+        let result = operator
+            .command()
+            .args(["cluster", "alias", target, value])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    let fp = &expected.node_fingerprint;
+    alias(fp, "team-lead");
+    assert_eq!(
+        lua_session_reference(&operator, "team-lead", "proof"),
+        Ok(expected.clone())
+    );
+    alias(fp, "renamed");
+    alias(&operator.fingerprint(), "team-lead");
+    assert!(lua_session_reference(&operator, "team-lead", "proof").is_err());
+    assert_eq!(
+        lua_session_reference(&operator, fp, "proof"),
+        Ok(expected.clone())
+    );
+    assert!(lua_session_reference(&operator, fp, "missing").is_err());
+    assert!(lua_session_reference(&operator, "unknown-node", "proof").is_err());
+
+    // This endpoint has a live session with the right name, and the wrong key.
+    register_endpoint(&operator, &peer, local_listener.address);
+    assert!(lua_session_reference(&operator, fp, "proof").is_err());
+    register_endpoint(&operator, &peer, listener.address);
+    drop(peer);
+    assert!(lua_session_reference(&operator, fp, "proof").is_err());
+}
+
+fn lua_session_reference(
+    node: &Node,
+    target: &str,
+    name: &str,
+) -> Result<remuda_core::registry::RemoteTeamLeader, String> {
+    let start = format!(
+        "local ok, result = pcall(remuda.cluster._session_reference_start, {}, {}); \
+         return remuda.json.encode(ok and {{id = result}} or {{reason = tostring(result)}})",
+        serde_json::to_string(target).unwrap(),
+        serde_json::to_string(name).unwrap()
+    );
+    let result: serde_json::Value = serde_json::from_str(&eval_node(node, &start)).unwrap();
+    let id = result["id"]
+        .as_u64()
+        .ok_or_else(|| result["reason"].as_str().unwrap().to_owned())?;
+    let poll = format!(
+        "local reference, reason = remuda.cluster._session_reference_poll({id}); \
+         return remuda.json.encode(remuda.json.object({{reference = reference, reason = reason}}))"
+    );
+    let mut answer = None;
+    wait_for(
+        "authenticated peer session reference",
+        Duration::from_secs(12),
+        || {
+            let result: serde_json::Value = serde_json::from_str(&eval_node(node, &poll)).unwrap();
+            answer = if let Some(reference) = result.get("reference") {
+                Some(Ok(serde_json::from_value(reference.clone()).unwrap()))
+            } else {
+                result["reason"]
+                    .as_str()
+                    .map(|reason| Err(reason.to_owned()))
+            };
+            answer.is_some()
+        },
+    );
+    answer.unwrap()
 }
 
 #[test]
