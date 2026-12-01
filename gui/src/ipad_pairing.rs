@@ -1,9 +1,5 @@
-use crate::cluster_status::Reachability;
+use crate::paired_catalog::PairedCatalog;
 use crate::theme::theme;
-use crate::workspace_catalog::{
-    CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
-};
-use crate::workspace_session::{session_rows, session_team_decoration, Session};
 use crate::LocalGui;
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
@@ -11,16 +7,12 @@ use gpui::{
     TextInputAction, TouchPhase, Window, WindowBounds, WindowOptions,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
-use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
 use remuda_native::{
     cluster::join_line::validate_endpoint,
     net::{
-        join::{self, ClientNodeSessions, OperatorGateway},
-        paired_workspace::{
-            PairedCatalogRefresh, PairedConnection, PairedInvitation as Invitation, PairedProfile,
-        },
+        join::{ClientNodeSessions, OperatorGateway},
+        paired_workspace::{PairedConnection, PairedInvitation as Invitation, PairedProfile},
     },
-    remote_front::WorkspacePeerInfo as Peer,
     SystemWallClock,
 };
 use security_framework::{
@@ -33,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io,
     net::SocketAddr,
-    sync::{mpsc, Arc},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
@@ -56,44 +48,6 @@ struct Pairing {
     actions: Option<SocketAddr>,
     confirming_removal: Option<SocketAddr>,
     swipe: Option<(SocketAddr, f32, f32)>,
-}
-
-pub(super) struct PairedWorkspace {
-    connection: PairedConnection,
-    next_refresh: Instant,
-    list_failures: u8,
-    node_failures: std::collections::HashMap<String, u8>,
-    refresh_lane: RefreshLane,
-    refresh: Option<(RefreshTicket, mpsc::Receiver<PairedCatalogRefresh>)>,
-}
-
-struct PairedCatalog;
-
-impl CatalogCoordinator for PairedCatalog {
-    fn refresh(
-        &self,
-        state: &mut CatalogState,
-        target: CatalogTarget,
-        _interest: CatalogInterest<'_>,
-        now: Instant,
-    ) -> Vec<CatalogEffect> {
-        if matches!(
-            target,
-            CatalogTarget::Sessions | CatalogTarget::SessionsSoon
-        ) {
-            state.start_paired_catalog(now);
-        }
-        Vec::new()
-    }
-
-    fn tick(
-        &self,
-        state: &mut CatalogState,
-        interest: CatalogInterest<'_>,
-        now: Instant,
-    ) -> Vec<CatalogEffect> {
-        state.advance_paired_catalog(now, interest.selected_peer)
-    }
 }
 
 struct ClusterForm {
@@ -981,25 +935,18 @@ fn paired_browser(
     window: &mut Window,
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
+    let mut catalog = PairedCatalog::new(connection.clone(), Instant::now());
+    let initial = catalog.observe(nodes);
     let mut gui = LocalGui::with_components(
         crate::WorkspacePlatform::current().edge_to_edge(),
         crate::WorkspaceTerminal::paired(connection.clone()),
-        Box::new(PairedCatalog),
+        Box::new(catalog),
         None,
     );
-    let drive = connection.clone();
-    gui.catalog_state.paired = Some(PairedWorkspace {
-        connection,
-        next_refresh: Instant::now() + Duration::from_secs(12),
-        list_failures: 0,
-        node_failures: Default::default(),
-        refresh_lane: RefreshLane::default(),
-        refresh: None,
-    });
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
-    gui.documents = Some(cx.new(|cx| crate::browser::Browser::paired(drive, focus, cx)));
-    let effects = gui.catalog_state.apply_paired_nodes(nodes, None);
+    gui.documents = Some(cx.new(|cx| crate::browser::Browser::paired(connection, focus, cx)));
+    let effects = gui.catalog_state.apply_batch(initial, None);
     gui.apply_catalog_effects(effects);
     let handle = window.window_handle();
     cx.spawn(async move |weak, cx| loop {
@@ -1018,168 +965,6 @@ fn paired_browser(
     })
     .detach();
     gui
-}
-
-impl CatalogState {
-    fn apply_paired_nodes(
-        &mut self,
-        nodes: Vec<ClientNodeSessions>,
-        selected_peer: Option<&str>,
-    ) -> Vec<CatalogEffect> {
-        let Some(workspace) = &mut self.paired else {
-            return Vec::new();
-        };
-        let mut effects = Vec::new();
-        let previous_peers = std::mem::take(&mut self.peers);
-        let mut previous_sessions = std::mem::take(&mut self.remote_sessions);
-        self.sessions.mark_stale();
-        self.loading = false;
-        workspace.list_failures = 0;
-        let mut issuers = nodes.iter().filter(|node| node.issuer);
-        self.primary_fingerprint = issuers
-            .next()
-            .filter(|node| !node.fingerprint.is_empty() && issuers.next().is_none())
-            .map(|node| node.fingerprint.clone());
-        workspace
-            .node_failures
-            .retain(|fingerprint, _| nodes.iter().any(|node| &node.fingerprint == fingerprint));
-        for node in nodes {
-            let primary_changed = workspace.connection.observe_primary(&node);
-            let fingerprint = node.fingerprint;
-            let misses = workspace
-                .node_failures
-                .entry(fingerprint.clone())
-                .or_default();
-            *misses = if node.sessions.is_some() {
-                0
-            } else {
-                misses.saturating_add(1)
-            };
-            let rows = node
-                .view
-                .and_then(|view| {
-                    let validated = view
-                        .validate_for_display(None, join::CLIENT_SESSION_VIEW_WIDTH)
-                        .ok()?;
-                    Some(session_rows(validated.sessions().to_vec(), Some(view)))
-                })
-                .or_else(|| {
-                    node.sessions.map(|rows| {
-                        rows.into_iter()
-                            .map(|row| {
-                                let team = row.team.filter(|team| team.validate().is_ok());
-                                Session {
-                                    name: row.name,
-                                    instance_id: row.instance_id,
-                                    alive: row.alive,
-                                    unavailable: row.unavailable,
-                                    mouse_tracking: row.mouse_tracking,
-                                    decoration: team.as_ref().and_then(session_team_decoration),
-                                    leader: team.as_ref().and_then(|team| team.leader.clone()),
-                                    remote_leader: team.and_then(|team| team.remote_leader),
-                                }
-                            })
-                            .collect()
-                    })
-                });
-            if node.issuer {
-                if primary_changed {
-                    if selected_peer.is_none() {
-                        effects.push(CatalogEffect::ClearSelection);
-                    }
-                    if rows.is_none() {
-                        self.sessions.presentation_rows_mut().clear();
-                    }
-                }
-                let _ = self.sessions.observe(rows.ok_or(()));
-            } else {
-                if !previous_peers
-                    .iter()
-                    .any(|peer| peer.fingerprint == fingerprint)
-                {
-                    effects.push(CatalogEffect::ExpandPeer(fingerprint.clone()));
-                }
-                let mut remote = previous_sessions.remove(&fingerprint).unwrap_or_default();
-                let observed = remote.observe_rows(rows.ok_or(())).is_ok();
-                remote.status.state = if observed {
-                    Reachability::Reachable
-                } else if *misses >= 3 || remote.status.state == Reachability::Unknown {
-                    Reachability::Offline
-                } else {
-                    remote.status.state
-                };
-                self.remote_sessions.insert(fingerprint.clone(), remote);
-                self.peers.push(Peer {
-                    fingerprint,
-                    label: node.label,
-                    admitted: true,
-                });
-            }
-        }
-        effects.push(CatalogEffect::ReconcileSelection);
-        effects
-    }
-
-    fn start_paired_catalog(&mut self, now: Instant) {
-        let Some(workspace) = &mut self.paired else {
-            return;
-        };
-        let Some(ticket) = workspace.refresh_lane.start_now() else {
-            return;
-        };
-        let connection = workspace.connection.clone();
-        let (sender, receiver) = mpsc::channel();
-        workspace.refresh = Some((ticket, receiver));
-        workspace.next_refresh = now + Duration::from_secs(12);
-        std::thread::spawn(move || {
-            let _ = sender.send(connection.refresh_catalog());
-        });
-    }
-
-    fn advance_paired_catalog(
-        &mut self,
-        now: Instant,
-        selected_peer: Option<&str>,
-    ) -> Vec<CatalogEffect> {
-        let Some(workspace) = &mut self.paired else {
-            return Vec::new();
-        };
-        if let Some((ticket, refresh)) = &workspace.refresh {
-            let result = refresh.try_recv();
-            if matches!(result, Err(mpsc::TryRecvError::Empty)) {
-                return Vec::new();
-            }
-            let accepted = workspace.refresh_lane.complete(*ticket);
-            workspace.refresh = None;
-            if !accepted {
-                return Vec::new();
-            }
-            let result = result.map(PairedCatalogRefresh::accept);
-            match result {
-                Ok(Ok(nodes)) => {
-                    return self.apply_paired_nodes(nodes, selected_peer);
-                }
-                result @ (Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected)) => {
-                    workspace.list_failures = workspace.list_failures.saturating_add(1);
-                    workspace.next_refresh = now + Duration::from_secs(3);
-                    let denied = matches!(result, Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied);
-                    self.sessions.mark_stale();
-                    for peer in self.remote_sessions.values_mut() {
-                        peer.rows.mark_stale();
-                    }
-                    return vec![if denied || workspace.list_failures >= 3 {
-                        CatalogEffect::SuspendInput
-                    } else {
-                        CatalogEffect::ReconcileSelection
-                    }];
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        } else if now >= workspace.next_refresh {
-            self.start_paired_catalog(now);
-        }
-        Vec::new()
-    }
 }
 
 fn input_field(id: &'static str, state: &Entity<InputState>) -> impl IntoElement {

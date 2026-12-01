@@ -30,6 +30,8 @@ mod live_session;
 mod macos_lifecycle;
 #[cfg(any(target_os = "macos", windows))]
 mod native_document;
+#[cfg(target_os = "ios")]
+mod paired_catalog;
 mod preview;
 mod terminal_view;
 mod theme;
@@ -882,11 +884,11 @@ impl LocalGui {
                     self.expanded_peers.retain(|fp| peer_is_unique(peers, fp));
                 }
                 CatalogEffect::StaleHelper => self.helper_changed = true,
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", test))]
                 CatalogEffect::ExpandPeer(fp) => {
                     self.expanded_peers.insert(fp);
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", test))]
                 CatalogEffect::SuspendInput => self.suspend_input(),
             }
         }
@@ -2968,6 +2970,87 @@ mod tests {
                 !gui.input_current(),
                 "expiry stops input even with an admitted route"
             );
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                b"keep this draft\r"
+            );
+            gui
+        });
+        assert!(cx.debug_bounds("line-composer").is_some());
+    }
+
+    #[gpui::test]
+    fn paired_batch_refresh_keeps_the_exact_composer_and_fences_unsafe_input(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace_catalog::{CatalogBatch, CatalogNodeObservation};
+
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            let batch = |primary: Option<&str>, changed, session| CatalogBatch {
+                primary_fingerprint: primary.map(str::to_owned),
+                nodes: primary
+                    .map(|_| CatalogNodeObservation::Primary {
+                        changed,
+                        rows: None,
+                    })
+                    .into_iter()
+                    .chain([CatalogNodeObservation::Peer {
+                        peer: peer("session-node", "Peer"),
+                        rows: Some(vec![session]),
+                        unreachable: false,
+                    }])
+                    .collect(),
+            };
+            let original = row("agent");
+            let effects = gui.catalog_state.apply_batch(
+                batch(Some("original-gateway"), false, original.clone()),
+                None,
+            );
+            gui.apply_catalog_effects(effects);
+            gui.select_session(Some("session-node".into()), original.clone());
+            let selection = gui.selection.clone().unwrap();
+            let editor = line_input::LineInput::with_history(
+                Default::default(),
+                gui.platform.composer,
+                window,
+                cx,
+            );
+            assert!(editor.insert("keep this draft", window, cx));
+            gui.line_input = Some(editor);
+
+            for (primary, changed) in [(None, false), (Some("new-gateway"), true)] {
+                let effects = gui.catalog_state.apply_batch(
+                    batch(primary, changed, original.clone()),
+                    selection.peer.as_deref(),
+                );
+                gui.apply_catalog_effects(effects);
+                assert_eq!(gui.catalog_state.primary_fingerprint.as_deref(), primary);
+                assert_eq!(gui.selection.as_ref(), Some(&selection));
+                assert!(gui.input_current());
+                assert_eq!(
+                    gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                    b"keep this draft\r"
+                );
+            }
+
+            gui.line_submission.queued(b"keep this draft\r".to_vec());
+            let effect = gui.catalog_state.batch_failed(true);
+            gui.apply_catalog_effects(vec![effect]);
+            assert_eq!(gui.selection_state(&selection), SelectedSession::Stale);
+            assert!(!gui.input_current());
+            assert!(!gui.line_submission.is_pending());
+
+            let mut replacement = original;
+            replacement.instance_id = Some("replacement".into());
+            let effects = gui.catalog_state.apply_batch(
+                batch(Some("new-gateway"), false, replacement),
+                selection.peer.as_deref(),
+            );
+            gui.apply_catalog_effects(effects);
+            assert_eq!(gui.selection_state(&selection), SelectedSession::Replaced);
+            assert!(!gui.input_current());
             assert_eq!(
                 gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
                 b"keep this draft\r"
