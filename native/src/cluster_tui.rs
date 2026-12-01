@@ -1,7 +1,7 @@
 //! Cluster tree for local sessions and read-only remote snapshots. Kept
 //! separate from the herd TUI so its navigation cannot change that workflow.
 
-use crate::client::{self, RawMode};
+use crate::client::RawMode;
 use crate::cluster_remote::{
     ClusterRemoteInput, RemoteInputTransport, RemoteNodeSnapshot,
     RemoteSelection as RemotePollSelection, RemoteSessionSnapshot, RemoteSnapshot, RemoteSource,
@@ -104,6 +104,8 @@ const REMOTE_PARTIAL_INPUT_NOTICE: &str =
 pub mod composer;
 pub mod confirm;
 mod drive;
+mod endpoint;
+use endpoint::Endpoint;
 pub mod ended;
 pub mod queue;
 pub mod remote_calls;
@@ -514,9 +516,9 @@ impl LocalViewLoader {
         self.refresh.active().is_none()
     }
 
-    fn request(&mut self, path: &Path, at: Duration) -> bool {
-        let path = path.to_path_buf();
-        self.request_with(at, move || local_session_view(&path, LOCAL_VIEW_WIDTH))
+    fn request(&mut self, endpoint: &Endpoint, at: Duration) -> bool {
+        let endpoint = endpoint.clone();
+        self.request_with(at, move || local_session_view(&endpoint, LOCAL_VIEW_WIDTH))
     }
 
     fn request_with<F>(&mut self, at: Duration, fetch: F) -> bool
@@ -1251,7 +1253,7 @@ impl ClusterUi {
     ) {
         let mut port = remote_input.map(remote_calls::InlinePort::new);
         self.send_close_pending_via(
-            path,
+            &Endpoint::daemon(path),
             port.as_mut().map(|port| port as &mut dyn RemotePort),
             now,
         );
@@ -1261,7 +1263,7 @@ impl ClusterUi {
     /// applied by [`Self::apply_remote_replies`].
     fn send_close_pending_via(
         &mut self,
-        path: &Path,
+        endpoint: &Endpoint,
         port: Option<&mut dyn RemotePort>,
         now: Duration,
     ) {
@@ -1283,7 +1285,7 @@ impl ClusterUi {
                 return;
             }
             (Some(_), None) => Err(io::Error::other("remote Close transport is unavailable")),
-            (None, _) => client::request_with_timeout(path, &request, UI_REQUEST_TIMEOUT),
+            (None, _) => endpoint.request(&request, UI_REQUEST_TIMEOUT),
         };
         self.close_pending_completed(pending, response, now);
     }
@@ -1364,6 +1366,15 @@ impl ClusterUi {
                 self.notice = Some((notice, now));
             }
             Ok(Response::Error(reason)) => self.notice = Some((reason, now)),
+            Ok(Response::Uncertain) => {
+                self.notice = Some((
+                    "Close outcome unconfirmed · check the session before retrying".into(),
+                    now,
+                ));
+            }
+            Ok(Response::Busy) => {
+                self.notice = Some(("Close busy · try again".into(), now));
+            }
             Ok(other) => self.notice = Some((format!("unexpected Close response: {other:?}"), now)),
             Err(error) => self.notice = Some((format!("Close failed: {error}"), now)),
         }
@@ -1605,18 +1616,37 @@ impl ClusterUi {
 
     /// Like [`Self::resize_pane`], but a remote resize goes to `port` and is
     /// recorded when its reply is applied.
+    #[cfg(test)]
     fn resize_pane_via(
         &mut self,
         cols: u16,
         rows: u16,
         now: Duration,
         port: Option<&mut dyn RemotePort>,
+        local: impl FnMut(&Request) -> io::Result<Response>,
+    ) {
+        self.resize_pane_routed(cols, rows, now, port, None, local);
+    }
+
+    fn resize_pane_routed(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        now: Duration,
+        port: Option<&mut dyn RemotePort>,
+        root_route: Option<&str>,
         mut local: impl FnMut(&Request) -> io::Result<Response>,
     ) {
         let Some((attempt, request)) = self.resize_plan(cols, rows, now) else {
             return;
         };
-        match (attempt.node.clone(), port) {
+        match (
+            attempt
+                .node
+                .clone()
+                .or_else(|| root_route.map(ToOwned::to_owned)),
+            port,
+        ) {
             (None, _) => {
                 let result = local(&request);
                 self.resize_finished(attempt, &request, result, now);
@@ -2150,17 +2180,13 @@ impl ClusterUi {
         self.active = self.active.min(last);
     }
 
-    fn status_node(&self, path: &Path) -> Option<crate::node_status::Node> {
-        use crate::node_status::Node;
-        match self.current_tree_selection() {
-            TreeSelection::LocalNode => Some(Node::local(path)),
-            TreeSelection::RemoteNode(node) => Some(Node::Peer(node)),
-            _ => None,
-        }
-    }
-
-    fn update_node_status(&mut self, path: &Path) {
-        self.node_status.update(self.status_node(path));
+    fn update_node_status(&mut self, endpoint: &Endpoint) {
+        let (root, peer) = match self.current_tree_selection() {
+            TreeSelection::LocalNode => (true, None),
+            TreeSelection::RemoteNode(node) => (false, Some(node)),
+            _ => (false, None),
+        };
+        endpoint.update_status(&mut self.node_status, root, peer);
     }
 
     fn showing_remote_screen(&self) -> bool {
@@ -2961,7 +2987,7 @@ impl ClusterUi {
     ) {
         let mut port = remote_input.map(remote_calls::InlinePort::new);
         self.send_pending_via(
-            path,
+            &Endpoint::daemon(path),
             now,
             port.as_mut().map(|port| port as &mut dyn RemotePort),
         );
@@ -2969,7 +2995,12 @@ impl ClusterUi {
 
     /// Send the batch now Sending. A local batch waits for the daemon; a
     /// remote one goes to `port`, and its reply is applied when it arrives.
-    fn send_pending_via(&mut self, path: &Path, now: Duration, port: Option<&mut dyn RemotePort>) {
+    fn send_pending_via(
+        &mut self,
+        endpoint: &Endpoint,
+        now: Duration,
+        port: Option<&mut dyn RemotePort>,
+    ) {
         let batch = self.input_queue.sending_batch();
         // An already dispatched request must still settle. A retained catalog
         // cannot authorize a new send or an ambiguous retry.
@@ -2985,13 +3016,17 @@ impl ClusterUi {
                 return;
             }
         }
-        let event = match (batch.map(|batch| batch.remote_node.is_some()), port) {
+        let event = match (
+            batch.map(|batch| batch.remote_node.is_some() || endpoint.route().is_some()),
+            port,
+        ) {
             (Some(true), Some(port)) => {
                 if !self.remote_input_in_flight {
-                    match self
-                        .input_sender
-                        .prepare_remote(&mut self.input_queue, Instant::now())
-                    {
+                    match self.input_sender.prepare_remote_via(
+                        &mut self.input_queue,
+                        Instant::now(),
+                        endpoint.route(),
+                    ) {
                         Some(Ok(started)) => {
                             self.remote_input_in_flight = true;
                             let node = started.node.clone();
@@ -3013,7 +3048,7 @@ impl ClusterUi {
             _ => self
                 .input_sender
                 .send_started(&mut self.input_queue, Instant::now(), |request| {
-                    crate::client::request_with_timeout(path, request, sender::INPUT_SEND_TIMEOUT)
+                    endpoint.request(request, sender::INPUT_SEND_TIMEOUT)
                 }),
         };
         self.handle_send_event(event, now);
@@ -4258,8 +4293,9 @@ fn session_status(status: &str, pending_count: usize) -> String {
     }
 }
 
-fn list(path: &Path) -> io::Result<Vec<SessionSummary>> {
-    match client::request_with_timeout(path, &Request::List, UI_REQUEST_TIMEOUT)
+fn list(endpoint: &Endpoint) -> io::Result<Vec<SessionSummary>> {
+    match endpoint
+        .request(&Request::List, UI_REQUEST_TIMEOUT)
         .map_err(io::Error::other)?
     {
         Response::Sessions(sessions) => Ok(sessions),
@@ -4272,12 +4308,8 @@ fn list(path: &Path) -> io::Result<Vec<SessionSummary>> {
 
 /// The same rendered list the herd TUI shows, including Butler decorations.
 /// Read-only and optional: a missing or unsupported view keeps plain rows.
-fn local_session_view(path: &Path, width: u16) -> Option<SessionView> {
-    match client::request_with_timeout(
-        path,
-        &Request::RenderedSessionList { width },
-        UI_REQUEST_TIMEOUT,
-    ) {
+fn local_session_view(endpoint: &Endpoint, width: u16) -> Option<SessionView> {
+    match endpoint.request(&Request::RenderedSessionList { width }, UI_REQUEST_TIMEOUT) {
         Ok(Response::RenderedSessionList(view)) => Some(view),
         _ => None,
     }
@@ -4287,18 +4319,18 @@ fn local_session_view(path: &Path, width: u16) -> Option<SessionView> {
 /// that just failed `List` does not spend a second timeout on the view.
 fn sync_local_list(
     ui: &mut ClusterUi,
-    path: &Path,
+    endpoint: &Endpoint,
     local_views: &mut LocalViewLoader,
     now: Duration,
 ) {
     let result = ui
         .catalog_refresh
-        .collect(|| list(path))
+        .collect(|| list(endpoint))
         .expect("synchronous cluster TUI owns the local catalog refresh lane");
     match result {
         Ok(current) => {
             ui.sessions_synced(current, now);
-            sync_local_view(ui, path, local_views, now);
+            sync_local_view(ui, endpoint, local_views, now);
         }
         // `List` already waited; do not add a second timeout on a stalled node.
         Err(_) => {
@@ -4308,7 +4340,12 @@ fn sync_local_list(
     }
 }
 
-fn sync_local_view(ui: &mut ClusterUi, path: &Path, loader: &mut LocalViewLoader, now: Duration) {
+fn sync_local_view(
+    ui: &mut ClusterUi,
+    endpoint: &Endpoint,
+    loader: &mut LocalViewLoader,
+    now: Duration,
+) {
     if !ui.sessions.is_current() {
         return;
     }
@@ -4317,26 +4354,19 @@ fn sync_local_view(ui: &mut ClusterUi, path: &Path, loader: &mut LocalViewLoader
     }
     if ui.expanded && ui.local_view_due(now) && loader.idle() {
         ui.local_view_requested_at = Some(now);
-        if !loader.request(path, now) {
+        if !loader.request(endpoint, now) {
             ui.local_view_failed();
         }
     }
 }
 
 fn screen(
-    path: &Path,
+    endpoint: &Endpoint,
     name: &str,
+    instance: Option<&str>,
     clock: &dyn Clock,
 ) -> io::Result<(String, Duration, Option<String>)> {
-    let response = client::request_with_timeout(
-        path,
-        &Request::CaptureStyled {
-            name: name.into(),
-            scrollback: 0,
-        },
-        UI_REQUEST_TIMEOUT,
-    )
-    .map_err(io::Error::other)?;
+    let response = endpoint.capture(name, instance)?;
     let captured_at = clock.now();
     match response {
         Response::StyledScreen {
@@ -4441,6 +4471,46 @@ pub fn run_with_remote_selection_and_input(
     selection: &RemotePollSelection,
     remote_input: Option<Arc<dyn RemoteInputTransport>>,
 ) -> io::Result<()> {
+    run_endpoint(
+        Endpoint::daemon(path),
+        node,
+        target,
+        source,
+        selection,
+        remote_input,
+    )
+}
+
+pub(crate) fn run_ssh(
+    workspace: &crate::ssh_workspace::SshWorkspace,
+    root: Arc<crate::tui::RemotePort>,
+) -> io::Result<()> {
+    use crate::cluster_remote::{RemotePoller, SshRemoteTransport};
+    let transport = Arc::new(SshRemoteTransport(workspace.clone()));
+    let poller = RemotePoller::from_ssh(transport.clone())?;
+    poller.start()?;
+    let endpoint = Endpoint::Ssh {
+        workspace: workspace.clone(),
+        root,
+    };
+    run_endpoint(
+        endpoint,
+        workspace.destination(),
+        None,
+        poller.source().as_ref(),
+        &poller.selection(),
+        Some(transport),
+    )
+}
+
+fn run_endpoint(
+    endpoint: Endpoint,
+    node: &str,
+    target: Option<&str>,
+    source: &dyn RemoteSource,
+    selection: &RemotePollSelection,
+    remote_input: Option<Arc<dyn RemoteInputTransport>>,
+) -> io::Result<()> {
     let terminal_mode = RawMode::enable()?;
     let sync_reset = SyncReset(io::stdout());
     let mut paste_capture = crate::tui::BracketedPasteCapture::new(io::stdout());
@@ -4451,7 +4521,7 @@ pub fn run_with_remote_selection_and_input(
             paste_capture: &mut paste_capture,
         };
         run_loop(
-            path,
+            &endpoint,
             node,
             target,
             source,
@@ -4475,17 +4545,23 @@ pub fn read_frame(
     rows: u16,
 ) -> io::Result<String> {
     let clock = crate::SystemClock::new();
-    let mut ui = ClusterUi::new(node, list(path)?, clock.now());
+    let endpoint = Endpoint::daemon(path);
+    let mut ui = ClusterUi::new(node, list(&endpoint)?, clock.now());
     ui.set_keymap(
         crate::keybindings::fetch(path, Duration::from_secs(3)).map_err(io::Error::other)?,
     );
-    if let Some(view) = local_session_view(path, LOCAL_VIEW_WIDTH) {
+    if let Some(view) = local_session_view(&endpoint, LOCAL_VIEW_WIDTH) {
         ui.local_view_synced(view, clock.now());
     }
     ui.select_target(target)?;
     let body = match ui.sessions.get(ui.active) {
         Some(session) => {
-            let (body, captured_at, _) = screen(path, &session.name, &clock)?;
+            let (body, captured_at, _) = screen(
+                &endpoint,
+                &session.name,
+                session.instance_id.as_deref(),
+                &clock,
+            )?;
             ui.capture_completed(captured_at);
             body
         }
@@ -4499,7 +4575,11 @@ struct ClusterTuiRuntime<'a> {
     paste_capture: &'a mut crate::tui::BracketedPasteCapture<io::Stdout>,
 }
 
-fn capture_local_pane(ui: &mut ClusterUi, path: &Path, clock: &dyn Clock) -> Option<String> {
+fn capture_local_pane(
+    ui: &mut ClusterUi,
+    endpoint: &Endpoint,
+    clock: &dyn Clock,
+) -> Option<String> {
     if let Some(ended) = &ui.ended {
         return Some(ended.screen.clone());
     }
@@ -4507,7 +4587,13 @@ fn capture_local_pane(ui: &mut ClusterUi, path: &Path, clock: &dyn Clock) -> Opt
         return None;
     }
     let session = ui.sessions.get(ui.active)?.clone();
-    let (captured, captured_at, instance_id) = screen(path, &session.name, clock).ok()?;
+    let (captured, captured_at, instance_id) = screen(
+        endpoint,
+        &session.name,
+        session.instance_id.as_deref(),
+        clock,
+    )
+    .ok()?;
     if instance_id == session.instance_id
         && ui.record_capture(&session, captured.clone(), captured_at)
     {
@@ -4523,18 +4609,19 @@ fn capture_local_pane(ui: &mut ClusterUi, path: &Path, clock: &dyn Clock) -> Opt
 
 fn resize_active_pane(
     ui: &mut ClusterUi,
-    path: &Path,
+    endpoint: &Endpoint,
     remote_calls: Option<&mut RemoteDispatcher>,
     cols: u16,
     rows: u16,
     now: Duration,
 ) {
-    ui.resize_pane_via(
+    ui.resize_pane_routed(
         cols,
         rows,
         now,
         remote_calls.map(|port| port as &mut dyn RemotePort),
-        |request| client::request_with_timeout(path, request, UI_REQUEST_TIMEOUT),
+        endpoint.route(),
+        |request| endpoint.request(request, UI_REQUEST_TIMEOUT),
     );
 }
 
@@ -4602,7 +4689,12 @@ struct DocumentPreview {
 }
 
 impl DocumentPreview {
-    fn load_link(origin: RemoteSelection, uri: String, loading: Arc<AtomicBool>) -> Option<Self> {
+    fn load_link(
+        connection: tui_documents::TerminalConnection,
+        origin: RemoteSelection,
+        uri: String,
+        loading: Arc<AtomicBool>,
+    ) -> Option<Self> {
         let RemoteSelection::Session {
             node,
             wire_name,
@@ -4613,20 +4705,33 @@ impl DocumentPreview {
             return None;
         };
         Self::load("Linked file".into(), Some(origin), loading, move || {
-            crate::net::browser::read_cluster_session_file(&node, &wire_name, &instance_id, &uri)
+            connection
+                .read_peer_file(
+                    &node,
+                    &wire_name,
+                    &instance_id,
+                    &uri,
+                    crate::net::browser::OPEN_DOCUMENT_MAX_BYTES,
+                )
                 .map_err(|error| error.to_string())
         })
     }
 
-    fn load_drive(uri: String, size: Option<u64>, loading: Arc<AtomicBool>) -> Option<Self> {
+    fn load_drive(
+        connection: tui_documents::TerminalConnection,
+        uri: String,
+        size: Option<u64>,
+        loading: Arc<AtomicBool>,
+    ) -> Option<Self> {
         use tui_documents::MAX_TEXT_BYTES;
         let title = tui_documents::filename(&uri);
         Self::load(title, None, loading, move || {
             if size.is_some_and(|size| size > MAX_TEXT_BYTES) {
                 return Err("Text preview is limited to 1 MiB.".into());
             }
-            let bytes =
-                crate::net::browser::read_local_drive(&uri).map_err(|error| error.to_string())?;
+            let bytes = connection
+                .read_drive(&uri)
+                .map_err(|error| error.to_string())?;
             if bytes.len() as u64 > MAX_TEXT_BYTES {
                 return Err("Text preview is limited to 1 MiB.".into());
             }
@@ -4931,6 +5036,7 @@ fn workspace_event(
     event: &crossterm::event::Event,
     rows: u16,
     file_loading: &Arc<AtomicBool>,
+    connection: &tui_documents::TerminalConnection,
 ) -> WorkspaceEvent {
     if let Some(preview) = file_preview {
         let (handled, close) = preview.event(event, ui, rows);
@@ -4949,7 +5055,9 @@ fn workspace_event(
         None => WorkspaceEvent::Ignored,
         Some(drive::Action::Handled) => WorkspaceEvent::Handled,
         Some(drive::Action::Open { uri, size }) => {
-            let Some(preview) = DocumentPreview::load_drive(uri, size, file_loading.clone()) else {
+            let Some(preview) =
+                DocumentPreview::load_drive(connection.clone(), uri, size, file_loading.clone())
+            else {
                 return WorkspaceEvent::Handled;
             };
             *file_preview = Some(preview);
@@ -4972,7 +5080,7 @@ fn is_file_link(cell: &vt100::Cell) -> bool {
     reason = "one event loop owns terminal focus, previews, and input routing"
 )]
 fn run_loop(
-    path: &Path,
+    endpoint: &Endpoint,
     node: &str,
     target: Option<&str>,
     remote_source: &dyn RemoteSource,
@@ -5001,23 +5109,25 @@ fn run_loop(
             .wrapping_add(remote_view_finished.load(Ordering::SeqCst))
             .wrapping_add(u64::from(file_loading.load(Ordering::Acquire)))
     };
-    let mut ui = ClusterUi::with_sender(node, list(path)?, clock.now(), InputSender::random()?);
-    if let Some((identity, _)) = crate::cluster::nodes()? {
-        ui.set_local_identity(&identity.node_fp, &crate::cluster::control::node_aliases()?);
+    let mut ui = ClusterUi::with_sender(node, list(endpoint)?, clock.now(), InputSender::random()?);
+    if let Some(identity) = endpoint.local_identity()? {
+        ui.set_local_identity(&identity, &endpoint.node_aliases()?);
     }
-    ui.set_keymap(
-        crate::keybindings::fetch(path, Duration::from_secs(3)).map_err(io::Error::other)?,
-    );
+    ui.set_keymap(endpoint.keymap().map_err(io::Error::other)?);
     ui.remote_input_enabled = remote_calls.is_some();
     ui.remote_synced(remote_source);
     select_target_with_remote_wait(&mut ui, target, remote_source, Duration::from_secs(5))?;
     focus_initial_remote_composer(&mut ui, clock.now());
     ui.file_link_hits = true;
-    ui.drive = Some(drive::Sidebar::default());
+    let document_connection = endpoint.documents();
+    ui.drive = Some(drive::Sidebar::new(document_connection.clone()));
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
-    let documents = tui_documents::Subscription::new(path, tui_documents::Scope::Cluster);
+    let documents = tui_documents::Subscription::subscribe(
+        document_connection.clone(),
+        tui_documents::Scope::Cluster,
+    );
     let mut link_press = None;
     let mut last_full_repaint = clock.now();
     let mut frames = frame_writer()?;
@@ -5027,12 +5137,12 @@ fn run_loop(
         let seen = wake();
         let now = clock.now();
         if local_cadence.take(now, INPUT_WAIT, false) {
-            sync_local_list(&mut ui, path, &mut local_views, now);
+            sync_local_list(&mut ui, endpoint, &mut local_views, now);
         } else {
-            sync_local_view(&mut ui, path, &mut local_views, now);
+            sync_local_view(&mut ui, endpoint, &mut local_views, now);
         }
         ui.remote_synced(remote_source);
-        ui.update_node_status(path);
+        ui.update_node_status(endpoint);
         sync_remote_views(&mut ui, &mut remote_views, clock.now());
         if let Some(port) = remote_calls.as_mut() {
             ui.apply_remote_replies(port, clock.now());
@@ -5081,14 +5191,14 @@ fn run_loop(
         if let Some((cols, rows)) = resize {
             resize_active_pane(
                 &mut ui,
-                path,
+                endpoint,
                 remote_calls.as_mut(),
                 cols,
                 rows,
                 clock.now(),
             );
         }
-        let captured = resize.and_then(|_| capture_local_pane(&mut ui, path, clock));
+        let captured = resize.and_then(|_| capture_local_pane(&mut ui, endpoint, clock));
         let body = captured.unwrap_or_default();
         let frame = match (layout, &mut file_preview) {
             (Some(layout), Some(preview)) => preview.frame(layout, &ui, cols, rows, &body, clock),
@@ -5124,8 +5234,8 @@ fn run_loop(
             }
         }
         previous = Some(next);
-        ui.send_close_pending_via(path, port(&mut remote_calls), clock.now());
-        ui.send_pending_via(path, clock.now(), port(&mut remote_calls));
+        ui.send_close_pending_via(endpoint, port(&mut remote_calls), clock.now());
+        ui.send_pending_via(endpoint, clock.now(), port(&mut remote_calls));
         ui.start_pending(clock.now());
         if wait_for_input_or_remote(
             clock,
@@ -5135,7 +5245,14 @@ fn run_loop(
             ui.input_wait(Instant::now()),
         )? {
             let event = crossterm::event::read()?;
-            match workspace_event(&mut ui, &mut file_preview, &event, rows, &file_loading) {
+            match workspace_event(
+                &mut ui,
+                &mut file_preview,
+                &event,
+                rows,
+                &file_loading,
+                &document_connection,
+            ) {
                 WorkspaceEvent::Ignored => {}
                 WorkspaceEvent::Handled => continue,
                 WorkspaceEvent::PreviewChanged => {
@@ -5166,6 +5283,7 @@ fn run_loop(
                         {
                             if pressed == point && uri == target && &origin == current {
                                 file_preview = DocumentPreview::load_link(
+                                    document_connection.clone(),
                                     current.clone(),
                                     uri,
                                     file_loading.clone(),
@@ -5191,7 +5309,7 @@ fn run_loop(
             if ui.handle_event(event, clock.now()) {
                 return Ok(());
             }
-            ui.send_close_pending_via(path, port(&mut remote_calls), clock.now());
+            ui.send_close_pending_via(endpoint, port(&mut remote_calls), clock.now());
         }
     }
 }
@@ -9983,7 +10101,7 @@ mod tests {
         let mut local_views = LocalViewLoader::new();
         super::sync_local_list(
             &mut ui,
-            std::path::Path::new("missing-catalog.socket"),
+            &super::Endpoint::daemon(std::path::Path::new("missing-catalog.socket")),
             &mut local_views,
             clock.now(),
         );
@@ -10361,8 +10479,8 @@ mod tests {
         ui.start_pending(clock.now());
         let path = std::path::Path::new("unused");
 
-        ui.send_pending_via(path, clock.now(), Some(&mut port));
-        ui.send_pending_via(path, clock.now(), Some(&mut port));
+        ui.send_pending_via(&super::Endpoint::daemon(path), clock.now(), Some(&mut port));
+        ui.send_pending_via(&super::Endpoint::daemon(path), clock.now(), Some(&mut port));
         assert_eq!(port.submitted.len(), 1, "one call in flight, not resent");
         assert!(matches!(
             &port.submitted[0].2,
@@ -10388,7 +10506,11 @@ mod tests {
         });
         let mut port = HeldPort::default();
 
-        ui.send_close_pending_via(std::path::Path::new("unused"), Some(&mut port), clock.now());
+        ui.send_close_pending_via(
+            &super::Endpoint::daemon(std::path::Path::new("unused")),
+            Some(&mut port),
+            clock.now(),
+        );
         assert_eq!(port.submitted.len(), 1);
         assert_eq!(port.submitted[0].0, "fp-laptop");
         assert!(matches!(&port.submitted[0].2, Request::Close { .. }));

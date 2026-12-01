@@ -1516,10 +1516,22 @@ fn session_text(session: &remuda_native::cluster_remote::RemoteSessionSnapshot) 
 
 #[test]
 fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
-    use std::os::unix::fs::PermissionsExt;
-
     let gateway = Node::start("ssh-gw");
     gateway.start_session("stty -echo; printf 'SSH_READY\\n'; while IFS= read -r line; do printf 'SSH_ACK:%s\\n' \"$line\"; done");
+    let peer = Node::start_with_binary_env_named(
+        "ssh-peer",
+        gateway.binary.clone(),
+        Vec::new(),
+        Some("default"),
+    );
+    admit_pair(&gateway, &peer);
+    let listener = Listener::start(&peer);
+    point_client_at(&gateway, &peer, &listener);
+    peer.start_named_session("peer-proof", "stty -echo; printf 'PEER_READY\\n'; while IFS= read -r line; do printf 'PEER_ACK:%s\\n' \"$line\"; done");
+    let note = peer.root.join("ssh-tree-document.md");
+    fs::write(&note, "SSH_TREE_DOCUMENT_BODY\n").unwrap();
+    let uri = "remuda:///notes/ssh-tree-document.md";
+    put_fixture_doc(&peer, &note, uri, false);
     let bind = gateway
         .command()
         .args([
@@ -1529,6 +1541,67 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
         .output()
         .unwrap();
     assert!(bind.status.success(), "gateway key binding: {bind:?}");
+    let (mut tui, runtime) = start_ssh_browser(&gateway);
+    tui.wait_for("SSH_READY", Duration::from_secs(8));
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("✎ proof ›", Duration::from_secs(5));
+    tui.writer.write_all(b"client-side-line\r").unwrap();
+    tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
+    tui.writer.write_all(b"\x1c\x1b[17~").unwrap();
+    tui.wait_for(
+        &remuda_native::cluster::node_label(&peer.fingerprint()),
+        Duration::from_secs(6),
+    );
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Remuda >", Duration::from_secs(5));
+    tui.writer.write_all(b"gateway-tree-line\r").unwrap();
+    tui.wait_for("SSH_ACK:gateway-tree-line", Duration::from_secs(10));
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
+    tui.wait_for("peer-proof", Duration::from_secs(6));
+    tui.writer.write_all(b"\x1b[B").unwrap();
+    tui.wait_for("2/2 ok", Duration::from_secs(5));
+    let peer_selection = tui.output_len();
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("PEER_READY", Duration::from_secs(6));
+    tui.wait_for_from(peer_selection, "Remuda >", Duration::from_secs(5));
+    tui.writer.write_all(b"peer-line").unwrap();
+    tui.wait_for("Remuda > peer-line", Duration::from_secs(5));
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("PEER_ACK:peer-line", Duration::from_secs(5));
+    tui.writer.write_all(b"\x1c").unwrap();
+    let receipt = peer.root.join("ssh-tree-receipt.json");
+    peer.start_named_session(
+        "doc-writer",
+        &format!(
+            "'{}' browser open-document --session ssh-tree-document '{}' > '{}'",
+            peer.binary.display(),
+            uri,
+            receipt.display(),
+        ),
+    );
+    tui.wait_for("SSH_TREE_DOCUMENT_BODY", Duration::from_secs(10));
+    wait_for("peer document receipt", Duration::from_secs(5), || {
+        fs::read(&receipt)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|receipt| receipt["status"] == "displayed")
+    });
+    tui.writer.write_all(b"\x1bq").unwrap();
+    tui.wait_for("SSH_READY", Duration::from_secs(5));
+    tui.writer.write_all(b"q").unwrap();
+    let mut exit = None;
+    wait_for("Browser terminal exit", Duration::from_secs(5), || {
+        exit = tui.child.try_wait().unwrap();
+        exit.is_some()
+    });
+    assert!(exit.unwrap().success());
+    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+}
+
+fn start_ssh_browser(gateway: &Node) -> (RemoteTui, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
     let client = gateway.root.join("client");
     fs::create_dir(&client).unwrap();
     let ssh = client.join("ssh");
@@ -1562,25 +1635,13 @@ fi
     command.env("FIXTURE_STATE", &gateway.state);
     command.env("FIXTURE_REMUDA", &gateway.binary);
     command.env("FIXTURE_NODE", &gateway.name);
-    let mut tui = RemoteTui::spawn(command, 100, 24);
+    let tui = RemoteTui::spawn(command, 100, 24);
     wait_for("SSH command", Duration::from_secs(8), || mode.exists());
     assert_eq!(
         fs::read_to_string(mode).unwrap().trim(),
         "remuda _browser-workspace"
     );
-    tui.wait_for("SSH_READY", Duration::from_secs(8));
-    tui.writer.write_all(b"u").unwrap();
-    tui.wait_for("✎ proof ›", Duration::from_secs(5));
-    tui.writer.write_all(b"client-side-line\r").unwrap();
-    tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
-    tui.writer.write_all(b"\x1cq").unwrap();
-    let mut exit = None;
-    wait_for("Browser terminal exit", Duration::from_secs(5), || {
-        exit = tui.child.try_wait().unwrap();
-        exit.is_some()
-    });
-    assert!(exit.unwrap().success());
-    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+    (tui, runtime)
 }
 
 struct RemoteTui {

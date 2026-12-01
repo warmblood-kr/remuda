@@ -415,7 +415,8 @@ impl Ui {
                 Mode::Browse
                     if self.cluster_browser
                         && !self.visual
-                        && key.code == KeyCode::F(6)
+                        && (matches!(key.code, KeyCode::F(6) | KeyCode::Char('c'))
+                            || (self.node_selected && key.code == KeyCode::Enter))
                         && key.modifiers.is_empty() =>
                 {
                     Action::BrowseCluster
@@ -1513,7 +1514,7 @@ fn content_list_width(ui: &Ui, usable: u16) -> u16 {
                 .unwrap_or(0)
         });
     let longest = longest.max(if ui.cluster_browser {
-        visible_width(CLUSTER_NODE_LABEL)
+        visible_width(ui.node_header_label) + visible_width(CLUSTER_NODE_SUFFIX)
     } else {
         0
     });
@@ -3000,7 +3001,7 @@ pub fn pane_size(ui: &Ui, cols: u16, rows: u16) -> Size {
 /// `live`/`dead` — the one field the whole list exists to show.
 // Lua owns the content, spacing, and colour of every list row.  The cursor is
 // intentionally still per-viewer state, never buffer content.
-const CLUSTER_NODE_LABEL: &str = "This device · F6 cluster";
+const CLUSTER_NODE_SUFFIX: &str = " · F6 cluster";
 
 fn node_list_row(ui: &Ui, row: u16, body: u16, width: u16) -> String {
     let viewport = list_viewport(ui, body) * ui.session_rows;
@@ -3008,13 +3009,17 @@ fn node_list_row(ui: &Ui, row: u16, body: u16, width: u16) -> String {
         return list_row(ui, usize::from(row) + viewport, width);
     }
     if row == 0 {
-        let label = if ui.cluster_browser && usize::from(width) >= visible_width(CLUSTER_NODE_LABEL)
+        let label = if ui.cluster_browser
+            && usize::from(width)
+                >= visible_width(ui.node_header_label) + visible_width(CLUSTER_NODE_SUFFIX)
         {
-            CLUSTER_NODE_LABEL
+            fit(
+                &format!("{}{CLUSTER_NODE_SUFFIX}", ui.node_header_label),
+                width,
+            )
         } else {
-            ui.node_header_label
+            fit(ui.node_header_label, width)
         };
-        let label = fit(label, width);
         return if ui.node_status_visible() {
             format!("\x1b[7m{label}\x1b[0m")
         } else {
@@ -3833,22 +3838,26 @@ pub fn run_local_browser(
 
 /// Open the normal session workspace over an authenticated connection to its daemon.
 pub fn run_ssh_browser(workspace: crate::ssh_workspace::SshWorkspace) -> std::io::Result<()> {
-    let result = {
-        let port = RemotePort::with_link(
-            workspace.destination(),
-            std::sync::Arc::new(workspace.clone()),
-        );
-        run_node_port(
+    let root = std::sync::Arc::new(RemotePort::with_link(
+        workspace.destination(),
+        std::sync::Arc::new(workspace.clone()),
+    ));
+    let result = (|| {
+        while run_node_port(
             NodeEndpoint::Ssh(&workspace),
-            &port,
+            root.as_ref(),
             "default",
             None,
-            Some(false),
+            Some(workspace.source_node().is_some()),
             true,
-        )
-    };
+        )? {
+            crate::cluster_tui::run_ssh(&workspace, root.clone())?;
+        }
+        Ok(())
+    })();
+    drop(root);
     workspace.disconnect();
-    result.map(|_| ())
+    result
 }
 
 #[derive(Clone, Copy)]

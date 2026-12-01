@@ -485,6 +485,23 @@ impl RemoteNode {
         self.wait_for_list(now);
     }
 
+    fn poll_deferred(&mut self, now: Instant, listed: bool) {
+        // Client-side SSH queue contention tells us nothing about the peer.
+        // Retry shortly and keep a recent observation usable, but never let
+        // repeated deferrals prolong a catalog that cannot be refreshed.
+        if listed {
+            self.list_cadence.request_now();
+        }
+        if self
+            .last_sync
+            .is_some_and(|last| now.saturating_duration_since(last) >= POLL_INTERVAL * 2)
+        {
+            self.sessions.mark_stale();
+        }
+        self.next_poll = now + SELECTED_SYNC_SPACING;
+        self.finish_poll();
+    }
+
     fn wait_for_list(&mut self, now: Instant) {
         let next_list = self.list_cadence.next(POLL_INTERVAL).unwrap_or(now);
         self.next_poll = next_list.max(now + SELECTED_SYNC_SPACING);
@@ -883,17 +900,13 @@ impl RemoteTransport for ClusterRemoteTransport {
         let resolved = (self.resolve)(target)?;
         let started = Instant::now();
         let sessions = self.list_sessions(&resolved)?;
-        let statuses = listed_program_statuses(&sessions, started);
-        let mut poll =
-            poll_listed_sessions(sessions, selected_session, previous, |session, prior| {
-                self.selected_session_snapshot(&resolved, session, prior)
-            });
-        for session in &mut poll.sessions {
-            session.program_status = statuses
-                .get(&(session.wire_name.clone(), session.instance_id.clone()))
-                .cloned();
-        }
-        Ok(poll)
+        Ok(poll_with_statuses(
+            sessions,
+            selected_session,
+            previous,
+            started,
+            |session, prior| self.selected_session_snapshot(&resolved, session, prior),
+        ))
     }
 
     /// One Sync for the selected session. Overload, errors and timeouts fail
@@ -922,6 +935,248 @@ impl RemoteTransport for ClusterRemoteTransport {
                 .collect()
         }))
     }
+}
+
+/// Admitted peers reached through an authenticated SSH workspace, using the
+/// same catalog and selected snapshot state as Noise-connected peers.
+#[derive(Clone)]
+pub(crate) struct SshRemoteTransport(pub(crate) crate::ssh_workspace::SshWorkspace);
+
+impl SshRemoteTransport {
+    fn directory(&self) -> io::Result<Vec<RemoteTarget>> {
+        Ok(self
+            .0
+            .peers_with_timeout(Duration::from_secs(2))
+            .map_err(io::Error::other)?
+            .into_iter()
+            .filter(|peer| peer.admitted && !peer.fingerprint.is_empty())
+            .map(|peer| RemoteTarget {
+                name: peer.label,
+                registry_key: peer.fingerprint,
+                addr_override: None,
+            })
+            .collect())
+    }
+
+    fn selected(
+        &self,
+        target: &RemoteTarget,
+        wire_name: &str,
+        instance: &str,
+    ) -> io::Result<Response> {
+        self.0.request_peer(
+            &target.registry_key,
+            crate::remote_front::WorkspacePeerSessionOp::Capture {
+                name: wire_name.to_owned(),
+                instance_id: instance.to_owned(),
+                scrollback: 0,
+            },
+        )
+    }
+}
+
+impl RemoteTransport for SshRemoteTransport {
+    fn poll_node(
+        &self,
+        target: &RemoteTarget,
+        selected: Option<&str>,
+        previous: &[RemoteSessionSnapshot],
+    ) -> io::Result<RemotePoll> {
+        let started = Instant::now();
+        let sessions = match self.0.request_peer(
+            &target.registry_key,
+            crate::remote_front::WorkspacePeerSessionOp::List,
+        )? {
+            Response::Sessions(rows) => rows,
+            Response::Error(reason) => return Err(io::Error::other(reason)),
+            _ => return Err(io::Error::other("invalid SSH peer session list")),
+        };
+        let mut sessions = sessions;
+        // The typed workspace requires an explicit instance. Never synthesize
+        // one from an older row's public session id.
+        sessions.retain(|s| s.instance_id.as_ref().is_some_and(|id| !id.is_empty()));
+        for row in &mut sessions {
+            row.alive &= !row.unavailable;
+        }
+        Ok(poll_with_statuses(
+            sessions,
+            selected,
+            previous,
+            started,
+            |session, prior| {
+                let instance = session
+                    .instance_id
+                    .as_deref()
+                    .expect("listed workspace instance");
+                let response = self.selected(target, &session.name, instance)?;
+                selected_snapshot(
+                    session,
+                    prior,
+                    &Request::CaptureStyled {
+                        name: session.name.clone(),
+                        scrollback: 0,
+                    },
+                    response,
+                )
+            },
+        ))
+    }
+
+    fn sync_selected(
+        &self,
+        target: &RemoteTarget,
+        selected: &str,
+        previous: &[RemoteSessionSnapshot],
+    ) -> io::Result<Option<Vec<RemoteSessionSnapshot>>> {
+        let Some(prior) = selected_sync_source(previous, selected) else {
+            return Ok(None);
+        };
+        let response = self.selected(target, &prior.wire_name, &prior.instance_id)?;
+        let screen = match response {
+            Response::StyledScreen {
+                rows,
+                cursor,
+                wrapped,
+                scrollback_len,
+                scrollback_total,
+                instance_id,
+                output_version,
+            } if instance_id.as_deref() == Some(prior.instance_id.as_str()) => {
+                RemoteSessionSnapshot {
+                    screen: Some(to_screen_snapshot(remuda_core::protocol::StyledScreen {
+                        rows,
+                        cursor,
+                        wrapped,
+                        scrollback_len,
+                        scrollback_total,
+                        bracketed_paste: prior.bracketed_paste,
+                    })?),
+                    output_version,
+                    last_error: None,
+                    ..prior.clone()
+                }
+            }
+            Response::StyledScreen { .. } | Response::WrongInstance => return Ok(None),
+            Response::Error(reason) => return Err(io::Error::other(reason)),
+            _ => return Err(io::Error::other("invalid SSH peer screen")),
+        };
+        Ok(Some(
+            previous
+                .iter()
+                .map(|old| {
+                    if old == prior {
+                        screen.clone()
+                    } else {
+                        old.clone()
+                    }
+                })
+                .collect(),
+        ))
+    }
+}
+
+impl RemoteInputTransport for SshRemoteTransport {
+    fn send_input(&self, node: &str, request: &Request) -> io::Result<Response> {
+        use crate::remote_front::WorkspacePeerSessionOp;
+        use crate::strict_input::InputTransport as _;
+        use crate::tui::PeerLink as _;
+        if !matches!(
+            request,
+            Request::Input { .. } | Request::InputLine { .. } | Request::ResizeSession { .. }
+        ) {
+            return Ok(Response::error(
+                "operation is unavailable through the SSH cluster workspace",
+            ));
+        }
+        if self.0.source_node() == Some(node) {
+            return self.0.send(request, Duration::from_secs(8));
+        }
+        if !self.0.supports_peer_control() {
+            return Ok(Response::RemoteControlDisabled);
+        }
+        match request {
+            Request::Input { .. } | Request::InputLine { .. } => {
+                let guarded = crate::ssh_workspace::guarded_ssh_line(request);
+                let mut transport = self.0.clone().input_transport(
+                    Some(node.to_owned()),
+                    Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                )?;
+                let request = guarded.as_ref().unwrap_or(request);
+                let reply = transport.send(request);
+                Ok(crate::ssh_workspace::ssh_input_reply(request, reply))
+            }
+            Request::ResizeSession {
+                name,
+                instance_id,
+                size,
+            } => self.0.request_peer(
+                node,
+                WorkspacePeerSessionOp::Resize {
+                    name: name.clone(),
+                    instance_id: instance_id.clone(),
+                    size: *size,
+                },
+            ),
+            _ => Ok(Response::error(
+                "operation is unavailable through the SSH cluster workspace",
+            )),
+        }
+    }
+
+    fn send_close(&self, node: &str, request: &Request) -> io::Result<Response> {
+        use crate::remote_front::WorkspacePeerSessionOp;
+        let Request::Close {
+            name,
+            instance_id: Some(instance_id),
+            confirm: Some(true),
+        } = request
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "confirmed Close requires a session instance",
+            ));
+        };
+        let reply = if self.0.source_node() == Some(node) {
+            self.0.request(request)
+        } else {
+            self.0.request_peer(
+                node,
+                WorkspacePeerSessionOp::Close {
+                    name: name.clone(),
+                    instance_id: instance_id.clone(),
+                    confirm: true,
+                },
+            )
+        };
+        Ok(crate::ssh_workspace::ssh_close_reply(reply))
+    }
+
+    fn send_view(&self, node: &str, width: u16) -> io::Result<Response> {
+        self.0.request_peer(
+            node,
+            crate::remote_front::WorkspacePeerSessionOp::RenderedList { width },
+        )
+    }
+}
+
+fn poll_with_statuses(
+    sessions: Vec<remuda_core::registry::SessionSummary>,
+    selected: Option<&str>,
+    previous: &[RemoteSessionSnapshot],
+    started: Instant,
+    read: impl FnMut(
+        &remuda_core::registry::SessionSummary,
+        Option<&RemoteSessionSnapshot>,
+    ) -> io::Result<RemoteSessionSnapshot>,
+) -> RemotePoll {
+    let statuses = listed_program_statuses(&sessions, started);
+    let mut poll = poll_listed_sessions(sessions, selected, previous, read);
+    for session in &mut poll.sessions {
+        session.program_status = statuses
+            .get(&(session.wire_name.clone(), session.instance_id.clone()))
+            .cloned();
+    }
+    poll
 }
 
 fn listed_program_statuses(
@@ -1100,12 +1355,14 @@ fn to_screen_snapshot(screen: remuda_core::protocol::StyledScreen) -> io::Result
 
 /// Starts bounded background polling while exposing cloneable snapshots to the
 /// tree. The TUI schedules a node again after its current worker completes.
+type RemoteDirectory = dyn Fn() -> io::Result<Vec<RemoteTarget>> + Send + Sync;
+
 pub struct RemotePoller {
     state: Arc<RemoteTreeState>,
     transport: Arc<dyn RemoteTransport>,
     workers: Arc<RemoteWorkerCap>,
     targets: Vec<RemoteTarget>,
-    registry_fingerprint: Option<String>,
+    directory: Option<Arc<RemoteDirectory>>,
     selection: RemoteSelection,
     stop: Arc<std::sync::atomic::AtomicBool>,
     scheduler: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -1131,7 +1388,7 @@ impl RemotePoller {
             transport,
             workers: Arc::new(RemoteWorkerCap::default()),
             targets,
-            registry_fingerprint: None,
+            directory: None,
             selection: RemoteSelection::default(),
             stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: Mutex::new(None),
@@ -1155,7 +1412,24 @@ impl RemotePoller {
             ))),
         };
         let mut poller = Self::new(targets, transport);
-        poller.registry_fingerprint = Some(local_fingerprint.to_owned());
+        let local_fingerprint = local_fingerprint.to_owned();
+        poller.directory = Some(Arc::new(move || {
+            let Some((_, registry)) = crate::cluster::nodes()? else {
+                return Err(io::Error::other("cluster identity unavailable"));
+            };
+            let aliases = crate::cluster::control::node_aliases()?;
+            Ok(registry_targets_with_aliases(
+                &registry,
+                &local_fingerprint,
+                &aliases,
+            ))
+        }));
+        Ok(poller)
+    }
+
+    pub(crate) fn from_ssh(transport: Arc<SshRemoteTransport>) -> io::Result<Self> {
+        let mut poller = Self::new(transport.directory()?, transport.clone());
+        poller.directory = Some(Arc::new(move || transport.directory()));
         Ok(poller)
     }
 
@@ -1177,7 +1451,7 @@ impl RemotePoller {
             return Ok(());
         }
         let mut targets = self.targets.clone();
-        let registry_fingerprint = self.registry_fingerprint.clone();
+        let directory = self.directory.clone();
         let state = Arc::clone(&self.state);
         let transport = Arc::clone(&self.transport);
         let workers = Arc::clone(&self.workers);
@@ -1187,27 +1461,16 @@ impl RemotePoller {
             std::thread::Builder::new()
                 .name("cluster-remote-scheduler".into())
                 .spawn(move || {
-                    if targets.is_empty() && registry_fingerprint.is_none() {
+                    if targets.is_empty() && directory.is_none() {
                         return;
                     }
                     let mut cursor = 0;
                     let mut last_registry_refresh = Instant::now();
                     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                        if let Some(local_fingerprint) = &registry_fingerprint {
+                        if let Some(directory) = &directory {
                             if last_registry_refresh.elapsed() >= Duration::from_secs(1) {
-                                if let (Ok(Some((_, registry))), Ok(aliases)) = (
-                                    crate::cluster::nodes(),
-                                    crate::cluster::control::node_aliases(),
-                                ) {
-                                    reconcile_registry_targets(
-                                        &state,
-                                        &mut targets,
-                                        registry_targets_with_aliases(
-                                            &registry,
-                                            local_fingerprint,
-                                            &aliases,
-                                        ),
-                                    );
+                                if let Ok(refreshed) = directory() {
+                                    reconcile_registry_targets(&state, &mut targets, refreshed);
                                     cursor = cursor.min(targets.len().saturating_sub(1));
                                 }
                                 last_registry_refresh = Instant::now();
@@ -1377,6 +1640,9 @@ fn schedule_remote_poll(
                     node.poll_delivered_at(poll, now, wall_now, selected_session.as_deref(), listed)
                 }
                 Ok(None) => node.poll_needs_list(now),
+                Err(error) if crate::ssh_workspace::is_queue_refusal(&error) => {
+                    node.poll_deferred(now, listed)
+                }
                 Err(error) => node.poll_failed_with_reason(now, Some(error.to_string())),
             });
         });
@@ -1478,6 +1744,26 @@ mod tests {
             last_error: None,
             program_status: None,
         }
+    }
+
+    #[test]
+    fn queue_deferrals_retry_without_extending_catalog_authority() {
+        let now = Instant::now();
+        let mut node = RemoteNode::new("peer", now);
+        assert!(node.begin_poll(now));
+        assert!(node.take_list(now));
+        node.poll_succeeded(vec![session("proof", "current")], now);
+        let deferred = now + POLL_INTERVAL;
+        assert!(node.begin_poll(deferred));
+        assert!(node.take_list(deferred));
+        node.poll_deferred(deferred, true);
+        assert!(node.sessions.is_current());
+        assert_eq!(node.retry_at(), deferred + SELECTED_SYNC_SPACING);
+        let expired = now + POLL_INTERVAL * 2;
+        assert!(node.begin_poll(expired));
+        assert!(node.take_list(expired));
+        node.poll_deferred(expired, true);
+        assert!(!node.sessions.is_current());
     }
 
     #[test]

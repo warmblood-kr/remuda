@@ -289,9 +289,22 @@ impl InputSender {
         queue: &mut InputQueue,
         now: Instant,
     ) -> Option<Result<RemoteStarted, Option<QueueEvent>>> {
+        self.prepare_remote_via(queue, now, None)
+    }
+
+    pub(super) fn prepare_remote_via(
+        &mut self,
+        queue: &mut InputQueue,
+        now: Instant,
+        root_route: Option<&str>,
+    ) -> Option<Result<RemoteStarted, Option<QueueEvent>>> {
         let batch = queue.sending_batch()?;
         let request = input_request(&batch);
-        let Some(node) = batch.remote_node.clone() else {
+        let Some(node) = batch
+            .remote_node
+            .clone()
+            .or_else(|| root_route.map(ToOwned::to_owned))
+        else {
             return Some(Err(self.finish(
                 queue,
                 &batch,
