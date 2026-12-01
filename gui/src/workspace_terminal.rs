@@ -2,6 +2,7 @@
 
 use crate::live_session::LiveSession;
 use crate::preview::{self, ViewportPolicy};
+use crate::theme::theme;
 use crate::{Selection, SshWorkspace};
 use remuda_core::workspace_refresh::RefreshCadence;
 use std::borrow::Cow;
@@ -79,9 +80,9 @@ impl WorkspaceTerminal {
 
     pub(super) fn primary_ready_label(&self) -> (&'static str, u32) {
         match &self.connection {
-            Connection::Ssh(_) => ("Online", 0x7bdda8),
-            Connection::Disconnected(_) => ("Offline", 0xd1a163),
-            _ => ("Local", 0x9bb0c6),
+            Connection::Ssh(_) => ("Online", theme().success),
+            Connection::Disconnected(_) => ("Offline", theme().unavailable),
+            _ => ("Local", theme().subtle),
         }
     }
 

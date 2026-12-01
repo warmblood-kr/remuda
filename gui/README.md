@@ -33,6 +33,11 @@ tree for direct keyboard input. **Detach** or **Ctrl+\** closes input and
 leaves the session running. While input is active, the terminal follows the
 visible panel size when the local daemon or peer permits resizing.
 
+The mouse wheel scrolls the session's history. While input is active on a
+local session whose program asked for mouse reports, such as a full-screen
+agent, the wheel goes to that program instead, as it does in `remuda attach`.
+Sessions on a peer or over SSH keep scrolling history.
+
 Use `remuda gui` on macOS or Windows to open this view. With a configured
 cluster, expand an admitted node to browse its sessions. Each node folds
 independently, and folding leaves the open snapshot in place. Use Up and Down

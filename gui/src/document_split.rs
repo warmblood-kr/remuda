@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{div, prelude::*, px, rgb, Div, MouseButton, MouseMoveEvent, Stateful};
 
 const MIN_PANE_WIDTH: f32 = 180.;
@@ -97,7 +98,7 @@ impl DocumentSplit {
             .w(px(self.divider_width()))
             .flex_none()
             .cursor_col_resize()
-            .bg(rgb(0x354055))
+            .bg(rgb(theme().split))
             .when(self.touch, |divider| {
                 divider.relative().child(
                     div()
@@ -106,10 +107,10 @@ impl DocumentSplit {
                         .top(px(0.))
                         .bottom(px(0.))
                         .w(px(2.))
-                        .bg(rgb(0x63768d)),
+                        .bg(rgb(theme().handle)),
                 )
             })
-            .hover(|divider| divider.bg(rgb(0x799ebe)))
+            .hover(|divider| divider.bg(rgb(theme().accent)))
     }
 }
 

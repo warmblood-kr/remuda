@@ -81,6 +81,15 @@ impl LiveSession {
         })
     }
 
+    /// A session whose input worker is a shell script speaking the helper protocol.
+    #[cfg(all(test, unix))]
+    pub(crate) fn scripted(script: &str) -> Self {
+        Self {
+            input: InputHelper::start(std::path::Path::new("/bin/sh"), &["-c", script]).unwrap(),
+            pending: RefCell::new(Vec::new()),
+        }
+    }
+
     pub(crate) fn submit(&self, bytes: &[u8]) -> Submit {
         match self.input.submit(bytes) {
             Submit::Busy => {
@@ -99,6 +108,11 @@ impl LiveSession {
         self.input.submit(bytes)
     }
 
+    /// A wheel movement is dropped, not queued, while another batch is in flight.
+    pub(crate) fn wheel(&self, up: bool, count: usize, column: u16, row: u16) -> Submit {
+        self.input.wheel(up, count, column, row)
+    }
+
     pub(crate) fn paste_image_path(&self, path: &str) -> Submit {
         self.input.paste_image_path(path)
     }
@@ -108,8 +122,10 @@ impl LiveSession {
     pub(crate) fn poll(&self) -> Option<Event> {
         let event = self.input.recv_event_timeout(Duration::ZERO).ok()?;
         let mut pending = self.pending.borrow_mut();
-        if matches!(event, Event::Applied | Event::PasteUnavailable)
-            && !pending.is_empty()
+        if matches!(
+            event,
+            Event::Applied | Event::PasteUnavailable | Event::WheelUnavailable
+        ) && !pending.is_empty()
             && self.input.submit(&pending) != Submit::Queued
         {
             pending.clear();
@@ -186,16 +202,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pending_keys_are_coalesced_in_order_after_acknowledgement() {
-        let program = std::path::Path::new("/bin/sh");
         let fixture = "printf 'remuda-input-v1\\n'
             dd bs=1 count=5 of=/dev/null 2>/dev/null
             printf '\\001'
             dd bs=1 count=4 of=/dev/null 2>/dev/null
             test \"$(dd bs=1 count=2 2>/dev/null)\" = bc && printf '\\001'";
-        let session = LiveSession {
-            input: InputHelper::start(program, &["-c", fixture]).unwrap(),
-            pending: RefCell::new(Vec::new()),
-        };
+        let session = LiveSession::scripted(fixture);
         for byte in [b"a", b"b", b"c"] {
             assert_eq!(session.submit(byte), Submit::Queued);
         }
