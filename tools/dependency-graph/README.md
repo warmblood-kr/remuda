@@ -48,7 +48,8 @@ Graphviz renders the images. Both operations run without a product build.
   library references. The DOT, SVG, and PNG hide `std`, `serde`, `serde_json`,
   and `base64` to make the architecture easier to read. TSV keeps those edges.
   The combined reports exclude test targets, separate test files including
-  `tests.rs` and `*_tests.rs`, and recognized named test module references.
+  `tests.rs`, `*_tests.rs`, and `testing.rs`, and recognized named test module
+  references.
   The syntax scan does not evaluate every condition on inline code.
 
 The same script runs in dependency graph CI. The combined files are in the

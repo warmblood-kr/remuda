@@ -127,7 +127,9 @@ pub(crate) fn write(graph: &Graph, out: &Path, images: bool) -> Result<()> {
 }
 
 fn test_component(part: &str) -> bool {
-    matches!(part, "test" | "tests") || part.ends_with("_tests") || part.starts_with("test_")
+    matches!(part, "test" | "tests" | "testing")
+        || part.ends_with("_tests")
+        || part.starts_with("test_")
 }
 
 fn test_path(path: &str) -> bool {
@@ -367,6 +369,7 @@ mod tests {
             "native/src/session_host/inventory/model_tests.rs"
         ));
         assert!(test_path("native/src/tui/tests.rs"));
+        assert!(test_path("native/src/net/testing.rs"));
         assert!(test_path("gui/tests/nodes_worker.rs"));
         assert!(!test_path("native/src/terminal_output.rs"));
     }
