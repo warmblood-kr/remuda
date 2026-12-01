@@ -1,10 +1,10 @@
 //! Enroll with a pinned issuer and route authenticated paired-client operations.
 
-use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
+use crate::cluster::membership::invitation::{JoinLine, OperatorJoinLine};
+use crate::cluster::transport::enrollment;
 use serde::Deserialize;
-use std::io::{self, Read, Write};
+use std::io;
 use std::net::SocketAddr;
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use crate::cluster::remote::{ClientError, ClusterClient};
@@ -617,8 +617,6 @@ pub fn client_sessions(
     }
 }
 
-const MAX_JOIN_RESPONSE_BYTES: usize = 64 * 1024;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JoinResponse {
@@ -873,17 +871,7 @@ fn enrollment_exchange(
         timestamp_seconds,
         payload,
     )?;
-    let mut stream = TcpStream::connect_timeout(&address, timeout)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
-    write!(
-        stream,
-        "POST /cluster HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        address,
-        sealed.message.len()
-    )?;
-    stream.write_all(&sealed.message)?;
-    let response = read_join_response(&mut stream)?;
+    let response = enrollment::exchange(address, &sealed.message, timeout)?;
     let split = response
         .windows(4)
         .position(|bytes| bytes == b"\r\n\r\n")
@@ -958,35 +946,12 @@ fn invalid_join_response() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid join response")
 }
 
-fn read_join_response(mut reader: impl Read) -> io::Result<Vec<u8>> {
-    let mut response = Vec::new();
-    reader
-        .by_ref()
-        .take((MAX_JOIN_RESPONSE_BYTES + 1) as u64)
-        .read_to_end(&mut response)?;
-    if response.len() > MAX_JOIN_RESPONSE_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "join response exceeds its size limit",
-        ));
-    }
-    Ok(response)
-}
-
 #[cfg(test)]
+#[allow(clippy::disallowed_types)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
-
-    #[test]
-    fn join_response_read_is_bounded_to_64_kibibytes() {
-        let response = vec![b'x'; MAX_JOIN_RESPONSE_BYTES];
-        assert_eq!(
-            read_join_response(Cursor::new(&response)).unwrap(),
-            response
-        );
-        assert!(read_join_response(Cursor::new(vec![b'x'; MAX_JOIN_RESPONSE_BYTES + 1])).is_err());
-    }
+    use crate::cluster::transport::enrollment::MAX_JOIN_RESPONSE_BYTES;
+    use std::io::{Read, Write};
 
     #[test]
     fn paired_catalog_accepts_a_chunked_reply() {

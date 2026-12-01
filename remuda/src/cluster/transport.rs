@@ -2,6 +2,7 @@
 
 pub mod advertise_addr;
 pub mod endpoint;
+pub(in crate::cluster) mod enrollment;
 pub mod frame;
 pub mod listener;
 pub mod listener_config;
