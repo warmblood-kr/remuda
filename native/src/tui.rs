@@ -45,10 +45,9 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-mod port;
-mod remote_port;
-pub use port::{KeyStream, SessionPort};
-pub use remote_port::RemotePort;
+use crate::session_port::socket_lock_is_free;
+// Preserve the original public path for clients of the TUI port API.
+pub use crate::session_port::{KeyStream, RemotePort, SessionPort};
 /// An idle herd is relisted and recaptured at this cadence.
 const TICK: Duration = Duration::from_millis(250);
 const DAEMON_FAILURES_BEFORE_GONE: u8 = 3;
@@ -4597,22 +4596,6 @@ fn list<P: SessionPort + ?Sized>(path: &P) -> Result<Vec<SessionSummary>, String
     }
 }
 
-fn daemon_is_definitively_gone(path: &Path, error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        if !path.exists() {
-            return true;
-        }
-        if error.kind() == std::io::ErrorKind::ConnectionRefused {
-            return socket_lock_is_free(path);
-        }
-    }
-    false
-}
-
 fn daemon_failure_marks_gone(consecutive: u8, definitive: bool) -> bool {
     definitive || consecutive >= DAEMON_FAILURES_BEFORE_GONE
 }
@@ -4640,36 +4623,6 @@ fn record_daemon_probe_failure<P: SessionPort + ?Sized>(
         ui.text_selection = None;
     } else {
         ui.notice = Some(list_error);
-    }
-}
-
-fn socket_lock_is_free(socket: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let mut lock_name = socket.as_os_str().to_os_string();
-        lock_name.push(".lock");
-        let lock_path = Path::new(&lock_name);
-        let file = match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(lock_path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-            Err(_) => return false,
-        };
-        // Probe the exact exclusive lock the daemon holds for its lifetime.
-        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if result != 0 {
-            return false;
-        }
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) == 0 }
-    }
-    #[cfg(windows)]
-    {
-        let _ = socket;
-        false
     }
 }
 
@@ -5044,6 +4997,8 @@ fn serve_in_scratch(dir: &std::path::Path, path: &std::path::Path) -> test_hosts
     test_hosts::HostSweep::new(dir)
 }
 
+#[cfg(test)]
+mod port_tests;
 #[cfg(test)]
 mod tests;
 
@@ -5604,7 +5559,7 @@ mod peer_view_fit_acceptance {
                 Ok(Response::Sessions(vec![]))
             }
         }
-        let port = super::remote_port::RemotePort::with_link("peer", std::sync::Arc::new(Peer));
+        let port = super::RemotePort::with_link("peer", std::sync::Arc::new(Peer));
         let mut ui = Ui::new(
             vec![session("proof", "first"), session("proof", "second")],
             "sh",
@@ -5628,7 +5583,7 @@ mod peer_view_fit_acceptance {
             }
         }
         let peer = std::sync::Arc::new(Peer(std::sync::Mutex::new(vec![])));
-        let port = super::remote_port::RemotePort::with_link("peer", peer.clone());
+        let port = super::RemotePort::with_link("peer", peer.clone());
         let mut ui = Ui::new(vec![session("proof", "second")], "sh", None);
         assert_eq!(
             ui.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
@@ -5678,8 +5633,7 @@ mod peer_view_fit_acceptance {
                 }
             }
         }
-        let port =
-            super::remote_port::RemotePort::with_link("malicious", std::sync::Arc::new(Peer));
+        let port = super::RemotePort::with_link("malicious", std::sync::Arc::new(Peer));
         let (cells, _, _, _, _) =
             capture_styled_for_instance(&port, "proof", Some("i"), 0).unwrap();
         let rendered = render_styled_row(&cells[0]);
@@ -5705,7 +5659,7 @@ mod peer_view_fit_acceptance {
             }
         }
         let peer = std::sync::Arc::new(Peer(std::sync::Mutex::new(vec![])));
-        let port = super::remote_port::RemotePort::with_link("peer", peer.clone());
+        let port = super::RemotePort::with_link("peer", peer.clone());
         assert!(matches!(
             port.request(&Request::List),
             Ok(Response::Sessions(_))
@@ -5743,7 +5697,7 @@ mod peer_view_fit_acceptance {
             }
         }
         let peer = std::sync::Arc::new(Peer(std::sync::Mutex::new(vec![])));
-        let port = super::remote_port::RemotePort::with_link("peer", peer.clone());
+        let port = super::RemotePort::with_link("peer", peer.clone());
         let mut ui = Ui::new(vec![session("proof", "old")], "sh", None);
         ui.focus = Focus::Session;
         let (_, keys) = take(&port, &mut ui).expect("old instance remains in the observed list");
@@ -5787,7 +5741,7 @@ mod peer_view_fit_acceptance {
                 }
             }
         }
-        let port = super::remote_port::RemotePort::with_link("peer", std::sync::Arc::new(Peer));
+        let port = super::RemotePort::with_link("peer", std::sync::Arc::new(Peer));
         let mut ui = Ui::new(vec![session("proof", "old")], "sh", None);
         assert!(capture_preview(&port, &mut ui, "proof").is_ok());
     }
@@ -5821,8 +5775,7 @@ mod peer_view_fit_acceptance {
             (Some("new".into()), CaptureFailure::Replaced),
             (None, CaptureFailure::UnverifiedInstance),
         ] {
-            let port =
-                super::remote_port::RemotePort::with_link("peer", std::sync::Arc::new(Peer(proof)));
+            let port = super::RemotePort::with_link("peer", std::sync::Arc::new(Peer(proof)));
             let mut ui = Ui::new(vec![session("proof", "old")], "sh", None);
             let error = capture_preview(&port, &mut ui, "proof")
                 .expect_err("unbound preview must be unavailable");
@@ -5849,13 +5802,13 @@ mod peer_view_fit_acceptance {
     #[test]
     fn changed_or_vanished_peer_instance_releases_focused_input() {
         struct Keys;
-        impl super::port::KeyStream for Keys {
+        impl super::KeyStream for Keys {
             fn keys(&self, _: &[u8]) -> std::io::Result<()> {
                 Ok(())
             }
         }
         struct Peer;
-        impl super::port::SessionPort for Peer {
+        impl super::SessionPort for Peer {
             type Keys = Keys;
             fn request(&self, _: &Request) -> std::io::Result<Response> {
                 Ok(Response::Sessions(vec![]))
@@ -5907,7 +5860,7 @@ mod peer_view_fit_acceptance {
     fn a_reachable_node_with_a_failed_list_retains_rows_without_authorizing_input() {
         struct Keys;
 
-        impl super::port::KeyStream for Keys {
+        impl super::KeyStream for Keys {
             fn keys(&self, _: &[u8]) -> std::io::Result<()> {
                 Ok(())
             }
@@ -5995,13 +5948,13 @@ mod peer_view_fit_acceptance {
     #[test]
     fn session_reconciliation_preserves_order_and_checks_local_identity() {
         struct Keys;
-        impl super::port::KeyStream for Keys {
+        impl super::KeyStream for Keys {
             fn keys(&self, _: &[u8]) -> std::io::Result<()> {
                 Ok(())
             }
         }
         struct Port(bool);
-        impl super::port::SessionPort for Port {
+        impl super::SessionPort for Port {
             type Keys = Keys;
             fn request(&self, _: &Request) -> std::io::Result<Response> {
                 Ok(Response::Sessions(vec![]))

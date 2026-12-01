@@ -1,7 +1,7 @@
 //! A cluster peer as a session-screen port: each request goes to the peer's
 //! remote front over the pinned Noise channel, whose allowlist decides.
 //! Peer I/O runs on background threads so a slow peer never stalls the screen.
-use super::port::{KeyStream, SessionPort};
+use super::{KeyStream, SessionPort};
 use crate::net::peer_link::{NoiseLink, PeerLink};
 use crate::session_preview::CaptureFailure;
 use remuda_core::protocol::{Request, Response};

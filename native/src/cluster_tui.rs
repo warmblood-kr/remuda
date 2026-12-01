@@ -4561,7 +4561,7 @@ pub fn run_with_remote_selection_and_input(
 
 pub(crate) fn run_ssh(
     workspace: &crate::ssh_workspace::SshWorkspace,
-    root: Arc<crate::tui::RemotePort>,
+    root: Arc<crate::session_port::RemotePort>,
     documents: &tui_documents::Subscription,
 ) -> io::Result<()> {
     use crate::cluster_remote::{RemotePoller, SshRemoteTransport};
