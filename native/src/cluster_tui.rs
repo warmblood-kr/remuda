@@ -24,7 +24,7 @@ use remuda_core::session_identity::{
 };
 use remuda_core::session_view::{SessionView, ViewEntry};
 use remuda_core::workspace_catalog::CatalogSnapshot;
-use remuda_core::workspace_refresh::RefreshLane;
+use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
 use sender::InputSender;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -351,10 +351,17 @@ struct RemoteNodeView {
 
 struct RemoteViewReply {
     node: String,
-    generation: u64,
+    ticket: RefreshTicket,
     requested_at: Duration,
     result: Option<SessionView>,
     unsupported: bool,
+}
+
+#[derive(Default)]
+struct RemoteViewRefresh {
+    lane: RefreshLane,
+    retry_at: Option<Duration>,
+    backoff: Option<Duration>,
 }
 
 /// One asynchronous `RenderedSessionList` request per expanded remote node.
@@ -364,10 +371,7 @@ struct RemoteViewLoader {
     replies: mpsc::Receiver<RemoteViewReply>,
     sender: mpsc::Sender<RemoteViewReply>,
     finished: Arc<AtomicU64>,
-    next: u64,
-    in_flight: HashMap<String, u64>,
-    retry_at: HashMap<String, Duration>,
-    backoff: HashMap<String, Duration>,
+    refreshes: HashMap<String, RemoteViewRefresh>,
 }
 
 impl RemoteViewLoader {
@@ -378,10 +382,7 @@ impl RemoteViewLoader {
             replies,
             sender,
             finished: Arc::new(AtomicU64::new(0)),
-            next: 0,
-            in_flight: HashMap::new(),
-            retry_at: HashMap::new(),
-            backoff: HashMap::new(),
+            refreshes: HashMap::new(),
         }
     }
 
@@ -393,13 +394,13 @@ impl RemoteViewLoader {
         let Some(transport) = self.transport.clone() else {
             return false;
         };
-        if self.in_flight.contains_key(node) || self.retry_at.get(node).is_some_and(|at| now < *at)
-        {
+        let refresh = self.refreshes.entry(node.to_owned()).or_default();
+        if refresh.retry_at.is_some_and(|at| now < at) {
             return false;
         }
-        let generation = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.in_flight.insert(node.to_owned(), generation);
+        let Some(ticket) = refresh.lane.start_now() else {
+            return false;
+        };
         let sender = self.sender.clone();
         let finished = Arc::clone(&self.finished);
         let node_owned = node.to_owned();
@@ -415,7 +416,7 @@ impl RemoteViewLoader {
                     };
                 let reply = RemoteViewReply {
                     node: node_owned,
-                    generation,
+                    ticket,
                     requested_at: now,
                     result,
                     unsupported,
@@ -426,9 +427,14 @@ impl RemoteViewLoader {
             })
             .is_ok();
         if !spawned {
-            self.in_flight.remove(node);
+            refresh.lane.complete(ticket);
         }
         spawned
+    }
+
+    fn retain_nodes(&mut self, nodes: &[RemoteNodeSnapshot]) {
+        self.refreshes
+            .retain(|key, _| nodes.iter().any(|node| &node.registry_key == key));
     }
 
     /// Drain finished requests. The caller must report the outcome through
@@ -436,11 +442,13 @@ impl RemoteViewLoader {
     fn take_replies(&mut self) -> Vec<RemoteViewReply> {
         let mut replies = Vec::new();
         while let Ok(reply) = self.replies.try_recv() {
-            if self.in_flight.get(&reply.node).copied() != Some(reply.generation) {
-                continue;
+            if self
+                .refreshes
+                .get_mut(&reply.node)
+                .is_some_and(|refresh| refresh.lane.complete(reply.ticket))
+            {
+                replies.push(reply);
             }
-            self.in_flight.remove(&reply.node);
-            replies.push(reply);
         }
         replies
     }
@@ -449,22 +457,19 @@ impl RemoteViewLoader {
     /// returning a malformed or identity-mismatched view must not be asked
     /// again on every UI tick, so any unaccepted result backs off.
     fn settle(&mut self, reply: &RemoteViewReply, accepted: bool, now: Duration) {
+        let Some(refresh) = self.refreshes.get_mut(&reply.node) else {
+            return;
+        };
         if reply.unsupported {
-            self.retry_at
-                .insert(reply.node.clone(), now + REMOTE_VIEW_UNSUPPORTED_BACKOFF);
-            self.backoff.remove(&reply.node);
+            refresh.retry_at = Some(now + REMOTE_VIEW_UNSUPPORTED_BACKOFF);
+            refresh.backoff = None;
         } else if !accepted {
-            let delay = self
-                .backoff
-                .get(&reply.node)
-                .copied()
-                .unwrap_or(REMOTE_VIEW_RETRY_BASE);
-            self.retry_at.insert(reply.node.clone(), now + delay);
-            self.backoff
-                .insert(reply.node.clone(), (delay * 2).min(REMOTE_VIEW_RETRY_MAX));
+            let delay = refresh.backoff.unwrap_or(REMOTE_VIEW_RETRY_BASE);
+            refresh.retry_at = Some(now + delay);
+            refresh.backoff = Some((delay * 2).min(REMOTE_VIEW_RETRY_MAX));
         } else {
-            self.retry_at.remove(&reply.node);
-            self.backoff.remove(&reply.node);
+            refresh.retry_at = None;
+            refresh.backoff = None;
         }
     }
 }
@@ -484,11 +489,10 @@ struct LocalView {
 /// One nonblocking local `RenderedSessionList` request at a time. A slow
 /// decorator delays only this reply, never key handling or painting.
 struct LocalViewLoader {
-    replies: mpsc::Receiver<(u64, Duration, Option<SessionView>)>,
-    sender: mpsc::Sender<(u64, Duration, Option<SessionView>)>,
+    replies: mpsc::Receiver<(RefreshTicket, Duration, Option<SessionView>)>,
+    sender: mpsc::Sender<(RefreshTicket, Duration, Option<SessionView>)>,
     finished: Arc<AtomicU64>,
-    next: u64,
-    in_flight: Option<u64>,
+    refresh: RefreshLane,
 }
 
 impl LocalViewLoader {
@@ -498,8 +502,7 @@ impl LocalViewLoader {
             replies,
             sender,
             finished: Arc::new(AtomicU64::new(0)),
-            next: 0,
-            in_flight: None,
+            refresh: RefreshLane::default(),
         }
     }
 
@@ -508,7 +511,7 @@ impl LocalViewLoader {
     }
 
     fn idle(&self) -> bool {
-        self.in_flight.is_none()
+        self.refresh.active().is_none()
     }
 
     fn request(&mut self, path: &Path, at: Duration) -> bool {
@@ -520,33 +523,29 @@ impl LocalViewLoader {
     where
         F: FnOnce() -> Option<SessionView> + Send + 'static,
     {
-        if !self.idle() {
+        let Some(ticket) = self.refresh.start_now() else {
             return false;
-        }
-        let generation = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.in_flight = Some(generation);
+        };
         let sender = self.sender.clone();
         let finished = Arc::clone(&self.finished);
         let spawned = std::thread::Builder::new()
             .name("cluster-tui-local-view".into())
             .spawn(move || {
                 let result = fetch();
-                if sender.send((generation, at, result)).is_ok() {
+                if sender.send((ticket, at, result)).is_ok() {
                     finished.fetch_add(1, Ordering::SeqCst);
                 }
             })
             .is_ok();
         if !spawned {
-            self.in_flight = None;
+            self.refresh.complete(ticket);
         }
         spawned
     }
 
     fn take_reply(&mut self) -> Option<(Duration, Option<SessionView>)> {
-        while let Ok((generation, at, result)) = self.replies.try_recv() {
-            if self.in_flight == Some(generation) {
-                self.in_flight = None;
+        while let Ok((ticket, at, result)) = self.replies.try_recv() {
+            if self.refresh.complete(ticket) {
                 return Some((at, result));
             }
         }
@@ -5186,6 +5185,7 @@ fn run_loop(
 
 /// Ask for rendered views of expanded reachable nodes and apply finished ones.
 fn sync_remote_views(ui: &mut ClusterUi, loader: &mut RemoteViewLoader, now: Duration) {
+    loader.retain_nodes(&ui.remote_snapshot.nodes);
     for node in ui.remote_view_targets(now) {
         loader.request(&node, now);
     }

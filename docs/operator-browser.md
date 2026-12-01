@@ -41,7 +41,15 @@ accepts legacy single-message replies. Invitation redemption still uses the
 legacy exchange. An older gateway can return the latest paired snapshot while
 an updated gateway also supports styled scrollback for the selected instance.
 
-The current workspace shares selection and line acknowledgment rules, the
-GUI catalog orchestration interface, and the GUI/cluster TUI Open Document
-subscriber. Each view owns its presentation. The single-node TUI has no
-document pane, and its refresh loop still differs from the cluster TUI and GUI.
+`remuda browser [USER@]HOST` opens the session TUI on the client and uses
+OpenSSH to reach the gateway daemon. Add `--gui` to use the same SSH transport
+with the graphical workspace. SSH host verification and login use the client's
+OpenSSH configuration. A server that explicitly reports a missing workspace
+helper opens the legacy remote terminal.
+
+GUI, single-node TUI, and cluster TUI share refresh scheduling and response
+validation. The views choose their own refresh intervals and presentation,
+and the connectors handle transport-specific retries and deadlines. A failed
+catalog request keeps the last rows visible and withdraws their authority for
+session actions. An obsolete response cannot update a replaced node or a
+superseded preview. Each view uses the shared Open Document subscriber.

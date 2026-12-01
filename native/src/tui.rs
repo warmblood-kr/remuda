@@ -45,13 +45,12 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-/// How often an idle herd is relisted, recaptured and redrawn — see
-/// [`should_refresh`]. A key always forces an immediate refresh regardless.
 mod port;
 mod remote_port;
 pub use port::{KeyStream, SessionPort};
 pub(crate) use remote_port::PeerLink;
 pub use remote_port::RemotePort;
+/// An idle herd is relisted and recaptured at this cadence.
 const TICK: Duration = Duration::from_millis(250);
 const DAEMON_FAILURES_BEFORE_GONE: u8 = 3;
 
