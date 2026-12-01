@@ -3,7 +3,12 @@
 use crate::{input_helper::InputHelper, workspace_session::Selection};
 use gpui::Keystroke;
 use remuda_native::strict_input::MAX_BATCH;
-use std::{cell::RefCell, io, time::Duration};
+use std::{
+    cell::RefCell,
+    io,
+    sync::{atomic::AtomicBool, Arc},
+    time::Duration,
+};
 
 pub(crate) use crate::input_helper::{Event, Submit};
 
@@ -50,10 +55,12 @@ impl LiveSession {
         selection: &Selection,
         compose: bool,
     ) -> io::Result<Self> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let transport = connection.input_transport(selection.peer.clone(), cancelled.clone())?;
         Ok(Self {
-            input: InputHelper::with_remote_input(
-                connection,
-                selection.peer.clone(),
+            input: InputHelper::with_input_transport(
+                transport,
+                cancelled,
                 selection.name.clone(),
                 selection.instance.clone(),
                 compose,

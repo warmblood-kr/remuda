@@ -1,7 +1,7 @@
 //! Workspace catalog state and polling strategies, separate from window effects.
 use crate::cluster_status::{PeerStatus, Reachability};
+use crate::provider::STALE_HELPER;
 use crate::workspace_session::{Selection, Session};
-use crate::STALE_HELPER;
 use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,

@@ -330,18 +330,6 @@ impl InputHelper {
         })
     }
 
-    pub(crate) fn with_remote_input(
-        workspace: crate::ssh_workspace::SshWorkspace,
-        peer: Option<String>,
-        name: String,
-        instance: String,
-        compose: bool,
-    ) -> std::io::Result<Self> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let transport = workspace.input_transport(peer, cancelled.clone())?;
-        Self::with_input_transport(transport, cancelled, name, instance, compose)
-    }
-
     pub(crate) fn with_input_transport<T: InputTransport + Send + 'static>(
         transport: T,
         cancelled: Arc<AtomicBool>,

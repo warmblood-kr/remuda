@@ -32,7 +32,9 @@ pub(super) struct SessionDecoration {
     pub(super) detail: String,
 }
 
-fn session_team_decoration(team: &remuda_core::registry::SessionTeam) -> Option<SessionDecoration> {
+pub(super) fn session_team_decoration(
+    team: &remuda_core::registry::SessionTeam,
+) -> Option<SessionDecoration> {
     let detail = [team.agent_kind.as_deref(), team.model.as_deref()]
         .into_iter()
         .flatten()

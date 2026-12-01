@@ -1,7 +1,8 @@
+use crate::catalog_worker::discover_peers;
+use crate::provider::{self, worker_deadline, STALE_HELPER, WORKER_ABI};
 use crate::terminal_view::Screen;
 use crate::workspace_catalog::peer_is_unique;
 use crate::workspace_session::Selection;
-use crate::{discover_peers, worker_deadline};
 use remuda_core::agent::Size;
 use remuda_core::protocol::Request;
 use remuda_native::session_port::{RemotePort, SessionPort};
@@ -47,7 +48,7 @@ impl Failure {
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::Terminal(failure) => failure.message(),
-            Self::StaleHelper => crate::STALE_HELPER,
+            Self::StaleHelper => STALE_HELPER,
         }
     }
 
@@ -140,12 +141,12 @@ fn worker_preview(
             &selection.instance,
             &size,
             &scroll.to_string(),
-            crate::PREVIEW_ABI,
+            PREVIEW_ABI,
         ],
         crate::provider::TIMEOUT,
     )
     .map_err(|error| Failure::from_provider(&error))?;
-    crate::read_worker_reply_with_abi::<Result<Screen, CaptureFailure>>(&bytes, crate::PREVIEW_ABI)
+    provider::read_worker_reply_with_abi::<Result<Screen, CaptureFailure>>(&bytes, PREVIEW_ABI)
         .map_err(|_| Failure::StaleHelper)?
         .map_err(Into::into)
 }
@@ -230,7 +231,24 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     result
 }
 
-pub fn worker(args: &[String], abi: Option<&str>) -> i32 {
+const PREVIEW_SCREEN_ABI: &str = "--remuda-gui-preview-abi-2";
+const PREVIEW_ABI: &str = "--remuda-gui-preview-abi-3";
+
+pub(super) fn run_worker(mut args: Vec<String>) -> i32 {
+    let abi = match (args.len(), args.last().map(String::as_str)) {
+        (5, Some(WORKER_ABI)) => Some(WORKER_ABI),
+        (6 | 7, Some(PREVIEW_SCREEN_ABI)) => Some(PREVIEW_SCREEN_ABI),
+        (6 | 7, Some(PREVIEW_ABI)) => Some(PREVIEW_ABI),
+        (4, _) => None,
+        _ => return 1,
+    };
+    if abi.is_some() {
+        args.pop();
+    }
+    worker(&args, abi)
+}
+
+fn worker(args: &[String], abi: Option<&str>) -> i32 {
     if !matches!(args.len(), 4..=6) || args[2].is_empty() || args[3].is_empty() {
         return 1;
     }
@@ -259,11 +277,11 @@ pub fn worker(args: &[String], abi: Option<&str>) -> i32 {
         screen
     });
     match (abi, result) {
-        (Some(super::PREVIEW_ABI), result) => super::write_worker_reply_with_abi(&result, abi),
-        (Some(super::PREVIEW_SCREEN_ABI), Ok(screen)) => {
-            super::write_worker_reply_with_abi(&screen, abi)
+        (Some(PREVIEW_ABI), result) => provider::write_worker_reply_with_abi(&result, abi),
+        (Some(PREVIEW_SCREEN_ABI), Ok(screen)) => {
+            provider::write_worker_reply_with_abi(&screen, abi)
         }
-        (_, Ok(screen)) => super::write_worker_reply_with_abi(&screen.text, abi),
+        (_, Ok(screen)) => provider::write_worker_reply_with_abi(&screen.text, abi),
         (_, Err(_)) => 1,
     }
 }

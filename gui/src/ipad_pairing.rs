@@ -3,7 +3,7 @@ use crate::theme::theme;
 use crate::workspace_catalog::{
     CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
 };
-use crate::workspace_session::{session_rows, Session};
+use crate::workspace_session::{session_rows, session_team_decoration, Session};
 use crate::LocalGui;
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
@@ -1074,9 +1074,7 @@ impl CatalogState {
                                     alive: row.alive,
                                     unavailable: row.unavailable,
                                     mouse_tracking: row.mouse_tracking,
-                                    decoration: team
-                                        .as_ref()
-                                        .and_then(crate::session_team_decoration),
+                                    decoration: team.as_ref().and_then(session_team_decoration),
                                     leader: team.as_ref().and_then(|team| team.leader.clone()),
                                     remote_leader: team.and_then(|team| team.remote_leader),
                                 }
