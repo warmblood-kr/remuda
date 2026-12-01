@@ -129,6 +129,7 @@ impl LocalGui {
     fn entries(&self) -> Vec<Entry<'_>> {
         let query = self.search.as_deref().unwrap_or("").to_lowercase();
         let filtering = !query.is_empty() || self.attention_only;
+        let primary_name = self.terminal.primary_name();
         let mut entries = Vec::new();
         let groups =
             std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
@@ -160,7 +161,7 @@ impl LocalGui {
                 )
             } else {
                 (
-                    self.primary_node_name(),
+                    primary_name.as_ref(),
                     self.local_expanded,
                     self.catalog_state.sessions.rows(),
                     self.catalog_state.loading,
@@ -394,18 +395,8 @@ impl LocalGui {
         }
     }
 
-    fn primary_node_name(&self) -> &str {
-        #[cfg(target_os = "ios")]
-        if let Some(paired) = &self.catalog_state.paired {
-            return &paired.issuer_label;
-        }
-        self.ssh
-            .as_ref()
-            .map_or("This device", |ssh| ssh.destination())
-    }
-
     pub(super) fn primary_node_label(&self) -> String {
-        display_label(self.primary_node_name())
+        display_label(&self.terminal.primary_name())
     }
 
     fn selected_node_panel(
@@ -558,10 +549,9 @@ impl LocalGui {
                 ("Offline".into(), 0xffad9f)
             } else if self.catalog_state.loading {
                 ("Connecting".into(), 0xe7c279)
-            } else if self.ssh.is_some() {
-                ("Online".into(), 0x7bdda8)
             } else {
-                ("Local".into(), 0x9bb0c6)
+                let (status, color) = self.terminal.primary_ready_label();
+                (status.into(), color)
             };
         };
         if !peer.admitted {
@@ -947,35 +937,9 @@ impl Render for LocalGui {
             tree.w(px(sidebar)).h_full()
         };
         let docs = self.documents.clone();
-        let file_origin = match (&self.ssh, self.selection.as_ref()) {
-            #[cfg(target_os = "ios")]
-            (_, Some(selection)) if self.is_paired_browser() => self
-                .paired_transport(selection)
-                .map(browser::FileLinkOrigin::Paired)
-                .unwrap_or(browser::FileLinkOrigin::Unavailable),
-            (None, Some(selection)) => {
-                selection
-                    .peer
-                    .as_ref()
-                    .map_or(browser::FileLinkOrigin::Local, |peer| {
-                        browser::FileLinkOrigin::ClusterPeer {
-                            peer: peer.clone(),
-                            session: selection.name.clone(),
-                            instance: selection.instance.clone(),
-                        }
-                    })
-            }
-            (Some(ssh), Some(selection)) => browser::FileLinkOrigin::ssh_session(
-                ssh.clone(),
-                selection.peer.as_deref(),
-                &selection.name,
-                &selection.instance,
-            ),
-            _ => browser::FileLinkOrigin::Unavailable,
-        };
-        let open_terminal_link = docs
-            .as_ref()
-            .map(|docs| browser::Browser::terminal_link_handler(docs.downgrade(), file_origin));
+        let open_terminal_link = docs.as_ref().map(|docs| {
+            browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
+        });
         let workspace_wide = browser::Browser::wide(window);
         let document_selected = docs
             .as_ref()
@@ -1082,7 +1046,7 @@ impl Render for LocalGui {
         let filtered = self.attention_only;
         div()
             .size_full()
-            .when(self.platform.inset_workspace && !self.is_paired_browser(), |root| {
+            .when(self.platform.inset_workspace, |root| {
                 let top = visible.origin.y;
                 let bottom = window.viewport_size().height - visible.bottom();
                 root.pt(top).pb(bottom)
@@ -1378,6 +1342,17 @@ impl Render for LocalGui {
                     .min_h_0()
                     .min_w_0()
                     .when_some(content_tabs, |d, tabs| d.child(tabs))
+                    .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
+                        d.child(
+                            div()
+                                .id("ssh-startup-error")
+                                .debug_selector(|| "ssh-startup-error".into())
+                                .px_4()
+                                .py_3()
+                                .text_color(rgb(0xe7c279))
+                                .child(format!("Could not connect to {}. {failure}", display_label(destination)))
+                        )
+                    })
                     .when_some(node_panel, |d, panel| d.child(panel))
                     .child(
                         div()
@@ -1550,7 +1525,7 @@ impl Render for LocalGui {
                                                                 .when_some(
                                                                     self.preview.as_ref(),
                                                                     |d, screen| {
-                                                                        d.child(self.preview_viewport
+                                                                        d.child(self.terminal.viewport
                                                                             .display(screen, self.viewport.get())
                                                                             .view(
                                                                                 &self.terminal_selection,

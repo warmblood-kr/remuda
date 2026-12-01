@@ -53,13 +53,11 @@ pub(super) trait NodeOperations: Send + Sync {
     ) -> io::Result<Response>;
 }
 
-pub(super) struct NativeNodeOperations {
-    pub(super) local_force_close: bool,
-}
+pub(super) struct NativeNodeOperations;
 
 impl NodeOperations for NativeNodeOperations {
     fn can_force_close(&self, target: &NodeTarget) -> bool {
-        self.local_force_close || matches!(target, NodeTarget::Peer(_))
+        cfg!(target_os = "macos") || matches!(target, NodeTarget::Peer(_))
     }
 
     fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {
@@ -78,7 +76,7 @@ impl NodeOperations for NativeNodeOperations {
 
 impl NodeOperations for SshWorkspace {
     fn can_force_close(&self, _target: &NodeTarget) -> bool {
-        self.node_operations
+        self.supports_node_operations()
     }
 
     fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {

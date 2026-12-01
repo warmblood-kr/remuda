@@ -6,6 +6,7 @@ use remuda_core::session_identity::{
     observe_selection, SelectedSession as ObservedSession, SessionAvailability, SnapshotFreshness,
 };
 use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
@@ -366,8 +367,8 @@ pub struct RemoteNode {
     /// How long the last successful list survives failing collections.
     retention: Duration,
     next_poll: Instant,
-    next_list: Instant,
-    polling: bool,
+    list_cadence: RefreshCadence<Instant>,
+    refresh: RefreshLane,
     published: NodeView,
 }
 
@@ -390,8 +391,8 @@ impl RemoteNode {
             last_error: None,
             retention: REMOTE_RETENTION,
             next_poll: now,
-            next_list: now,
-            polling: false,
+            list_cadence: RefreshCadence::immediate(),
+            refresh: RefreshLane::default(),
             published: (RemoteState::Unreachable, None, None),
         }
     }
@@ -405,11 +406,7 @@ impl RemoteNode {
     }
 
     pub fn begin_poll(&mut self, now: Instant) -> bool {
-        if self.polling || now < self.next_poll {
-            return false;
-        }
-        self.polling = true;
-        true
+        now >= self.next_poll && self.refresh.start_now().is_some()
     }
 
     pub fn poll_succeeded(&mut self, sessions: Vec<RemoteSessionSnapshot>, now: Instant) {
@@ -464,7 +461,7 @@ impl RemoteNode {
         }
         self.last_sync = Some(now);
         self.last_sync_wall = Some(wall_now);
-        self.polling = false;
+        self.finish_poll();
         if let Some(error) = selected_error {
             self.failure_count = self.failure_count.saturating_add(1);
             self.last_error = Some(error);
@@ -489,18 +486,15 @@ impl RemoteNode {
     }
 
     fn wait_for_list(&mut self, now: Instant) {
-        self.next_poll = self.next_list.max(now + SELECTED_SYNC_SPACING);
-        self.polling = false;
+        let next_list = self.list_cadence.next(POLL_INTERVAL).unwrap_or(now);
+        self.next_poll = next_list.max(now + SELECTED_SYNC_SPACING);
+        self.finish_poll();
     }
 
     /// Book a List if one is due, whatever the poll's outcome: Lists stay at
     /// least POLL_INTERVAL apart, failures and fallbacks included.
     pub fn take_list(&mut self, now: Instant) -> bool {
-        if now < self.next_list {
-            return false;
-        }
-        self.next_list = now + POLL_INTERVAL;
-        true
+        self.list_cadence.take(now, POLL_INTERVAL, false)
     }
 
     pub fn poll_failed(&mut self, now: Instant) {
@@ -511,13 +505,19 @@ impl RemoteNode {
         self.failure_count = self.failure_count.saturating_add(1);
         self.last_error = reason;
         self.next_poll = now + retry_backoff(self.failure_count);
-        self.polling = false;
+        self.finish_poll();
         // A known node stays *stale*, not unreachable, for as long as its last
         // list is retained. The first blip used to flip a reachable node to
         // "unreachable" within two failures and back on the next success;
         // retention turns that flicker into one honest "stale" label, and
         // `snapshot_at` escalates to unreachable only at the expiry boundary.
         self.sessions.mark_stale();
+    }
+
+    fn finish_poll(&mut self) {
+        if let Some(ticket) = self.refresh.active() {
+            self.refresh.complete(ticket);
+        }
     }
 
     pub fn retry_at(&self) -> Instant {
@@ -535,7 +535,7 @@ impl RemoteNode {
             } else {
                 RemoteState::Stale
             }
-        } else if self.polling {
+        } else if self.refresh.active().is_some() {
             RemoteState::Reconnecting
         } else {
             RemoteState::Unreachable
@@ -648,6 +648,14 @@ impl RemoteTreeState {
             self.changed();
         }
         Some(result)
+    }
+
+    fn record_poll(&self, name: &str, ticket: RefreshTicket, finish: impl FnOnce(&mut RemoteNode)) {
+        self.record(name, |node| {
+            if node.refresh.complete(ticket) {
+                finish(node);
+            }
+        });
     }
 
     fn changed(&self) {
@@ -1328,7 +1336,7 @@ fn schedule_remote_poll(
     let Some(permit) = workers.acquire(target.registry_key.clone()) else {
         return Ok(false);
     };
-    let Some((previous, listed)) = state
+    let Some((ticket, previous, listed)) = state
         .with_node(&target.registry_key, |node| {
             let now = Instant::now();
             if !node.begin_poll(now) {
@@ -1346,7 +1354,7 @@ fn schedule_remote_poll(
                 node.wait_for_list(now);
                 return None;
             }
-            Some((node.sessions(), listed))
+            Some((node.refresh.active()?, node.sessions(), listed))
         })
         .flatten()
     else {
@@ -1369,7 +1377,7 @@ fn schedule_remote_poll(
             };
             let now = Instant::now();
             let wall_now = SystemTime::now();
-            let _ = state.record(&target.registry_key, |node| match result {
+            state.record_poll(&target.registry_key, ticket, |node| match result {
                 Ok(Some(poll)) => {
                     node.poll_delivered_at(poll, now, wall_now, selected_session.as_deref(), listed)
                 }
@@ -1379,7 +1387,7 @@ fn schedule_remote_poll(
         });
     if let Err(error) = worker {
         let now = Instant::now();
-        let _ = failed_state.record(&failed_name, |node| {
+        failed_state.record_poll(&failed_name, ticket, |node| {
             node.poll_failed_with_reason(now, Some(error.to_string()))
         });
         return Err(error);
@@ -2568,7 +2576,7 @@ mod tests {
             let due = Instant::now();
             state.with_node("fp-a", |node| {
                 node.next_poll = due;
-                node.next_list = due;
+                node.list_cadence.request_now();
             });
             let started = Instant::now();
             assert!(
@@ -2606,6 +2614,65 @@ mod tests {
             state.generation() > failed,
             "completion replaces the retry label"
         );
+    }
+
+    #[test]
+    fn replaced_node_rejects_an_in_flight_catalog_reply() {
+        use std::sync::mpsc;
+
+        struct BlockedList {
+            started: mpsc::Sender<()>,
+            proceed: Mutex<mpsc::Receiver<()>>,
+        }
+        impl RemoteTransport for BlockedList {
+            fn poll_node(
+                &self,
+                _target: &RemoteTarget,
+                _selected: Option<&str>,
+                _previous: &[RemoteSessionSnapshot],
+            ) -> io::Result<RemotePoll> {
+                self.started.send(()).unwrap();
+                self.proceed
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                Ok(vec![session("obsolete", "old")].into())
+            }
+        }
+
+        let (started, ready) = mpsc::channel();
+        let (proceed, blocked) = mpsc::channel();
+        let target = RemoteTarget {
+            name: "laptop".into(),
+            registry_key: "fp-laptop".into(),
+            addr_override: None,
+        };
+        let poller = RemotePoller::new(
+            vec![target.clone()],
+            Arc::new(BlockedList {
+                started,
+                proceed: Mutex::new(blocked),
+            }),
+        );
+        assert!(poller.poll_node(target.clone(), None).unwrap());
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        assert!(poller.state.remove_node(&target.registry_key).is_some());
+        poller.add_node(&target);
+        proceed.send(()).unwrap();
+        // The worker drops its permit after trying to publish the reply.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let _completed = loop {
+            if let Some(permit) = poller.workers.acquire(target.registry_key.clone()) {
+                break permit;
+            }
+            assert!(Instant::now() < deadline, "old catalog worker stuck");
+            std::thread::yield_now();
+        };
+        let replacement = &poller.state.snapshot_at(Instant::now()).nodes[0];
+        assert_eq!(replacement.state, RemoteState::Unreachable);
+        assert!(replacement.sessions.is_empty());
     }
 
     #[test]

@@ -60,6 +60,31 @@ impl ValidatedView {
     }
 }
 
+/// Match presentation order to authoritative catalog rows without importing
+/// any state from the view. Reject incomplete or ambiguous identity sets.
+pub fn order_matching_sessions<'a>(
+    catalog: impl IntoIterator<Item = &'a SessionSummary>,
+    entries: &[ViewEntry],
+) -> Option<Vec<&'a SessionSummary>> {
+    let mut by_name = HashMap::new();
+    for row in catalog {
+        let instance = row.instance_id.as_deref()?;
+        if by_name.insert(row.name.as_str(), (instance, row)).is_some() {
+            return None;
+        }
+    }
+    if by_name.len() != entries.len() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let (instance, row) = by_name.remove(entry.name.as_str())?;
+            (instance == entry.instance_id).then_some(row)
+        })
+        .collect()
+}
+
 impl SessionView {
     /// Construct raw untrusted data. It contains no accessible action targets.
     pub fn new(sessions: Vec<SessionSummary>, height: usize, entries: Vec<ViewEntry>) -> Self {

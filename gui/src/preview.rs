@@ -75,6 +75,7 @@ pub(crate) enum Source {
     Ssh(crate::SshWorkspace),
     #[cfg(target_os = "ios")]
     Paired(crate::ipad_pairing::PairedTransport),
+    Unavailable,
 }
 
 impl Source {
@@ -89,6 +90,7 @@ impl Source {
             Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
             #[cfg(target_os = "ios")]
             Self::Paired(transport) => transport.screen(scroll).map_err(Into::into),
+            Self::Unavailable => Err(CaptureFailure::Unavailable.into()),
         }
     }
 }

@@ -28,6 +28,7 @@ use remuda_core::session_identity::{
     observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
 use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
 use remuda_core::Size;
 use std::collections::HashMap;
 use std::io::Write;
@@ -44,12 +45,12 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-/// How often an idle herd is relisted, recaptured and redrawn — see
-/// [`should_refresh`]. A key always forces an immediate refresh regardless.
 mod port;
 mod remote_port;
 pub use port::{KeyStream, SessionPort};
+pub(crate) use remote_port::PeerLink;
 pub use remote_port::RemotePort;
+/// An idle herd is relisted and recaptured at this cadence.
 const TICK: Duration = Duration::from_millis(250);
 const DAEMON_FAILURES_BEFORE_GONE: u8 = 3;
 
@@ -136,6 +137,7 @@ pub struct Ui {
     node_status: crate::node_status::Status,
     cluster_browser: bool,
     pub sessions: CatalogSnapshot<SessionSummary>,
+    catalog_refresh: RefreshLane,
     pub selected: usize,
     /// A mouse selection can move focus without making the list scroll under
     /// the pointer. Keyboard navigation resumes selection-following scroll.
@@ -148,7 +150,7 @@ pub struct Ui {
     dragging_divider: bool,
     selecting_text: bool,
     text_selection: Option<TextSelection>,
-    last_resized: Option<(String, Size)>,
+    last_resized: Option<(String, Option<String>, Size)>,
     /// Remuda's own kill ring. It deliberately does not require or alter the
     /// host OS clipboard.
     yank: String,
@@ -222,6 +224,7 @@ impl Ui {
             node_status: crate::node_status::Status::default(),
             cluster_browser: false,
             sessions: CatalogSnapshot::new(sessions),
+            catalog_refresh: RefreshLane::default(),
             selected: 0,
             list_first_visible: None,
             pan: 0,
@@ -3193,11 +3196,12 @@ fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String
     }
 }
 
-/// Whether to relist, recapture and rebuild the frame: forced right after a
-/// key, or because `tick` elapsed. See steps/017 and steps/026 for why the
-/// caller picks `tick` rather than this always using `TICK`.
-fn should_refresh(forced: bool, since_last: Duration, tick: Duration) -> bool {
-    forced || since_last >= tick
+fn observe_node_catalog<P: SessionPort + ?Sized>(path: &P, ui: &mut Ui) -> Result<(), String> {
+    let result = ui
+        .catalog_refresh
+        .collect(|| list(path))
+        .expect("synchronous TUI owns the catalog refresh lane");
+    ui.sessions.observe(result)
 }
 
 /// The one expensive act of a frame: relist the herd, take or release the
@@ -3227,7 +3231,7 @@ fn refresh<P: SessionPort + ?Sized>(
         // attached pane) onto its new neighbour.
         let selected_name = ui.selected().map(|session| session.name.clone());
         let previous_instance = ui.selected().and_then(|s| s.instance_id.clone());
-        match ui.sessions.observe(list(path)) {
+        match observe_node_catalog(path, ui) {
             Ok(()) => {
                 if ui.daemon_gone.take().is_some() {
                     ui.notice = None;
@@ -3311,7 +3315,7 @@ fn refresh<P: SessionPort + ?Sized>(
     ui.visual_wrapped = wrapped;
     let frame = render_styled(ui, &cells, cursor, server, cols, rows);
     // The write is gated on change, as it always was — but before
-    // `should_refresh` existed, everything ABOVE this line (a relist, an IPC
+    // refresh cadence existed, everything ABOVE this line (a relist, an IPC
     // round-trip for a full screen snapshot, a rebuilt frame) ran on every
     // wake of the input poll too, key or not. That is what a session with
     // focus cost ~25 times a second while sitting idle, and every keystroke
@@ -3438,14 +3442,11 @@ fn refresh_list_text<P: SessionPort + ?Sized>(
                     .map(|(name, id)| (name.as_str(), id.as_str())),
                 width,
             ) {
-                let same_snapshot = checked.sessions().len() == ui.sessions.len()
-                    && checked.sessions().iter().all(|candidate| {
-                        ui.sessions.iter().any(|s| {
-                            s.name == candidate.name && s.instance_id == candidate.instance_id
-                        })
-                    });
-                if same_snapshot {
-                    *ui.sessions.presentation_rows_mut() = checked.sessions().to_vec();
+                if let Some(ordered) = remuda_core::session_view::order_matching_sessions(
+                    ui.sessions.iter(),
+                    checked.entries(),
+                ) {
+                    *ui.sessions.presentation_rows_mut() = ordered.into_iter().cloned().collect();
                     ui.session_rows = checked.height();
                     ui.sessions_text = checked
                         .entries()
@@ -3536,9 +3537,34 @@ fn resize_shown_session<P: SessionPort + ?Sized>(
     cols: u16,
     rows: u16,
 ) {
-    resize_shown_session_with(ui, shown, held_name, cols, rows, |name, target| {
-        resize(path, name, target)
+    resize_shown_session_with(ui, shown, held_name, cols, rows, |name, instance, size| {
+        resize(path, name, instance, size)
     });
+}
+
+fn resize_shown_session_with(
+    ui: &mut Ui,
+    shown: &Option<ShownTarget>,
+    held_name: Option<&str>,
+    cols: u16,
+    rows: u16,
+    mut send_resize: impl FnMut(&str, Option<&str>, Size) -> Result<(), String>,
+) {
+    if let Some((name, target)) = shown_session_resize_target(ui, shown, held_name, cols, rows) {
+        let instance = ui
+            .selected()
+            .filter(|session| session.name == name)
+            .and_then(|session| session.instance_id.clone());
+        let key = (name, instance, target);
+        if ui.last_resized.as_ref() != Some(&key) {
+            match send_resize(&key.0, key.1.as_deref(), target) {
+                Ok(()) => ui.last_resized = Some(key),
+                Err(error) => ui.notice = Some(format!("{}: {error}", key.0)),
+            }
+        }
+    } else {
+        ui.last_resized = None;
+    }
 }
 
 fn resize_held_shown_session<P: SessionPort + ?Sized>(
@@ -3557,26 +3583,6 @@ fn resize_held_shown_session<P: SessionPort + ?Sized>(
         cols,
         rows,
     );
-}
-
-fn resize_shown_session_with(
-    ui: &mut Ui,
-    shown: &Option<ShownTarget>,
-    held_name: Option<&str>,
-    cols: u16,
-    rows: u16,
-    mut send_resize: impl FnMut(&str, Size) -> Result<(), String>,
-) {
-    if let Some((name, target)) = shown_session_resize_target(ui, shown, held_name, cols, rows) {
-        if ui.last_resized.as_ref() != Some(&(name.clone(), target)) {
-            match send_resize(&name, target) {
-                Ok(()) => ui.last_resized = Some((name, target)),
-                Err(e) => ui.notice = Some(format!("{name}: {e}")),
-            }
-        }
-    } else {
-        ui.last_resized = None;
-    }
 }
 
 /// Only an actively held session is attached to this pane. A session shown
@@ -3685,9 +3691,9 @@ struct HerdDocument {
 }
 
 impl HerdDocuments {
-    fn new(socket: &Path) -> Self {
+    fn new(subscription: tui_documents::Subscription) -> Self {
         Self {
-            subscription: tui_documents::Subscription::new(socket, tui_documents::Scope::Local),
+            subscription,
             active: None,
         }
     }
@@ -3784,7 +3790,7 @@ fn poll_herd_documents(
 /// moves between the panes, and the terminal is never handed over, so the
 /// alternate screen is entered exactly once. `notice` is what stderr cannot reach.
 pub fn run(path: &Path, server: &str, notice: Option<String>) -> std::io::Result<()> {
-    run_node_port(path, path, server, notice, None, Some(path)).map(|_| ())
+    run_node_port(NodeEndpoint::Daemon(path), path, server, notice, None, true).map(|_| ())
 }
 
 /// The session screen for PORT's node. LOCAL is this machine's daemon, which
@@ -3797,7 +3803,15 @@ pub fn run_port<P: SessionPort + ?Sized>(
     notice: Option<String>,
 ) -> std::io::Result<()> {
     let browser = port.remote_node().is_some().then_some(false);
-    run_node_port(local, port, server, notice, browser, None).map(|_| ())
+    run_node_port(
+        NodeEndpoint::Daemon(local),
+        port,
+        server,
+        notice,
+        browser,
+        false,
+    )
+    .map(|_| ())
 }
 
 /// Return true when the user opens the cluster tree from the local session list.
@@ -3808,26 +3822,109 @@ pub fn run_local_browser(
     cluster_browser: bool,
 ) -> std::io::Result<bool> {
     run_node_port(
-        path,
+        NodeEndpoint::Daemon(path),
         path,
         server,
         notice,
         Some(cluster_browser),
-        Some(path),
+        true,
     )
+}
+
+/// Open the normal session workspace over an authenticated connection to its daemon.
+pub fn run_ssh_browser(workspace: crate::ssh_workspace::SshWorkspace) -> std::io::Result<()> {
+    let result = {
+        let port = RemotePort::with_link(
+            workspace.destination(),
+            std::sync::Arc::new(workspace.clone()),
+        );
+        run_node_port(
+            NodeEndpoint::Ssh(&workspace),
+            &port,
+            "default",
+            None,
+            Some(false),
+            true,
+        )
+    };
+    workspace.disconnect();
+    result.map(|_| ())
+}
+
+#[derive(Clone, Copy)]
+enum NodeEndpoint<'a> {
+    Daemon(&'a Path),
+    Ssh(&'a crate::ssh_workspace::SshWorkspace),
+}
+
+impl NodeEndpoint<'_> {
+    fn keymap(self) -> Result<crate::keybindings::Snapshot, String> {
+        match self {
+            Self::Daemon(path) => crate::keybindings::fetch(path, Duration::from_secs(3)),
+            Self::Ssh(workspace) => workspace.keymap(),
+        }
+    }
+
+    fn documents(self) -> tui_documents::Subscription {
+        match self {
+            Self::Daemon(path) => {
+                tui_documents::Subscription::new(path, tui_documents::Scope::Local)
+            }
+            Self::Ssh(workspace) => tui_documents::Subscription::ssh(workspace.clone()),
+        }
+    }
+
+    fn restart(self, server: &str) -> Result<(), String> {
+        match self {
+            Self::Daemon(path) => restart_daemon(path, server),
+            Self::Ssh(workspace) => Err(format!(
+                "restart remuda on {} itself",
+                workspace.destination()
+            )),
+        }
+    }
+
+    fn update_status(
+        self,
+        status: &mut crate::node_status::Status,
+        visible: bool,
+        peer: Option<&str>,
+    ) {
+        match self {
+            Self::Daemon(local) => status.update(visible.then(|| {
+                peer.map_or_else(
+                    || crate::node_status::Node::local(local),
+                    |node| crate::node_status::Node::Peer(node.to_owned()),
+                )
+            })),
+            Self::Ssh(workspace) => {
+                let workspace = workspace.clone();
+                status.update_with(
+                    visible.then(|| {
+                        crate::node_status::Node::Peer(workspace.destination().to_owned())
+                    }),
+                    move |_| match workspace.request(&Request::NodeStatus)? {
+                        Response::NodeStatus(sample) => Ok(sample),
+                        _ => Err(std::io::Error::other("node status unavailable")),
+                    },
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)]
 fn run_node_port<P: SessionPort + ?Sized>(
-    local: &Path,
+    endpoint: NodeEndpoint<'_>,
     port: &P,
     server: &str,
     notice: Option<String>,
     browser: Option<bool>,
-    document_socket: Option<&Path>,
+    receive_documents: bool,
 ) -> std::io::Result<bool> {
     let path = port;
-    let keymap = crate::keybindings::fetch(local, Duration::from_secs(3))
+    let keymap = endpoint
+        .keymap()
         .map_err(|error| std::io::Error::other(format!("key bindings unavailable: {error}")))?;
     let _terminal = RawMode::enable()?;
     // Scoped to the herd screen, not `RawMode` itself: `attach` uses `RawMode`
@@ -3849,15 +3946,12 @@ fn run_node_port<P: SessionPort + ?Sized>(
         ui.cluster_browser = cluster_browser;
         ui.node_header = true;
     }
-    let status_node = port.remote_node().map_or_else(
-        || crate::node_status::Node::local(local),
-        |node| {
-            ui.node_header_label = "Remote node";
-            crate::node_status::Node::Peer(node)
-        },
-    );
+    let remote = port.remote_node();
+    ui.node_header_label = remote
+        .as_ref()
+        .map_or(ui.node_header_label, |_| "Remote node");
     let mut painted = String::new();
-    let mut documents = document_socket.map(HerdDocuments::new);
+    let mut documents = receive_documents.then(|| HerdDocuments::new(endpoint.documents()));
     // The exclusive hold on the focused session, and the name it was taken on.
     // Its `Drop` is the detach, so letting it fall out of scope is the release.
     let mut held: Option<(String, P::Keys)> = None;
@@ -3871,7 +3965,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     // What the window last reported showing — refreshed only on a
     // non-skip_list wake, and reused as-is on a Type-forced one.
     let mut shown: Option<ShownTarget> = None;
-    let mut last_refresh = Instant::now();
+    let mut refresh_cadence = RefreshCadence::new(Instant::now());
     let mut force_refresh = true;
     // Set only by an `Action::Type` below, consumed by the very next refresh,
     // then always cleared — never carried into a tick-driven refresh.
@@ -3889,11 +3983,10 @@ fn run_node_port<P: SessionPort + ?Sized>(
         } else {
             TICK
         };
-        if should_refresh(force_refresh, last_refresh.elapsed(), tick) {
+        if refresh_cadence.take(Instant::now(), tick, force_refresh) {
             force_refresh = false;
-            last_refresh = Instant::now();
-            ui.node_status
-                .update(ui.node_status_visible().then(|| status_node.clone()));
+            let status_visible = ui.node_status_visible();
+            endpoint.update_status(&mut ui.node_status, status_visible, remote.as_deref());
             let document_size = documents
                 .as_mut()
                 .and_then(|documents| documents.paint(&mut painted))
@@ -4047,7 +4140,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             Action::Restart if !path.restartable() => {
                 ui.notice = Some(format!("restart remuda on {} itself", path.label()));
             }
-            Action::Restart => match restart_daemon(local, server) {
+            Action::Restart => match endpoint.restart(server) {
                 Ok(()) => {
                     ui.daemon_gone = None;
                     ui.consecutive_transport_failures = 0;
@@ -4800,13 +4893,19 @@ fn start<P: SessionPort + ?Sized>(path: &P, command: &str, size: Size) -> Result
     }
 }
 
-fn resize<P: SessionPort + ?Sized>(path: &P, name: &str, size: Size) -> Result<(), String> {
-    match path.request(&Request::Resize {
-        name: name.to_string(),
-        size,
-    }) {
+fn resize<P: SessionPort + ?Sized>(
+    path: &P,
+    name: &str,
+    instance: Option<&str>,
+    size: Size,
+) -> Result<(), String> {
+    match path.resize_instance(name, instance, size) {
         Ok(Response::Ok) => Ok(()),
         Ok(Response::Error(reason)) => Err(reason),
+        Ok(Response::WrongInstance) => Err("session instance changed; select again".into()),
+        Ok(Response::RemoteControlDisabled) => {
+            Err("remote resizing is disabled on this node".into())
+        }
         other => Err(format!("{other:?}")),
     }
 }
@@ -5352,6 +5451,70 @@ mod peer_view_fit_acceptance {
         )
     }
     #[test]
+    fn rendered_peer_rows_cannot_replace_catalog_authority() {
+        struct RenderedPeer(SessionView);
+        impl SessionPort for RenderedPeer {
+            type Keys = crate::client::Hold;
+
+            fn request(&self, _: &Request) -> std::io::Result<Response> {
+                unreachable!("only the rendered view is requested")
+            }
+
+            fn hold(&self, _: &str) -> std::io::Result<Self::Keys> {
+                unreachable!("display never attaches")
+            }
+
+            fn probe(&self) -> std::io::Result<()> {
+                unreachable!("display never probes")
+            }
+
+            fn probe_verdict(&self, _: &std::io::Error) -> (bool, bool) {
+                unreachable!("display never probes")
+            }
+
+            fn label(&self) -> String {
+                "peer".into()
+            }
+
+            fn has_lua(&self) -> bool {
+                false
+            }
+
+            fn session_list_view(&self, _: u16, _: Option<(&str, &str)>) -> Option<SessionView> {
+                Some(self.0.clone())
+            }
+        }
+
+        let a = session("alpha", "a");
+        let mut b = session("beta", "b");
+        let rendered = RenderedPeer(SessionView::new(
+            vec![a.clone(), b.clone()],
+            1,
+            vec![
+                ViewEntry {
+                    name: "beta".into(),
+                    instance_id: "b".into(),
+                    lines: vec!["beta".into()],
+                },
+                ViewEntry {
+                    name: "alpha".into(),
+                    instance_id: "a".into(),
+                    lines: vec!["alpha".into()],
+                },
+            ],
+        ));
+        b.unavailable = true;
+        let mut ui = Ui::new(vec![a, b], "sh", None);
+        refresh_list_text(&rendered, &mut ui, 80, Some("beta"));
+        assert_eq!(ui.sessions[0].name, "beta");
+        assert_eq!(ui.selected, 0);
+        assert_eq!(
+            ui.session_state("beta", Some("b")),
+            SelectedSession::Unavailable(0)
+        );
+    }
+
+    #[test]
     fn duplicate_names_block_ui_focus_composer_and_confirmation() {
         let mut ui = Ui::new(
             vec![session("proof", "first"), session("proof", "second")],
@@ -5623,13 +5786,17 @@ mod peer_view_fit_acceptance {
                 }
             }
         }
-        for (proof, expected) in [(Some("new".into()), "changed"), (None, "cannot prove")] {
+        use crate::session_preview::CaptureFailure;
+        for (proof, expected) in [
+            (Some("new".into()), CaptureFailure::Replaced),
+            (None, CaptureFailure::UnverifiedInstance),
+        ] {
             let port =
                 super::remote_port::RemotePort::with_link("peer", std::sync::Arc::new(Peer(proof)));
             let mut ui = Ui::new(vec![session("proof", "old")], "sh", None);
             let error = capture_preview(&port, &mut ui, "proof")
                 .expect_err("unbound preview must be unavailable");
-            assert!(error.contains(expected), "unexpected refusal: {error}");
+            assert_eq!(error, expected.message());
         }
     }
 
