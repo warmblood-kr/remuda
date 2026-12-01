@@ -225,6 +225,24 @@ fn push_run_fragment(row: &mut Vec<StyledRun>, run: &StyledRun, range: Range<usi
     }
 }
 
+/// Foreground and background of a run. Faint text keeps its hue and moves
+/// toward the background, so a suggestion reads apart from typed text.
+fn run_colors(run: &StyledRun) -> (u32, u32) {
+    let (fg, bg) = if run.inverse {
+        (color(run.bg, BG), color(run.fg, FG))
+    } else {
+        (color(run.fg, FG), color(run.bg, BG))
+    };
+    if !run.dim {
+        return (fg, bg);
+    }
+    let channel = |shift: u32| {
+        let (fg, bg) = ((fg >> shift) & 0xff, (bg >> shift) & 0xff);
+        ((fg * 3 + bg * 2) / 5) << shift
+    };
+    (channel(16) | channel(8) | channel(0), bg)
+}
+
 fn render_run(
     run: &StyledRun,
     start: usize,
@@ -232,11 +250,7 @@ fn render_run(
     link: Option<(&LinkHandler, &TextSelection)>,
     (row_index, run_index): (usize, usize),
 ) -> (AnyElement, HitRun) {
-    let (fg, bg) = if run.inverse {
-        (color(run.bg, BG), color(run.fg, FG))
-    } else {
-        (color(run.fg, FG), color(run.bg, BG))
-    };
+    let (fg, bg) = run_colors(run);
     let text = StyledText::new(run.text.clone()).with_highlights(selected.map(|range| {
         (
             range,
@@ -591,6 +605,21 @@ mod tests {
         assert_eq!(at(0., 0.), Some((1, 1)));
         assert_eq!(cell_at(gpui::point(px(1.), px(1.)), None, size), None);
         assert_eq!(cell_at(gpui::point(px(1.), px(1.)), bounds, None), None);
+    }
+
+    #[test]
+    fn faint_text_is_drawn_between_its_color_and_the_background() {
+        let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
+        assert_eq!(run_colors(&run), (FG, BG));
+        run.dim = true;
+        let (faint, bg) = run_colors(&run);
+        assert_eq!(bg, BG);
+        assert_eq!(faint, 0x919398);
+        run.fg = Color::Rgb(255, 0, 0);
+        run.bg = Color::Rgb(0, 0, 0);
+        assert_eq!(run_colors(&run), (0x990000, 0x000000));
+        run.inverse = true;
+        assert_eq!(run_colors(&run), (0x660000, 0xff0000));
     }
 
     #[test]

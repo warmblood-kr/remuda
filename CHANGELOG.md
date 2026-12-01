@@ -1,5 +1,8 @@
 # Changelog
 
+- GUI: faint terminal text is drawn dimmer than normal text, so an agent's
+  suggested prompt reads apart from what was typed. It was drawn at full
+  brightness before.
 - GUI: while input is active on a local session, the mouse wheel goes to a
   program that asked for mouse reports, as it does in `remuda attach`. It
   scrolled nothing there before, because a full-screen program has no history.
