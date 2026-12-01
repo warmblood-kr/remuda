@@ -1,9 +1,10 @@
 use crate::cluster_status::Reachability;
 use crate::theme::theme;
-use crate::{
-    CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget, LocalGui,
-    Peer, Session,
+use crate::workspace_catalog::{
+    CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
 };
+use crate::workspace_session::{session_rows, Session};
+use crate::LocalGui;
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
     Render, ScrollEvent, ScrollSource, StatefulInteractiveElement, Styled, Subscription,
@@ -19,6 +20,7 @@ use remuda_native::{
             PairedCatalogRefresh, PairedConnection, PairedInvitation as Invitation, PairedProfile,
         },
     },
+    remote_front::WorkspacePeerInfo as Peer,
     SystemWallClock,
 };
 use security_framework::{
@@ -1059,10 +1061,7 @@ impl CatalogState {
                     let validated = view
                         .validate_for_display(None, join::CLIENT_SESSION_VIEW_WIDTH)
                         .ok()?;
-                    Some(crate::session_rows(
-                        validated.sessions().to_vec(),
-                        Some(view),
-                    ))
+                    Some(session_rows(validated.sessions().to_vec(), Some(view)))
                 })
                 .or_else(|| {
                     node.sessions.map(|rows| {

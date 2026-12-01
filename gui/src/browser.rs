@@ -1,4 +1,5 @@
 use crate::theme::theme;
+use crate::workspace_session::Selection;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
@@ -1324,7 +1325,7 @@ impl Browser {
 
     pub(crate) fn terminal_link_handler(
         browser: gpui::WeakEntity<Self>,
-        selection: Option<&crate::Selection>,
+        selection: Option<&Selection>,
     ) -> terminal_view::LinkHandler {
         let selection = selection.cloned();
         std::rc::Rc::new(move |uri, _, cx| {
@@ -2190,7 +2191,7 @@ impl DocumentAccess {
         }
     }
 
-    fn terminal_origin(&self, selection: Option<&crate::Selection>) -> FileLinkOrigin {
+    fn terminal_origin(&self, selection: Option<&Selection>) -> FileLinkOrigin {
         let Some(selection) = selection else {
             return FileLinkOrigin::Unavailable;
         };
@@ -2773,7 +2774,7 @@ mod tests {
         let uri = url::Url::from_file_path(source).unwrap();
         let local = DocumentAccess::new(DeliveryConnection::Local, None);
         let disconnected = DocumentAccess::new(DeliveryConnection::Unsupported, None);
-        let local_selection = crate::Selection {
+        let local_selection = Selection {
             peer: None,
             name: "session".into(),
             instance: "instance".into(),
@@ -2784,7 +2785,7 @@ mod tests {
         assert!(
             read_linked_file(uri, disconnected.terminal_origin(Some(&local_selection))).is_err()
         );
-        let peer_selection = crate::Selection {
+        let peer_selection = Selection {
             peer: Some("peer".into()),
             ..local_selection
         };

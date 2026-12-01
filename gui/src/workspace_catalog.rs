@@ -1,6 +1,7 @@
 //! Workspace catalog state and polling strategies, separate from window effects.
 use crate::cluster_status::{PeerStatus, Reachability};
-use crate::{peer_is_unique, Peer, Selection, Session, STALE_HELPER};
+use crate::workspace_session::{Selection, Session};
+use crate::STALE_HELPER;
 use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
@@ -9,11 +10,24 @@ use remuda_core::session_identity::{
 use remuda_core::workspace_catalog::CatalogSnapshot;
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use remuda_native::catalog_observation::{ObservedCatalog, REMOTE_RETENTION};
+use remuda_native::remote_front::WorkspacePeerInfo as Peer;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
     time::{Duration, Instant, SystemTime},
 };
+
+pub(super) fn peer_is_unique(peers: &[Peer], fingerprint: &str) -> bool {
+    !fingerprint.is_empty()
+        && peers
+            .iter()
+            .filter(|p| p.fingerprint == fingerprint)
+            .count()
+            == 1
+        && peers
+            .iter()
+            .any(|p| p.fingerprint == fingerprint && p.admitted)
+}
 
 const DIRECTORY_PERIOD: Duration = Duration::from_secs(2);
 const SESSION_PERIOD: Duration = Duration::from_secs(5);

@@ -1,5 +1,7 @@
 use crate::terminal_view::Screen;
-use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
+use crate::workspace_catalog::peer_is_unique;
+use crate::workspace_session::Selection;
+use crate::{discover_peers, worker_deadline};
 use remuda_core::agent::Size;
 use remuda_core::protocol::Request;
 use remuda_native::session_port::{RemotePort, SessionPort};
@@ -76,7 +78,7 @@ impl From<CaptureFailure> for Failure {
 
 pub(crate) enum Source {
     Worker,
-    Ssh(crate::SshWorkspace),
+    Ssh(crate::ssh_workspace::SshWorkspace),
     #[cfg(target_os = "ios")]
     Paired(remuda_native::net::paired_workspace::BoundPairedSession),
     Unavailable,

@@ -1,6 +1,6 @@
 //! A single attached view's instance-bound input. The view owns focus,
 //! currentness and the corresponding strict preview generation.
-use crate::{input_helper::InputHelper, Selection};
+use crate::{input_helper::InputHelper, workspace_session::Selection};
 use gpui::Keystroke;
 use remuda_native::strict_input::MAX_BATCH;
 use std::{cell::RefCell, io, time::Duration};
