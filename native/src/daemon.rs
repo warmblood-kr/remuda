@@ -822,7 +822,7 @@ fn resolve_listener_bind(
 
 struct DaemonListenerControl {
     task: Mutex<ListenerTask>,
-    workspace_documents: Mutex<crate::net::browser_delivery::Delivery>,
+    workspace_documents: Mutex<crate::document_delivery::Delivery>,
 }
 
 impl DaemonListenerControl {
@@ -2682,25 +2682,23 @@ fn handle_request(
                 .unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &result)
         }
-        Request::WorkspaceDocument(operation) => {
-            use remuda_core::protocol::WorkspaceDocumentOp;
-            if matches!(&operation,
-                WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. }
-                    if instance.starts_with(OPERATOR_SUBSCRIBER_PREFIX)
-            ) {
-                return reply(
-                    &stream,
-                    &workspace_document_reply(crate::net::browser::Reply::Denied),
-                );
-            }
-            reply(&stream, &workspace_document(&listener_task, operation))
-        }
+        Request::WorkspaceDocument(operation) => reply(
+            &stream,
+            &crate::net::workspace_documents::respond_local(
+                &listener_task.workspace_documents,
+                operation,
+            ),
+        ),
         Request::WorkspaceOperatorDocument {
             operator_key,
             operation,
         } => reply(
             &stream,
-            &workspace_operator_document(&listener_task, &operator_key, operation),
+            &crate::net::workspace_documents::respond_operator(
+                &listener_task.workspace_documents,
+                &operator_key,
+                operation,
+            ),
         ),
         Request::BrowserPublishDocument { id, uri } => {
             let caller = caller_context(&stream, registry, accepted);
@@ -2896,7 +2894,7 @@ fn publish_browser_document(
             return Response::error(error);
         }
     }
-    if !crate::net::browser::valid_id(&id) {
+    if !crate::document_delivery::valid_id(&id) {
         return Response::error("invalid document request ID");
     }
     if !matches!(
@@ -2921,7 +2919,7 @@ fn publish_browser_document(
         session: session.clone(),
         instance_id: instance_id.clone(),
     };
-    let request = crate::net::browser::DocumentRequest {
+    let request = crate::document_delivery::DocumentRequest {
         id: id.clone(),
         uri: uri.clone(),
         origin: Some(origin.clone()),
@@ -2932,128 +2930,6 @@ fn publish_browser_document(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .publish_workspace(request, std::time::Instant::now());
     Response::BrowserDocumentPublished { origin, outcome }
-}
-
-const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
-
-fn operator_subscriber_id(key: &[u8; 32], window: &str) -> Option<String> {
-    use std::fmt::Write as _;
-
-    if !crate::net::browser::valid_id(window) {
-        return None;
-    }
-    let mut instance = OPERATOR_SUBSCRIBER_PREFIX.to_owned();
-    for byte in key {
-        write!(instance, "{byte:02x}").expect("formatting into a String cannot fail");
-    }
-    instance.push('-');
-    instance.push_str(window);
-    crate::net::browser::valid_id(&instance).then_some(instance)
-}
-
-fn workspace_operator_document(
-    listener: &DaemonListenerControl,
-    operator_key: &[u8; 32],
-    mut operation: remuda_core::protocol::WorkspaceDocumentOp,
-) -> Response {
-    use crate::net::browser::{self, Operation, Reply};
-    use remuda_core::protocol::WorkspaceDocumentOp;
-
-    match operation {
-        WorkspaceDocumentOp::Poll { ref mut instance }
-        | WorkspaceDocumentOp::Finish {
-            ref mut instance, ..
-        } => {
-            let Some(principal) = operator_subscriber_id(operator_key, instance) else {
-                return workspace_document_reply(Reply::Invalid);
-            };
-            *instance = principal;
-            workspace_document(listener, operation)
-        }
-        WorkspaceDocumentOp::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => workspace_document_reply(browser::paired_drive(Operation::ReadChunk {
-            uri,
-            offset,
-            revision,
-        })),
-        _ => workspace_document_reply(Reply::Denied),
-    }
-}
-
-fn workspace_document(
-    listener: &DaemonListenerControl,
-    operation: remuda_core::protocol::WorkspaceDocumentOp,
-) -> Response {
-    use crate::net::browser::{valid_id, Reply};
-    use remuda_core::protocol::WorkspaceDocumentOp;
-
-    let answer = match operation {
-        WorkspaceDocumentOp::Peers => {
-            let peers = crate::cluster::nodes().ok().flatten().map_or_else(
-                Vec::new,
-                |(local, registry)| {
-                    registry
-                        .authorized_nodes
-                        .into_iter()
-                        .filter(|peer| {
-                            peer.node_fp != local.node_fp
-                                && peer.endpoint.is_some()
-                                && peer.state == crate::cluster::registry::NodeState::Admitted
-                        })
-                        .take(16)
-                        .map(|peer| peer.node_fp)
-                        .collect()
-                },
-            );
-            Reply::WorkspacePeers(peers)
-        }
-        WorkspaceDocumentOp::List { directory, after } => {
-            match crate::net::browser::list_local_drive(directory.as_deref(), after.as_deref()) {
-                Ok(listing) => Reply::Directory(listing),
-                Err(_) => Reply::ReadFailed,
-            }
-        }
-        WorkspaceDocumentOp::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => crate::net::browser::workspace_document_read(&uri, offset, revision.as_deref()),
-        WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
-            let mut delivery = listener
-                .workspace_documents
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match delivery.poll(&instance, std::time::Instant::now()) {
-                Ok(event) => Reply::Event(event),
-                Err(outcome) => Reply::Outcome(outcome),
-            }
-        }
-        WorkspaceDocumentOp::Finish {
-            instance,
-            request,
-            outcome,
-        } if valid_id(&instance) => {
-            let mut delivery = listener
-                .workspace_documents
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if delivery.finish(&instance, &request, outcome, std::time::Instant::now()) {
-                Reply::Accepted
-            } else {
-                Reply::Denied
-            }
-        }
-        _ => Reply::Invalid,
-    };
-    workspace_document_reply(answer)
-}
-
-fn workspace_document_reply(answer: crate::net::browser::Reply) -> Response {
-    serde_json::to_string(&answer)
-        .map_or_else(|error| Response::error(error.to_string()), Response::Value)
 }
 
 fn caller_context(
@@ -5195,47 +5071,6 @@ fn reply(mut stream: &Stream, response: &Response) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn workspace_operator_subscribers_are_stable_and_device_scoped() {
-        let id = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
-        assert_eq!(
-            id,
-            super::operator_subscriber_id(&[1; 32], "window-1").unwrap()
-        );
-        assert_ne!(
-            id,
-            super::operator_subscriber_id(&[2; 32], "window-1").unwrap()
-        );
-        assert_ne!(
-            id,
-            super::operator_subscriber_id(&[1; 32], "window-2").unwrap()
-        );
-        assert!(id.starts_with(super::OPERATOR_SUBSCRIBER_PREFIX));
-        assert!(super::operator_subscriber_id(&[1; 32], "").is_none());
-        assert!(super::operator_subscriber_id(&[1; 32], "path/window").is_none());
-        assert!(super::operator_subscriber_id(&[1; 32], &"x".repeat(55)).is_none());
-
-        use crate::net::browser_delivery::{Delivery, DocumentRequest, Outcome};
-        let mut delivery = Delivery::default();
-        let now = std::time::Instant::now();
-        let request = DocumentRequest {
-            id: "open-1".into(),
-            uri: "remuda:///shared/test.md".into(),
-            origin: None,
-        };
-        assert_eq!(delivery.poll(&id, now), Ok(None));
-        assert_eq!(
-            delivery.publish_workspace(request.clone(), now),
-            Outcome::Pending
-        );
-        assert_eq!(delivery.poll(&id, now), Ok(Some(request.clone())));
-        let different_device = super::operator_subscriber_id(&[2; 32], "window-1").unwrap();
-        assert!(!delivery.finish(&different_device, &request, Outcome::Displayed, now));
-        let same_device_after_switch = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
-        assert!(delivery.finish(&same_device_after_switch, &request, Outcome::Displayed, now));
-        assert_eq!(delivery.poll(&id, now), Ok(None));
-    }
 
     /// A pid rewritten in the lock file is never seen half written: a
     /// reader always parses one whole pid (#713 reload_faults flake).

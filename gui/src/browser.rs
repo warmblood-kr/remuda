@@ -7,10 +7,9 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
 use remuda_core::agent::{AgentProcess, Size};
-use remuda_native::net::browser::{
-    ssh_arguments, Client, DocumentRequest, DriveListing, Operation, Outcome, Reply,
-};
-use remuda_native::net::workspace_documents::{self, DocumentSource, Receipt};
+use remuda_native::document_delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda_native::net::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
+use remuda_native::net::workspace_documents;
 use remuda_native::{CommandBuilder, PtyAgent};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -523,7 +522,7 @@ impl Browser {
         let (send_document, documents) = mpsc::sync_channel(1);
         let (displayed, results) = mpsc::channel();
         if access.subscribes() {
-            workspace_documents::subscribe(access.clone(), send_document, results);
+            document_delivery::subscribe(access.clone(), send_document, results);
         }
         let source = access.drive_source().map(Arc::new);
         let drive = source.clone().map(Drive::new);
@@ -2236,12 +2235,36 @@ impl DocumentAccess {
 impl DocumentSource for DocumentAccess {
     type Document = Document;
 
-    fn send(&self, operation: &Operation) -> std::io::Result<Reply> {
+    fn poll(&self, instance: &str) -> std::io::Result<Option<DocumentRequest>> {
         match &self.client {
-            Some(client) => client.send(operation).map_err(std::io::Error::other),
-            None => self
-                .connection
-                .workspace_request(workspace_documents::workspace_operation(operation)?),
+            Some(client) => client
+                .send(&Operation::Poll {
+                    instance: instance.to_owned(),
+                })
+                .map(Reply::into_polled_document)
+                .map_err(std::io::Error::other),
+            None => workspace_documents::poll(instance, |operation| {
+                self.connection.workspace_request(operation)
+            }),
+        }
+    }
+
+    fn finish(&self, instance: &str, receipt: Receipt) -> std::io::Result<()> {
+        match &self.client {
+            Some(client) => {
+                let (request, outcome) = receipt;
+                client
+                    .send(&Operation::Finish {
+                        instance: instance.to_owned(),
+                        request,
+                        outcome,
+                    })
+                    .map(|_| ())
+                    .map_err(std::io::Error::other)
+            }
+            None => workspace_documents::finish(instance, receipt, |operation| {
+                self.connection.workspace_request(operation)
+            }),
         }
     }
 

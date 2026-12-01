@@ -1,8 +1,9 @@
+use crate::document_delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
 use crate::net::browser::{
     read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
-    DocumentRequest, DriveListing, DriveReadError, Operation, Outcome, Reply,
+    DriveListing, DriveReadError, Reply,
 };
-use crate::net::workspace_documents::{self, DocumentSource, Receipt};
+use crate::net::workspace_documents;
 use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
@@ -34,7 +35,7 @@ impl Subscription {
         let (loaded, documents) = mpsc::sync_channel(1);
         let (receipts, results) = mpsc::channel();
         let discover_peers = Arc::new(AtomicBool::new(scope == Scope::Cluster));
-        workspace_documents::subscribe(
+        document_delivery::subscribe(
             TerminalDocuments {
                 connection,
                 peer: None,
@@ -305,8 +306,12 @@ impl TerminalDocuments {
 impl DocumentSource for TerminalDocuments {
     type Document = (DocumentRequest, String);
 
-    fn send(&self, operation: &Operation) -> io::Result<Reply> {
-        self.workspace(workspace_documents::workspace_operation(operation)?)
+    fn poll(&self, instance: &str) -> io::Result<Option<DocumentRequest>> {
+        workspace_documents::poll(instance, |operation| self.workspace(operation))
+    }
+
+    fn finish(&self, instance: &str, receipt: Receipt) -> io::Result<()> {
+        workspace_documents::finish(instance, receipt, |operation| self.workspace(operation))
     }
 
     fn read(&self, request: DocumentRequest) -> Result<Self::Document, Outcome> {

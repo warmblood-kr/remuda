@@ -1179,7 +1179,7 @@ fn authorize_remote_request_with_control(
         return match operation {
             WorkspaceDocumentOp::Poll { instance }
             | WorkspaceDocumentOp::Finish { instance, .. }
-                if instance.len() <= 63 && super::browser::valid_id(instance) =>
+                if instance.len() <= 63 && crate::document_delivery::valid_id(instance) =>
             {
                 Ok(())
             }
