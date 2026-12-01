@@ -1,6 +1,5 @@
 //! Terminal transport and preview lifetime configured when the workspace opens.
 
-use crate::browser::FileLinkOrigin;
 use crate::live_session::LiveSession;
 use crate::preview::{self, ViewportPolicy};
 use crate::workspace_catalog::CatalogState;
@@ -117,39 +116,6 @@ impl WorkspaceTerminal {
                 .as_ref()
                 .map_or(preview::Source::Unavailable, |workspace| {
                     preview::Source::Paired(workspace.terminal_transport(_selection))
-                }),
-        }
-    }
-
-    pub(super) fn file_link_origin(
-        &self,
-        _catalog: &CatalogState,
-        selection: Option<&Selection>,
-    ) -> FileLinkOrigin {
-        let Some(selection) = selection else {
-            return FileLinkOrigin::Unavailable;
-        };
-        match &self.connection {
-            Connection::Native => selection
-                .peer
-                .as_ref()
-                .map_or(FileLinkOrigin::Local, |peer| FileLinkOrigin::ClusterPeer {
-                    peer: peer.clone(),
-                    session: selection.name.clone(),
-                    instance: selection.instance.clone(),
-                }),
-            Connection::Ssh(connection) => FileLinkOrigin::ssh_session(
-                connection.clone(),
-                selection.peer.as_deref(),
-                &selection.name,
-                &selection.instance,
-            ),
-            #[cfg(target_os = "ios")]
-            Connection::Paired => _catalog
-                .paired
-                .as_ref()
-                .map_or(FileLinkOrigin::Unavailable, |workspace| {
-                    FileLinkOrigin::Paired(workspace.terminal_transport(selection))
                 }),
         }
     }

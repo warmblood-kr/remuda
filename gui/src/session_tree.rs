@@ -940,12 +940,9 @@ impl Render for LocalGui {
             tree.w(px(sidebar)).h_full()
         };
         let docs = self.documents.clone();
-        let file_origin = self
-            .terminal
-            .file_link_origin(&self.catalog_state, self.selection.as_ref());
-        let open_terminal_link = docs
-            .as_ref()
-            .map(|docs| browser::Browser::terminal_link_handler(docs.downgrade(), file_origin));
+        let open_terminal_link = docs.as_ref().map(|docs| {
+            browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
+        });
         let workspace_wide = browser::Browser::wide(window);
         let document_selected = docs
             .as_ref()

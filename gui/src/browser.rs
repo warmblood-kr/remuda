@@ -97,7 +97,7 @@ impl DriveSource {
 }
 
 #[derive(Clone)]
-pub(crate) enum FileLinkOrigin {
+enum FileLinkOrigin {
     #[cfg(target_os = "ios")]
     Paired(crate::ipad_pairing::PairedTransport),
     Local,
@@ -123,33 +123,6 @@ pub(crate) enum FileLinkOrigin {
         instance: String,
     },
     Unavailable,
-}
-
-impl FileLinkOrigin {
-    pub(crate) fn ssh_session(
-        workspace: crate::ssh_workspace::SshWorkspace,
-        peer: Option<&str>,
-        session: &str,
-        instance: &str,
-    ) -> Self {
-        match peer {
-            None => Self::BrowserPeer {
-                workspace,
-                session: session.to_owned(),
-                instance: instance.to_owned(),
-            },
-            Some(peer) => Self::WorkspacePeer {
-                connection: DeliveryConnection::Peer {
-                    via: Arc::new(DeliveryConnection::Ssh(workspace)),
-                    fingerprint: peer.to_owned(),
-                    poll_gate: Arc::default(),
-                },
-                peer: peer.to_owned(),
-                session: session.to_owned(),
-                instance: instance.to_owned(),
-            },
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -422,15 +395,8 @@ impl DocumentTab {
     }
 }
 
-enum BrowserMode {
-    #[cfg(target_os = "ios")]
-    Paired(crate::ipad_pairing::PairedDrive),
-    Standalone,
-    Local,
-    Ssh(crate::ssh_workspace::SshWorkspace),
-}
-
 pub(crate) struct Browser {
+    access: DocumentAccess,
     platform: crate::WorkspacePlatform,
     destination: String,
     embedded: bool,
@@ -521,8 +487,7 @@ pub fn open(
                 .detach();
                 Browser::new(
                     destination,
-                    BrowserMode::Standalone,
-                    client,
+                    DocumentAccess::new(DeliveryConnection::Unsupported, client),
                     terminal,
                     screen,
                     focus,
@@ -538,8 +503,7 @@ pub fn open(
 impl Browser {
     fn new(
         destination: String,
-        mode: BrowserMode,
-        client: Option<Client>,
+        access: DocumentAccess,
         terminal: Option<PtyAgent>,
         screen: Screen,
         focus: FocusHandle,
@@ -547,50 +511,20 @@ impl Browser {
     ) -> Self {
         let (send_document, documents) = mpsc::sync_channel(1);
         let (displayed, results) = mpsc::channel();
-        let remote = client.map(Arc::new);
-        let workspace_bus = match &mode {
-            BrowserMode::Standalone => false,
-            #[cfg(target_os = "ios")]
-            BrowserMode::Paired(drive) => drive.is_operator(),
-            _ => true,
-        };
-        if remote.is_some() || (!cfg!(test) && workspace_bus) {
-            let poller = remote.clone();
-            let origin = match &mode {
-                BrowserMode::Standalone => DeliveryConnection::Unsupported,
-                #[cfg(target_os = "ios")]
-                BrowserMode::Paired(drive) => DeliveryConnection::Paired(drive.clone()),
-                BrowserMode::Local => DeliveryConnection::Local,
-                BrowserMode::Ssh(workspace) => DeliveryConnection::Ssh(workspace.clone()),
-            };
-            let source = BrowserDocumentSource {
-                connection: origin,
-                client: poller,
-                poll_gate: Arc::default(),
-            };
-            workspace_documents::subscribe(source, send_document, results);
+        if access.subscribes() {
+            workspace_documents::subscribe(access.clone(), send_document, results);
         }
-        let source = remote
-            .map(DriveSource::Remote)
-            .or_else(|| match &mode {
-                BrowserMode::Local => Some(DriveSource::Local),
-                BrowserMode::Ssh(workspace) => Some(DriveSource::Workspace(
-                    DeliveryConnection::Ssh(workspace.clone()),
-                )),
-                BrowserMode::Standalone => None,
-                #[cfg(target_os = "ios")]
-                BrowserMode::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
-            })
-            .map(Arc::new);
+        let source = access.drive_source().map(Arc::new);
         let drive = source.clone().map(Drive::new);
         let assets = source.clone().map(Assets::new);
         #[cfg(any(target_os = "macos", windows))]
         let native_source = source.filter(|_| native_document::enabled());
         let platform = crate::WorkspacePlatform::current();
         Self {
+            embedded: access.embedded(),
+            access,
             platform,
             destination,
-            embedded: !matches!(mode, BrowserMode::Standalone),
             documents,
             displayed,
             document_tabs: Vec::new(),
@@ -625,8 +559,7 @@ impl Browser {
     pub(crate) fn local(client: Option<Client>, focus: FocusHandle, cx: &mut App) -> Self {
         Self::new(
             String::new(),
-            BrowserMode::Local,
-            client,
+            DocumentAccess::new(DeliveryConnection::Local, client),
             None,
             Screen::default(),
             focus,
@@ -642,8 +575,7 @@ impl Browser {
     ) -> Self {
         Self::new(
             String::new(),
-            BrowserMode::Paired(drive),
-            None,
+            DocumentAccess::new(DeliveryConnection::Paired(drive), None),
             None,
             Screen::default(),
             focus,
@@ -659,8 +591,7 @@ impl Browser {
     ) -> Self {
         Self::new(
             String::new(),
-            BrowserMode::Ssh(workspace),
-            client,
+            DocumentAccess::new(DeliveryConnection::Ssh(workspace), client),
             None,
             Screen::default(),
             focus,
@@ -1382,8 +1313,9 @@ impl Browser {
 
     pub(crate) fn terminal_link_handler(
         browser: gpui::WeakEntity<Self>,
-        origin: FileLinkOrigin,
+        selection: Option<&crate::Selection>,
     ) -> terminal_view::LinkHandler {
+        let selection = selection.cloned();
         std::rc::Rc::new(move |uri, _, cx| {
             use remuda_native::terminal_link::Target;
             match Target::parse(uri) {
@@ -1396,15 +1328,16 @@ impl Browser {
                 Some(Target::Web(url)) => cx.open_url(url.as_str()),
                 Some(Target::File(url)) => {
                     let _ = browser.update(cx, |this, cx| {
-                        let error = match (&mut this.drive, &origin) {
+                        let origin = this.access.terminal_origin(selection.as_ref());
+                        let error = match (&mut this.drive, origin) {
                             (_, FileLinkOrigin::Unavailable) | (None, _) => Some(
                                 "This connection cannot read files from the session's host.".into(),
                             ),
                             (Some(drive), _) if drive.pending => {
                                 Some("A document is already loading. Try again.".into())
                             }
-                            (Some(drive), _) => {
-                                drive.send(DriveAction::OpenFile(url, origin.clone()));
+                            (Some(drive), origin) => {
+                                drive.send(DriveAction::OpenFile(url, origin));
                                 drive.error.take()
                             }
                         };
@@ -1450,8 +1383,7 @@ impl Browser {
 
     fn terminal_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let panel_bounds = self.panel_bounds.clone();
-        let open =
-            Self::terminal_link_handler(cx.entity().downgrade(), FileLinkOrigin::Unavailable);
+        let open = Self::terminal_link_handler(cx.entity().downgrade(), None);
         div()
             .id("browser-terminal")
             .debug_selector(|| "browser-terminal".into())
@@ -2014,7 +1946,7 @@ impl Drop for Browser {
 }
 
 #[derive(Clone)]
-pub(crate) enum DeliveryConnection {
+enum DeliveryConnection {
     #[cfg(target_os = "ios")]
     Paired(crate::ipad_pairing::PairedDrive),
     Unsupported,
@@ -2180,13 +2112,92 @@ impl DeliveryConnection {
 }
 
 #[derive(Clone)]
-struct BrowserDocumentSource {
+struct DocumentAccess {
     connection: DeliveryConnection,
     client: Option<Arc<Client>>,
     poll_gate: Arc<std::sync::Mutex<()>>,
 }
 
-impl DocumentSource for BrowserDocumentSource {
+impl DocumentAccess {
+    fn new(connection: DeliveryConnection, client: Option<Client>) -> Self {
+        Self {
+            connection,
+            client: client.map(Arc::new),
+            poll_gate: Arc::default(),
+        }
+    }
+
+    fn embedded(&self) -> bool {
+        !matches!(self.connection, DeliveryConnection::Unsupported)
+    }
+
+    fn subscribes(&self) -> bool {
+        self.client.is_some()
+            || (!cfg!(test)
+                && match &self.connection {
+                    DeliveryConnection::Local | DeliveryConnection::Ssh(_) => true,
+                    #[cfg(target_os = "ios")]
+                    DeliveryConnection::Paired(drive) => drive.is_operator(),
+                    DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => false,
+                })
+    }
+
+    fn drive_source(&self) -> Option<DriveSource> {
+        if let Some(client) = &self.client {
+            return Some(DriveSource::Remote(client.clone()));
+        }
+        match &self.connection {
+            DeliveryConnection::Local => Some(DriveSource::Local),
+            DeliveryConnection::Ssh(_) => Some(DriveSource::Workspace(self.connection.clone())),
+            #[cfg(target_os = "ios")]
+            DeliveryConnection::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
+            DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => None,
+        }
+    }
+
+    fn terminal_origin(&self, selection: Option<&crate::Selection>) -> FileLinkOrigin {
+        let Some(selection) = selection else {
+            return FileLinkOrigin::Unavailable;
+        };
+        let peer = selection.peer.as_deref();
+        let name = &selection.name;
+        let id = &selection.instance;
+        match (&self.connection, peer) {
+            (DeliveryConnection::Local, None) => FileLinkOrigin::Local,
+            (DeliveryConnection::Local, Some(peer)) => FileLinkOrigin::ClusterPeer {
+                peer: peer.to_owned(),
+                session: name.clone(),
+                instance: id.clone(),
+            },
+            (DeliveryConnection::Ssh(workspace), None) => FileLinkOrigin::BrowserPeer {
+                workspace: workspace.clone(),
+                session: name.clone(),
+                instance: id.clone(),
+            },
+            (DeliveryConnection::Ssh(_), Some(peer)) => FileLinkOrigin::WorkspacePeer {
+                connection: self.peer_connection(peer.to_owned()),
+                peer: peer.to_owned(),
+                session: name.clone(),
+                instance: id.clone(),
+            },
+            #[cfg(target_os = "ios")]
+            (DeliveryConnection::Paired(drive), peer) => drive
+                .terminal_file_source(peer, name, id)
+                .map_or(FileLinkOrigin::Unavailable, FileLinkOrigin::Paired),
+            _ => FileLinkOrigin::Unavailable,
+        }
+    }
+
+    fn peer_connection(&self, fingerprint: String) -> DeliveryConnection {
+        DeliveryConnection::Peer {
+            via: Arc::new(self.connection.clone()),
+            fingerprint,
+            poll_gate: self.poll_gate.clone(),
+        }
+    }
+}
+
+impl DocumentSource for DocumentAccess {
     type Document = Document;
 
     fn send(&self, operation: &Operation) -> std::io::Result<Reply> {
@@ -2223,11 +2234,7 @@ impl DocumentSource for BrowserDocumentSource {
 
     fn peer(&self, fingerprint: String) -> Option<Self> {
         Some(Self {
-            connection: DeliveryConnection::Peer {
-                via: Arc::new(self.connection.clone()),
-                fingerprint,
-                poll_gate: self.poll_gate.clone(),
-            },
+            connection: self.peer_connection(fingerprint),
             client: None,
             poll_gate: self.poll_gate.clone(),
         })
@@ -2703,9 +2710,32 @@ mod tests {
         let source = directory.path().join("linked file.md");
         std::fs::write(&source, "# Linked document").unwrap();
         let uri = url::Url::from_file_path(source).unwrap();
-        let document = read_linked_file(uri.clone(), FileLinkOrigin::Local).unwrap();
+        let local = DocumentAccess::new(DeliveryConnection::Local, None);
+        let disconnected = DocumentAccess::new(DeliveryConnection::Unsupported, None);
+        let local_selection = crate::Selection {
+            peer: None,
+            name: "session".into(),
+            instance: "instance".into(),
+        };
+        let document =
+            read_linked_file(uri.clone(), local.terminal_origin(Some(&local_selection))).unwrap();
         assert_eq!(document.media.title, "Linked document");
-        assert!(read_linked_file(uri, FileLinkOrigin::Unavailable).is_err());
+        assert!(
+            read_linked_file(uri, disconnected.terminal_origin(Some(&local_selection))).is_err()
+        );
+        let peer_selection = crate::Selection {
+            peer: Some("peer".into()),
+            ..local_selection
+        };
+        assert!(matches!(
+            local.terminal_origin(Some(&peer_selection)),
+            FileLinkOrigin::ClusterPeer { peer, session, instance }
+                if peer == "peer" && session == "session" && instance == "instance"
+        ));
+        assert!(matches!(
+            local.terminal_origin(None),
+            FileLinkOrigin::Unavailable
+        ));
     }
 
     #[test]
@@ -2857,6 +2887,7 @@ mod tests {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             Browser {
+                access: DocumentAccess::new(DeliveryConnection::Unsupported, None),
                 platform: crate::WorkspacePlatform::current(),
                 destination: "pilot".into(),
                 embedded: false,

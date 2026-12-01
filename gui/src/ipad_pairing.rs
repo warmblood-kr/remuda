@@ -318,6 +318,22 @@ impl PairedDrive {
         Ok(response)
     }
 
+    pub(crate) fn terminal_file_source(
+        &self,
+        peer: Option<&str>,
+        name: &str,
+        instance: &str,
+    ) -> Option<PairedTransport> {
+        let node = peer.or(self.profile.issuer.as_deref())?.to_owned();
+        Some(
+            self.document_source(&remuda_core::protocol::BrowserDocumentOrigin {
+                node,
+                session: name.to_owned(),
+                instance_id: instance.to_owned(),
+            }),
+        )
+    }
+
     pub(crate) fn document_source(
         &self,
         origin: &remuda_core::protocol::BrowserDocumentOrigin,
