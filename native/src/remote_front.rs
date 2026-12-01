@@ -645,6 +645,15 @@ fn authorize_input(
     validate_batch(client_id, seq, bytes).map(|_| ())
 }
 
+fn authorize_resize(size: remuda_core::Size) -> Result<(), String> {
+    if size.cols() > remuda_core::Size::MAX_RESIZE_COLS
+        || size.rows() > remuda_core::Size::MAX_RESIZE_ROWS
+    {
+        return Err("remote resize exceeds viewport limits".into());
+    }
+    Ok(())
+}
+
 /// Explicit request allowlist; new variants need a policy decision.
 /// Threat model: Sync is read-only and bounded; Eval and writes stay refused.
 pub fn authorize(request: &Request) -> Result<(), String> {
@@ -685,14 +694,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::ClearInput { .. } => Err(refusal("ClearInput")),
         Request::Send { .. } => Err(refusal("Send")),
         Request::Feed { .. } => Err(refusal("Feed")),
-        Request::ResizeSession { size, .. } => {
-            if size.cols() > remuda_core::Size::MAX_RESIZE_COLS
-                || size.rows() > remuda_core::Size::MAX_RESIZE_ROWS
-            {
-                return Err("remote resize exceeds viewport limits".into());
-            }
-            Ok(())
-        }
+        Request::ResizeSession { size, .. } => authorize_resize(*size),
         Request::Resize { .. } => Err(refusal("Resize")),
         Request::RefreshSession { .. } => Err(refusal("RefreshSession")),
         Request::Capture { .. } => Err(refusal("Capture")),
