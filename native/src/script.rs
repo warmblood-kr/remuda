@@ -1246,21 +1246,7 @@ pub(crate) fn bindings(
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    // In-process, not a loopback: the image always runs inside the same
-    // daemon this `Registry` belongs to (image.rs), so asking over the wire
-    // for an answer this call already has bought nothing but a socket round
-    // trip on every non-skip_list tick refresh. See steps/031.
-    let image_for_ls = image.clone();
-    table.set(
-        "ls",
-        lua.create_function(move |lua, ()| {
-            if !crate::daemon::keep_exited() {
-                crate::daemon::reap_and_notify(&registry, &image_for_ls);
-            }
-            value(lua, Response::Sessions(registry.list()))
-        })?,
-    )?;
-
+    session_list_binding(lua, &table, registry, image.clone())?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1377,6 +1363,24 @@ pub(crate) fn bindings(
     removed_sleep_error(lua, &table)?;
 
     Ok(table)
+}
+
+fn session_list_binding(
+    lua: &Lua,
+    table: &Table,
+    registry: Arc<remuda_core::Registry>,
+    image: crate::image::Image,
+) -> mlua::Result<()> {
+    // The image and registry share a daemon, so each refresh can read it in process.
+    table.set(
+        "ls",
+        lua.create_function(move |lua, ()| {
+            if !crate::daemon::keep_exited() {
+                crate::daemon::reap_and_notify(&registry, &image);
+            }
+            value(lua, Response::Sessions(registry.list()))
+        })?,
+    )
 }
 
 fn removed_sleep_error(lua: &Lua, table: &Table) -> mlua::Result<()> {
