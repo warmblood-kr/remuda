@@ -8,6 +8,7 @@ pub mod frame;
 pub mod http_client;
 pub mod join;
 pub mod listener;
+pub mod paired_workspace;
 pub mod replay;
 pub mod workspace_documents;
 

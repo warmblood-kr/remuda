@@ -76,7 +76,7 @@ pub(crate) enum Source {
     Worker,
     Ssh(crate::SshWorkspace),
     #[cfg(target_os = "ios")]
-    Paired(crate::ipad_pairing::PairedTransport),
+    Paired(remuda_native::net::paired_workspace::BoundPairedSession),
     Unavailable,
 }
 
@@ -91,7 +91,23 @@ impl Source {
             Self::Worker => worker_preview(selection, resize, scroll),
             Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
             #[cfg(target_os = "ios")]
-            Self::Paired(transport) => transport.screen(scroll).map_err(Into::into),
+            Self::Paired(transport) => {
+                use remuda_native::session_preview::decode_capture;
+
+                let reply = transport
+                    .capture(scroll)
+                    .map_err(|error| CaptureFailure::from_io(&error))?;
+                decode_capture(
+                    Ok(reply),
+                    Some(transport.instance_id()),
+                    CaptureIdentity::Exact,
+                    PreviewOutput::Compact,
+                    true,
+                )
+                .map_err(|error| error.failure)
+                .and_then(styled)
+                .map_err(Into::into)
+            }
             Self::Unavailable => Err(CaptureFailure::Unavailable.into()),
         }
     }

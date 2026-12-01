@@ -30,8 +30,6 @@ mod live_session;
 mod macos_lifecycle;
 #[cfg(any(target_os = "macos", windows))]
 mod native_document;
-#[cfg(any(target_os = "ios", test))]
-mod paired_route;
 mod preview;
 mod terminal_view;
 mod theme;

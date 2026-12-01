@@ -622,6 +622,7 @@ mod tests {
                 instance_id: Some("instance".into()),
                 alive: true,
                 unavailable: false,
+                mouse_tracking: false,
                 decoration: None,
                 leader: None,
             }

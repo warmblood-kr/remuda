@@ -64,11 +64,11 @@ impl LiveSession {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn paired(
-        transport: crate::ipad_pairing::PairedTransport,
+        transport: remuda_native::net::paired_workspace::BoundPairedSession,
         selection: &Selection,
         compose: bool,
     ) -> io::Result<Self> {
-        let cancelled = transport.cancelled.clone();
+        let cancelled = transport.cancellation();
         Ok(Self {
             input: InputHelper::with_input_transport(
                 transport,

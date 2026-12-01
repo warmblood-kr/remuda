@@ -14,7 +14,7 @@ enum Connection {
     Ssh(SshWorkspace),
     Disconnected(String),
     #[cfg(target_os = "ios")]
-    Paired(crate::ipad_pairing::PairedConnection),
+    Paired(remuda_native::net::paired_workspace::PairedConnection),
 }
 
 pub(super) struct WorkspaceTerminal {
@@ -57,7 +57,9 @@ impl WorkspaceTerminal {
     }
 
     #[cfg(target_os = "ios")]
-    pub(super) fn paired(connection: crate::ipad_pairing::PairedConnection) -> Self {
+    pub(super) fn paired(
+        connection: remuda_native::net::paired_workspace::PairedConnection,
+    ) -> Self {
         Self::new(
             Connection::Paired(connection),
             ViewportPolicy::Reflow,
@@ -74,7 +76,10 @@ impl WorkspaceTerminal {
             Connection::Ssh(connection) => connection.destination().into(),
             Connection::Disconnected(destination) => destination.as_str().into(),
             #[cfg(target_os = "ios")]
-            Connection::Paired(connection) => connection.primary_label().into(),
+            Connection::Paired(connection) => connection
+                .primary_label()
+                .unwrap_or_else(|| "Cluster".into())
+                .into(),
         }
     }
 
@@ -101,7 +106,11 @@ impl WorkspaceTerminal {
             #[cfg(target_os = "ios")]
             Connection::Paired(connection) => {
                 let transport = connection
-                    .terminal_transport(selection)
+                    .bind(
+                        selection.peer.as_deref(),
+                        &selection.name,
+                        &selection.instance,
+                    )
                     .ok_or_else(|| io::Error::other("Paired terminal route unavailable"))?;
                 LiveSession::paired(transport, selection, compose)
             }
@@ -115,7 +124,11 @@ impl WorkspaceTerminal {
             Connection::Disconnected(_) => preview::Source::Unavailable,
             #[cfg(target_os = "ios")]
             Connection::Paired(connection) => connection
-                .terminal_transport(_selection)
+                .bind(
+                    _selection.peer.as_deref(),
+                    &_selection.name,
+                    &_selection.instance,
+                )
                 .map_or(preview::Source::Unavailable, preview::Source::Paired),
         }
     }
