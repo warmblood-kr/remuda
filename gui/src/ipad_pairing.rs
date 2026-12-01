@@ -1103,9 +1103,8 @@ impl CatalogState {
                     effects.push(CatalogEffect::ExpandPeer(fingerprint.clone()));
                 }
                 let mut remote = previous_sessions.remove(&fingerprint).unwrap_or_default();
-                let observed = remote.rows.observe(rows.ok_or(())).is_ok();
+                let observed = remote.observe_rows(rows.ok_or(())).is_ok();
                 remote.status.state = if observed {
-                    remote.status.last_updated_at = Some(std::time::SystemTime::now());
                     Reachability::Reachable
                 } else if *misses >= 3 || remote.status.state == Reachability::Unknown {
                     Reachability::Offline

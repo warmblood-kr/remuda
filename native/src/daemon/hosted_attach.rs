@@ -6,6 +6,7 @@
 //! through a human grant (one per attach; a newer attach takes over). A host
 //! too old to grant gets a read-only view, and the first key shows a notice.
 use crate::ipc::{self, Stream, TryClone};
+use crate::terminal_output::render_styled_row;
 use remuda_core::agent::{
     Cursor, MouseEncoding, MouseMode, ScreenSnapshot, StyledCell, TerminalModes,
 };
@@ -289,7 +290,7 @@ pub(super) fn modes(before: Option<TerminalModes>, after: Option<TerminalModes>)
 
 fn paint_row(out: &mut String, index: usize, row: &[StyledCell]) {
     let _ = write!(out, "\x1b[{};1H\x1b[0m", index + 1);
-    out.push_str(&crate::tui::render_styled_row(row));
+    out.push_str(&render_styled_row(row));
     out.push_str("\x1b[0m\x1b[K");
 }
 

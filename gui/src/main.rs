@@ -1252,7 +1252,7 @@ impl LocalGui {
                         .remote_sessions
                         .get(&fp)
                         .is_none_or(|peer| {
-                            !peer.rows.is_current() && peer.refresh.active().is_none()
+                            !peer.rows_are_current() && peer.refresh.active().is_none()
                         })
                 {
                     self.refresh_peer(fp);
@@ -2616,7 +2616,9 @@ mod tests {
         view.update(cx, |gui, cx| {
             for (id, row_name) in [("a", "remote-a"), ("b", "remote-b")] {
                 let state = gui.catalog_state.remote_sessions.get_mut(id).unwrap();
-                state.rows.replace(vec![row(row_name)]);
+                state
+                    .observe_rows(Ok::<_, ()>(vec![row(row_name)]))
+                    .unwrap();
                 state.loading = false;
             }
             cx.notify();
@@ -2698,6 +2700,13 @@ mod tests {
         assert!(gui.expanded_peers.contains("full-a"));
         assert!(!gui.peer_current("full-a"));
     }
+    fn observed_peer_rows(rows: Vec<Session>) -> PeerSessions {
+        let mut peer = PeerSessions::default();
+        peer.observe_rows(Ok::<_, ()>(rows)).unwrap();
+        peer.status.state = cluster_status::Reachability::Reachable;
+        peer
+    }
+
     fn row(name: &str) -> Session {
         Session {
             name: name.into(),
@@ -3152,13 +3161,9 @@ mod tests {
         let mut gui = LocalGui::new();
         pause_preview_worker(&mut gui);
         gui.catalog_state.peers = vec![peer("full", "peer")];
-        gui.catalog_state.remote_sessions.insert(
-            "full".into(),
-            PeerSessions {
-                rows: remuda_core::workspace_catalog::CatalogSnapshot::new(vec![row("one")]),
-                ..Default::default()
-            },
-        );
+        gui.catalog_state
+            .remote_sessions
+            .insert("full".into(), observed_peer_rows(vec![row("one")]));
         gui.select_session(Some("full".into()), row("one"));
         let selected = gui.selection.clone().unwrap();
 
@@ -3207,13 +3212,9 @@ mod tests {
         let mut gui = LocalGui::new();
         let old = pause_preview_worker(&mut gui);
         gui.catalog_state.peers = vec![peer("full", "peer")];
-        gui.catalog_state.remote_sessions.insert(
-            "full".into(),
-            PeerSessions {
-                rows: remuda_core::workspace_catalog::CatalogSnapshot::new(vec![row("one")]),
-                ..Default::default()
-            },
-        );
+        gui.catalog_state
+            .remote_sessions
+            .insert("full".into(), observed_peer_rows(vec![row("one")]));
         gui.select_session(Some("full".into()), row("one"));
         gui.catalog_state.peers[0].admitted = false;
         gui.preview_sender
@@ -3297,6 +3298,93 @@ mod tests {
             cx.debug_bounds("sidebar-divider").unwrap().size.width,
             px(20.)
         );
+    }
+
+    #[gpui::test]
+    fn remote_composer_keeps_fresh_list_evidence_during_a_foreground_refresh(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            gui.catalog_state.pause_peer_worker();
+            gui.catalog_state.peers = vec![peer("full", "peer")];
+            gui.catalog_state
+                .remote_sessions
+                .insert("full".into(), observed_peer_rows(vec![row("one")]));
+            gui.select_session(Some("full".into()), row("one"));
+
+            let editor = line_input::LineInput::with_history(
+                Default::default(),
+                gui.platform.composer,
+                window,
+                cx,
+            );
+            assert!(editor.insert("keep this draft", window, cx));
+            gui.line_submission.queued(editor.bytes(cx).unwrap());
+            gui.line_input = Some(editor);
+            assert!(gui.input_current());
+
+            gui.refresh_peer("full".into());
+            let pending = gui.catalog_state.start_test_peer_job();
+            assert!(
+                gui.input_current(),
+                "a pending List is not evidence of disconnect"
+            );
+            assert!(gui.line_submission.is_pending());
+            gui.catalog_state
+                .remote_sender
+                .send((pending, Err("peer offline".into())))
+                .unwrap();
+            gui.drain();
+            assert!(!gui.input_current());
+            assert!(!gui.line_submission.is_pending());
+            assert_eq!(
+                gui.live_notice,
+                Some("Input outcome unconfirmed · check the terminal before retrying")
+            );
+
+            gui.catalog_state.pause_peer_worker();
+            gui.refresh_peer("full".into());
+            let next = gui.catalog_state.start_test_peer_job();
+            gui.catalog_state
+                .remote_sender
+                .send((next, Ok(vec![row("one")])))
+                .unwrap();
+            gui.drain();
+            assert!(gui.input_current());
+            assert!(
+                !gui.line_submission.is_pending(),
+                "recovery must not resend"
+            );
+            let selected = gui.selection.clone().unwrap();
+            assert!(gui.catalog_state.peer_current("full"));
+            gui.catalog_state
+                .remote_sessions
+                .get_mut("full")
+                .unwrap()
+                .rows
+                .replace_at(
+                    vec![row("one")],
+                    Instant::now(),
+                    SystemTime::now() - remuda_native::catalog_observation::REMOTE_RETENTION,
+                );
+            assert_eq!(gui.selection_state(&selected), SelectedSession::Stale);
+            assert_eq!(
+                gui.catalog_state.peer_status("full").unwrap().state,
+                cluster_status::Reachability::Connecting
+            );
+            assert!(
+                !gui.input_current(),
+                "expiry stops input even with an admitted route"
+            );
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                b"keep this draft\r"
+            );
+            gui
+        });
+        assert!(cx.debug_bounds("line-composer").is_some());
     }
 
     #[gpui::test]

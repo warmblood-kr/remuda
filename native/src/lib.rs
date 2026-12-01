@@ -5,6 +5,7 @@
 //! crate already proves. Cargo enforces the direction: `remuda-core` does not
 //! depend on this crate and cannot be made to.
 
+pub mod catalog_observation;
 pub mod child_guard;
 pub mod cli_parse;
 pub mod cli_spec_check;
@@ -65,6 +66,7 @@ mod staged_socket;
 pub(crate) mod storage;
 pub mod strict_input;
 pub mod terminal_link;
+mod terminal_output;
 pub mod text;
 pub mod tick;
 pub mod tui;

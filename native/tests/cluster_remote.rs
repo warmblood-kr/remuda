@@ -3937,10 +3937,13 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         &primary_invite.issuer_static_pubkey
     )
     .is_err());
-    if let Some((connection, bound, uri, body)) = paired_file {
+    if let Some((connection, bound, uri, body)) = &paired_file {
         use remuda_native::net::browser::DriveReadError;
 
-        assert_eq!(bound.read_session_file(uri.as_str()).unwrap(), body);
+        assert_eq!(
+            bound.read_session_file(uri.as_str()).unwrap(),
+            body.as_slice()
+        );
         let stale = connection
             .bind(Some(&target.node), &target.name, "replaced-instance")
             .unwrap();
@@ -4035,10 +4038,11 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert!(matches!(submit(&input), Response::Error(_)));
     }
     {
-        use remuda_native::net::browser::{Operation, Reply};
+        use remuda_native::net::browser::{DriveReadError, Operation, Reply};
         use std::os::unix::fs::OpenOptionsExt;
         let file = standby.root.join("drive.md");
-        fs::write(&file, b"# Standby document").unwrap();
+        let drive_body = b"# Standby document\n".repeat(2048);
+        fs::write(&file, &drive_body).unwrap();
         put_fixture_doc(&standby, &file, "remuda:///shared/drive.md", false);
         put_fixture_doc(&standby, &file, "remuda:///other/private.md", false);
         let policy = standby.root.join("config/remuda/ipad-drive.json");
@@ -4051,37 +4055,26 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             .unwrap()
             .write_all(br#"{"directory":"remuda:///shared"}"#)
             .unwrap();
-        let list_drive = |directory| {
-            join::client_drive_with_standby(
-                primary_invite.issuer_addr,
-                &primary_invite.issuer_static_pubkey,
-                key,
-                timestamp(),
-                &Operation::List { directory },
-                Some(&acknowledged),
-            )
-        };
-        if documents {
-            let Reply::Directory(listing) = list_drive(None).unwrap() else {
+        if let Some((connection, ..)) = &paired_file {
+            let Reply::Directory(listing) = connection.list_drive(None, None).unwrap() else {
                 panic!("standby did not list its shared folder");
             };
             assert_eq!(listing.entries.len(), 1);
             assert_eq!(listing.entries[0].uri, "remuda:///shared/drive.md");
             assert!(matches!(
-                list_drive(Some("remuda:///other".into())),
+                connection.list_drive(Some("remuda:///other".into()), None),
                 Ok(Reply::Denied)
             ));
             assert_eq!(
-                join::client_read_drive_with_standby(
-                    primary_invite.issuer_addr,
-                    &primary_invite.issuer_static_pubkey,
-                    key,
-                    timestamp(),
-                    "remuda:///shared/drive.md",
-                    Some(&acknowledged),
-                )
-                .unwrap(),
-                b"# Standby document",
+                connection.read_drive("remuda:///shared/drive.md").unwrap(),
+                drive_body,
+            );
+            let denied = connection
+                .read_drive("remuda:///other/private.md")
+                .unwrap_err();
+            assert_eq!(
+                denied.get_ref().and_then(|cause| cause.downcast_ref()),
+                Some(&DriveReadError::Denied),
             );
         } else {
             let reply = join::client_drive(

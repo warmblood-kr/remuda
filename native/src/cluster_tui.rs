@@ -8,6 +8,7 @@ use crate::cluster_remote::{
     RemoteState,
 };
 use crate::net::browser::DocumentRequest;
+use crate::terminal_output::{render_preview_row, visible_width};
 use crate::tui_documents;
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
@@ -1540,7 +1541,7 @@ impl ClusterUi {
         let wanted = self
             .tree_lines(48, now)
             .iter()
-            .map(|l| crate::tui::visible_width(l.trim_end()))
+            .map(|l| visible_width(l.trim_end()))
             .max()
             .unwrap_or(0);
         (wanted + 1).clamp(24, (width / 2).min(48))
@@ -1994,13 +1995,10 @@ impl ClusterUi {
             detail = format!("keymap config: {diagnostic}");
         }
         let hint = self.help_hint();
-        let room = width.saturating_sub(crate::tui::visible_width(&hint) + 1);
+        let room = width.saturating_sub(visible_width(&hint) + 1);
         let left = ellipsize(&detail, room);
-        let line = if width > crate::tui::visible_width(&hint) {
-            format!(
-                "{}{hint}",
-                pad_to(&left, width - crate::tui::visible_width(&hint))
-            )
+        let line = if width > visible_width(&hint) {
+            format!("{}{hint}", pad_to(&left, width - visible_width(&hint)))
         } else {
             ellipsize(&hint, width)
         };
@@ -3934,7 +3932,7 @@ fn preview_screen_row(row: &[StyledCell], file_links: bool) -> String {
             cell
         })
         .collect();
-    crate::tui::render_preview_row(&safe, file_links)
+    render_preview_row(&safe, file_links)
 }
 
 struct EmptyRemoteSource;
@@ -3975,7 +3973,7 @@ fn truncate(text: &str, width: usize) -> String {
 }
 
 fn pad_to(text: &str, width: usize) -> String {
-    let w = crate::tui::visible_width(text);
+    let w = visible_width(text);
     format!("{text}{}", " ".repeat(width.saturating_sub(w)))
 }
 
@@ -4082,7 +4080,7 @@ fn tree_row_lines(row: &TreeRow, width: usize) -> Vec<String> {
 
 fn tree_label_line(prefix: &str, label: &str, status: &str, width: usize) -> String {
     let prefix_width = UnicodeWidthStr::width(prefix);
-    let available = width.saturating_sub(prefix_width + 1 + crate::tui::visible_width(status));
+    let available = width.saturating_sub(prefix_width + 1 + visible_width(status));
     let label = ellipsize(label, available);
     let label = crate::text::strip_terminal_controls(&label);
     let label_style = if prefix.starts_with('>') {
@@ -5496,6 +5494,7 @@ mod tests {
     use crate::cluster_remote::{
         RemoteNodeSnapshot, RemoteSessionSnapshot, RemoteSnapshot, RemoteState,
     };
+    use crate::terminal_output::visible_width;
     use remuda_core::agent::{Color, Cursor, ScreenSnapshot, StyledCell};
     use remuda_core::clock::{Clock, ManualClock};
     use remuda_core::protocol::{Request, Response};
@@ -7222,7 +7221,7 @@ mod tests {
         assert_eq!(ERROR_GLYPH, '!');
         for glyph in ['?', '~', 'x', '-', '!'] {
             assert!(glyph.is_ascii(), "{glyph} must not be ambiguous-width");
-            assert_eq!(crate::tui::visible_width(&glyph.to_string()), 1);
+            assert_eq!(visible_width(&glyph.to_string()), 1);
         }
     }
 
@@ -7325,7 +7324,7 @@ mod tests {
         let byte = plain
             .find(glyph)
             .unwrap_or_else(|| panic!("{glyph} missing from {plain:?}"));
-        crate::tui::visible_width(&plain[..byte])
+        visible_width(&plain[..byte])
     }
 
     #[test]
@@ -7468,7 +7467,7 @@ mod tests {
             assert!(lines.iter().any(|line| line.contains("● live/reachable")));
             for line in &lines {
                 assert!(
-                    crate::tui::visible_width(line) <= width,
+                    visible_width(line) <= width,
                     "help line wider than {width}: {line:?}"
                 );
             }
@@ -7515,7 +7514,7 @@ mod tests {
             );
         }
         for line in narrow {
-            assert!(crate::tui::visible_width(&line) <= 40, "{line:?}");
+            assert!(visible_width(&line) <= 40, "{line:?}");
         }
     }
 
@@ -9472,7 +9471,7 @@ mod tests {
         let timeout = super::queue_line(&timeout);
         assert_eq!(sending.find("draft"), timeout.find("draft"));
         assert!(timeout.starts_with("uncertain · draft"));
-        assert!(crate::tui::visible_width(&timeout) > 20);
+        assert!(visible_width(&timeout) > 20);
         assert!(super::truncate(&timeout, 20).contains("draft"));
         assert!(timeout.contains("cluster request timed out"));
     }

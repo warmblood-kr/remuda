@@ -139,40 +139,38 @@ impl LocalGui {
         let groups =
             std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
         for peer in groups {
-            let (name, expanded, rows, loading, unavailable, flagged) = if let Some((_, peer)) =
-                peer
-            {
-                let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
-                let unreachable = self
-                    .catalog_state
-                    .peer_status(&peer.fingerprint)
-                    .is_some_and(|status| {
-                        matches!(
-                            status.state,
-                            Reachability::Connecting | Reachability::Offline
-                        )
-                    });
-                let unavailable = !self.peer_current(&peer.fingerprint)
-                    || unreachable
-                    || remote.is_some_and(|r| !r.rows.is_current());
-                (
-                    peer.label.as_str(),
-                    self.expanded_peers.contains(&peer.fingerprint),
-                    remote.map(|r| r.rows.rows()).unwrap_or_default(),
-                    remote.is_some_and(|r| r.loading),
-                    unavailable,
-                    !peer.admitted || unreachable || remote.is_some_and(|r| !r.rows.is_current()),
-                )
-            } else {
-                (
-                    primary_name.as_ref(),
-                    self.local_expanded,
-                    self.catalog_state.sessions.rows(),
-                    self.catalog_state.loading,
-                    !self.catalog_state.sessions.is_current(),
-                    !self.catalog_state.sessions.is_current(),
-                )
-            };
+            let (name, expanded, rows, loading, unavailable, flagged) =
+                if let Some((_, peer)) = peer {
+                    let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
+                    let unreachable = self
+                        .catalog_state
+                        .peer_status(&peer.fingerprint)
+                        .is_some_and(|status| {
+                            matches!(
+                                status.state,
+                                Reachability::Connecting | Reachability::Offline
+                            )
+                        });
+                    let stale = remote.is_some_and(|r| !r.rows_are_current());
+                    let unavailable = !self.peer_current(&peer.fingerprint) || unreachable || stale;
+                    (
+                        peer.label.as_str(),
+                        self.expanded_peers.contains(&peer.fingerprint),
+                        remote.map(|r| r.rows.rows()).unwrap_or_default(),
+                        remote.is_some_and(|r| r.loading),
+                        unavailable,
+                        !peer.admitted || unreachable || stale,
+                    )
+                } else {
+                    (
+                        primary_name.as_ref(),
+                        self.local_expanded,
+                        self.catalog_state.sessions.rows(),
+                        self.catalog_state.loading,
+                        !self.catalog_state.sessions.is_current(),
+                        !self.catalog_state.sessions.is_current(),
+                    )
+                };
             let node_matches = name.to_lowercase().contains(&query);
             let matches = |row: &Session| {
                 (node_matches || row.name.to_lowercase().contains(&query))
@@ -455,7 +453,7 @@ impl LocalGui {
                 |state| {
                     (
                         state.rows.rows(),
-                        !state.rows.is_current() || !self.peer_current(fp),
+                        !state.rows_are_current() || !self.peer_current(fp),
                         state.loading,
                     )
                 },
@@ -576,7 +574,7 @@ impl LocalGui {
                 .catalog_state
                 .remote_sessions
                 .get(&peer.fingerprint)
-                .is_some_and(|r| !r.rows.is_current()) =>
+                .is_some_and(|r| !r.rows_are_current()) =>
             {
                 ("Unavailable", theme().danger)
             }
