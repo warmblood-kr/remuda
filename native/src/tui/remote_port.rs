@@ -5,6 +5,7 @@ use super::port::{KeyStream, SessionPort};
 use crate::cluster::ResolvedTarget;
 use crate::net::cluster_client::{ClientTimeouts, ClusterClient};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -60,6 +61,7 @@ struct Cache {
     /// The screen the user is looking at: (name, instance, scrollback).
     wanted: Option<ScreenKey>,
     screen: Option<CachedScreen>,
+    capture: RefreshLane,
     last_ok: Option<Instant>,
 }
 
@@ -70,13 +72,22 @@ struct Shared {
     view: Mutex<ViewCache>,
 }
 
-#[derive(Default)]
 struct ViewCache {
     key: Option<ViewKey>,
-    generation: u64,
-    in_flight: bool,
-    started: Option<Instant>,
+    refresh: RefreshLane,
+    cadence: RefreshCadence<Instant>,
     answer: Option<(Instant, remuda_core::session_view::SessionView)>,
+}
+
+impl Default for ViewCache {
+    fn default() -> Self {
+        Self {
+            key: None,
+            refresh: RefreshLane::default(),
+            cadence: RefreshCadence::immediate(),
+            answer: None,
+        }
+    }
 }
 #[derive(Clone, PartialEq, Eq)]
 struct ViewKey {
@@ -166,21 +177,21 @@ fn spawn_reader(link: Arc<dyn PeerLink>, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         while !shared.stop.load(Ordering::SeqCst) {
             let list = link.send(&Request::List, REMOTE_REQUEST_TIMEOUT);
-            let wanted = shared
-                .cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .wanted
-                .clone();
-            let screen = wanted.map(|(name, instance, scrollback)| {
+            let (wanted, ticket) = {
+                let mut cache = shared
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let wanted = cache.wanted.clone();
+                let ticket = wanted.as_ref().and_then(|_| cache.capture.start_now());
+                (wanted, ticket)
+            };
+            let screen = ticket.zip(wanted.as_ref()).map(|(ticket, key)| {
                 let request = Request::CaptureStyled {
-                    name: name.clone(),
-                    scrollback,
+                    name: key.0.clone(),
+                    scrollback: key.2,
                 };
-                (
-                    (name, instance, scrollback),
-                    link.send(&request, REMOTE_REQUEST_TIMEOUT),
-                )
+                (ticket, key, link.send(&request, REMOTE_REQUEST_TIMEOUT))
             });
             let mut cache = shared
                 .cache
@@ -190,16 +201,17 @@ fn spawn_reader(link: Arc<dyn PeerLink>, shared: Arc<Shared>) {
                 cache.last_ok = Some(Instant::now());
             }
             cache.list = Some(list.map_err(Arc::new));
-            if let Some((key, answer)) = screen {
-                cache.screen = Some((key, answer.map_err(Arc::new)));
+            if let Some((ticket, key, answer)) = screen {
+                if cache.capture.complete(ticket) {
+                    cache.screen = Some((key.clone(), answer.map_err(Arc::new)));
+                }
             }
             shared.changed.notify_all();
-            // Sleep until the interval passes or the shown screen changes.
-            let before = cache.wanted.clone();
+            // A target change also wakes a reader that is between captures.
             let _ = shared
                 .changed
                 .wait_timeout_while(cache, POLL_INTERVAL, |cache| {
-                    cache.wanted == before && !shared.stop.load(Ordering::SeqCst)
+                    cache.wanted == wanted && !shared.stop.load(Ordering::SeqCst)
                 });
         }
     });
@@ -374,6 +386,7 @@ impl SessionPort for RemotePort {
             let mut cache = self.cache();
             if cache.wanted.as_ref() != Some(&key) {
                 cache.wanted = Some(key.clone());
+                cache.capture.invalidate();
                 self.shared.changed.notify_all();
             }
         }
@@ -433,9 +446,9 @@ impl SessionPort for RemotePort {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if cache.key.as_ref() != Some(&key) {
             cache.key = Some(key.clone());
-            cache.generation = cache.generation.wrapping_add(1);
+            cache.refresh.invalidate();
+            cache.cadence.request_now();
             cache.answer = None;
-            cache.started = None;
         }
         let now = Instant::now();
         let answer = cache
@@ -443,14 +456,8 @@ impl SessionPort for RemotePort {
             .as_ref()
             .filter(|(started, _)| now.duration_since(*started) < VIEW_TTL)
             .map(|(_, view)| view.clone());
-        if !cache.in_flight
-            && cache
-                .started
-                .is_none_or(|started| now.duration_since(started) >= VIEW_RETRY)
-        {
-            cache.in_flight = true;
-            cache.started = Some(now);
-            let generation = cache.generation;
+        if cache.refresh.active().is_none() && cache.cadence.take(now, VIEW_RETRY, false) {
+            let ticket = cache.refresh.start_now().expect("idle refresh lane");
             let shared = self.shared.clone();
             let link = self.link.clone();
             std::thread::spawn(move || {
@@ -462,8 +469,7 @@ impl SessionPort for RemotePort {
                     .view
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                cache.in_flight = false;
-                if cache.generation == generation {
+                if cache.refresh.complete(ticket) {
                     cache.answer = match response {
                         Ok(Response::RenderedSessionList(view)) if now.elapsed() < VIEW_TTL => {
                             Some((now, view))
@@ -689,7 +695,7 @@ mod tests {
         {
             let mut cache = port.shared.view.lock().unwrap();
             cache.key = Some(old);
-            cache.started = Some(Instant::now());
+            cache.cadence = RefreshCadence::new(Instant::now());
             cache.answer = Some((
                 Instant::now() - VIEW_TTL,
                 remuda_core::session_view::SessionView::new(vec![], 1, vec![]),
@@ -752,7 +758,7 @@ mod tests {
         assert!(port.session_list_view(20, None).is_none());
         *peer.release.lock().unwrap() = true;
         peer.gate.notify_all();
-        while port.shared.view.lock().unwrap().in_flight {
+        while port.shared.view.lock().unwrap().refresh.active().is_some() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -3,6 +3,7 @@
 use crate::live_session::LiveSession;
 use crate::preview::{self, ViewportPolicy};
 use crate::{Selection, SshWorkspace};
+use remuda_core::workspace_refresh::RefreshCadence;
 use std::borrow::Cow;
 use std::io;
 use std::time::{Duration, Instant};
@@ -27,7 +28,7 @@ impl WorkspaceTerminal {
             connection,
             viewport,
             preview: PreviewSchedule {
-                due: Instant::now(),
+                cadence: RefreshCadence::immediate(),
                 retry,
                 retry_due: None,
             },
@@ -118,8 +119,8 @@ impl WorkspaceTerminal {
         }
     }
 
-    pub(super) fn start_preview(&mut self, now: Instant) {
-        self.preview.due = now;
+    pub(super) fn start_preview(&mut self) {
+        self.preview.cadence.request_now();
     }
 
     pub(super) fn clear_preview_retry(&mut self) {
@@ -142,11 +143,7 @@ impl WorkspaceTerminal {
             self.preview.retry_due = None;
             return true;
         }
-        if let Some(period) = live_period.filter(|_| now >= self.preview.due) {
-            self.preview.due = now + period;
-            return true;
-        }
-        false
+        live_period.is_some_and(|period| self.preview.cadence.take(now, period, false))
     }
 
     pub(super) fn preview_failed(
@@ -174,7 +171,7 @@ impl WorkspaceTerminal {
 }
 
 struct PreviewSchedule {
-    due: Instant,
+    cadence: RefreshCadence<Instant>,
     retry: Option<PreviewRetry>,
     retry_due: Option<Instant>,
 }

@@ -3,6 +3,7 @@ use gpui::{
     WindowOptions,
 };
 use remuda_core::session_identity::SelectedSession;
+use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
 use remuda_native::node_status::{Node as StatusNode, Status as NodeMetricsStatus};
 use remuda_native::remote_front::WorkspacePeerInfo as Peer;
 use serde::{Deserialize, Serialize};
@@ -425,7 +426,7 @@ struct Selection {
     name: String,
     instance: String,
 }
-type PreviewResult = (u64, Selection, Result<Screen, preview::Failure>);
+type PreviewResult = (RefreshTicket, Selection, Result<Screen, preview::Failure>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TreeRow {
@@ -483,9 +484,7 @@ struct LocalGui {
     preview: Option<Screen>,
     terminal_scroll: terminal_view::HistoryScroll,
     terminal_selection: terminal_view::TextSelection,
-    preview_generation: u64,
-    preview_busy: bool,
-    preview_pending: Option<(u64, Selection)>,
+    preview_refresh: RefreshLane,
     preview_sender: mpsc::Sender<PreviewResult>,
     preview_results: mpsc::Receiver<PreviewResult>,
 }
@@ -571,9 +570,7 @@ impl LocalGui {
             preview: None,
             terminal_scroll: Default::default(),
             terminal_selection: Default::default(),
-            preview_generation: 0,
-            preview_busy: false,
-            preview_pending: None,
+            preview_refresh: RefreshLane::default(),
             preview_sender,
             preview_results,
         }
@@ -590,11 +587,7 @@ impl LocalGui {
     }
 
     fn cancel_preview_request(&mut self) {
-        self.preview_generation = self
-            .preview_generation
-            .checked_add(1)
-            .expect("generation exhausted");
-        self.preview_pending = None;
+        self.preview_refresh.invalidate();
     }
     fn clear_preview(&mut self) {
         self.cancel_preview_request();
@@ -672,8 +665,14 @@ impl LocalGui {
         self.schedule_preview();
     }
     fn schedule_preview(&mut self) {
-        if let Some(s) = self.selection.clone().filter(|s| self.selection_current(s)) {
-            self.preview_pending = Some((self.preview_generation, s));
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|selection| self.selection_current(selection))
+            && (self.preview_refresh.active().is_none()
+                || self.preview_refresh.active() != self.preview_refresh.latest())
+        {
+            self.preview_refresh.request();
             self.launch_preview();
         }
     }
@@ -778,7 +777,7 @@ impl LocalGui {
                         )
                     });
                     self.live_notice = None;
-                    self.terminal.start_preview(Instant::now());
+                    self.terminal.start_preview();
                     self.focus_terminal_input(window, cx);
                     if compose {
                         self.platform.request_keyboard(window);
@@ -1061,10 +1060,11 @@ impl LocalGui {
             .platform
             .composer
             .preview_period(self.live.is_some(), self.line_input.is_some());
-        if self
-            .terminal
-            .preview_due(Instant::now(), self.preview_busy, live_period)
-        {
+        if self.terminal.preview_due(
+            Instant::now(),
+            self.preview_refresh.active().is_some(),
+            live_period,
+        ) {
             self.schedule_preview();
         }
     }
@@ -1082,7 +1082,7 @@ impl LocalGui {
                     editor.acknowledge(&bytes, window, cx);
                 }
                 self.live_notice = None;
-                self.terminal.start_preview(Instant::now());
+                self.terminal.start_preview();
             }
             live_session::Event::PasteUnavailable => {
                 self.live_notice = Some("The terminal does not accept bracketed paste");
@@ -1095,16 +1095,19 @@ impl LocalGui {
         }
     }
 
-    fn launch_preview(&mut self) {
-        if self.preview_busy {
-            return;
+    fn start_preview_work(&mut self) -> Option<(RefreshTicket, Selection)> {
+        let ticket = self.preview_refresh.start()?;
+        if let Some(selection) = self.selection.clone().filter(|s| self.selection_current(s)) {
+            return Some((ticket, selection));
         }
-        let Some((generation, selection)) = self.preview_pending.take() else {
+        self.preview_refresh.complete(ticket);
+        None
+    }
+
+    fn launch_preview(&mut self) {
+        let Some((ticket, selection)) = self.start_preview_work() else {
             return;
         };
-        if self.selection.as_ref() != Some(&selection) || !self.selection_current(&selection) {
-            return;
-        }
         let source = self.terminal.preview_source(&selection);
         let resize = self
             .terminal
@@ -1115,11 +1118,10 @@ impl LocalGui {
             self.requested_size = resize;
         }
         let scroll = self.terminal_scroll.offset;
-        self.preview_busy = true;
         let sender = self.preview_sender.clone();
         std::thread::spawn(move || {
             let result = source.read(&selection, resize, scroll);
-            let _ = sender.send((generation, selection, result));
+            let _ = sender.send((ticket, selection, result));
         });
     }
     fn refresh(&mut self) {
@@ -1323,9 +1325,8 @@ impl LocalGui {
     }
 
     fn drain(&mut self) {
-        while let Ok((generation, selection, result)) = self.preview_results.try_recv() {
-            self.preview_busy = false;
-            if generation == self.preview_generation
+        while let Ok((ticket, selection, result)) = self.preview_results.try_recv() {
+            if self.preview_refresh.complete(ticket)
                 && self.selection.as_ref() == Some(&selection)
                 && self.selection_current(&selection)
             {
@@ -1761,6 +1762,18 @@ fn open_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pause_preview_worker(gui: &mut LocalGui) -> RefreshTicket {
+        let ticket = gui.preview_refresh.start_now().unwrap();
+        gui.preview_refresh.invalidate();
+        ticket
+    }
+
+    fn take_preview_work(gui: &mut LocalGui) -> (RefreshTicket, Selection) {
+        let paused = gui.preview_refresh.active().unwrap();
+        gui.preview_refresh.complete(paused);
+        gui.start_preview_work().unwrap()
+    }
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn local_gui_reuses_the_open_window_and_recreates_a_closed_one(cx: &mut gpui::TestAppContext) {
@@ -1845,7 +1858,7 @@ mod tests {
             let focus = cx.focus_handle();
             let mut gui = LocalGui::new();
             gui.documents = Some(cx.new(|cx| browser::Browser::local(None, focus, cx)));
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.catalog_state.sessions.replace(vec![row("local")]);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui.preview = Some(
@@ -1884,7 +1897,7 @@ mod tests {
             gui.live_focus = Some(input_focus);
             gui.documents = Some(documents);
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui.open_session_composer(window, cx);
             gui.line_input.as_ref().unwrap().insert("draft", window, cx);
@@ -2346,7 +2359,7 @@ mod tests {
             gui.catalog_state
                 .sessions
                 .replace(vec![row("agent"), failed]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             let live_focus = cx.focus_handle();
             gui.live_focus = Some(live_focus);
@@ -2407,7 +2420,7 @@ mod tests {
     ) {
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gui = LocalGui::new();
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.catalog_state.pause_peer_worker();
             gui.local_expanded = true;
             let mut unavailable = row("unavailable");
@@ -2494,7 +2507,7 @@ mod tests {
     ) {
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gui = LocalGui::new();
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.catalog_state.pause_peer_worker();
             gui.catalog_state.sessions.replace(vec![row("local")]);
             gui.catalog_state.peers = vec![peer("a", "alpha")];
@@ -2518,7 +2531,7 @@ mod tests {
     fn peer_branches_fold_independently_and_preserve_the_preview(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gui = LocalGui::new();
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.catalog_state.pause_peer_worker();
             gui.catalog_state.peers = vec![peer("a", "alpha"), peer("b", "beta")];
             gui.catalog_state.sessions.replace(vec![row("local")]);
@@ -2543,9 +2556,9 @@ mod tests {
         assert!(cx.debug_bounds("peer-session-1-0").is_some());
         cx.simulate_click(child.center(), gpui::Modifiers::none());
         view.update(cx, |gui, cx| {
-            let (generation, target) = gui.preview_pending.take().unwrap();
+            let (ticket, target) = take_preview_work(gui);
             gui.preview_sender
-                .send((generation, target, Ok("test snapshot".into())))
+                .send((ticket, target, Ok("test snapshot".into())))
                 .unwrap();
             gui.drain();
             cx.notify();
@@ -2653,7 +2666,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.focused_row = TreeRow::session(None, &gui.catalog_state.sessions[0]);
             let focus = cx.focus_handle();
             focus.focus(window, cx);
@@ -2683,7 +2696,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.focused_row = TreeRow::session(None, &gui.catalog_state.sessions[0]);
             let focus = cx.focus_handle();
             focus.focus(window, cx);
@@ -2761,7 +2774,7 @@ mod tests {
     #[test]
     fn selected_snapshot_survives_interruption_and_reorder_until_instance_replacement() {
         let mut gui = LocalGui::new();
-        gui.preview_busy = true;
+        pause_preview_worker(&mut gui);
         gui.catalog_state
             .sessions
             .replace(vec![row("proof"), row("other")]);
@@ -2805,26 +2818,24 @@ mod tests {
     #[test]
     fn preview_requires_current_unique_instance_and_fences_late_replies() {
         let mut gui = LocalGui::new();
-        gui.preview_busy = true;
+        pause_preview_worker(&mut gui);
         gui.catalog_state
             .sessions
             .replace(vec![row("one"), row("two")]);
         gui.select_session(None, row("one"));
-        let (old, selected) = gui.preview_pending.take().unwrap();
+        let (old, old_selection) = take_preview_work(&mut gui);
         gui.select_session(None, row("two"));
-        gui.preview_pending = None;
+        let (ticket, selection) = take_preview_work(&mut gui);
         gui.preview_sender
-            .send((old, selected, Ok("stale".into())))
+            .send((old, old_selection, Ok("stale".into())))
             .unwrap();
         gui.drain();
         assert!(gui.preview.is_none());
-        gui.preview_busy = true;
-        gui.select_session(None, row("one"));
-        let (generation, selection) = gui.preview_pending.take().unwrap();
-        gui.catalog_state.sessions.presentation_rows_mut()[0].instance_id =
+        assert_eq!(gui.preview_refresh.active(), Some(ticket));
+        gui.catalog_state.sessions.presentation_rows_mut()[1].instance_id =
             Some("replacement".into());
         gui.preview_sender
-            .send((generation, selection, Ok("stale".into())))
+            .send((ticket, selection, Ok("stale".into())))
             .unwrap();
         gui.drain();
         assert!(gui.preview.is_none());
@@ -2842,16 +2853,16 @@ mod tests {
     fn clicking_session_displays_current_snapshot(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gui = LocalGui::new();
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.catalog_state.sessions.replace(vec![row("local")]);
             gui
         });
         let session = cx.debug_bounds("session-0").unwrap();
         cx.simulate_click(session.center(), gpui::Modifiers::none());
         view.update(cx, |gui, cx| {
-            let (generation, selection) = gui.preview_pending.take().unwrap();
+            let (ticket, selection) = take_preview_work(gui);
             gui.preview_sender
-                .send((generation, selection, Ok("screen text".into())))
+                .send((ticket, selection, Ok("screen text".into())))
                 .unwrap();
             gui.drain();
             cx.notify();
@@ -2928,7 +2939,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui.preview = Some(
                 Screen::from_cells(vec![vec![remuda_core::agent::StyledCell {
@@ -2972,7 +2983,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui.preview = Some(Screen {
                 scrollback_len: 12,
@@ -3000,7 +3011,7 @@ mod tests {
     #[test]
     fn split_peer_results_keep_a_stale_selection_until_the_exact_instance_is_observed() {
         let mut gui = LocalGui::new();
-        gui.preview_busy = true;
+        pause_preview_worker(&mut gui);
         gui.catalog_state.peers = vec![peer("full", "peer")];
         gui.catalog_state.remote_sessions.insert(
             "full".into(),
@@ -3055,7 +3066,7 @@ mod tests {
     #[test]
     fn preview_peer_revocation_and_refresh_discard_queued_work() {
         let mut gui = LocalGui::new();
-        gui.preview_busy = true;
+        let old = pause_preview_worker(&mut gui);
         gui.catalog_state.peers = vec![peer("full", "peer")];
         gui.catalog_state.remote_sessions.insert(
             "full".into(),
@@ -3068,7 +3079,7 @@ mod tests {
         gui.catalog_state.peers[0].admitted = false;
         gui.preview_sender
             .send((
-                0,
+                old,
                 Selection {
                     peer: None,
                     name: "old".into(),
@@ -3078,7 +3089,7 @@ mod tests {
             ))
             .unwrap();
         gui.drain();
-        assert!(!gui.preview_busy && gui.preview_pending.is_none());
+        assert!(gui.preview_refresh.active().is_none() && gui.preview_refresh.start().is_none());
         assert!(gui.preview.is_none());
         gui.catalog_state.node_refresh.start_now().unwrap();
         gui.refresh_nodes();
@@ -3119,7 +3130,7 @@ mod tests {
             });
             let mut gui = LocalGui::with_platform(platform);
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             assert_eq!(
                 gui.can_force_close(gui.selection.as_ref().unwrap()),
@@ -3156,7 +3167,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             let editor = line_input::LineInput::with_history(
                 Default::default(),
@@ -3188,7 +3199,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             let editor = line_input::LineInput::with_history(
                 Default::default(),
@@ -3228,7 +3239,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
-            gui.preview_busy = true;
+            pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui
         });
