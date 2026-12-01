@@ -21,6 +21,9 @@ use crate::registry::SessionSummary;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+pub use crate::input::Step;
+pub use crate::session_operations::HostBuild;
+
 /// Legacy cluster refusal used when an older peer cannot decode a request.
 pub const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
 
@@ -187,15 +190,6 @@ mod secret_bytes_base64 {
             .map(Zeroizing::new)
             .map_err(D::Error::custom)
     }
-}
-
-/// One host-backed session and the build of its host.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct HostBuild {
-    pub name: String,
-    /// `None` when the host could not be reached.
-    #[serde(default)]
-    pub build: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -580,15 +574,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refusal: Option<SecretAnswerRefusal>,
     },
-}
-
-/// One element of a [`Request::Feed`] act: bytes, or a pause before the next
-/// `Burst`. Milliseconds, not `Duration` — kept a plain integer so this enum,
-/// unlike `Duration`, can still derive `Eq`.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Step {
-    Burst(Vec<u8>),
-    Pause(u64),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

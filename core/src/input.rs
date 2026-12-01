@@ -3,6 +3,7 @@
 use crate::agent::AgentError;
 use core::fmt;
 use core::time::Duration;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 pub const INPUT_RING_CAPACITY: usize = 256;
@@ -10,6 +11,13 @@ pub const MAX_INPUT_CLIENTS: usize = 16;
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 pub const INPUT_RATE_BYTES_PER_SECOND: usize = 256 * 1024;
 pub const CLEAR_INPUT_CALLS_PER_SECOND: usize = 4;
+
+/// One element of an indivisible feed act. A pause is measured in milliseconds.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Step {
+    Burst(Vec<u8>),
+    Pause(u64),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InputError {
