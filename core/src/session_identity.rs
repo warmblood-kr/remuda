@@ -1,4 +1,4 @@
-//! Identity checks shared by session clients before reusing a remote selection.
+//! Check session identities and team claims against observed catalogs.
 
 /// Whether a previously selected session is still the same unique instance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +135,24 @@ pub fn observe_summary_selection(
         name,
         instance,
     )
+}
+
+/// A team claim is displayable only against a different, authenticated node’s
+/// current instance. The caller supplies an observation from that node.
+pub fn remote_leader_is_current(
+    claim: &crate::registry::RemoteTeamLeader,
+    member_node: &str,
+    observed_node: &str,
+    observe: impl FnOnce(&str, &str) -> SelectedSession,
+) -> bool {
+    !member_node.is_empty()
+        && member_node != observed_node
+        && claim.node_fingerprint == observed_node
+        && claim.validate().is_ok()
+        && matches!(
+            observe(&claim.leader.name, &claim.leader.instance_id),
+            SelectedSession::Current(_)
+        )
 }
 
 fn locate_selection<'a, T>(

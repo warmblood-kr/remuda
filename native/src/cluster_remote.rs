@@ -2,6 +2,7 @@
 
 use remuda_core::agent::{ProgramStatus, ScreenSnapshot};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, SelectedSession as ObservedSession, SessionAvailability, SnapshotFreshness,
 };
@@ -100,14 +101,20 @@ pub(crate) struct ListedSession {
     name: String,
     instance_id: Option<String>,
     availability: SessionAvailability,
+    remote_leader: Option<RemoteTeamLeader>,
 }
 
 impl ListedSession {
-    fn from_list(row: &remuda_core::SessionSummary) -> Self {
+    pub(crate) fn from_list(row: &remuda_core::SessionSummary) -> Self {
         Self {
             name: row.name.clone(),
             instance_id: row.instance_id.clone(),
             availability: SessionAvailability::from_flags(row.alive, row.unavailable),
+            remote_leader: row
+                .team
+                .as_ref()
+                .filter(|team| team.validate().is_ok())
+                .and_then(|team| team.remote_leader.clone()),
         }
     }
 
@@ -118,6 +125,7 @@ impl ListedSession {
                 name: row.wire_name.clone(),
                 instance_id: Some(row.instance_id.clone()),
                 availability: SessionAvailability::from_flags(row.alive, false),
+                remote_leader: None,
             })
             .collect()
     }
@@ -126,6 +134,17 @@ impl ListedSession {
 impl RemoteNodeSnapshot {
     pub(crate) fn catalog_is_current(&self) -> bool {
         self.state == RemoteState::Reachable && !self.expired && self.listed_sessions.is_some()
+    }
+
+    pub(crate) fn remote_leader(&self, name: &str, instance: &str) -> Option<&RemoteTeamLeader> {
+        let ObservedSession::Current(index) = self.session_state(name, instance) else {
+            return None;
+        };
+        self.listed_sessions
+            .as_ref()?
+            .get(index)?
+            .remote_leader
+            .as_ref()
     }
 
     pub(crate) fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
