@@ -890,6 +890,9 @@ impl ClusterUi {
         if node.catalog_is_current() {
             return None;
         }
+        if node.state == RemoteState::Reachable {
+            return Some(format!("{} session catalog is out of date", node.name));
+        }
         let state = match (node.expired, last_updated_age(node, self.snapshot_wall())) {
             (true, Some(age)) => format!("unreachable, last updated {}s ago", age.as_secs()),
             (false, Some(age)) => format!("stale, last updated {}s ago", age.as_secs()),
@@ -5835,7 +5838,11 @@ mod tests {
         ui.composer.restore_draft(&"한글".repeat(60));
         ui.resize_pane(100, 24, clock.now(), &mut send);
         ui.resize_pane(40, 30, clock.now(), &mut send);
-        ui.remote_snapshot.nodes[0].sessions[0].instance_id = "replacement".into();
+        let node = &mut ui.remote_snapshot.nodes[0];
+        node.sessions[0].instance_id = "replacement".into();
+        node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+            &node.sessions,
+        ));
         ui.select_target(Some("fp-laptop/build")).unwrap();
         ui.resize_pane(40, 30, clock.now(), &mut send);
         assert_eq!(sent.len(), 4);
@@ -6570,7 +6577,13 @@ mod tests {
 
     impl RemoteSource for FakeRemoteSource {
         fn snapshot(&self) -> RemoteSnapshot {
-            self.0.lock().unwrap().clone()
+            let mut snapshot = self.0.lock().unwrap().clone();
+            for node in &mut snapshot.nodes {
+                node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+                    &node.sessions,
+                ));
+            }
+            snapshot
         }
     }
 
@@ -6715,6 +6728,7 @@ mod tests {
                 last_updated_at: SystemTime::now().checked_sub(age),
                 expired: false,
                 last_error: None,
+                listed_sessions: None,
                 sessions: vec![RemoteSessionSnapshot {
                     name: "build".into(),
                     wire_name: "build".into(),
@@ -8411,7 +8425,11 @@ mod tests {
         second.name = "shell".into();
         second.wire_name = "shell".into();
         second.instance_id = "shell-instance".into();
-        ui.remote_snapshot.nodes[0].sessions.push(second.clone());
+        let node = &mut ui.remote_snapshot.nodes[0];
+        node.sessions.push(second.clone());
+        node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+            &node.sessions,
+        ));
 
         ui.remote_view_synced(
             "fp-laptop",
