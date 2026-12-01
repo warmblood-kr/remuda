@@ -1086,14 +1086,9 @@ fn session_after_poll_error(
 }
 
 fn to_screen_snapshot(screen: remuda_core::protocol::StyledScreen) -> io::Result<ScreenSnapshot> {
-    use crate::session_preview::{expand_preview_rows, IdentityPolicy};
-    let cells = expand_preview_rows(
-        &screen.rows,
-        &screen.wrapped,
-        IdentityPolicy::TuiCompatible,
-        true,
-    )
-    .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+    use crate::session_preview::{expand_preview_rows, PreviewOutput};
+    let cells = expand_preview_rows(&screen.rows, &screen.wrapped, PreviewOutput::Terminal, true)
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
     Ok(ScreenSnapshot {
         cells,
         wrapped: screen.wrapped,

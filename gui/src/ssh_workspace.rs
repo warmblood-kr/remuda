@@ -81,7 +81,9 @@ impl SshWorkspace {
         resize: Option<remuda_core::agent::Size>,
         scrollback: usize,
     ) -> Result<crate::Screen, CaptureFailure> {
-        use remuda_native::session_preview::{capture, decode_capture, IdentityPolicy};
+        use remuda_native::session_preview::{
+            capture, decode_capture, CaptureIdentity, PreviewOutput,
+        };
         let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
         let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
@@ -95,14 +97,21 @@ impl SshWorkspace {
                         scrollback,
                     },
                 );
-                decode_capture(response, expected, IdentityPolicy::Strict, true)
+                decode_capture(
+                    response,
+                    expected,
+                    CaptureIdentity::Exact,
+                    PreviewOutput::Compact,
+                    true,
+                )
             }
             None => capture(
                 self,
                 &selection.name,
                 expected,
                 scrollback,
-                IdentityPolicy::Strict,
+                CaptureIdentity::Exact,
+                PreviewOutput::Compact,
             ),
         };
         let mut screen = frame

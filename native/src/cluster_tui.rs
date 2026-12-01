@@ -4345,8 +4345,8 @@ fn screen(
             instance_id,
             ..
         } => {
-            use crate::session_preview::{expand_preview_rows, IdentityPolicy};
-            let cells = expand_preview_rows(&rows, &wrapped, IdentityPolicy::TuiCompatible, false)
+            use crate::session_preview::{expand_preview_rows, PreviewOutput};
+            let cells = expand_preview_rows(&rows, &wrapped, PreviewOutput::Terminal, false)
                 .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
             Ok((
                 cells

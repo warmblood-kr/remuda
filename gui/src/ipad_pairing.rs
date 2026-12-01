@@ -175,7 +175,9 @@ impl PairedTransport {
         &self,
         scrollback: usize,
     ) -> Result<Screen, remuda_native::session_preview::CaptureFailure> {
-        use remuda_native::session_preview::{decode_capture, CaptureFailure, IdentityPolicy};
+        use remuda_native::session_preview::{
+            decode_capture, CaptureFailure, CaptureIdentity, PreviewOutput,
+        };
 
         let (key, private) = self
             .profile
@@ -195,7 +197,8 @@ impl PairedTransport {
         decode_capture(
             Ok(reply),
             Some(&self.bound.target.instance_id),
-            IdentityPolicy::Strict,
+            CaptureIdentity::Exact,
+            PreviewOutput::Compact,
             true,
         )
         .map_err(|error| error.failure)

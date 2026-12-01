@@ -1,7 +1,9 @@
 use crate::terminal_view::Screen;
 use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
 use remuda_core::agent::Size;
-use remuda_native::session_preview::{capture, CaptureFailure, IdentityPolicy, PreviewFrame};
+use remuda_native::session_preview::{
+    capture, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
+};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -147,7 +149,8 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
             &s.name,
             Some(&s.instance),
             scroll,
-            IdentityPolicy::Strict,
+            CaptureIdentity::Exact,
+            PreviewOutput::Compact,
         )
         .map_err(|error| error.failure)
         .and_then(styled)
@@ -181,7 +184,8 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
                     &s.name,
                     Some(&s.instance),
                     scroll,
-                    IdentityPolicy::Strict,
+                    CaptureIdentity::Exact,
+                    PreviewOutput::Compact,
                 )
                 .map_err(|error| error.failure)
                 .and_then(styled)

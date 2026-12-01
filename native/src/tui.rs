@@ -4769,7 +4769,8 @@ fn capture_styled_for_instance<P: SessionPort + ?Sized>(
         name,
         expected,
         scrollback,
-        crate::session_preview::IdentityPolicy::TuiCompatible,
+        crate::session_preview::CaptureIdentity::TrustedLocalLegacy,
+        crate::session_preview::PreviewOutput::Terminal,
     )
     .map_err(|error| error.to_string())?;
     Ok((
