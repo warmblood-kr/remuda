@@ -3,8 +3,8 @@
 
 use super::{frame, replay};
 use crate::cluster::{self, identity, join_token::JoinTokenStore, NodeState};
-use remuda_core::agent::Color;
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp, INVALID_REMOTE_REQUEST};
+use remuda_core::session::agent::Color;
 use remuda_core::WallClock;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
@@ -2318,7 +2318,7 @@ fn paired_session_view(
     response: Response,
 ) -> Option<(
     Vec<super::join::ClientSession>,
-    remuda_core::session_view::SessionView,
+    remuda_core::workspace::session_view::SessionView,
 )> {
     let Response::RenderedSessionList(view) = response else {
         return None;
@@ -5409,7 +5409,7 @@ mod tests {
             wrapped: vec![],
             scrollback_len: 0,
             scrollback_total: 0,
-            cursor: remuda_core::agent::Cursor {
+            cursor: remuda_core::session::agent::Cursor {
                 row: 0,
                 col: 0,
                 visible: true,
@@ -5430,7 +5430,7 @@ mod tests {
         use super::super::join::{
             ClientClusterSessionsReply, ClientNodeSessions, CLIENT_SESSION_VIEW_WIDTH,
         };
-        use remuda_core::session_view::{SessionView, ViewEntry};
+        use remuda_core::workspace::session_view::{SessionView, ViewEntry};
 
         let catalog = || {
             ClientClusterSessionsReply::Nodes(

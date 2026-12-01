@@ -19,23 +19,24 @@
 //! cargo clippy --workspace --all-targets -- -D warnings
 //! ```
 
-pub mod agent;
 pub mod clock;
-pub mod input;
 pub mod keys;
-pub mod line_submission;
 pub mod protocol;
-pub mod registry;
 pub mod session;
-pub mod session_identity;
-pub mod session_operations;
-pub mod session_view;
-pub mod sync;
 pub mod vfs;
-pub mod workspace_catalog;
-pub mod workspace_refresh;
+pub mod workspace;
 
-pub use agent::{AgentError, AgentProcess, Cursor, ExitInfo, ScriptedAgent, Size};
 pub use clock::{Clock, ManualClock, ManualWallClock, WallClock};
-pub use registry::{Registry, SessionSummary};
+pub use session::agent;
+pub use session::agent::{AgentError, AgentProcess, Cursor, ExitInfo, ScriptedAgent, Size};
+pub use session::identity as session_identity;
+pub use session::input;
+pub use session::operations as session_operations;
+pub use session::registry;
+pub use session::registry::{Registry, SessionSummary};
+pub use session::screen_sync as sync;
 pub use session::{InputSubmitOutcome, Session, DEFAULT_INPUT_SETTLE};
+pub use workspace::catalog as workspace_catalog;
+pub use workspace::line_submission;
+pub use workspace::refresh as workspace_refresh;
+pub use workspace::session_view;

@@ -1,6 +1,6 @@
 //! Parsing for the SGR mouse reports emitted by terminals during direct attach.
 
-use remuda_core::agent::{MouseEncoding, MouseMode, MouseState};
+use remuda_core::session::agent::{MouseEncoding, MouseMode, MouseState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SgrMouse {
@@ -524,7 +524,7 @@ mod tests {
         anchor_offset_to_new_history, encode_for_child, route_mouse_event, scroll_offset,
         wheel_delta, InputToken, MouseAction, SgrMouse, SgrParser, PASTE_END,
     };
-    use remuda_core::agent::{MouseEncoding, MouseMode, MouseState};
+    use remuda_core::session::agent::{MouseEncoding, MouseMode, MouseState};
 
     fn paste_token(bytes: &[u8], starts: bool, ends: bool) -> InputToken {
         InputToken::Paste(super::PasteChunk {

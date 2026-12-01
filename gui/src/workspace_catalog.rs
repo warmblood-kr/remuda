@@ -2,15 +2,14 @@
 use crate::cluster_status::{PeerStatus, Reachability};
 use crate::provider::STALE_HELPER;
 use crate::workspace_session::{Selection, Session};
-use remuda::catalog_observation::{ObservedCatalog, REMOTE_RETENTION};
 use remuda::remote_front::WorkspacePeerInfo as Peer;
-use remuda_core::registry::RemoteTeamLeader;
-use remuda_core::session_identity::{
+use remuda::session::identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
     SnapshotFreshness,
 };
-use remuda_core::workspace_catalog::CatalogSnapshot;
-use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
+use remuda::workspace::catalog::{CatalogSnapshot, ObservedCatalog, REMOTE_RETENTION};
+use remuda_core::session::registry::RemoteTeamLeader;
+use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
@@ -752,7 +751,7 @@ mod tests {
 
     #[test]
     fn remote_leader_uses_only_current_unique_instances_on_the_claimed_node() {
-        use remuda_core::registry::TeamLeader;
+        use remuda_core::session::registry::TeamLeader;
         const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         const PEER: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
         let row = |instance: &str| Session {

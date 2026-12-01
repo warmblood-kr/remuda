@@ -7,11 +7,11 @@
 //! too old to grant gets a read-only view, and the first key shows a notice.
 use crate::ipc::{self, Stream, TryClone};
 use crate::terminal_output::render_styled_row;
-use remuda_core::agent::{
+use remuda_core::protocol::Response;
+use remuda_core::session::agent::{
     Cursor, MouseEncoding, MouseMode, ScreenSnapshot, StyledCell, TerminalModes,
 };
-use remuda_core::protocol::Response;
-use remuda_core::session_operations::{
+use remuda_core::session::operations::{
     Error, Lifecycle, SessionAttachment, SessionHandle, Unavailable,
 };
 use std::fmt::Write as _;
@@ -105,7 +105,7 @@ fn paint(
     out: &mut Stream,
     handle: &SessionHandle,
     attachment: Option<&SessionAttachment<'_>>,
-    first: remuda_core::agent::VersionedSnapshot,
+    first: remuda_core::session::agent::VersionedSnapshot,
     viewer: &Viewer,
 ) -> std::io::Result<()> {
     out.write_all(&modes(None, first.modes))?;
@@ -306,7 +306,7 @@ fn place_cursor(out: &mut String, cursor: Cursor) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_core::agent::Color;
+    use remuda_core::session::agent::Color;
 
     fn cell(text: &str) -> StyledCell {
         StyledCell {
@@ -375,7 +375,7 @@ mod tests {
     fn modes_differing_from_default_are_stated_first_then_only_when_they_change() {
         let vim = TerminalModes {
             application_cursor: true,
-            mouse: remuda_core::agent::MouseState {
+            mouse: remuda_core::session::agent::MouseState {
                 bracketed_paste: true,
                 ..Default::default()
             },

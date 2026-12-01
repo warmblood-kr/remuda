@@ -1,6 +1,6 @@
 use super::*;
-use crate::agent::{AgentProcess, Cursor, Size};
 use crate::clock::ManualClock;
+use crate::session::agent::{AgentProcess, Cursor, Size};
 use std::sync::mpsc;
 
 struct ImmediateClock;
@@ -99,7 +99,7 @@ fn registry_refresh_refuses_a_replaced_instance() {
         started: started_tx,
         release: release_rx,
     };
-    let registry = crate::registry::Registry::new();
+    let registry = crate::session::registry::Registry::new();
     let session = Session::new("test", Box::new(agent), Arc::new(ManualClock::new()));
     registry.register(session).ok().unwrap();
     assert!(!registry

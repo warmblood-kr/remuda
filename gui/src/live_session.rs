@@ -2,7 +2,7 @@
 //! currentness and the corresponding strict preview generation.
 use crate::{input_helper::InputHelper, workspace_session::Selection};
 use gpui::Keystroke;
-use remuda::strict_input::MAX_BATCH;
+use remuda::session::input::MAX_BATCH;
 use std::{
     cell::RefCell,
     io,

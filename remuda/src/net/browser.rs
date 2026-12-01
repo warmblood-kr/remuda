@@ -583,7 +583,7 @@ fn open_workdir_file(
     let Ok(path) = url.to_file_path() else {
         return denied();
     };
-    crate::workdir_read::open(root, &path).map_err(|_| "session file access denied")
+    crate::session::workdir::open(root, &path).map_err(|_| "session file access denied")
 }
 
 /// Serve only VFS reads within the folder explicitly shared with paired iPads.

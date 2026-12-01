@@ -10,7 +10,7 @@ use remuda::document_delivery::{self, DocumentRequest, DocumentSource, Outcome, 
 use remuda::net::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
 use remuda::net::workspace_documents;
 use remuda::{CommandBuilder, PtyAgent};
-use remuda_core::agent::{AgentProcess, Size};
+use remuda_core::session::agent::{AgentProcess, Size};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use std::{
@@ -948,7 +948,7 @@ impl Browser {
 
     fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
         use remuda::mouse::{route_mouse_event, MouseAction, SgrMouse};
-        use remuda_core::agent::MouseMode;
+        use remuda_core::session::agent::MouseMode;
 
         let Some(terminal) = &mut self.terminal else {
             return;
@@ -3073,12 +3073,13 @@ mod tests {
 
         view.update_in(cx, |browser, _window, cx| {
             browser.show_drive = true;
-            browser.screen = Screen::from_cells(vec![vec![remuda_core::agent::StyledCell {
-                text: "Design plan".into(),
-                hyperlink: Some(request.uri.clone()),
-                ..Default::default()
-            }]])
-            .unwrap();
+            browser.screen =
+                Screen::from_cells(vec![vec![remuda_core::session::agent::StyledCell {
+                    text: "Design plan".into(),
+                    hyperlink: Some(request.uri.clone()),
+                    ..Default::default()
+                }]])
+                .unwrap();
             cx.notify();
         });
         let link = cx.debug_bounds("terminal-link-0-0").unwrap();

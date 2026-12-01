@@ -2,8 +2,8 @@
 
 use crate::ipc::TryClone as _;
 use interprocess::local_socket::traits::ListenerExt as _;
-use remuda_core::input::validate_batch;
 use remuda_core::protocol::{Request, Response};
+use remuda_core::session::input::validate_batch;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::path::Path;
 /// Maximum single JSON frame accepted by this front (512 KiB).
 pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 /// Maximum bytes accepted in one atomic input batch (64 KiB).
-pub const MAX_INPUT_BYTES: usize = remuda_core::input::MAX_INPUT_BYTES;
+pub const MAX_INPUT_BYTES: usize = remuda_core::session::input::MAX_INPUT_BYTES;
 /// Maximum bytes accepted in one remote Input batch (12 KiB).
 pub const MAX_REMOTE_INPUT_BATCH_BYTES: usize = 12 * 1024;
 /// Maximum simultaneous local front connections.
@@ -238,7 +238,7 @@ pub enum WorkspacePeerSessionOp {
     Resize {
         name: String,
         instance_id: String,
-        size: remuda_core::agent::Size,
+        size: remuda_core::session::agent::Size,
     },
 }
 
@@ -614,8 +614,9 @@ fn serve_connection(mut stream: crate::ipc::Stream, daemon_path: &Path) -> std::
 fn request_timeout(request: &Request) -> std::time::Duration {
     match request {
         Request::Sync { timeout_ms, .. } => {
-            std::time::Duration::from_millis((*timeout_ms).min(remuda_core::sync::MAX_TIMEOUT_MS))
-                + SYNC_TIMEOUT_MARGIN
+            std::time::Duration::from_millis(
+                (*timeout_ms).min(remuda_core::session::screen_sync::MAX_TIMEOUT_MS),
+            ) + SYNC_TIMEOUT_MARGIN
         }
         Request::InputLine { .. }
         | Request::RemoteInputLine { .. }

@@ -122,7 +122,7 @@ jobs:
       # The full workspace suite is main-only. Keep the Windows session-host
       # endpoint tests visible on every pull request that can change them.
       - name: Windows session-host endpoint
-        run: cargo test -p remuda --lib session_host::windows -- --nocapture
+        run: cargo test -p remuda --lib session::host::windows -- --nocapture
       - name: Windows local GUI launcher
         run: cargo test --locked -p remuda --test gui_launcher
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'

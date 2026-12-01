@@ -3,12 +3,12 @@ use crate::provider::{self, worker_deadline, STALE_HELPER, WORKER_ABI};
 use crate::terminal_view::Screen;
 use crate::workspace_catalog::peer_is_unique;
 use crate::workspace_session::Selection;
-use remuda::session_port::{RemotePort, SessionPort};
-use remuda::session_preview::{
+use remuda::session::port::{RemotePort, SessionPort};
+use remuda::session::preview::{
     decode_capture, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
 };
-use remuda_core::agent::Size;
 use remuda_core::protocol::Request;
+use remuda_core::session::agent::Size;
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -182,7 +182,7 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
             // Routing hint only: the input worker reads the mode again
             // before it encodes a wheel report.
             screen.mouse_reporting = crate::input_helper::mouse_state(&s.name)
-                .is_some_and(|state| state.mode != remuda_core::agent::MouseMode::None);
+                .is_some_and(|state| state.mode != remuda_core::session::agent::MouseMode::None);
             screen
         }),
         Some(fp) => {
@@ -287,10 +287,10 @@ fn worker(args: &[String], abi: Option<&str>) -> i32 {
 }
 
 fn resize(selection: &Selection, dimensions: &str) -> bool {
-    use remuda::strict_input::{InputTransport, LocalInput, PeerInput};
+    use remuda::session::input::{InputTransport, LocalInput, PeerInput};
     use remuda_core::{
-        agent::Size,
         protocol::{Request, Response},
+        session::agent::Size,
     };
 
     let Some(size) = dimensions
@@ -314,7 +314,7 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_core::agent::{Color, Cursor, StyledCell};
+    use remuda_core::session::agent::{Color, Cursor, StyledCell};
     #[test]
     fn read_only_viewport_reflows_without_requesting_session_resize() {
         let screen = Screen::from_cells(vec![vec![StyledCell {

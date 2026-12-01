@@ -1,7 +1,7 @@
 use super::queue::{BatchIdentity, InputQueue, InputTarget, QueueState};
 use super::sender::InputSender;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use remuda_core::line_submission::LineSubmission;
+use remuda_core::workspace::line_submission::LineSubmission;
 use std::{collections::HashMap, io, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;

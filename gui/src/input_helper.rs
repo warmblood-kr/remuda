@@ -1,9 +1,9 @@
 //! Bounded, single-flight subprocess bridge for instance-bound input.
 //! Selection/focus currentness is the caller's responsibility.
-use remuda::strict_input::{
+use remuda::session::input::{
     InputResult, InputTransport, LocalInput, PeerInput, StrictInput, MAX_BATCH,
 };
-use remuda_core::line_submission::LineRejection;
+use remuda_core::workspace::line_submission::LineRejection;
 use std::{
     io::{Read, Write},
     sync::{
@@ -129,7 +129,7 @@ fn serve<T: InputTransport>(
     }
 }
 
-pub(crate) fn mouse_state(name: &str) -> Option<remuda_core::agent::MouseState> {
+pub(crate) fn mouse_state(name: &str) -> Option<remuda_core::session::agent::MouseState> {
     use remuda_core::protocol::{Request, Response};
     match LocalInput(remuda::daemon::socket_path("default"))
         .send(&Request::MouseState { name: name.into() })
@@ -157,7 +157,7 @@ fn wheel_frame(up: bool, count: usize, column: u16, row: u16) -> [u8; WHEEL_FRAM
 
 /// Encode a wheel frame for the child's current mouse mode. A child that
 /// stopped asking for mouse reports gets nothing.
-fn wheel_bytes(frame: &[u8], state: remuda_core::agent::MouseState) -> Option<Vec<u8>> {
+fn wheel_bytes(frame: &[u8], state: remuda_core::session::agent::MouseState) -> Option<Vec<u8>> {
     use remuda::mouse::{encode_for_child, SgrMouse};
     let &[button @ (64 | 65), count @ 1..=MAX_WHEEL_REPORTS, x0, x1, y0, y1] = frame else {
         return None;
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn wheel_is_encoded_for_the_mouse_mode_the_child_selected() {
-        use remuda_core::agent::{MouseEncoding, MouseMode, MouseState};
+        use remuda_core::session::agent::{MouseEncoding, MouseMode, MouseState};
         let sgr = MouseState {
             mode: MouseMode::PressRelease,
             encoding: MouseEncoding::Sgr,
@@ -672,8 +672,8 @@ mod tests {
 
     #[test]
     fn remote_wheel_uses_the_selected_childs_mouse_mode() {
-        use remuda_core::agent::{MouseEncoding, MouseMode, MouseState};
         use remuda_core::protocol::{Request, Response};
+        use remuda_core::session::agent::{MouseEncoding, MouseMode, MouseState};
 
         struct Peer;
         impl InputTransport for Peer {

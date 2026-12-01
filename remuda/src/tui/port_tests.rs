@@ -75,7 +75,7 @@ impl SessionPort for NoLuaPort {
             }]),
             Request::CaptureStyled { .. } => Response::StyledScreen {
                 rows: vec![remuda_core::protocol::collapse_runs(&[
-                    remuda_core::agent::StyledCell {
+                    remuda_core::session::agent::StyledCell {
                         text: "hi".into(),
                         ..Default::default()
                     },
@@ -85,7 +85,7 @@ impl SessionPort for NoLuaPort {
                 wrapped: vec![false],
                 scrollback_len: 0,
                 scrollback_total: 0,
-                cursor: remuda_core::agent::Cursor {
+                cursor: remuda_core::session::agent::Cursor {
                     row: 0,
                     col: 0,
                     visible: false,

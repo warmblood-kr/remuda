@@ -354,7 +354,7 @@ impl SessionOutputNotifier {
         if let Ok(finished) = self.state.monitor_finished.lock() {
             let _ = self.state.monitor_finished_cv.wait_timeout_while(
                 finished,
-                crate::pty::PTY_WRITE_TIMEOUT,
+                crate::session::pty::PTY_WRITE_TIMEOUT,
                 |finished| !*finished,
             );
         }
@@ -421,12 +421,12 @@ pub struct Image {
     session_outputs: Arc<Mutex<HashMap<String, SessionOutputNotifier>>>,
     /// This daemon's opt-in host-backed sessions (#713); opened lazily.
     #[cfg(unix)]
-    session_hosts: Arc<crate::session_host::hosted::Hosting>,
+    session_hosts: Arc<crate::session::host::hosted::Hosting>,
 }
 
 impl Image {
     #[cfg(unix)]
-    pub(crate) fn session_hosts(&self) -> &Arc<crate::session_host::hosted::Hosting> {
+    pub(crate) fn session_hosts(&self) -> &Arc<crate::session::host::hosted::Hosting> {
         &self.session_hosts
     }
 
@@ -450,7 +450,7 @@ impl Image {
             http: crate::net::HttpClient::default(),
             session_outputs: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(unix)]
-            session_hosts: Arc::new(crate::session_host::hosted::Hosting::for_socket(&socket)),
+            session_hosts: Arc::new(crate::session::host::hosted::Hosting::for_socket(&socket)),
         };
         let handle = image.clone();
 
@@ -1201,35 +1201,37 @@ fn render_session_view(
     sessions: &[remuda_core::SessionSummary],
     width: u16,
 ) -> Result<String, String> {
-    let render = || -> mlua::Result<(usize, Vec<remuda_core::session_view::ViewEntry>)> {
-        let remuda: mlua::Table = lua.globals().get("remuda")?;
-        let function: mlua::Function = remuda.get("_render_sessions_snapshot")?;
-        let rows = crate::script::session_rows(lua, sessions.to_vec())?;
-        let result: mlua::Table = function.call((rows, width))?;
-        let height: usize = result.get("height")?;
-        let items: mlua::Table = result.get("entries")?;
-        if items.raw_len() > 256 {
-            return Err(mlua::Error::runtime("too many view rows"));
-        }
-        let mut entries = Vec::new();
-        for entry in items.sequence_values::<mlua::Table>() {
-            let entry = entry?;
-            let lines: mlua::Table = entry.get("lines")?;
-            if lines.raw_len() > 3 {
-                return Err(mlua::Error::runtime("too many view lines"));
+    let render =
+        || -> mlua::Result<(usize, Vec<remuda_core::workspace::session_view::ViewEntry>)> {
+            let remuda: mlua::Table = lua.globals().get("remuda")?;
+            let function: mlua::Function = remuda.get("_render_sessions_snapshot")?;
+            let rows = crate::script::session_rows(lua, sessions.to_vec())?;
+            let result: mlua::Table = function.call((rows, width))?;
+            let height: usize = result.get("height")?;
+            let items: mlua::Table = result.get("entries")?;
+            if items.raw_len() > 256 {
+                return Err(mlua::Error::runtime("too many view rows"));
             }
-            entries.push(remuda_core::session_view::ViewEntry {
-                name: entry.get("name")?,
-                instance_id: entry.get("instance_id")?,
-                lines: lines
-                    .sequence_values::<String>()
-                    .collect::<mlua::Result<Vec<_>>>()?,
-            });
-        }
-        Ok((height, entries))
-    };
+            let mut entries = Vec::new();
+            for entry in items.sequence_values::<mlua::Table>() {
+                let entry = entry?;
+                let lines: mlua::Table = entry.get("lines")?;
+                if lines.raw_len() > 3 {
+                    return Err(mlua::Error::runtime("too many view lines"));
+                }
+                entries.push(remuda_core::workspace::session_view::ViewEntry {
+                    name: entry.get("name")?,
+                    instance_id: entry.get("instance_id")?,
+                    lines: lines
+                        .sequence_values::<String>()
+                        .collect::<mlua::Result<Vec<_>>>()?,
+                });
+            }
+            Ok((height, entries))
+        };
     let (height, entries) = render().map_err(|error| error.to_string())?;
-    let view = remuda_core::session_view::SessionView::new(sessions.to_vec(), height, entries);
+    let view =
+        remuda_core::workspace::session_view::SessionView::new(sessions.to_vec(), height, entries);
     view.validate().map_err(str::to_owned)?;
     let result = serde_json::to_string(&view).map_err(|error| error.to_string())?;
     if result.len() > 32768 {
@@ -2171,7 +2173,7 @@ mod tests {
 
     #[test]
     fn caller_live_refuses_missing_identity_and_unreadable_session() {
-        use remuda_core::agent::{AgentProcess, Cursor, Result, ScriptedAgent, Size};
+        use remuda_core::session::agent::{AgentProcess, Cursor, Result, ScriptedAgent, Size};
         use remuda_core::{ManualClock, Registry, Session};
         use std::panic::{catch_unwind, AssertUnwindSafe};
         use std::sync::Arc;

@@ -1,4 +1,4 @@
-use remuda_core::registry::SessionSummary;
+use remuda_core::session::registry::SessionSummary;
 use std::time::Duration;
 
 #[derive(Clone)]

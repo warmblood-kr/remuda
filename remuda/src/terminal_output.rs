@@ -1,6 +1,6 @@
 //! ANSI encoding and display width for styled terminal rows.
 
-use remuda_core::agent::{Color, StyledCell};
+use remuda_core::session::agent::{Color, StyledCell};
 
 /// True when a cell carries no colour or attribute at all — the case that
 /// must emit no SGR, so an all-default grid renders byte-identical to `crop`.
@@ -246,13 +246,13 @@ mod tests {
     #[test]
     fn parsed_links_pass_through_styled_wire_and_render_with_the_same_width() {
         use remuda_core::{
-            agent::Size,
             protocol::{collapse_runs, expand_runs, StyledRun},
+            session::agent::Size,
         };
         let uri = "https://github.com/org/repo";
         let mut parser = vt100::Parser::new(2, 5, 0);
         parser.process(format!("\x1b]8;;{uri}\x07Hi\x1b]8;;\x07!").as_bytes());
-        let cells = crate::pty::styled_cells(parser.screen(), Size::new(5, 2));
+        let cells = crate::session::pty::styled_cells(parser.screen(), Size::new(5, 2));
         let serialized = serde_json::to_string(&collapse_runs(&cells[0][..3])).unwrap();
         let runs: Vec<StyledRun> = serde_json::from_str(&serialized).unwrap();
         let rendered = render_styled_row(&expand_runs(&runs));

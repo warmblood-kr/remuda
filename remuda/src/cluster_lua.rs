@@ -5,7 +5,7 @@ use crate::cluster_api::{pinned_instance, resolve_call, ResolvedCall};
 use crate::text::{is_terminal_control, strip_terminal_controls};
 use mlua::{Lua, Table, Value};
 use remuda_core::protocol::{Request, Response};
-use remuda_core::registry::{RemoteTeamLeader, TeamLeader};
+use remuda_core::session::registry::{RemoteTeamLeader, TeamLeader};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;

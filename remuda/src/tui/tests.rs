@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(unix)]
-use crate::session_port::daemon_is_definitively_gone;
+use crate::session::port::daemon_is_definitively_gone;
 use remuda_core::Size;
 
 const REAL_OUTPUT_WAIT: Duration = Duration::from_secs(60);
@@ -8,7 +8,7 @@ const REAL_OUTPUT_POLL: Duration = Duration::from_millis(50);
 
 #[test]
 fn old_mouse_state_wire_shape_defaults_bracketed_paste_to_off() {
-    let state: remuda_core::agent::MouseState =
+    let state: remuda_core::session::agent::MouseState =
         serde_json::from_str(r#"{"mode":"None","encoding":"Default"}"#).unwrap();
     assert!(!state.bracketed_paste);
 }
@@ -195,14 +195,14 @@ fn make_ui(rows: Vec<SessionSummary>) -> Ui {
 fn short_terminal_preview_keeps_a_top_line_visible_at_all_supported_heights() {
     let mut ui = make_ui(vec![row("shell", true, false)]);
     ui.list_visible = false;
-    let mut cells = vec![vec![remuda_core::agent::StyledCell::default(); 80]; 24];
+    let mut cells = vec![vec![remuda_core::session::agent::StyledCell::default(); 80]; 24];
     for (col, ch) in "one-line".chars().enumerate() {
-        cells[0][col] = remuda_core::agent::StyledCell {
+        cells[0][col] = remuda_core::session::agent::StyledCell {
             text: ch.to_string(),
-            ..remuda_core::agent::StyledCell::default()
+            ..remuda_core::session::agent::StyledCell::default()
         };
     }
-    let cursor = remuda_core::agent::Cursor {
+    let cursor = remuda_core::session::agent::Cursor {
         row: 0,
         col: 8,
         visible: true,
@@ -219,8 +219,8 @@ fn short_terminal_preview_keeps_a_top_line_visible_at_all_supported_heights() {
 
 #[test]
 fn a_visible_cursor_stays_in_a_short_crop_even_with_a_footer_below_it() {
-    fn cell(text: &str) -> remuda_core::agent::StyledCell {
-        remuda_core::agent::StyledCell {
+    fn cell(text: &str) -> remuda_core::session::agent::StyledCell {
+        remuda_core::session::agent::StyledCell {
             text: text.into(),
             ..Default::default()
         }
@@ -250,8 +250,8 @@ fn a_visible_cursor_stays_in_a_short_crop_even_with_a_footer_below_it() {
 
 #[test]
 fn hidden_cursor_keeps_the_bottom_crop_stable_as_historical_output_grows() {
-    fn cell(text: &str) -> remuda_core::agent::StyledCell {
-        remuda_core::agent::StyledCell {
+    fn cell(text: &str) -> remuda_core::session::agent::StyledCell {
+        remuda_core::session::agent::StyledCell {
             text: text.into(),
             ..Default::default()
         }
@@ -708,7 +708,7 @@ fn scrolled_preview_shows_indicator_in_plain_and_styled_frames_until_live() {
     let plain = render(&ui, "older content", "test", 80, 24);
     assert!(plain.contains(indicator), "plain frame: {plain:?}");
 
-    let cells = vec![vec![remuda_core::agent::StyledCell::default(); 80]; 24];
+    let cells = vec![vec![remuda_core::session::agent::StyledCell::default(); 80]; 24];
     let styled = render_styled(
         &ui,
         &cells,

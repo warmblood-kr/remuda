@@ -1,5 +1,5 @@
 //! Experimental isolated host; no automatic/default production adoption.
-use remuda::session_host;
+use remuda::session::host;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -11,13 +11,13 @@ fn main() {
         return;
     }
     if let Some(refusal) =
-        session_host::other_build_refusal(std::env::var_os(session_host::EXPECTED_BUILD).as_deref())
+        host::other_build_refusal(std::env::var_os(host::EXPECTED_BUILD).as_deref())
     {
         eprintln!("session host: {refusal}");
-        std::process::exit(session_host::BUILD_MISMATCH);
+        std::process::exit(host::BUILD_MISMATCH);
     }
     let result = match (operation, path, args.next()) {
-        (Some(operation), Some(path), None) => session_host::executable(&operation, &path),
+        (Some(operation), Some(path), None) => host::executable(&operation, &path),
         _ => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "usage: remuda-session-host run|inspect|hold|close|stop PRIVATE_DIRECTORY | version",

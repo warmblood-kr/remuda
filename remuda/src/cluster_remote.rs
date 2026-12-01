@@ -1,14 +1,14 @@
 //! Bounded remote-node polling state, separate from the cluster tree renderer.
 
-use crate::catalog_observation::ObservedCatalog;
-pub use crate::catalog_observation::REMOTE_RETENTION;
-use remuda_core::agent::{ProgramStatus, ScreenSnapshot};
+use crate::workspace::catalog::ObservedCatalog;
+pub use crate::workspace::catalog::REMOTE_RETENTION;
 use remuda_core::protocol::{Request, Response};
-use remuda_core::registry::RemoteTeamLeader;
-use remuda_core::session_identity::{
+use remuda_core::session::agent::{ProgramStatus, ScreenSnapshot};
+use remuda_core::session::identity::{
     observe_selection, SelectedSession as ObservedSession, SessionAvailability, SnapshotFreshness,
 };
-use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
+use remuda_core::session::registry::RemoteTeamLeader;
+use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
@@ -852,7 +852,7 @@ impl ClusterRemoteTransport {
     fn list_sessions(
         &self,
         target: &crate::cluster::ResolvedTarget,
-    ) -> io::Result<Vec<remuda_core::registry::SessionSummary>> {
+    ) -> io::Result<Vec<remuda_core::session::registry::SessionSummary>> {
         match self.request(target, &Request::List)? {
             Response::Sessions(sessions) => Ok(sessions),
             Response::Error(error) => Err(io::Error::other(error)),
@@ -868,7 +868,7 @@ impl ClusterRemoteTransport {
     fn selected_session_snapshot(
         &self,
         target: &crate::cluster::ResolvedTarget,
-        session: &remuda_core::registry::SessionSummary,
+        session: &remuda_core::session::registry::SessionSummary,
         prior: Option<&RemoteSessionSnapshot>,
     ) -> io::Result<RemoteSessionSnapshot> {
         let request = match prior.filter(|prior| should_sync(Some(prior))) {
@@ -886,7 +886,7 @@ impl ClusterRemoteTransport {
 /// Map the selected read's reply. A reply of the other kind than the request
 /// (Sync vs capture) is rejected as invalid.
 fn selected_snapshot(
-    session: &remuda_core::registry::SessionSummary,
+    session: &remuda_core::session::registry::SessionSummary,
     prior: Option<&RemoteSessionSnapshot>,
     request: &Request,
     response: Response,
@@ -1149,7 +1149,7 @@ impl RemoteInputTransport for SshRemoteTransport {
     fn send_input(&self, node: &str, request: &Request) -> io::Result<Response> {
         use crate::net::peer_link::PeerLink as _;
         use crate::remote_front::WorkspacePeerSessionOp;
-        use crate::strict_input::InputTransport as _;
+        use crate::session::input::InputTransport as _;
         if !matches!(
             request,
             Request::Input { .. } | Request::InputLine { .. } | Request::ResizeSession { .. }
@@ -1247,7 +1247,7 @@ fn poll_with_statuses(
     previous: &[RemoteSessionSnapshot],
     started: Instant,
     read: impl FnMut(
-        &remuda_core::registry::SessionSummary,
+        &remuda_core::session::registry::SessionSummary,
         Option<&RemoteSessionSnapshot>,
     ) -> io::Result<RemoteSessionSnapshot>,
 ) -> RemotePoll {
@@ -1263,7 +1263,7 @@ fn poll_with_statuses(
 }
 
 fn listed_program_statuses(
-    sessions: &[remuda_core::registry::SessionSummary],
+    sessions: &[remuda_core::session::registry::SessionSummary],
     started: Instant,
 ) -> std::collections::HashMap<(String, String), RemoteProgramStatus> {
     sessions
@@ -1284,11 +1284,11 @@ fn listed_program_statuses(
 /// Snapshots for one List. Only the first live session shown under the
 /// selected name is read, so a List costs at most one selected Sync.
 fn poll_listed_sessions(
-    sessions: Vec<remuda_core::registry::SessionSummary>,
+    sessions: Vec<remuda_core::session::registry::SessionSummary>,
     selected_session: Option<&str>,
     previous: &[RemoteSessionSnapshot],
     mut read: impl FnMut(
-        &remuda_core::registry::SessionSummary,
+        &remuda_core::session::registry::SessionSummary,
         Option<&RemoteSessionSnapshot>,
     ) -> io::Result<RemoteSessionSnapshot>,
 ) -> RemotePoll {
@@ -1368,7 +1368,7 @@ fn synced_snapshot(
     }
 }
 
-fn listed_instance_id(session: &remuda_core::registry::SessionSummary) -> Option<String> {
+fn listed_instance_id(session: &remuda_core::session::registry::SessionSummary) -> Option<String> {
     session
         .instance_id
         .clone()
@@ -1380,7 +1380,7 @@ fn display_name(name: &str) -> String {
 }
 
 fn previous_session<'a>(
-    session: &remuda_core::registry::SessionSummary,
+    session: &remuda_core::session::registry::SessionSummary,
     previous: &'a [RemoteSessionSnapshot],
 ) -> Option<&'a RemoteSessionSnapshot> {
     let instance_id = listed_instance_id(session);
@@ -1394,7 +1394,7 @@ fn should_sync(prior: Option<&RemoteSessionSnapshot>) -> bool {
 }
 
 fn unpolled_session_snapshot(
-    session: remuda_core::registry::SessionSummary,
+    session: remuda_core::session::registry::SessionSummary,
     prior: Option<&RemoteSessionSnapshot>,
 ) -> Option<RemoteSessionSnapshot> {
     let wire_name = session.name.clone();
@@ -1415,7 +1415,7 @@ fn unpolled_session_snapshot(
 }
 
 fn session_after_poll_error(
-    session: remuda_core::registry::SessionSummary,
+    session: remuda_core::session::registry::SessionSummary,
     prior: Option<&RemoteSessionSnapshot>,
     error: io::Error,
 ) -> Option<RemoteSessionSnapshot> {
@@ -1425,7 +1425,7 @@ fn session_after_poll_error(
 }
 
 fn to_screen_snapshot(screen: remuda_core::protocol::StyledScreen) -> io::Result<ScreenSnapshot> {
-    use crate::session_preview::{expand_preview_rows, PreviewOutput};
+    use crate::session::preview::{expand_preview_rows, PreviewOutput};
     let cells = expand_preview_rows(&screen.rows, &screen.wrapped, PreviewOutput::Terminal, true)
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
     Ok(ScreenSnapshot {
@@ -1787,7 +1787,7 @@ impl Drop for RemoteWorkerPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_core::agent::{Color, Cursor, StyledCell};
+    use remuda_core::session::agent::{Color, Cursor, StyledCell};
     use std::collections::HashMap;
     use std::sync::Condvar;
 
@@ -1911,7 +1911,7 @@ mod tests {
     #[test]
     fn same_name_new_instance_does_not_inherit_the_old_screen() {
         let old = session("build", "old frame");
-        let listed = remuda_core::registry::SessionSummary {
+        let listed = remuda_core::session::registry::SessionSummary {
             id: "new-id".into(),
             name: "build".into(),
             instance_id: Some("new-instance".into()),
@@ -1940,7 +1940,7 @@ mod tests {
     #[test]
     fn selected_sync_error_keeps_the_fresh_list_and_marks_only_that_session() {
         let prior = session("build", "last good frame");
-        let listed = remuda_core::registry::SessionSummary {
+        let listed = remuda_core::session::registry::SessionSummary {
             id: "session-build".into(),
             name: "build".into(),
             instance_id: Some(prior.instance_id.clone()),
@@ -2849,8 +2849,8 @@ mod tests {
         assert_eq!(snapshots.sessions.len(), 4);
     }
 
-    fn summary(name: &str, id: &str) -> remuda_core::registry::SessionSummary {
-        remuda_core::registry::SessionSummary {
+    fn summary(name: &str, id: &str) -> remuda_core::session::registry::SessionSummary {
+        remuda_core::session::registry::SessionSummary {
             id: id.into(),
             name: name.into(),
             instance_id: None,
@@ -3295,7 +3295,7 @@ mod tests {
 
     #[test]
     fn program_status_ages_through_sync_only_and_expires() {
-        use remuda_core::agent::{ProgramState, ProgramStatus};
+        use remuda_core::session::agent::{ProgramState, ProgramStatus};
         let start = Instant::now();
         let mut original = session("dev", "screen");
         original.program_status = Some(RemoteProgramStatus {
@@ -3325,7 +3325,7 @@ mod tests {
 
     #[test]
     fn listed_status_requires_age_and_is_keyed_by_original_name_and_instance() {
-        use remuda_core::agent::{ProgramState, ProgramStatus};
+        use remuda_core::session::agent::{ProgramState, ProgramStatus};
         let at = Instant::now();
         let mut listed = summary("worker", "old");
         listed.program_status = Some(ProgramStatus {

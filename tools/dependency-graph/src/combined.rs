@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn recognizes_in_tree_tests_and_integration_tests() {
         assert!(test_path(
-            "remuda/src/session_host/inventory/model_tests.rs"
+            "remuda/src/session/host/inventory/model_tests.rs"
         ));
         assert!(test_path("remuda/src/tui/tests.rs"));
         assert!(test_path("remuda/src/net/testing.rs"));

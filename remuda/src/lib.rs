@@ -5,7 +5,6 @@
 //! crate already proves. Cargo enforces the direction: `remuda-core` does not
 //! depend on this crate and cannot be made to.
 
-pub mod catalog_observation;
 pub mod child_guard;
 pub mod cli_parse;
 pub mod cli_spec_check;
@@ -47,25 +46,18 @@ pub mod pending;
 pub mod permission_overlay;
 pub mod process;
 mod process_ancestry;
-pub mod program_status;
-pub mod pty;
 #[cfg(unix)]
 pub mod reload;
 pub mod remote_front;
 pub mod reply_limit;
 pub mod script;
-#[doc(hidden)]
-pub mod session_host;
-pub mod session_job;
-pub mod session_port;
-pub mod session_preview;
+pub mod session;
 pub mod sqlite;
 pub(crate) mod sqlite_migrate;
 pub mod ssh_workspace;
 #[cfg(unix)]
 mod staged_socket;
 pub(crate) mod storage;
-pub mod strict_input;
 mod terminal_input;
 pub mod terminal_link;
 mod terminal_output;
@@ -80,7 +72,7 @@ pub mod vfs_publish;
 pub mod vfs_serve;
 pub mod vfs_sync_files;
 pub(crate) mod windows_security;
-pub(crate) mod workdir_read;
+pub mod workspace;
 
 /// Path used to persist command history for the REPL binary.
 #[doc(hidden)]
@@ -94,7 +86,16 @@ pub fn repl_history_path() -> Option<std::path::PathBuf> {
 }
 
 pub use portable_pty::CommandBuilder;
-pub use pty::PtyAgent;
+#[doc(hidden)]
+pub use session::host as session_host;
+pub use session::input as strict_input;
+pub use session::jobs as session_job;
+pub use session::port as session_port;
+pub use session::preview as session_preview;
+pub use session::program_status;
+pub use session::pty;
+pub use session::pty::PtyAgent;
+pub use workspace::catalog as catalog_observation;
 
 /// Shared guidance for input writes refused because the session is busy.
 pub const BUSY_RETRY_MESSAGE: &str = "session input is busy; nothing was written, retry\nNext: wait for the previous write to finish (see it with remuda capture NAME), then run the command again.";

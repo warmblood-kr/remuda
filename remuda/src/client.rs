@@ -1672,7 +1672,7 @@ struct AttachRoute<'a> {
 
 fn route_tokens(route: &mut AttachRoute<'_>, tokens: Vec<crate::mouse::InputToken>) {
     use crate::mouse::{route_mouse_event, InputToken, MouseAction};
-    use remuda_core::agent::MouseState;
+    use remuda_core::session::agent::MouseState;
     use std::sync::atomic::Ordering;
 
     for token in tokens {
@@ -1692,7 +1692,7 @@ fn route_tokens(route: &mut AttachRoute<'_>, tokens: Vec<crate::mouse::InputToke
                     MouseState::default()
                 };
                 if *route.mouse_on
-                    && state.mode == remuda_core::agent::MouseMode::None
+                    && state.mode == remuda_core::session::agent::MouseMode::None
                     && route_scrollback_wheel(
                         route.path,
                         route.name,
@@ -1789,7 +1789,7 @@ fn route_scrollback_page(
     }
     let child_tracks_mouse = matches!(
         request(path, &Request::MouseState { name: name.into() }),
-        Ok(Response::MouseState(state)) if state.mode != remuda_core::agent::MouseMode::None
+        Ok(Response::MouseState(state)) if state.mode != remuda_core::session::agent::MouseMode::None
     );
     if child_tracks_mouse {
         return false;
@@ -1899,7 +1899,7 @@ fn detach_offset(parser: &crate::mouse::SgrParser, bytes: &[u8]) -> Option<usize
 
 /// Paint one captured frame while the caller holds the output lock.
 fn paint_history(path: &Path, name: &str, offset: usize) -> Option<(usize, usize)> {
-    use remuda_core::agent::Color;
+    use remuda_core::session::agent::Color;
     let Ok(Response::StyledScreen {
         rows,
         cursor,
@@ -2303,7 +2303,7 @@ impl HoldInputWriter {
                 "focused input writer is stalled; delivery uncertain",
             ));
         }
-        match result.recv_timeout(crate::pty::PTY_WRITE_TIMEOUT) {
+        match result.recv_timeout(crate::session::pty::PTY_WRITE_TIMEOUT) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 self.poison();
@@ -3321,8 +3321,8 @@ mod tests {
                 .expect("report Hold write");
         });
 
-        let bounded =
-            result_rx.recv_timeout(crate::pty::PTY_WRITE_TIMEOUT + Duration::from_millis(500));
+        let bounded = result_rx
+            .recv_timeout(crate::session::pty::PTY_WRITE_TIMEOUT + Duration::from_millis(500));
         // A broken implementation must not strand a test thread forever.
         if bounded.is_err() {
             release_tx.send(()).expect("release the stuck pipe writer");
@@ -3337,7 +3337,7 @@ mod tests {
 
         let (elapsed, result) = completed.expect("Hold::keys did not return before test cleanup");
         assert!(
-            elapsed <= crate::pty::PTY_WRITE_TIMEOUT + Duration::from_millis(500),
+            elapsed <= crate::session::pty::PTY_WRITE_TIMEOUT + Duration::from_millis(500),
             "Hold::keys exceeded the bounded-write test deadline: {elapsed:?}"
         );
         assert_eq!(

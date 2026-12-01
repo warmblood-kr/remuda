@@ -5,7 +5,7 @@ use gpui_kit::base::input::{
     BufferPoint, Enter, Escape, MoveDown, MoveLeft, MoveRight, MoveToEnd, MoveToStart, MoveUp,
     Paste, RopeExt, Textarea, TextareaState,
 };
-use remuda::strict_input::MAX_BATCH;
+use remuda::session::input::MAX_BATCH;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 const HISTORY_LIMIT: usize = 100;

@@ -3,16 +3,23 @@
 //! Input acts stay indivisible, sessions do not resize, and one viewer owns an
 //! attachment at a time.
 
-use crate::agent::{
+pub mod agent;
+pub mod identity;
+pub mod input;
+pub mod operations;
+pub mod registry;
+pub mod screen_sync;
+
+use crate::clock::Clock;
+use agent::{
     AgentError, AgentProcess, ChainOutcome, Cursor, ExitInfo, MouseState, OutputWakeup, Result,
     ScreenSnapshot, Size, StyledCell, VersionedSnapshot,
 };
-use crate::clock::Clock;
-use crate::input::{
+use core::time::Duration;
+use input::{
     ClearInputRateLimiter, ExpectedInstanceInputError, InputBatch, InputDeduplicator, InputError,
     InputOutcome, InputRateLimiter, Step,
 };
-use core::time::Duration;
 use std::borrow::Borrow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -126,8 +133,8 @@ mod expected_instance_input_tests {
 #[cfg(test)]
 mod clear_input_tests {
     use super::*;
-    use crate::agent::{AgentError, AgentProcess, AgentWriter, Cursor, Size};
     use crate::clock::ManualClock;
+    use crate::session::agent::{AgentError, AgentProcess, AgentWriter, Cursor, Size};
     use std::sync::mpsc::{self, Receiver, Sender};
 
     struct TestWriter {
@@ -369,8 +376,8 @@ mod clear_input_tests {
 #[cfg(test)]
 mod submit_window_tests {
     use super::*;
-    use crate::agent::{AgentProcess, Cursor, Size};
     use crate::clock::ManualClock;
+    use crate::session::agent::{AgentProcess, Cursor, Size};
 
     /// Each screen-version read moves the manual clock by one poll step, so a
     /// run depends only on the script, never on wall-clock luck (#637).
@@ -504,7 +511,7 @@ mod submit_window_tests {
                 }),
                 clock.clone(),
             );
-            let batch = crate::input::InputBatch {
+            let batch = crate::session::input::InputBatch {
                 instance_id: session.instance_id(),
                 client_id: [6; 16],
                 seq: 1,
@@ -512,11 +519,11 @@ mod submit_window_tests {
             };
             assert_eq!(
                 session.apply_input_line_batch(batch).unwrap(),
-                crate::input::InputOutcome::Ack { duplicate: false }
+                crate::session::input::InputOutcome::Ack { duplicate: false }
             );
             assert_eq!(
                 session.apply_input_line_batch(batch).unwrap(),
-                crate::input::InputOutcome::Ack { duplicate: true }
+                crate::session::input::InputOutcome::Ack { duplicate: true }
             );
             let script = script.lock().unwrap();
             assert_eq!(script.typed, "alpha");
@@ -1748,7 +1755,7 @@ impl Session {
     }
 
     /// The last OSC 7501 report, advisory and independent of liveness.
-    pub fn program_status(&self) -> Option<crate::agent::ProgramStatusObservation> {
+    pub fn program_status(&self) -> Option<crate::session::agent::ProgramStatusObservation> {
         self.agent
             .lock()
             .map(|mut agent| agent.program_status())

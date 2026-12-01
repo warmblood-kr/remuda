@@ -14,7 +14,7 @@ use remuda::{
     },
     remote_front::WorkspacePeerInfo as Peer,
 };
-use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
+use remuda_core::workspace::refresh::{RefreshLane, RefreshTicket};
 use std::{
     collections::HashMap,
     io,

@@ -1,7 +1,7 @@
 use super::queue::{InputQueue, InputTarget, PendingBatch, QueueEvent, SendOutcome};
 use crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
-use remuda_core::input::{InputError, InputOutcome, MAX_INPUT_BYTES};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::session::input::{InputError, InputOutcome, MAX_INPUT_BYTES};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
@@ -542,8 +542,8 @@ fn increment_client_id(mut client_id: [u8; 16]) -> [u8; 16] {
 mod tests {
     use super::InputSender;
     use crate::terminal_input::queue::{InputQueue, QueueEvent, QueueState, MAX_QUEUED_BATCHES};
-    use remuda_core::input::MAX_INPUT_BYTES;
     use remuda_core::protocol::{Request, Response};
+    use remuda_core::session::input::MAX_INPUT_BYTES;
     use std::collections::HashSet;
     use std::io;
     use std::time::{Duration, Instant};

@@ -21,9 +21,9 @@ pub(super) struct Session {
     #[serde(default)]
     pub(super) decoration: Option<SessionDecoration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) leader: Option<remuda_core::registry::TeamLeader>,
+    pub(super) leader: Option<remuda_core::session::registry::TeamLeader>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) remote_leader: Option<remuda_core::registry::RemoteTeamLeader>,
+    pub(super) remote_leader: Option<remuda_core::session::registry::RemoteTeamLeader>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ pub(super) struct SessionDecoration {
 }
 
 pub(super) fn session_team_decoration(
-    team: &remuda_core::registry::SessionTeam,
+    team: &remuda_core::session::registry::SessionTeam,
 ) -> Option<SessionDecoration> {
     let detail = [team.agent_kind.as_deref(), team.model.as_deref()]
         .into_iter()
@@ -48,7 +48,7 @@ pub(super) fn session_team_decoration(
 
 pub(super) fn session_rows(
     rows: Vec<remuda_core::SessionSummary>,
-    view: Option<remuda_core::session_view::SessionView>,
+    view: Option<remuda_core::workspace::session_view::SessionView>,
 ) -> Vec<Session> {
     let view = view.filter(|view| view.validate().is_ok());
     rows.into_iter()

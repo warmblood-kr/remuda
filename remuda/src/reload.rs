@@ -7,7 +7,7 @@
 pub mod fds;
 pub mod upgrade;
 
-use crate::session_host::hosted::{Checked, CheckedState, Hosting};
+use crate::session::host::hosted::{Checked, CheckedState, Hosting};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};

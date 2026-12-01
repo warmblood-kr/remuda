@@ -29,16 +29,16 @@ use crate::terminal_input::{
 };
 use crate::terminal_output::{render_styled_row, visible_width};
 use crate::tui_documents;
-#[cfg(test)]
-use remuda_core::agent::Color;
-use remuda_core::agent::{Cursor, StyledCell};
 use remuda_core::protocol::{Request, Response};
-use remuda_core::registry::SessionSummary;
-use remuda_core::session_identity::{
+#[cfg(test)]
+use remuda_core::session::agent::Color;
+use remuda_core::session::agent::{Cursor, StyledCell};
+use remuda_core::session::identity::{
     observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
-use remuda_core::workspace_catalog::CatalogSnapshot;
-use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
+use remuda_core::session::registry::SessionSummary;
+use remuda_core::workspace::catalog::CatalogSnapshot;
+use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane};
 use remuda_core::Size;
 use std::collections::HashMap;
 use std::io::Write;
@@ -55,9 +55,9 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::session_port::socket_lock_is_free;
+use crate::session::port::socket_lock_is_free;
 // Preserve the original public path for clients of the TUI port API.
-pub use crate::session_port::{KeyStream, RemotePort, SessionPort};
+pub use crate::session::port::{KeyStream, RemotePort, SessionPort};
 /// An idle herd is relisted and recaptured at this cadence.
 const TICK: Duration = Duration::from_millis(250);
 const DAEMON_FAILURES_BEFORE_GONE: u8 = 3;
@@ -1695,7 +1695,7 @@ mod visual_mode_tests {
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
-    use remuda_core::agent::{Cursor, StyledCell};
+    use remuda_core::session::agent::{Cursor, StyledCell};
     use remuda_core::{SessionSummary, Size};
     use std::time::Duration;
 
@@ -2303,7 +2303,7 @@ mod visual_mode_tests {
 #[cfg(test)]
 mod cursor_width_tests {
     use super::Viewport;
-    use remuda_core::agent::StyledCell;
+    use remuda_core::session::agent::StyledCell;
 
     fn cell(text: &str, wide: bool) -> StyledCell {
         StyledCell {
@@ -2329,8 +2329,8 @@ mod cursor_width_tests {
         let mut parser = vt100::Parser::new(size.rows(), size.cols(), 0);
         // A claude/codex-style input box: a right border, then "│ > " + input.
         parser.process(format!("\x1b[1;80H│\x1b[1;1H│ > {typed}").as_bytes());
-        let (_, col) = crate::pty::display_cursor(parser.screen());
-        let wire: Vec<Vec<StyledCell>> = crate::pty::styled_cells(parser.screen(), size)
+        let (_, col) = crate::session::pty::display_cursor(parser.screen());
+        let wire: Vec<Vec<StyledCell>> = crate::session::pty::styled_cells(parser.screen(), size)
             .iter()
             .map(|row| expand_runs(&collapse_runs(row)))
             .collect();
@@ -2350,9 +2350,9 @@ mod cursor_width_tests {
             let size = remuda_core::Size::new(80, 24);
             let mut parser = vt100::Parser::new(size.rows(), size.cols(), 0);
             parser.process(typed.as_bytes());
-            let (row, col) = crate::pty::display_cursor(parser.screen());
+            let (row, col) = crate::session::pty::display_cursor(parser.screen());
             assert_eq!((row, col), (0, 79), "{typed:?}");
-            let cells = crate::pty::styled_cells(parser.screen(), size);
+            let cells = crate::session::pty::styled_cells(parser.screen(), size);
             let caret = Viewport::bottom_anchored(cells.len(), 0, 80, 24).map_cursor(
                 &cells,
                 0,
@@ -2432,7 +2432,7 @@ pub fn crop(screen: &str, cols: u16, rows: u16, pan: u16) -> (Vec<String>, bool)
 /// last cell. Counts real display width via `visible_width`, not `char`s —
 /// a wide (CJK) name used to overflow this budget. See steps/025.
 fn fit(text: &str, width: u16) -> String {
-    remuda_core::session_view::fit(text, width)
+    remuda_core::workspace::session_view::fit(text, width)
 }
 
 /// The whole frame as one string of text and ANSI cursor moves. Pure on
@@ -2893,16 +2893,16 @@ fn list_row(ui: &Ui, row: usize, width: u16) -> String {
 /// two/shared columns; only the styled name is shortened, one Unicode scalar at
 /// a time, by `fit`.
 fn fit_session_row(content: &str, width: u16) -> String {
-    remuda_core::session_view::fit_session_row(content, width)
+    remuda_core::workspace::session_view::fit_session_row(content, width)
 }
 
 /// Validate remote Lua rows using the exact paint path and local selection.
 #[cfg(test)]
 fn validated_peer_view(
-    view: &remuda_core::session_view::SessionView,
+    view: &remuda_core::workspace::session_view::SessionView,
     width: u16,
     selected: Option<(&str, &str)>,
-) -> Result<remuda_core::session_view::ValidatedView, &'static str> {
+) -> Result<remuda_core::workspace::session_view::ValidatedView, &'static str> {
     view.validate_for_display(selected, width)
 }
 
@@ -3276,7 +3276,7 @@ fn refresh_list_text<P: SessionPort + ?Sized>(
                     .map(|(name, id)| (name.as_str(), id.as_str())),
                 width,
             ) {
-                if let Some(ordered) = remuda_core::session_view::order_matching_sessions(
+                if let Some(ordered) = remuda_core::workspace::session_view::order_matching_sessions(
                     ui.sessions.iter(),
                     checked.entries(),
                 ) {
@@ -3528,7 +3528,7 @@ impl HerdDocument {
             tui_documents::lines(&self.title, &self.body, self.offset, cols, document_rows);
         if rows > 1 {
             lines.resize(usize::from(document_rows), String::new());
-            lines.push(remuda_core::session_view::fit(
+            lines.push(remuda_core::workspace::session_view::fit(
                 "↑/↓ scroll · Esc back",
                 cols,
             ));
@@ -3878,7 +3878,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
                                 == displayed
                     });
                 if ambiguous
-                    || !remuda_core::session_view::fitted_row_shows_name(
+                    || !remuda_core::workspace::session_view::fitted_row_shows_name(
                         &fit_session_row(&label, width),
                         &label,
                     )
@@ -4491,11 +4491,11 @@ fn capture_styled_for_instance<P: SessionPort + ?Sized>(
     expected: Option<&str>,
     scrollback: usize,
 ) -> Result<StyledCapture, String> {
-    let frame = crate::session_preview::decode_capture(
+    let frame = crate::session::preview::decode_capture(
         path.capture_instance(name, expected, scrollback),
         expected,
-        crate::session_preview::CaptureIdentity::TrustedLocalLegacy,
-        crate::session_preview::PreviewOutput::Terminal,
+        crate::session::preview::CaptureIdentity::TrustedLocalLegacy,
+        crate::session::preview::PreviewOutput::Terminal,
         path.remote_node().is_some(),
     )
     .map_err(|error| error.to_string())?;
@@ -5096,7 +5096,7 @@ mod composer_tests {
 #[cfg(test)]
 mod peer_view_fit_acceptance {
     use super::*;
-    use remuda_core::session_view::{SessionView, ViewEntry};
+    use remuda_core::workspace::session_view::{SessionView, ViewEntry};
     use std::time::Duration;
 
     fn session(name: &str, id: &str) -> SessionSummary {
@@ -5493,7 +5493,7 @@ mod peer_view_fit_acceptance {
                 }
             }
         }
-        use crate::session_preview::CaptureFailure;
+        use crate::session::preview::CaptureFailure;
         for (proof, expected) in [
             (Some("new".into()), CaptureFailure::Replaced),
             (None, CaptureFailure::UnverifiedInstance),
@@ -5508,18 +5508,22 @@ mod peer_view_fit_acceptance {
 
     #[test]
     fn fallback_name_must_be_completely_visible_before_remote_input() {
-        assert!(!remuda_core::session_view::fitted_row_shows_name(
-            &fit_session_row("longname", 4),
-            "longname"
-        ));
-        assert!(remuda_core::session_view::fitted_row_shows_name(
+        assert!(
+            !remuda_core::workspace::session_view::fitted_row_shows_name(
+                &fit_session_row("longname", 4),
+                "longname"
+            )
+        );
+        assert!(remuda_core::workspace::session_view::fitted_row_shows_name(
             &fit_session_row("longname", 8),
             "longname"
         ));
-        assert!(!remuda_core::session_view::fitted_row_shows_name(
-            &fit_session_row("a\u{200b}b", 8),
-            "a\u{200b}b"
-        ));
+        assert!(
+            !remuda_core::workspace::session_view::fitted_row_shows_name(
+                &fit_session_row("a\u{200b}b", 8),
+                "a\u{200b}b"
+            )
+        );
     }
 
     #[test]

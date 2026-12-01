@@ -4,8 +4,8 @@ use gpui::{
 };
 use remuda::node_status::Status as NodeMetricsStatus;
 use remuda::remote_front::WorkspacePeerInfo as Peer;
-use remuda_core::session_identity::SelectedSession;
-use remuda_core::workspace_refresh::{RefreshTicket, SelectedRefresh};
+use remuda::session::identity::SelectedSession;
+use remuda_core::workspace::refresh::{RefreshTicket, SelectedRefresh};
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc},
@@ -150,12 +150,12 @@ struct LocalGui {
     preview_failed: bool,
     preview_failure: Option<preview::Failure>,
     line_input: Option<line_input::LineInput>,
-    line_submission: remuda_core::line_submission::LineSubmission,
+    line_submission: remuda_core::workspace::line_submission::LineSubmission,
     clipboard_images: clipboard_image::ClipboardImages,
     line_history: HashMap<Selection, line_input::LineHistory>,
     viewport: terminal_view::Viewport,
     terminal_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    requested_size: Option<remuda_core::agent::Size>,
+    requested_size: Option<remuda_core::session::agent::Size>,
     focused_row: TreeRow,
     local_expanded: bool,
     expanded_peers: std::collections::HashSet<String>,
@@ -791,7 +791,7 @@ impl LocalGui {
                 self.live_notice = Some("The terminal does not accept bracketed paste");
             }
             live_session::Event::LineRejected(reason) => {
-                use remuda_core::line_submission::LineRejection;
+                use remuda_core::workspace::line_submission::LineRejection;
 
                 self.line_submission.reject_before_write();
                 self.suspend_input();
@@ -1512,11 +1512,13 @@ mod tests {
             gui.documents = Some(documents);
             gui.catalog_state.sessions.replace(vec![row("research")]);
             gui.preview = Some(
-                terminal_view::Screen::from_cells(vec![vec![remuda_core::agent::StyledCell {
-                    text: "terminal output".into(),
-                    hyperlink: Some("remuda:///docs/guide.md".into()),
-                    ..Default::default()
-                }]])
+                terminal_view::Screen::from_cells(vec![vec![
+                    remuda_core::session::agent::StyledCell {
+                        text: "terminal output".into(),
+                        hyperlink: Some("remuda:///docs/guide.md".into()),
+                        ..Default::default()
+                    },
+                ]])
                 .unwrap(),
             );
             gui
@@ -1564,11 +1566,13 @@ mod tests {
             gui.catalog_state.sessions.replace(vec![row("local")]);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui.preview = Some(
-                terminal_view::Screen::from_cells(vec![vec![remuda_core::agent::StyledCell {
-                    text: "Open guide".into(),
-                    hyperlink: Some(uri.to_string()),
-                    ..Default::default()
-                }]])
+                terminal_view::Screen::from_cells(vec![vec![
+                    remuda_core::session::agent::StyledCell {
+                        text: "Open guide".into(),
+                        hyperlink: Some(uri.to_string()),
+                        ..Default::default()
+                    },
+                ]])
                 .unwrap(),
             );
             gui
@@ -2309,7 +2313,7 @@ mod tests {
     }
     #[test]
     fn butler_display_data_requires_matching_instance_and_removes_style_codes() {
-        use remuda_core::session_view::{SessionView, ViewEntry};
+        use remuda_core::workspace::session_view::{SessionView, ViewEntry};
 
         let summary: remuda_core::SessionSummary = serde_json::from_value(serde_json::json!({
             "name": "agent",
@@ -2619,7 +2623,7 @@ mod tests {
             pause_preview_worker(&mut gui);
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
             gui.preview = Some(
-                Screen::from_cells(vec![vec![remuda_core::agent::StyledCell {
+                Screen::from_cells(vec![vec![remuda_core::session::agent::StyledCell {
                     text: "shell output".into(),
                     ..Default::default()
                 }]])
@@ -2955,7 +2959,7 @@ mod tests {
                 .replace_at(
                     vec![row("one")],
                     Instant::now(),
-                    SystemTime::now() - remuda::catalog_observation::REMOTE_RETENTION,
+                    SystemTime::now() - remuda::workspace::catalog::REMOTE_RETENTION,
                 );
             assert_eq!(gui.selection_state(&selected), SelectedSession::Stale);
             assert_eq!(
@@ -3138,7 +3142,7 @@ mod tests {
             response: Option<Response>,
             sent: std::sync::mpsc::Sender<Request>,
         }
-        impl remuda::strict_input::InputTransport for Reply {
+        impl remuda::session::input::InputTransport for Reply {
             fn send(&mut self, request: &Request) -> std::io::Result<Response> {
                 self.sent.send(request.clone()).unwrap();
                 Ok(self.response.take().expect("a composed line is sent once"))

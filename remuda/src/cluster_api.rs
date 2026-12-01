@@ -844,7 +844,7 @@ mod tests {
     }
 
     fn plain_run(text: &str) -> StyledRun {
-        use remuda_core::agent::Color;
+        use remuda_core::session::agent::Color;
         StyledRun {
             hyperlink: None,
             text: text.to_owned(),
@@ -884,7 +884,7 @@ mod tests {
                     wrapped: Vec::new(),
                     scrollback_len: 0,
                     scrollback_total: 0,
-                    cursor: remuda_core::agent::Cursor {
+                    cursor: remuda_core::session::agent::Cursor {
                         row: 0,
                         col: 0,
                         visible: true,
@@ -975,8 +975,8 @@ mod tests {
     #[test]
     fn agent_title_is_not_serialized_in_a_peer_listing() {
         let mut row = summary("member", Some("instance"));
-        row.program_status = Some(remuda_core::agent::ProgramStatus {
-            state: remuda_core::agent::ProgramState::Working,
+        row.program_status = Some(remuda_core::session::agent::ProgramStatus {
+            state: remuda_core::session::agent::ProgramState::Working,
             app: Some("opencode".into()),
             kind: None,
             progress: None,
@@ -993,7 +993,7 @@ mod tests {
     fn remote_list_projects_only_valid_structured_team_facts() {
         let mut row = summary("member", Some("instance"));
         let plain = remote_list_line(&row);
-        row.team = Some(remuda_core::registry::SessionTeam {
+        row.team = Some(remuda_core::session::registry::SessionTeam {
             agent_kind: Some("codex".into()),
             model: Some("gpt-6.1".into()),
             ..Default::default()

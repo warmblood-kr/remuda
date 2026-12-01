@@ -108,7 +108,7 @@ fn assert_final_holder_unchanged(
 
 #[test]
 fn concurrent_borrowed_and_owned_grants_share_one_holder_and_checked_release() {
-    use crate::session_operations::AttachmentOperations;
+    use crate::session::operations::AttachmentOperations;
     let session = session();
     let barrier = std::sync::Barrier::new(9);
     std::thread::scope(|scope| {
@@ -160,7 +160,7 @@ fn concurrent_borrowed_and_owned_grants_share_one_holder_and_checked_release() {
 
 #[test]
 fn owned_guard_uses_the_existing_checked_operations_trait() {
-    use crate::session_operations::AttachmentOperations;
+    use crate::session::operations::AttachmentOperations;
     let session = session();
     let held: Box<dyn AttachmentOperations> = Box::new(session.attach_owned().unwrap());
     assert_eq!(held.identity().instance, session.instance_id());

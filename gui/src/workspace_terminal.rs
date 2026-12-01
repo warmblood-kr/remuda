@@ -4,7 +4,7 @@ use crate::live_session::LiveSession;
 use crate::preview::{self, ViewportPolicy};
 use crate::theme::theme;
 use crate::{ssh_workspace::SshWorkspace, workspace_session::Selection};
-use remuda_core::workspace_refresh::RefreshCadence;
+use remuda_core::workspace::refresh::RefreshCadence;
 use std::borrow::Cow;
 use std::io;
 use std::time::{Duration, Instant};
@@ -164,7 +164,7 @@ impl WorkspaceTerminal {
         received: Option<Instant>,
         now: Instant,
     ) -> PreviewFailure {
-        use remuda::session_preview::CaptureFailure;
+        use remuda::session::preview::CaptureFailure;
 
         let Some(retry) = &self.preview.retry else {
             return PreviewFailure::Unavailable;

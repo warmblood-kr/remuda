@@ -23,7 +23,7 @@ pub struct ClientSession {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mouse_tracking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub team: Option<remuda_core::registry::SessionTeam>,
+    pub team: Option<remuda_core::session::registry::SessionTeam>,
 }
 
 pub(super) const CLIENT_TERMINAL_SCREEN: &[u8] = b"remuda-client-terminal-screen-v1\n";
@@ -547,7 +547,7 @@ pub struct ClientNodeSessions {
     pub fingerprint: String,
     pub sessions: Option<Vec<ClientSession>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub view: Option<remuda_core::session_view::SessionView>,
+    pub view: Option<remuda_core::workspace::session_view::SessionView>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -1053,8 +1053,8 @@ mod tests {
     fn paired_capture_keeps_the_latest_frame_on_a_legacy_gateway() {
         use crate::net::frame;
         use remuda_core::{
-            agent::Cursor,
             protocol::{Response, StyledScreen},
+            session::agent::Cursor,
         };
         use std::net::TcpListener;
 

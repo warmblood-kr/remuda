@@ -8,7 +8,7 @@ use crate::{
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
         WORKSPACE_IDENTITY_REQUEST, WORKSPACE_KEYMAP_REQUEST,
     },
-    strict_input::InputTransport,
+    session::input::InputTransport,
 };
 use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
 use std::{

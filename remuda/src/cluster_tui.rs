@@ -19,17 +19,17 @@ use confirm::{Confirmation, Decision};
 use ended::EndedState;
 use queue::{InputQueue, PendingBatch, QueueEvent, QueueState};
 use remote_calls::{RemoteCall, RemoteDispatcher, RemotePort};
-use remuda_core::agent::StyledCell;
 use remuda_core::clock::Clock;
 use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
-use remuda_core::registry::{RemoteTeamLeader, SessionSummary};
-use remuda_core::session_identity::{
+use remuda_core::session::agent::StyledCell;
+use remuda_core::session::identity::{
     observe_summary_selection, reconcile_selection, remote_leader_is_current, SelectedSession,
     SnapshotFreshness,
 };
-use remuda_core::session_view::{SessionView, ViewEntry};
-use remuda_core::workspace_catalog::CatalogSnapshot;
-use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
+use remuda_core::session::registry::{RemoteTeamLeader, SessionSummary};
+use remuda_core::workspace::catalog::CatalogSnapshot;
+use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
+use remuda_core::workspace::session_view::{SessionView, ViewEntry};
 use sender::InputSender;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -1024,8 +1024,8 @@ impl ClusterUi {
                 status.is_fresh_at(std::time::Instant::now())
                     && matches!(
                         status.status.state,
-                        remuda_core::agent::ProgramState::Blocked
-                            | remuda_core::agent::ProgramState::Error
+                        remuda_core::session::agent::ProgramState::Blocked
+                            | remuda_core::session::agent::ProgramState::Error
                     )
             });
         let name_matches = query.is_empty()
@@ -1187,7 +1187,7 @@ impl ClusterUi {
                 ended.summary.instance_id.as_deref(),
             )
         });
-        remuda_core::session_view::order_matching_sessions(
+        remuda_core::workspace::session_view::order_matching_sessions(
             self.sessions.iter().filter(|session| {
                 ended != Some((session.name.as_str(), session.instance_id.as_deref()))
             }),
@@ -3696,7 +3696,7 @@ fn present(prev: Option<&vt100::Screen>, next: &vt100::Screen) -> Vec<u8> {
         })
         .peekable();
     if linked_rows.peek().is_some() {
-        let cells = crate::pty::styled_cells_in(next, rows, cols);
+        let cells = crate::session::pty::styled_cells_in(next, rows, cols);
         output.extend_from_slice(b"\x1b7");
         for row in linked_rows {
             output.extend(format!("\x1b[{};1H\x1b[0m", row + 1).bytes());
@@ -3884,7 +3884,10 @@ fn session_error_suffix(error: Option<&str>) -> String {
     })
 }
 
-fn remote_screen_text(screen: &remuda_core::agent::ScreenSnapshot, file_links: bool) -> String {
+fn remote_screen_text(
+    screen: &remuda_core::session::agent::ScreenSnapshot,
+    file_links: bool,
+) -> String {
     screen
         .cells
         .iter()
@@ -4045,7 +4048,7 @@ fn tree_row_lines(row: &TreeRow, width: usize) -> Vec<String> {
                 };
                 rendered.push(format!(
                     "{row_prefix}{}",
-                    remuda_core::session_view::fit_session_row(line, content_width)
+                    remuda_core::workspace::session_view::fit_session_row(line, content_width)
                 ));
             }
             (prefix, detail, rendered)
@@ -4110,7 +4113,7 @@ fn remote_program_cell(
     status: Option<&crate::cluster_remote::RemoteProgramStatus>,
     now: std::time::Instant,
 ) -> String {
-    use remuda_core::agent::ProgramState;
+    use remuda_core::session::agent::ProgramState;
     if !alive || has_error {
         return session_cell(alive, has_error, pending);
     }
@@ -4433,7 +4436,7 @@ fn screen(
             instance_id,
             ..
         } => {
-            use crate::session_preview::{expand_preview_rows, PreviewOutput};
+            use crate::session::preview::{expand_preview_rows, PreviewOutput};
             let cells = expand_preview_rows(&rows, &wrapped, PreviewOutput::Terminal, false)
                 .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
             Ok((
@@ -4543,7 +4546,7 @@ pub fn run_with_remote_selection_and_input(
 
 pub(crate) fn run_ssh(
     workspace: &crate::ssh_workspace::SshWorkspace,
-    root: Arc<crate::session_port::RemotePort>,
+    root: Arc<crate::session::port::RemotePort>,
     documents: &tui_documents::Subscription,
 ) -> io::Result<()> {
     use crate::cluster_remote::{RemotePoller, SshRemoteTransport};
@@ -5480,10 +5483,10 @@ mod tests {
     };
     use crate::terminal_input::BracketedPasteCapture;
     use crate::terminal_output::visible_width;
-    use remuda_core::agent::{Color, Cursor, ScreenSnapshot, StyledCell};
     use remuda_core::clock::{Clock, ManualClock};
     use remuda_core::protocol::{Request, Response};
-    use remuda_core::session_view::{SessionView, ViewEntry};
+    use remuda_core::session::agent::{Color, Cursor, ScreenSnapshot, StyledCell};
+    use remuda_core::workspace::session_view::{SessionView, ViewEntry};
     use remuda_core::{SessionSummary, Size};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime};
@@ -7221,7 +7224,7 @@ mod tests {
 
     #[test]
     fn remote_program_status_icons_expire_and_never_override_transport_error() {
-        use remuda_core::agent::{ProgramState, ProgramStatus};
+        use remuda_core::session::agent::{ProgramState, ProgramStatus};
         let observed_at = std::time::Instant::now();
         let blocked = crate::cluster_remote::RemoteProgramStatus {
             status: ProgramStatus {
@@ -7255,7 +7258,7 @@ mod tests {
 
     #[test]
     fn attention_filter_includes_fresh_blocked_and_error_only() {
-        use remuda_core::agent::{ProgramState, ProgramStatus};
+        use remuda_core::session::agent::{ProgramState, ProgramStatus};
         let clock = ManualClock::new();
         let mut ui = make_ui("studio", vec![session("dev", true)], clock.now());
         ui.attention_only = true;
@@ -8084,7 +8087,7 @@ mod tests {
     #[test]
     fn team_annotations_follow_the_exact_cross_node_leader() {
         use crate::cluster_remote::ListedSession;
-        use remuda_core::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
+        use remuda_core::session::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
 
         const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         const PEER: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";

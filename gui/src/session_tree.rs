@@ -1765,7 +1765,7 @@ impl Render for FullName {
 mod tests {
     use super::*;
     use crate::workspace_session::session_rows;
-    use remuda_core::registry::TeamLeader;
+    use remuda_core::session::registry::TeamLeader;
 
     struct MeterLayout;
 

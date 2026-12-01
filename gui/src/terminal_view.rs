@@ -3,8 +3,8 @@ use gpui::{
     canvas, div, font, prelude::*, px, rgb, AnyElement, Bounds, ClipboardItem, FontWeight,
     HighlightStyle, MouseButton, Pixels, Point, StyledText, TextLayout,
 };
-use remuda_core::agent::{Color, Size, StyledCell};
 use remuda_core::protocol::StyledRun;
+use remuda_core::session::agent::{Color, Size, StyledCell};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},

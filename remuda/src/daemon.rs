@@ -16,7 +16,7 @@ use crate::image::Image;
 use crate::ipc::{self, Listener, Stream, TryClone};
 pub use crate::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::process_ancestry;
-use crate::pty::PtyAgent;
+use crate::session::pty::PtyAgent;
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
 #[cfg(windows)]
@@ -25,11 +25,11 @@ use interprocess::local_socket::traits::ListenerExt;
 use interprocess::local_socket::traits::Stream as LocalStream;
 #[cfg(unix)]
 use interprocess::local_socket::ListenerNonblockingMode;
-use remuda_core::agent::Result as AgentResult;
 pub use remuda_core::protocol::ListenerStatus;
 use remuda_core::protocol::{
     collapse_runs, sanitize_secret_prompt_text, ListenerOp, Request, Response, StyledScreen,
 };
+use remuda_core::session::agent::Result as AgentResult;
 use remuda_core::{Clock, Registry, Session, Size};
 use std::collections::HashMap;
 #[cfg(windows)]
@@ -1004,7 +1004,7 @@ fn check_split_lock_alias(alias: &Path, target: &Path) -> std::io::Result<()> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn prepare_split_lock_alias(root: &Path, alias: &Path, target: &Path) -> std::io::Result<()> {
-    crate::session_host::hosted::Hosting::prepare_split_state(root)?;
+    crate::session::host::hosted::Hosting::prepare_split_state(root)?;
     // Reserve one lock path even when legacy and split-state starts race.
     match std::os::unix::fs::symlink(target, alias) {
         Ok(()) => {}
@@ -1067,7 +1067,7 @@ impl SocketLock {
                 )
             })?;
             let alias = socket_lock_path(socket);
-            let hosting = crate::session_host::hosted::Hosting::for_socket(socket);
+            let hosting = crate::session::host::hosted::Hosting::for_socket(socket);
             #[cfg(target_os = "macos")]
             hosting.restore_relocated_storage()?;
             let state_root = hosting.split_state_root()?;
@@ -1147,7 +1147,7 @@ impl SocketLock {
         use std::os::fd::AsRawFd;
         let file = std::fs::File::from(lock);
         let state_root =
-            crate::session_host::hosted::Hosting::for_socket(socket).split_state_root()?;
+            crate::session::host::hosted::Hosting::for_socket(socket).split_state_root()?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(root) = state_root.as_ref() {
             use std::os::unix::fs::MetadataExt;
@@ -1164,7 +1164,7 @@ impl SocketLock {
         Self::name_this_process(file.as_raw_fd())?;
         #[cfg(target_os = "macos")]
         if let Err(error) =
-            crate::session_host::hosted::Hosting::for_socket(socket).relocate_legacy_storage()
+            crate::session::host::hosted::Hosting::for_socket(socket).relocate_legacy_storage()
         {
             eprintln!("remuda daemon: host storage migration skipped: {error}");
         }
@@ -1551,7 +1551,7 @@ fn notify_exited(
     id: &str,
     instance_id: &str,
     reason: &str,
-    exit_info: Option<&remuda_core::agent::ExitInfo>,
+    exit_info: Option<&remuda_core::session::agent::ExitInfo>,
 ) {
     image.wait_session_output_monitor(id);
     let mut fields = vec![format!("reason={}", crate::mcp::lua_string(reason))];
@@ -2021,7 +2021,7 @@ fn roll_back(
     match hosting.reclaim() {
         Ok(announced) => {
             for (name, answer) in announced {
-                use crate::session_host::Announced;
+                use crate::session::host::Announced;
                 if !matches!(answer, Announced::Fenced | Announced::Unfenced) {
                     eprintln!("remuda daemon: reload rollback: host {name}: {answer:?}");
                 }
@@ -2409,9 +2409,11 @@ fn handle_request(
             &stream,
             registry,
             &name,
-            remuda_core::input::InputBatch {
+            remuda_core::session::input::InputBatch {
                 instance_id: &instance_id,
-                client_id: match remuda_core::input::validate_batch(&client_id, seq, &bytes) {
+                client_id: match remuda_core::session::input::validate_batch(
+                    &client_id, seq, &bytes,
+                ) {
                     Ok(id) => id,
                     Err(error) => return reply(&stream, &Response::error(error)),
                 },
@@ -2467,7 +2469,7 @@ fn handle_request(
                 &Response::error(format!("no such session: {name}")),
             ),
             Some(Ok(())) => reply(&stream, &Response::Ok),
-            Some(Err(remuda_core::session_operations::Error::PolicyIndeterminate)) => {
+            Some(Err(remuda_core::session::operations::Error::PolicyIndeterminate)) => {
                 reply(&stream, &Response::Uncertain)
             }
             Some(Err(error)) => reply(
@@ -2691,7 +2693,7 @@ fn handle_close(
     let result = match (instance_id, confirm) {
         (None, None) => close(registry, image, name),
         (Some(instance_id), Some(true)) => close_instance(registry, image, name, &instance_id),
-        _ => Some(Err(remuda_core::agent::AgentError::Io(
+        _ => Some(Err(remuda_core::session::agent::AgentError::Io(
             "confirmed close requires an instance id and confirmation".into(),
         ))),
     };
@@ -2899,7 +2901,7 @@ fn caller_context(
 #[cfg(not(windows))]
 fn caller_context_from_ancestry<F>(
     peer_pid: std::io::Result<Option<u32>>,
-    candidates: &[remuda_core::registry::LiveSessionProcess],
+    candidates: &[remuda_core::session::registry::LiveSessionProcess],
     daemon_pid: u32,
     parent: F,
     registry: &Registry,
@@ -2938,7 +2940,7 @@ fn caller_context_from_origin(
 #[cfg(test)]
 mod caller_context_tests {
     use super::*;
-    use remuda_core::agent::{AgentProcess, Cursor, Result as AgentResult};
+    use remuda_core::session::agent::{AgentProcess, Cursor, Result as AgentResult};
     use remuda_core::Size;
 
     struct ProcessAgent {
@@ -2952,7 +2954,7 @@ mod caller_context_tests {
         fn screen_text(&mut self) -> AgentResult<String> {
             Ok(String::new())
         }
-        fn cursor(&mut self) -> AgentResult<remuda_core::agent::Cursor> {
+        fn cursor(&mut self) -> AgentResult<remuda_core::session::agent::Cursor> {
             Ok(Cursor {
                 row: 0,
                 col: 0,
@@ -3522,7 +3524,7 @@ fn handle_sync(
         Ok(permit) => permit,
         Err(response) => return reply(stream, &response),
     };
-    let result = remuda_core::sync::wait(&session, since, timeout_ms);
+    let result = remuda_core::session::screen_sync::wait(&session, since, timeout_ms);
     if let Some(expected) = expected_instance.as_deref() {
         if registry
             .get(name)
@@ -3564,7 +3566,7 @@ fn handle_sync(
 fn sync_hosted(
     stream: &Stream,
     registry: &Registry,
-    handle: &remuda_core::session_operations::SessionHandle,
+    handle: &remuda_core::session::operations::SessionHandle,
     expected_instance: Option<String>,
     since: u64,
     timeout_ms: u64,
@@ -3580,7 +3582,9 @@ fn sync_hosted(
         Ok(permit) => permit,
         Err(response) => return reply(stream, &response),
     };
-    let timeout = Duration::from_millis(remuda_core::sync::bounded_timeout_ms(timeout_ms));
+    let timeout = Duration::from_millis(remuda_core::session::screen_sync::bounded_timeout_ms(
+        timeout_ms,
+    ));
     let result = handle.wait_after(since, timeout);
     // As in-process: a name closed (and perhaps relaunched) during the wait
     // answers WrongInstance, not the old launch's exit or screen. The host
@@ -3651,7 +3655,7 @@ fn attach_status(
         (None, Some(handle)) => Response::AttachStatus {
             taken_over: generation > 0
                 && handle.inspect().is_ok_and(|observation| {
-                    observation.lifecycle == remuda_core::session_operations::Lifecycle::Running
+                    observation.lifecycle == remuda_core::session::operations::Lifecycle::Running
                         && observation
                             .attach_generation
                             .is_some_and(|newest| newest > generation)
@@ -3843,11 +3847,11 @@ fn hosted_child_pids(
     observations: impl IntoIterator<
         Item = (
             String,
-            remuda_core::session_operations::Result<remuda_core::session_operations::Observation>,
+            remuda_core::session::operations::Result<remuda_core::session::operations::Observation>,
         ),
     >,
 ) -> Result<Vec<u32>, String> {
-    use remuda_core::session_operations::Lifecycle;
+    use remuda_core::session::operations::Lifecycle;
     let mut pids = Vec::new();
     for (name, observation) in observations {
         match observation {
@@ -4010,7 +4014,7 @@ struct NewSessionRequest {
 /// an in-process one uses (#713). A host that cannot be watched finishes the
 /// monitor at once, so an exit notice never waits for it.
 #[cfg(unix)]
-fn watch_hosted_output(image: &Image, handle: &remuda_core::session_operations::SessionHandle) {
+fn watch_hosted_output(image: &Image, handle: &remuda_core::session::operations::SessionHandle) {
     let identity = handle.identity();
     let notifier = image.session_output_notifier(&identity.name, &identity.id);
     match handle.wakeup() {
@@ -4026,7 +4030,7 @@ fn handle_new_hosted(
     stream: &Stream,
     registry: &Registry,
     image: &Image,
-    request: &crate::session_host::hosted::NewHosted<'_>,
+    request: &crate::session::host::hosted::NewHosted<'_>,
     return_instance_id: bool,
 ) -> std::io::Result<()> {
     if registry.hosted(request.name).is_some() {
@@ -4082,7 +4086,7 @@ fn handle_new(
     } = request;
     let name = match name {
         Some(given) => given,
-        None => registry.unique_name(&remuda_core::registry::slug(
+        None => registry.unique_name(&remuda_core::session::registry::slug(
             command
                 .first()
                 .map_or_else(default_shell, String::clone)
@@ -4098,12 +4102,12 @@ fn handle_new(
     session_env.insert("REMUDA_SESSION_ID".into(), session_id.clone());
     session_env.insert("REMUDA_SESSION_NAME".into(), name.clone());
     #[cfg(unix)]
-    if crate::session_host::hosted::opted_in() {
+    if crate::session::host::hosted::opted_in() {
         return handle_new_hosted(
             &stream,
             registry,
             image,
-            &crate::session_host::hosted::NewHosted {
+            &crate::session::host::hosted::NewHosted {
                 name: &name,
                 session_id: &session_id,
                 command: &command,
@@ -4158,7 +4162,7 @@ fn handle_new(
 /// The deadline starts with the first chunk so continuous output cannot starve
 /// a notification by continually restarting a quiet-period timer.
 fn monitor_session_output(
-    output: remuda_core::agent::OutputWakeup,
+    output: remuda_core::session::agent::OutputWakeup,
     notifier: crate::image::SessionOutputNotifier,
 ) {
     const COALESCE: std::time::Duration = std::time::Duration::from_millis(50);
@@ -4233,11 +4237,11 @@ fn input(
     seq: u64,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    let client_id = match remuda_core::input::validate_batch(client_id, seq, bytes) {
+    let client_id = match remuda_core::session::input::validate_batch(client_id, seq, bytes) {
         Ok(client_id) => client_id,
         Err(error) => return reply(stream, &Response::error(error)),
     };
-    let batch = remuda_core::input::InputBatch {
+    let batch = remuda_core::session::input::InputBatch {
         instance_id,
         client_id,
         seq,
@@ -4260,7 +4264,7 @@ fn input_line(
     stream: &Stream,
     registry: &Registry,
     name: &str,
-    batch: remuda_core::input::InputBatch<'_>,
+    batch: remuda_core::session::input::InputBatch<'_>,
 ) -> std::io::Result<()> {
     if std::str::from_utf8(batch.bytes).is_err() {
         return reply(stream, &Response::error("input line must be UTF-8"));
@@ -4286,11 +4290,11 @@ fn remote_input(stream: &Stream, registry: &Registry, request: Request) -> std::
     if line && std::str::from_utf8(&bytes).is_err() {
         return reply(stream, &Response::error("input line must be UTF-8"));
     }
-    let client_id = match remuda_core::input::validate_batch(&client_id, seq, &bytes) {
+    let client_id = match remuda_core::session::input::validate_batch(&client_id, seq, &bytes) {
         Ok(client_id) => client_id,
         Err(error) => return reply(stream, &Response::error(error)),
     };
-    let batch = remuda_core::input::InputBatch {
+    let batch = remuda_core::session::input::InputBatch {
         instance_id: &instance_id,
         client_id,
         seq,
@@ -4305,28 +4309,30 @@ fn remote_input(stream: &Stream, registry: &Registry, request: Request) -> std::
 fn reply_input_result(
     stream: &Stream,
     name: &str,
-    result: Option<Result<remuda_core::input::InputOutcome, remuda_core::input::InputError>>,
+    result: Option<
+        Result<remuda_core::session::input::InputOutcome, remuda_core::session::input::InputError>,
+    >,
 ) -> std::io::Result<()> {
     match result {
         None => reply(stream, &Response::error(format!("no such session: {name}"))),
-        Some(Err(remuda_core::input::InputError::RateLimited)) => {
+        Some(Err(remuda_core::session::input::InputError::RateLimited)) => {
             reply(stream, &Response::RateLimited)
         }
-        Some(Err(remuda_core::input::InputError::Busy)) => reply(stream, &Response::Busy),
-        Some(Err(remuda_core::input::InputError::RemoteInputDisabled)) => {
+        Some(Err(remuda_core::session::input::InputError::Busy)) => reply(stream, &Response::Busy),
+        Some(Err(remuda_core::session::input::InputError::RemoteInputDisabled)) => {
             reply(stream, &Response::RemoteControlDisabled)
         }
         Some(Err(error)) => reply(stream, &Response::error(error.to_string())),
-        Some(Ok(remuda_core::input::InputOutcome::Ack { duplicate })) => {
+        Some(Ok(remuda_core::session::input::InputOutcome::Ack { duplicate })) => {
             reply(stream, &Response::Ack { duplicate })
         }
-        Some(Ok(remuda_core::input::InputOutcome::Uncertain)) => {
+        Some(Ok(remuda_core::session::input::InputOutcome::Uncertain)) => {
             reply(stream, &Response::Uncertain)
         }
-        Some(Ok(remuda_core::input::InputOutcome::WrongInstance)) => {
+        Some(Ok(remuda_core::session::input::InputOutcome::WrongInstance)) => {
             reply(stream, &Response::WrongInstance)
         }
-        Some(Ok(remuda_core::input::InputOutcome::Exited)) => {
+        Some(Ok(remuda_core::session::input::InputOutcome::Exited)) => {
             reply(stream, &Response::error("session exited"))
         }
     }
@@ -4353,7 +4359,7 @@ fn mouse_state(
             handle
                 .inspect()
                 .map(|observation| observation.mouse)
-                .map_err(remuda_core::session_operations::Error::into_agent),
+                .map_err(remuda_core::session::operations::Error::into_agent),
         )
     } else {
         None
@@ -4425,7 +4431,7 @@ fn spawn(
     for arg in &argv[1..] {
         builder.arg(arg);
     }
-    let launch_workdir = crate::workdir_read::explicit_launch_workdir(cwd);
+    let launch_workdir = crate::session::workdir::explicit_launch_workdir(cwd);
     match (cwd, &launch_workdir) {
         (Some(_), Some(workdir)) => builder.cwd(workdir),
         (Some(cwd), None) => builder.cwd(cwd),
@@ -4444,7 +4450,7 @@ fn spawn(
     // Same as a host-backed child: the daemon's own switches and
     // service-manager handles are not the session's.
     #[cfg(unix)]
-    for key in crate::session_host::hosted::DAEMON_ONLY {
+    for key in crate::session::host::hosted::DAEMON_ONLY {
         builder.env_remove(key);
     }
     if let Some(env) = env {
@@ -4455,7 +4461,7 @@ fn spawn(
     #[cfg(windows)]
     refuse_unsafe_batch_arguments(&mut builder, &argv)?;
 
-    let agent = PtyAgent::spawn(builder, size).map_err(crate::session_job::spawn_error_line)?;
+    let agent = PtyAgent::spawn(builder, size).map_err(crate::session::jobs::spawn_error_line)?;
     Ok(Session::new_with_id(
         name,
         session_id,
@@ -4914,10 +4920,10 @@ fn forward_attach_input(
 ) -> AgentResult<()> {
     loop {
         if stopping() {
-            return Err(remuda_core::agent::AgentError::Attached);
+            return Err(remuda_core::session::agent::AgentError::Attached);
         }
         match write() {
-            Err(remuda_core::agent::AgentError::Busy) => {
+            Err(remuda_core::session::agent::AgentError::Busy) => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             result => return result,
@@ -5018,9 +5024,9 @@ mod tests {
     use super::{AutoAddressDetector, ListenerStatus, ListenerTask};
     use crate::process_ancestry::Ancestry;
     use interprocess::local_socket::traits::Listener as _;
-    use remuda_core::agent::{AgentError, Color, StyledCell};
     use remuda_core::protocol::collapse_runs;
     use remuda_core::protocol::Response;
+    use remuda_core::session::agent::{AgentError, Color, StyledCell};
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -5298,7 +5304,7 @@ mod tests {
 
     #[test]
     fn host_children_join_the_ancestry_set_and_an_unreadable_host_fails_closed() {
-        use remuda_core::session_operations::{
+        use remuda_core::session::operations::{
             Error, Identity, Lifecycle, Observation, ObservationCut, Unavailable,
         };
         let observed = |lifecycle, pid| {
@@ -5317,7 +5323,7 @@ mod tests {
                 idle: Duration::ZERO,
                 output_idle: Duration::ZERO,
                 human_idle: None,
-                mouse: remuda_core::agent::MouseState::default(),
+                mouse: remuda_core::session::agent::MouseState::default(),
                 attached: false,
                 closing: false,
                 program_status: None,

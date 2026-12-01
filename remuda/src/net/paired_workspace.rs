@@ -7,7 +7,7 @@ use super::join::{
     self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
 };
 use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
-use crate::strict_input::InputTransport;
+use crate::session::input::InputTransport;
 use remuda_core::protocol::{BrowserDocumentOrigin, Request, Response, WorkspaceDocumentOp};
 use remuda_core::WallClock;
 use std::io;

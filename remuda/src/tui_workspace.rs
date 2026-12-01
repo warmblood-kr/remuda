@@ -1,6 +1,6 @@
 //! Compose a single terminal workspace from the SSH session and cluster views.
 
-use crate::session_port::RemotePort;
+use crate::session::port::RemotePort;
 use crate::ssh_workspace::SshWorkspace;
 use crate::{cluster_tui, tui, tui_documents};
 use std::sync::Arc;

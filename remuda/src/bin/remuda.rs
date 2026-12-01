@@ -22,7 +22,7 @@ use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
 use remuda::net::advertise_addr::CLUSTER_DEFAULT_PORT;
 use remuda::{daemon, dist, terminal_size, BUSY_RETRY_MESSAGE};
 use remuda_core::protocol::{Request, Response};
-use remuda_core::registry::SessionSummary;
+use remuda_core::session::registry::SessionSummary;
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -3312,7 +3312,7 @@ fn cluster_remote_node_screen(
             }
         });
     }
-    let port = match remuda::session_port::RemotePort::system(&target.node_fp) {
+    let port = match remuda::session::port::RemotePort::system(&target.node_fp) {
         Ok(port) => port,
         Err(error) => return fail(format!("cluster remote: {}: {error}", target.node_fp)),
     };
@@ -8452,9 +8452,9 @@ mod cluster_call_tests {
     use super::{
         cluster_usage, parse_cluster_command, sanitize_peer_response, CallAction, ClusterCommand,
     };
-    use remuda_core::agent::{Color, Cursor, Size};
     use remuda_core::protocol::{Response, StyledRun};
-    use remuda_core::registry::SessionSummary;
+    use remuda_core::session::agent::{Color, Cursor, Size};
+    use remuda_core::session::registry::SessionSummary;
     use std::time::Duration;
 
     #[test]
@@ -9162,7 +9162,7 @@ fn print_lines(n: &str, delay_ms: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_core::agent::Size;
+    use remuda_core::session::agent::Size;
 
     #[test]
     fn help_lists_drive_as_primary_and_vfs_as_alias() {

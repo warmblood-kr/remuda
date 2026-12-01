@@ -1536,8 +1536,8 @@ fn session_team_binding(lua: &Lua, table: &Table, path: std::path::PathBuf) -> m
 }
 
 /// Parse a Lua team table strictly; invalid metadata is refused as a whole.
-fn team_from_table(table: Table) -> Result<remuda_core::registry::SessionTeam, String> {
-    use remuda_core::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
+fn team_from_table(table: Table) -> Result<remuda_core::session::registry::SessionTeam, String> {
+    use remuda_core::session::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
     let mut team = SessionTeam::default();
     for pair in table.pairs::<mlua::Value, mlua::Value>() {
         let (key, value) = pair.map_err(|error| error.to_string())?;
@@ -2681,7 +2681,7 @@ fn host_builds(lua: &Lua, builds: Vec<remuda_core::protocol::HostBuild>) -> mlua
 
 pub(crate) fn session_rows(
     lua: &Lua,
-    list: Vec<remuda_core::registry::SessionSummary>,
+    list: Vec<remuda_core::session::registry::SessionSummary>,
 ) -> mlua::Result<Value> {
     let rows = lua.create_table()?;
     for (index, session) in list.into_iter().enumerate() {
@@ -2747,7 +2747,7 @@ pub(crate) fn session_rows(
 fn set_program_status(
     lua: &Lua,
     row: &mlua::Table,
-    status: Option<remuda_core::agent::ProgramStatus>,
+    status: Option<remuda_core::session::agent::ProgramStatus>,
     title: Option<String>,
     age_ms: Option<u64>,
 ) -> mlua::Result<()> {
@@ -2900,12 +2900,13 @@ mod binding_tests {
 
         #[derive(serde::Deserialize)]
         struct OldTeam {
-            leader: Option<remuda_core::registry::TeamLeader>,
+            leader: Option<remuda_core::session::registry::TeamLeader>,
         }
         let old_team: OldTeam = serde_json::from_value(encoded.clone()).unwrap();
         assert!(old_team.leader.is_none());
         assert_eq!(
-            serde_json::from_value::<remuda_core::registry::SessionTeam>(encoded.clone()).unwrap(),
+            serde_json::from_value::<remuda_core::session::registry::SessionTeam>(encoded.clone())
+                .unwrap(),
             team
         );
 
@@ -2915,7 +2916,7 @@ mod binding_tests {
         ] {
             let mut malformed = encoded.clone();
             malformed["remote_leader"]["node_fingerprint"] = bad.into();
-            let parsed: remuda_core::registry::SessionTeam =
+            let parsed: remuda_core::session::registry::SessionTeam =
                 serde_json::from_value(malformed).unwrap();
             assert!(parsed.validate().is_err(), "{bad}");
         }
@@ -2925,9 +2926,9 @@ mod binding_tests {
         BINDINGS,
     };
     use mlua::{Lua, Table};
-    use remuda_core::agent::Size;
     use remuda_core::protocol::{Request, Response, Step};
-    use remuda_core::registry::SessionSummary;
+    use remuda_core::session::agent::Size;
+    use remuda_core::session::registry::SessionSummary;
     use std::io::{BufRead, BufReader, Write};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;

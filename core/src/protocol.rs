@@ -16,13 +16,13 @@
 //! and becomes a raw byte pipe in both directions, which is why attaching has
 //! no response type beyond the acknowledgement.
 
-use crate::agent::{Color, Cursor, MouseState, Size, StyledCell};
-use crate::registry::SessionSummary;
+use crate::session::agent::{Color, Cursor, MouseState, Size, StyledCell};
+use crate::session::registry::SessionSummary;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-pub use crate::input::Step;
-pub use crate::session_operations::HostBuild;
+pub use crate::session::input::Step;
+pub use crate::session::operations::HostBuild;
 
 /// Legacy cluster refusal used when an older peer cannot decode a request.
 pub const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
@@ -323,7 +323,7 @@ pub enum Request {
         name: String,
         instance_id: String,
         #[serde(default)]
-        team: Option<crate::registry::SessionTeam>,
+        team: Option<crate::session::registry::SessionTeam>,
     },
     /// Deliver a burst of input bytes as an indivisible act, appending nothing —
     /// the primitive [`Request::SendLine`] is made of. Indivisible is the
@@ -730,7 +730,7 @@ pub enum Response {
     /// Current mouse tracking mode and encoding, read from the live parser.
     MouseState(MouseState),
     /// Lua-rendered rows with the same immutable session snapshot.
-    RenderedSessionList(crate::session_view::SessionView),
+    RenderedSessionList(crate::workspace::session_view::SessionView),
     /// What an [`Request::Eval`] returned, already rendered to text. Kept
     /// distinct from `Screen` so a client can tell "the session printed
     /// nothing" from "the expression returned nothing".
@@ -846,8 +846,9 @@ impl Response {
     /// Decode terminal write receipts before applying a connector's retry policy.
     pub fn input_receipt(
         &self,
-    ) -> Option<Result<crate::input::InputOutcome, crate::input::InputError>> {
-        use crate::input::{InputError, InputOutcome};
+    ) -> Option<Result<crate::session::input::InputOutcome, crate::session::input::InputError>>
+    {
+        use crate::session::input::{InputError, InputOutcome};
         Some(match self {
             Self::Ack { duplicate } => Ok(InputOutcome::Ack {
                 duplicate: *duplicate,

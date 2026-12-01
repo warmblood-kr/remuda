@@ -8,7 +8,7 @@
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 use interprocess::local_socket::traits::StreamCommon as _;
-use remuda_core::registry::{LiveSessionProcess, SessionAttribution};
+use remuda_core::session::registry::{LiveSessionProcess, SessionAttribution};
 use std::io;
 
 pub(crate) fn peer_pid(stream: &crate::ipc::Stream) -> io::Result<Option<u32>> {
@@ -63,8 +63,8 @@ pub(crate) fn peer_pid(stream: &crate::ipc::Stream) -> io::Result<Option<u32>> {
 pub(crate) fn current_peer(
     stream: &crate::ipc::Stream,
     accepted: std::time::SystemTime,
-) -> Option<(u32, crate::session_job::Opened)> {
-    use crate::session_job::{file_time, peer_is_current, Opened};
+) -> Option<(u32, crate::session::jobs::Opened)> {
+    use crate::session::jobs::{file_time, peer_is_current, Opened};
     let pid = peer_pid(stream).ok().flatten().filter(|pid| *pid > 1)?;
     let process = Opened::query(pid).ok()?;
     let created = process.created().ok()?;
@@ -131,7 +131,7 @@ pub(crate) fn resolve_caller(
 #[cfg(windows)]
 pub(crate) fn resolve_caller_opened(
     pid: u32,
-    peer: &crate::session_job::Opened,
+    peer: &crate::session::jobs::Opened,
     sessions: &[LiveSessionProcess],
 ) -> CallerOrigin {
     resolve_caller_windows(pid, sessions, Some(peer))
@@ -141,9 +141,9 @@ pub(crate) fn resolve_caller_opened(
 fn resolve_caller_windows(
     pid: u32,
     sessions: &[LiveSessionProcess],
-    peer: Option<&crate::session_job::Opened>,
+    peer: Option<&crate::session::jobs::Opened>,
 ) -> CallerOrigin {
-    use crate::session_job::Opened;
+    use crate::session::jobs::Opened;
     let parents = match process_parents() {
         Ok(parents) => parents,
         Err(_) => return CallerOrigin::Unknown,
@@ -323,7 +323,7 @@ pub(crate) fn is_self_or_descendant(pid: u32, ancestors: &[u32]) -> Ancestry {
                 let Some(&parent_pid) = parents.get(&process_pid) else {
                     return Ok(None);
                 };
-                let process = match crate::session_job::Opened::query(process_pid) {
+                let process = match crate::session::jobs::Opened::query(process_pid) {
                     Ok(process) => process,
                     Err(error) if process_missing(&error) => return Ok(None),
                     Err(error) => return Err(error),

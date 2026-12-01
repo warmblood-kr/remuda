@@ -1,5 +1,5 @@
 use crate::node_status::{Node, Status};
-use crate::session_port::{RemotePort, SessionPort};
+use crate::session::port::{RemotePort, SessionPort};
 use crate::ssh_workspace::SshWorkspace;
 use crate::tui_documents::TerminalConnection;
 use remuda_core::protocol::{Request, Response};

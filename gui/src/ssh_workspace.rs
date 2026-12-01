@@ -3,7 +3,7 @@
 use crate::terminal_view::Screen;
 use crate::workspace_catalog::{CatalogDirectory, SessionCatalogSource};
 use crate::workspace_session::{session_rows, Selection, Session, SESSION_VIEW_WIDTH};
-use remuda::{remote_front::WorkspacePeerSessionOp, session_preview::CaptureFailure};
+use remuda::{remote_front::WorkspacePeerSessionOp, session::preview::CaptureFailure};
 use remuda_core::protocol::{Request, Response};
 use std::{
     io,
@@ -78,10 +78,10 @@ impl SshWorkspace {
     pub(crate) fn preview(
         &self,
         selection: &Selection,
-        resize: Option<remuda_core::agent::Size>,
+        resize: Option<remuda_core::session::agent::Size>,
         scrollback: usize,
     ) -> Result<Screen, CaptureFailure> {
-        use remuda::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
+        use remuda::session::preview::{decode_capture, CaptureIdentity, PreviewOutput};
         let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
         let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
@@ -113,7 +113,7 @@ impl SshWorkspace {
         Ok(screen)
     }
 
-    fn resize(&self, selection: &Selection, size: remuda_core::agent::Size) -> bool {
+    fn resize(&self, selection: &Selection, size: remuda_core::session::agent::Size) -> bool {
         let name = selection.name.clone();
         let instance_id = selection.instance.clone();
         let response = match &selection.peer {
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated OpenSSH fixture with a pinned host key and one running session"]
     fn isolated_ssh_workspace_reads_previews_and_sends_instance_bound_input() {
-        use remuda::strict_input::{InputResult, StrictInput};
+        use remuda::session::input::{InputResult, StrictInput};
         let destination = std::env::var("REMUDA_SSH_WORKSPACE_FIXTURE").unwrap();
         let workspace = SshWorkspace::connect(&destination).unwrap();
         let rows = workspace.sessions().unwrap();
@@ -198,7 +198,7 @@ mod tests {
         };
         assert!(workspace.preview(&selection, None, 0).is_err());
         selection.instance = row.instance_id.clone().unwrap();
-        let size = remuda_core::agent::Size::for_viewport(93, 35);
+        let size = remuda_core::session::agent::Size::for_viewport(93, 35);
         let screen = workspace.preview(&selection, Some(size), 0).unwrap();
         assert!(!screen.resize_refused);
         let transport = workspace
