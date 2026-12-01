@@ -273,19 +273,26 @@ pub(crate) fn request_peer(
     let response = crate::net::cluster_client::ClusterClient::system()
         .with_request_timeout(timeout)
         .request(address, &pinned_key, &private_key, request)
-        .map_err(io::Error::other)?;
-    if resolve()? != (address, pinned_key) {
-        return Err(io::Error::other("node identity changed"));
+        .map_err(io::Error::other)
+        .and_then(|response| {
+            if resolve()? != (address, pinned_key) {
+                return Err(io::Error::other("node identity changed"));
+            }
+            Ok(response)
+        });
+    // Once a force-close is dispatched, losing the response or route proof
+    // cannot establish that the process survived.
+    if matches!(request, Request::ForceClose { .. }) {
+        return Ok(response.unwrap_or(Response::Uncertain));
     }
-    Ok(response)
+    response
 }
 
 type Reply = (u64, Instant, io::Result<Option<NodeMetrics>>);
 
 /// A single outstanding request, with generation checks when selection changes.
-#[derive(Default)]
-pub struct Status {
-    node: Option<Node>,
+pub struct Status<Key = Node> {
+    node: Option<Key>,
     generation: u64,
     pending: Option<(Instant, mpsc::Receiver<Reply>)>,
     next: Option<Instant>,
@@ -293,15 +300,38 @@ pub struct Status {
     failed: bool,
 }
 
-impl Status {
+impl<Key> Default for Status<Key> {
+    fn default() -> Self {
+        Self {
+            node: None,
+            generation: 0,
+            pending: None,
+            next: None,
+            last: None,
+            failed: false,
+        }
+    }
+}
+
+impl Status<Node> {
     pub fn update(&mut self, node: Option<Node>) {
         self.update_with(node, Node::request);
     }
 
+    pub fn unavailable() -> Details {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
+        .details()
+    }
+}
+
+impl<Key: Clone + PartialEq + Send + 'static> Status<Key> {
     pub fn update_with(
         &mut self,
-        node: Option<Node>,
-        fetch: impl FnOnce(Node) -> io::Result<Option<NodeMetrics>> + Send + 'static,
+        node: Option<Key>,
+        fetch: impl FnOnce(Key) -> io::Result<Option<NodeMetrics>> + Send + 'static,
     ) {
         let now = Instant::now();
         if self.node != node {
@@ -351,20 +381,12 @@ impl Status {
         }
     }
 
-    pub fn details_for(&self, node: &Node) -> Details {
+    pub fn details_for(&self, node: &Key) -> Details {
         if self.node.as_ref() == Some(node) {
             self.details()
         } else {
             Self::default().details()
         }
-    }
-
-    pub fn unavailable() -> Details {
-        Self {
-            failed: true,
-            ..Self::default()
-        }
-        .details()
     }
 
     fn details(&self) -> Details {

@@ -2,6 +2,7 @@
 use crate::tui::SessionPort;
 use remuda_core::agent::{Cursor, Size, StyledCell};
 use remuda_core::protocol::{expand_runs, Response, StyledRun};
+use std::{fmt, io, sync::Arc};
 
 /// Compatibility applies the TUI's historical local/remote distinction.
 /// Strict requires proof of the selected instance on every node.
@@ -9,6 +10,141 @@ use remuda_core::protocol::{expand_runs, Response, StyledRun};
 pub enum IdentityPolicy {
     TuiCompatible,
     Strict,
+}
+
+/// Bounded reasons shared by capture adapters and GUI workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum CaptureFailure {
+    Replaced,
+    UnverifiedInstance,
+    Missing,
+    Busy,
+    Refused,
+    TooLarge,
+    TimedOut,
+    Incompatible,
+    Unavailable,
+}
+
+impl CaptureFailure {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Replaced => "This session restarted. Refresh Sessions and open it again.",
+            Self::UnverifiedInstance => {
+                "Could not verify this session instance. Refresh Sessions and open it again."
+            }
+            Self::Missing => "The session is no longer listed. Refresh Sessions.",
+            Self::Busy => "The terminal is busy. Try again.",
+            Self::Refused => "This connection does not have permission to read the terminal.",
+            Self::TooLarge => "Preview exceeds display limits",
+            Self::TimedOut => "The terminal preview request timed out. Try again.",
+            Self::Incompatible => "The peer did not return a compatible terminal preview.",
+            Self::Unavailable => "Preview unavailable",
+        }
+    }
+
+    pub const fn is_transient(self) -> bool {
+        matches!(self, Self::Busy | Self::TimedOut | Self::Unavailable)
+    }
+
+    pub fn from_io(error: &io::Error) -> Self {
+        use crate::net::cluster_client::ClientError;
+        let source = error.get_ref();
+        if let Some(error) = source.and_then(|error| error.downcast_ref::<Arc<io::Error>>()) {
+            return Self::from_io(error);
+        }
+        if let Some(failure) = source.and_then(|error| error.downcast_ref::<Self>()) {
+            return *failure;
+        }
+        if let Some(client_error) = source.and_then(|error| error.downcast_ref::<ClientError>()) {
+            return match client_error {
+                ClientError::Timeout => Self::TimedOut,
+                ClientError::Refused(401 | 403) => Self::Refused,
+                ClientError::Refused(429 | 503) => Self::Busy,
+                ClientError::BadResponse | ClientError::PeerTooNew => Self::Incompatible,
+                _ => Self::Unavailable,
+            };
+        }
+        match error.kind() {
+            io::ErrorKind::PermissionDenied => Self::Refused,
+            io::ErrorKind::TimedOut => Self::TimedOut,
+            io::ErrorKind::WouldBlock => Self::Busy,
+            io::ErrorKind::InvalidData => {
+                let detail = error.to_string();
+                if detail.starts_with("daemon reply exceeds the ") {
+                    Self::TooLarge
+                } else {
+                    Self::Incompatible
+                }
+            }
+            _ => Self::Unavailable,
+        }
+    }
+
+    fn from_reply(response: &Response) -> Self {
+        match response {
+            Response::WrongInstance => Self::Replaced,
+            Response::Busy | Response::RateLimited | Response::SyncAtCapacity => Self::Busy,
+            Response::RemoteControlDisabled => Self::Refused,
+            Response::Uncertain => Self::Unavailable,
+            // These older daemons and relays use text for the same bounded
+            // failures. Recognize their protocol messages without displaying them.
+            Response::Error(detail) => match detail.as_str() {
+                "Pair with a new invitation to open terminals."
+                | "terminal access was revoked"
+                | "the selected node is not admitted"
+                | "cluster peer refused request (403)" => Self::Refused,
+                "cluster peer refused request (429)" | "cluster peer refused request (503)" => {
+                    Self::Busy
+                }
+                "cluster request timed out" => Self::TimedOut,
+                detail if detail.starts_with("no such session: ") => Self::Missing,
+                detail if detail.starts_with("cluster response exceeds ") => Self::TooLarge,
+                _ => Self::Unavailable,
+            },
+            _ => Self::Incompatible,
+        }
+    }
+}
+
+impl fmt::Display for CaptureFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for CaptureFailure {}
+
+#[derive(Debug)]
+pub struct CaptureError {
+    pub failure: CaptureFailure,
+    /// The TUI retains its historical diagnostics. GUI consumers display the
+    /// bounded failure category and never forward these strings to workers.
+    tui_detail: Option<String>,
+}
+
+impl CaptureError {
+    fn detail(failure: CaptureFailure, detail: String) -> Self {
+        Self {
+            failure,
+            tui_detail: Some(detail),
+        }
+    }
+}
+
+impl From<CaptureFailure> for CaptureError {
+    fn from(failure: CaptureFailure) -> Self {
+        Self {
+            failure,
+            tui_detail: None,
+        }
+    }
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.tui_detail.as_deref().unwrap_or(self.failure.message()))
+    }
 }
 
 pub struct PreviewFrame {
@@ -30,7 +166,7 @@ pub fn capture<P: SessionPort + ?Sized>(
     expected: Option<&str>,
     scrollback: usize,
     policy: IdentityPolicy,
-) -> Result<PreviewFrame, String> {
+) -> Result<PreviewFrame, CaptureError> {
     decode_capture(
         port.capture_instance(name, expected, scrollback),
         expected,
@@ -45,7 +181,7 @@ pub fn decode_capture(
     expected: Option<&str>,
     policy: IdentityPolicy,
     remote: bool,
-) -> Result<PreviewFrame, String> {
+) -> Result<PreviewFrame, CaptureError> {
     match response {
         Ok(Response::StyledScreen {
             rows,
@@ -65,14 +201,23 @@ pub fn decode_capture(
                     .is_none_or(|id| instance_id.as_deref() != Some(id)),
             };
             if rejected {
-                return Err(if policy == IdentityPolicy::TuiCompatible {
-                    "peer could not prove the selected preview instance"
+                let failure = if instance_id.as_deref().is_some_and(|id| !id.is_empty())
+                    && expected.is_some_and(|id| !id.is_empty())
+                {
+                    CaptureFailure::Replaced
                 } else {
-                    "could not prove the selected preview instance"
-                }
-                .into());
+                    CaptureFailure::UnverifiedInstance
+                };
+                return Err(match policy {
+                    IdentityPolicy::Strict => failure.into(),
+                    IdentityPolicy::TuiCompatible => CaptureError::detail(
+                        failure,
+                        "peer could not prove the selected preview instance".into(),
+                    ),
+                });
             }
-            let cells = expand_preview_rows(&rows, &wrapped, policy, remote)?;
+            let cells = expand_preview_rows(&rows, &wrapped, policy, remote)
+                .map_err(|_| CaptureFailure::TooLarge)?;
             Ok(PreviewFrame {
                 cells,
                 wrapped,
@@ -94,9 +239,31 @@ pub fn decode_capture(
                 output_version,
             })
         }
-        Ok(Response::Error(reason)) if policy == IdentityPolicy::TuiCompatible => Err(reason),
-        other if policy == IdentityPolicy::TuiCompatible => Err(format!("{other:?}")),
-        _ => Err("Preview unavailable".into()),
+        Ok(response) => {
+            let failure = CaptureFailure::from_reply(&response);
+            Err(match (policy, response) {
+                (IdentityPolicy::TuiCompatible, Response::Error(reason)) => {
+                    CaptureError::detail(failure, reason)
+                }
+                (IdentityPolicy::TuiCompatible, other) => {
+                    CaptureError::detail(failure, format!("Ok({other:?})"))
+                }
+                (IdentityPolicy::Strict, _) => failure.into(),
+            })
+        }
+        Err(error) => {
+            let failure = CaptureFailure::from_io(&error);
+            Err(match (policy, failure) {
+                (
+                    IdentityPolicy::TuiCompatible,
+                    CaptureFailure::Replaced | CaptureFailure::UnverifiedInstance,
+                ) => failure.into(),
+                (IdentityPolicy::TuiCompatible, _) => {
+                    CaptureError::detail(failure, format!("Err({error:?})"))
+                }
+                (IdentityPolicy::Strict, _) => failure.into(),
+            })
+        }
     }
 }
 
@@ -252,7 +419,7 @@ mod tests {
             },
         )
     }
-    fn strict(port: &Port) -> Result<PreviewFrame, String> {
+    fn strict(port: &Port) -> Result<PreviewFrame, CaptureError> {
         capture(port, "session", Some("one"), 0, IdentityPolicy::Strict)
     }
     #[test]
@@ -285,14 +452,45 @@ mod tests {
         }
     }
     #[test]
+    fn strict_preserves_busy_and_restarted_capture_failures() {
+        for (response, expected) in [
+            (Response::Busy, CaptureFailure::Busy),
+            (Response::WrongInstance, CaptureFailure::Replaced),
+        ] {
+            let port = Port {
+                remote: true,
+                response,
+            };
+            assert!(matches!(strict(&port), Err(error) if error.failure == expected));
+        }
+    }
+
+    #[test]
+    fn cached_transport_failures_keep_their_kind() {
+        use crate::net::cluster_client::ClientError;
+
+        for (cause, expected) in [
+            (ClientError::Timeout, CaptureFailure::TimedOut),
+            (ClientError::Refused(403), CaptureFailure::Refused),
+            (ClientError::Refused(429), CaptureFailure::Busy),
+        ] {
+            let source = Arc::new(io::Error::other(cause));
+            let error = io::Error::new(source.kind(), source);
+            assert_eq!(CaptureFailure::from_io(&error), expected);
+        }
+    }
+
+    #[test]
     fn strict_hides_untrusted_error_text_and_tui_retains_it() {
         let port = Port {
             remote: false,
             response: Response::Error("unsafe\u{1b}[31m".into()),
         };
-        assert!(matches!(strict(&port), Err(error) if error == "Preview unavailable"));
         assert!(
-            matches!(capture(&port, "session", Some("one"), 0, IdentityPolicy::TuiCompatible), Err(error) if error == "unsafe\u{1b}[31m")
+            matches!(strict(&port), Err(error) if error.failure == CaptureFailure::Unavailable)
+        );
+        assert!(
+            matches!(capture(&port, "session", Some("one"), 0, IdentityPolicy::TuiCompatible), Err(error) if error.tui_detail.as_deref() == Some("unsafe\u{1b}[31m"))
         );
     }
     #[test]
@@ -387,7 +585,7 @@ mod tests {
         for policy in [IdentityPolicy::Strict, IdentityPolicy::TuiCompatible] {
             let check = |port| capture(port, "session", Some("one"), 0, policy);
             assert!(
-                matches!(check(&oversized), Err(error) if error == "Preview exceeds display limits")
+                matches!(check(&oversized), Err(error) if error.failure == CaptureFailure::TooLarge)
             );
             let cells = check(&normal).unwrap().cells;
             assert_eq!(cells[0].len(), 256);
@@ -408,7 +606,7 @@ mod tests {
             "ab"
         );
         assert!(
-            matches!(strict(&plain(true, Some("one"), &"x".repeat(1_048_577))), Err(error) if error == "Preview exceeds display limits")
+            matches!(strict(&plain(true, Some("one"), &"x".repeat(1_048_577))), Err(error) if error.failure == CaptureFailure::TooLarge)
         );
     }
     #[test]

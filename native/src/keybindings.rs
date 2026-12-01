@@ -367,30 +367,40 @@ fn key_label(key: &str) -> String {
     }
 }
 
+const SNAPSHOT_LUA: &str = "local s = remuda.keymap_snapshot(); s.rows = remuda.json.array(s.rows); return remuda.json.encode(s)";
+
+pub(crate) fn snapshot_request() -> remuda_core::protocol::Request {
+    remuda_core::protocol::Request::Eval {
+        code: SNAPSHOT_LUA.into(),
+        name: Some("@remuda/keymap-snapshot".into()),
+    }
+}
+
+pub(crate) fn bundled_snapshot(overrides: &str) -> Result<Snapshot, String> {
+    let load = || -> mlua::Result<String> {
+        let lua = mlua::Lua::new();
+        let table = lua.create_table()?;
+        install(&lua, &table, || (true, None))?;
+        table.set("_registry", lua.create_table()?)?;
+        table.set("json", crate::json::bindings(&lua)?)?;
+        lua.globals().set("remuda", table)?;
+        lua.load(include_str!("tools.lua")).exec()?;
+        lua.load(overrides).exec()?;
+        lua.load(SNAPSHOT_LUA).eval()
+    };
+    Snapshot::from_json(&load().map_err(|error| error.to_string())?)
+}
+
 #[cfg(test)]
 pub(crate) fn test_snapshot(overrides: &str) -> Snapshot {
-    let lua = mlua::Lua::new();
-    let table = lua.create_table().unwrap();
-    install(&lua, &table, || (true, None)).unwrap();
-    table.set("_registry", lua.create_table().unwrap()).unwrap();
-    table
-        .set("json", crate::json::bindings(&lua).unwrap())
-        .unwrap();
-    lua.globals().set("remuda", table).unwrap();
-    lua.load(include_str!("tools.lua")).exec().unwrap();
-    lua.load(overrides).exec().unwrap();
-    let wire = lua.load("local s=remuda.keymap_snapshot(); s.rows=remuda.json.array(s.rows); return remuda.json.encode(s)").eval::<String>().unwrap();
-    Snapshot::from_json(&wire).unwrap()
+    bundled_snapshot(overrides).unwrap()
 }
 
 /// A bounded client-side readiness wait; neither the listener nor Lua thread
 /// ever waits for user configuration that may need to call back into them.
 pub fn fetch(path: &Path, timeout: Duration) -> Result<Snapshot, String> {
     wait_for_snapshot(timeout, |remaining| {
-        let request = remuda_core::protocol::Request::Eval {
-            code: "local s = remuda.keymap_snapshot(); s.rows = remuda.json.array(s.rows); return remuda.json.encode(s)".into(),
-            name: Some("@remuda/keymap-snapshot".into()),
-        };
+        let request = snapshot_request();
         match crate::client::request_with_timeout(path, &request, remaining)
             .map_err(|e| e.to_string())?
         {
@@ -401,7 +411,7 @@ pub fn fetch(path: &Path, timeout: Duration) -> Result<Snapshot, String> {
     })
 }
 
-fn wait_for_snapshot(
+pub(crate) fn wait_for_snapshot(
     timeout: Duration,
     mut read: impl FnMut(Duration) -> Result<Snapshot, String>,
 ) -> Result<Snapshot, String> {

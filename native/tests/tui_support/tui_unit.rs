@@ -156,12 +156,10 @@ fn capped_anchor_retries_on_every_frame_keep_the_content_anchored() {
 #[test]
 fn an_idle_list_refreshes_on_the_slow_tick_not_every_poll_wake() {
     let mut refreshes = 0;
-    let mut since_last = Duration::ZERO;
-    for _ in 0..25 {
-        since_last += TICK_TYPING;
-        if should_refresh(false, since_last, TICK) {
+    let mut cadence = RefreshCadence::new(Duration::ZERO);
+    for wake in 1..=25 {
+        if cadence.take(TICK_TYPING * wake, TICK, false) {
             refreshes += 1;
-            since_last = Duration::ZERO;
         }
     }
     assert!(
@@ -177,12 +175,13 @@ fn an_idle_list_refreshes_on_the_slow_tick_not_every_poll_wake() {
 /// while focused, so the corrected screen is ~40ms behind, not 250ms.
 #[test]
 fn a_focused_sessions_late_echo_is_retried_within_the_typing_tick() {
+    let mut cadence = RefreshCadence::new(Duration::ZERO);
     assert!(
-        !should_refresh(false, TICK_TYPING - Duration::from_millis(1), TICK_TYPING),
+        !cadence.take(TICK_TYPING - Duration::from_millis(1), TICK_TYPING, false),
         "sanity: not yet at the boundary"
     );
     assert!(
-        should_refresh(false, TICK_TYPING, TICK_TYPING),
+        cadence.take(TICK_TYPING, TICK_TYPING, false),
         "a focused session's unforced refresh must fire within TICK_TYPING, \
              not wait out the rest of TICK"
     );
@@ -194,7 +193,7 @@ fn a_focused_sessions_late_echo_is_retried_within_the_typing_tick() {
 #[test]
 fn a_key_forces_an_immediate_refresh_regardless_of_the_tick() {
     assert!(
-        should_refresh(true, Duration::ZERO, TICK),
+        RefreshCadence::new(Duration::ZERO).take(Duration::ZERO, TICK, true),
         "a keystroke must not wait for a tick to be echoed"
     );
 }
@@ -203,12 +202,9 @@ fn a_key_forces_an_immediate_refresh_regardless_of_the_tick() {
 /// both pass by accident of a threshold that admits everything or nothing.
 #[test]
 fn refresh_waits_for_the_slow_tick_when_nothing_forced_it() {
-    assert!(!should_refresh(
-        false,
-        TICK - Duration::from_millis(1),
-        TICK
-    ));
-    assert!(should_refresh(false, TICK, TICK));
+    let mut cadence = RefreshCadence::new(Duration::ZERO);
+    assert!(!cadence.take(TICK - Duration::from_millis(1), TICK, false));
+    assert!(cadence.take(TICK, TICK, false));
 }
 
 fn row(name: &str, alive: bool, attached: bool) -> SessionSummary {
@@ -1342,7 +1338,7 @@ fn a_session_that_ends_hands_the_keyboard_back() {
     ui.on_key(press(KeyCode::Enter));
     assert_eq!(ui.focus, Focus::Session);
     // What the next `List` returns once the shell has exited and closed.
-    ui.sessions.clear();
+    ui.sessions.presentation_rows_mut().clear();
     ui.clamp();
     ui.follow_focus(Some("sh"));
     assert_eq!(ui.focus, Focus::List);
@@ -1362,7 +1358,7 @@ fn focus_follows_the_session_when_the_herd_shifts_under_it() {
     ui.on_key(press(KeyCode::Enter));
     assert_eq!(ui.selected().unwrap().name, "b");
 
-    ui.sessions.remove(0);
+    ui.sessions.presentation_rows_mut().remove(0);
     ui.clamp();
     ui.follow_focus(Some("b"));
     assert_eq!(ui.focus, Focus::Session);
@@ -2297,10 +2293,10 @@ fn a_nested_entry_never_overflows_a_narrow_list() {
     let (rows, lines, order) =
         sessions_buffer_lines(&path, width, 0, None).expect("refresh sessions buffer");
     let mut ui = Ui::new(Vec::new(), "/bin/sh", None);
-    ui.sessions = vec![
+    ui.sessions.replace(vec![
         row("root", true, false),
         row("a-deeply-nested-child-with-a-long-name", true, true),
-    ];
+    ]);
     apply_session_order(&mut ui, None, &order);
     ui.session_rows = rows;
     ui.sessions_text = lines;
@@ -2496,10 +2492,12 @@ fn the_list_has_no_caret_column_at_any_depth() {
     let (rows, lines, order) =
         sessions_buffer_lines(&path, width, 0, None).expect("refresh sessions buffer");
     let mut ui = Ui::new(Vec::new(), "/bin/sh", None);
-    ui.sessions = ["alpha", "bravo", "charlie"]
-        .iter()
-        .map(|name| row(name, true, false))
-        .collect();
+    ui.sessions.replace(
+        ["alpha", "bravo", "charlie"]
+            .iter()
+            .map(|name| row(name, true, false))
+            .collect(),
+    );
     apply_session_order(&mut ui, None, &order);
     ui.session_rows = rows;
     ui.sessions_text = lines.clone();
@@ -2906,7 +2904,7 @@ fn a_session_started_here_is_sized_to_the_pane_not_the_terminal() {
 
     // And once it exists, the content-fit layout preserves that width.
     let mut herd = make_ui(vec![row("sh", true, false)]);
-    herd.sessions[0].size = first;
+    herd.sessions.presentation_rows_mut()[0].size = first;
     let next = pane_size(&herd, 160, 40);
     assert_eq!(
         next.cols(),
@@ -2955,7 +2953,7 @@ fn a_narrow_preview_does_not_send_a_resize_request() {
     let mut ui = make_ui(vec![row("background", true, false)]);
     let shown = Some(ShownTarget::Session("background".into()));
     let mut requests = Vec::new();
-    resize_shown_session_with(&mut ui, &shown, None, 36, 24, |name, size| {
+    resize_shown_session_with(&mut ui, &shown, None, 36, 24, |name, _, size| {
         requests.push((name.to_owned(), size));
         Ok(())
     });
@@ -2972,7 +2970,7 @@ fn a_focused_narrow_attach_still_sends_its_pane_resize() {
     let shown = Some(ShownTarget::Session("agent".into()));
 
     let mut requests = Vec::new();
-    resize_shown_session_with(&mut ui, &shown, Some("agent"), 36, 24, |name, size| {
+    resize_shown_session_with(&mut ui, &shown, Some("agent"), 36, 24, |name, _, size| {
         requests.push((name.to_owned(), size));
         Ok(())
     });
@@ -3024,7 +3022,7 @@ fn the_list_row_carries_no_seconds_counter() {
 #[test]
 fn a_cropped_preview_says_so_in_the_footer() {
     let mut ui = make_ui(vec![row("wide", true, false)]);
-    ui.sessions[0].size = Size::new(200, 50);
+    ui.sessions.presentation_rows_mut()[0].size = Size::new(200, 50);
     let frame = render(&ui, &"x".repeat(300), "default", 100, 10);
     assert!(
         frame.contains("showing"),

@@ -3,6 +3,17 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT: Duration = Duration::from_secs(8);
+pub const DEADLINE_EXIT: i32 = 124;
+pub const TIMEOUT_ERROR: &str = "Provider request timed out";
+
+#[cfg(any(unix, windows))]
+fn process_failure(status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    match status.code() {
+        Some(DEADLINE_EXIT) => TIMEOUT_ERROR.into(),
+        None if stderr.is_empty() => "Provider process terminated without a reply".into(),
+        _ => String::from_utf8_lossy(stderr).into_owned(),
+    }
+}
 const STDOUT_LIMIT: usize = 1024 * 1024;
 const STDERR_LIMIT: usize = 64 * 1024;
 
@@ -79,12 +90,12 @@ pub fn output(
                     return if status.success() {
                         Ok(out)
                     } else {
-                        Err(String::from_utf8_lossy(&err).into_owned())
+                        Err(process_failure(status, &err))
                     };
                 }
             }
             if Instant::now() >= deadline {
-                return Err("Provider request timed out".into());
+                return Err(TIMEOUT_ERROR.into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -150,11 +161,11 @@ pub fn output(
                 return if status.success() {
                     Ok(out)
                 } else {
-                    Err(String::from_utf8_lossy(&err).into_owned())
+                    Err(process_failure(status, &err))
                 };
             }
             if Instant::now() >= deadline {
-                return Err("Provider request timed out".into());
+                return Err(TIMEOUT_ERROR.into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -173,6 +184,13 @@ pub fn output(
     _timeout: Duration,
 ) -> Result<Vec<u8>, String> {
     Err("Bounded GUI provider is unavailable on this platform".into())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn worker_deadline_exit_reports_timeout() {
+    let result = output("/bin/sh", &["-c", "exit 124"], TIMEOUT);
+    assert_eq!(result.unwrap_err(), TIMEOUT_ERROR);
 }
 
 #[cfg(all(test, windows))]

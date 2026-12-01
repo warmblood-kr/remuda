@@ -2,6 +2,11 @@
 
 use remuda_core::agent::{ProgramStatus, ScreenSnapshot};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::session_identity::{
+    observe_selection, SelectedSession as ObservedSession, SessionAvailability, SnapshotFreshness,
+};
+use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
@@ -90,6 +95,29 @@ pub struct RemoteNodeSnapshot {
 }
 
 impl RemoteNodeSnapshot {
+    pub(crate) fn catalog_is_current(&self) -> bool {
+        self.state == RemoteState::Reachable && !self.expired
+    }
+
+    pub(crate) fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
+        observe_selection(
+            if self.catalog_is_current() {
+                SnapshotFreshness::Fresh
+            } else {
+                SnapshotFreshness::Stale
+            },
+            self.sessions.iter().map(|row| {
+                (
+                    row.wire_name.as_str(),
+                    Some(row.instance_id.as_str()),
+                    SessionAvailability::from_flags(row.alive, false),
+                )
+            }),
+            name,
+            Some(instance_id),
+        )
+    }
+
     /// Age of `last_updated_at` at `now`; a future timestamp (clock skew)
     /// clamps to zero. `None` still means no collection ever succeeded.
     pub fn last_updated_age_at(&self, now: SystemTime) -> Option<Duration> {
@@ -328,8 +356,7 @@ pub trait RemoteTransport: Send + Sync + 'static {
 pub struct RemoteNode {
     key: String,
     name: String,
-    state: RemoteState,
-    sessions: Vec<RemoteSessionSnapshot>,
+    sessions: CatalogSnapshot<RemoteSessionSnapshot>,
     /// Monotonic collection time: retention and expiry are measured from this,
     /// so a backward wall-clock jump cannot extend the window.
     last_sync: Option<Instant>,
@@ -340,8 +367,8 @@ pub struct RemoteNode {
     /// How long the last successful list survives failing collections.
     retention: Duration,
     next_poll: Instant,
-    next_list: Instant,
-    polling: bool,
+    list_cadence: RefreshCadence<Instant>,
+    refresh: RefreshLane,
     published: NodeView,
 }
 
@@ -357,16 +384,15 @@ impl RemoteNode {
         Self {
             key,
             name,
-            state: RemoteState::Unreachable,
-            sessions: Vec::new(),
+            sessions: CatalogSnapshot::default(),
             last_sync: None,
             last_sync_wall: None,
             failure_count: 0,
             last_error: None,
             retention: REMOTE_RETENTION,
             next_poll: now,
-            next_list: now,
-            polling: false,
+            list_cadence: RefreshCadence::immediate(),
+            refresh: RefreshLane::default(),
             published: (RemoteState::Unreachable, None, None),
         }
     }
@@ -380,14 +406,7 @@ impl RemoteNode {
     }
 
     pub fn begin_poll(&mut self, now: Instant) -> bool {
-        if self.polling || now < self.next_poll {
-            return false;
-        }
-        self.polling = true;
-        if self.last_sync.is_none() {
-            self.state = RemoteState::Reconnecting;
-        }
-        true
+        now >= self.next_poll && self.refresh.start_now().is_some()
     }
 
     pub fn poll_succeeded(&mut self, sessions: Vec<RemoteSessionSnapshot>, now: Instant) {
@@ -403,14 +422,14 @@ impl RemoteNode {
         now: Instant,
         wall_now: SystemTime,
     ) {
-        self.poll_delivered_at(sessions.into(), now, wall_now, None);
+        self.poll_delivered_at(sessions.into(), now, wall_now, None, true);
     }
 
     /// Record a poll whose List succeeded. A selected session synced without
     /// error is polled again after the spacing; one whose read failed backs off
     /// like a failed poll (the fresh List is kept); anything else waits the interval.
     pub fn poll_delivered(&mut self, poll: RemotePoll, now: Instant, selected: Option<&str>) {
-        self.poll_delivered_at(poll, now, SystemTime::now(), selected);
+        self.poll_delivered_at(poll, now, SystemTime::now(), selected, true);
     }
 
     fn poll_delivered_at(
@@ -419,6 +438,7 @@ impl RemoteNode {
         now: Instant,
         wall_now: SystemTime,
         selected: Option<&str>,
+        listed: bool,
     ) {
         let RemotePoll {
             sessions,
@@ -432,11 +452,16 @@ impl RemoteNode {
         let selected_error = selected_error
             .or_else(|| selected_session.and_then(|session| session.last_error.clone()));
         let follow = selected_session.is_some_and(|session| should_sync(Some(session)));
-        self.sessions = sessions;
+        if listed {
+            self.sessions.replace(sessions);
+        } else {
+            // A screen update carries forward peer list rows but cannot
+            // attest to the catalog's membership or restore its authority.
+            *self.sessions.presentation_rows_mut() = sessions;
+        }
         self.last_sync = Some(now);
         self.last_sync_wall = Some(wall_now);
-        self.polling = false;
-        self.state = RemoteState::Reachable;
+        self.finish_poll();
         if let Some(error) = selected_error {
             self.failure_count = self.failure_count.saturating_add(1);
             self.last_error = Some(error);
@@ -456,18 +481,20 @@ impl RemoteNode {
     /// A Sync-only poll found that a List must come first: wait for the next
     /// List slot, and at least the spacing after any Sync it just sent.
     pub fn poll_needs_list(&mut self, now: Instant) {
-        self.next_poll = self.next_list.max(now + SELECTED_SYNC_SPACING);
-        self.polling = false;
+        self.sessions.mark_stale();
+        self.wait_for_list(now);
+    }
+
+    fn wait_for_list(&mut self, now: Instant) {
+        let next_list = self.list_cadence.next(POLL_INTERVAL).unwrap_or(now);
+        self.next_poll = next_list.max(now + SELECTED_SYNC_SPACING);
+        self.finish_poll();
     }
 
     /// Book a List if one is due, whatever the poll's outcome: Lists stay at
     /// least POLL_INTERVAL apart, failures and fallbacks included.
     pub fn take_list(&mut self, now: Instant) -> bool {
-        if now < self.next_list {
-            return false;
-        }
-        self.next_list = now + POLL_INTERVAL;
-        true
+        self.list_cadence.take(now, POLL_INTERVAL, false)
     }
 
     pub fn poll_failed(&mut self, now: Instant) {
@@ -478,17 +505,19 @@ impl RemoteNode {
         self.failure_count = self.failure_count.saturating_add(1);
         self.last_error = reason;
         self.next_poll = now + retry_backoff(self.failure_count);
-        self.polling = false;
+        self.finish_poll();
         // A known node stays *stale*, not unreachable, for as long as its last
         // list is retained. The first blip used to flip a reachable node to
         // "unreachable" within two failures and back on the next success;
         // retention turns that flicker into one honest "stale" label, and
         // `snapshot_at` escalates to unreachable only at the expiry boundary.
-        self.state = if self.last_sync.is_some() {
-            RemoteState::Stale
-        } else {
-            RemoteState::Unreachable
-        };
+        self.sessions.mark_stale();
+    }
+
+    fn finish_poll(&mut self) {
+        if let Some(ticket) = self.refresh.active() {
+            self.refresh.complete(ticket);
+        }
     }
 
     pub fn retry_at(&self) -> Instant {
@@ -496,12 +525,30 @@ impl RemoteNode {
     }
 
     fn sessions(&self) -> Vec<RemoteSessionSnapshot> {
-        self.sessions.clone()
+        self.sessions.rows().to_vec()
+    }
+
+    fn observed_state(&self) -> RemoteState {
+        if self.last_sync.is_some() {
+            if self.sessions.is_current() {
+                RemoteState::Reachable
+            } else {
+                RemoteState::Stale
+            }
+        } else if self.refresh.active().is_some() {
+            RemoteState::Reconnecting
+        } else {
+            RemoteState::Unreachable
+        }
     }
 
     /// What a viewer sees, minus sessions: those change only with `last_sync`.
     fn view(&self) -> NodeView {
-        (self.state, self.last_sync, self.last_error.clone())
+        (
+            self.observed_state(),
+            self.last_sync,
+            self.last_error.clone(),
+        )
     }
 
     fn snapshot_at(&self, now: Instant) -> RemoteNodeSnapshot {
@@ -537,17 +584,13 @@ impl RemoteNode {
             state: if expired {
                 RemoteState::Unreachable
             } else {
-                self.state
+                self.observed_state()
             },
             last_sync_age,
             last_updated_at: self.last_sync_wall,
             expired,
             last_error: self.last_error.clone(),
-            sessions: if expired {
-                Vec::new()
-            } else {
-                self.sessions.clone()
-            },
+            sessions: if expired { Vec::new() } else { self.sessions() },
         }
     }
 }
@@ -605,6 +648,14 @@ impl RemoteTreeState {
             self.changed();
         }
         Some(result)
+    }
+
+    fn record_poll(&self, name: &str, ticket: RefreshTicket, finish: impl FnOnce(&mut RemoteNode)) {
+        self.record(name, |node| {
+            if node.refresh.complete(ticket) {
+                finish(node);
+            }
+        });
     }
 
     fn changed(&self) {
@@ -853,10 +904,7 @@ impl RemoteTransport for ClusterRemoteTransport {
         selected_session: &str,
         previous: &[RemoteSessionSnapshot],
     ) -> io::Result<Option<Vec<RemoteSessionSnapshot>>> {
-        let Some(prior) = previous
-            .iter()
-            .find(|old| old.alive && old.name == selected_session && should_sync(Some(old)))
-        else {
+        let Some(prior) = selected_sync_source(previous, selected_session) else {
             return Ok(None);
         };
         let resolved = (self.resolve)(target)?;
@@ -931,6 +979,15 @@ fn poll_listed_sessions(
         sessions: snapshots,
         selected_error,
     }
+}
+
+fn selected_sync_source<'a>(
+    previous: &'a [RemoteSessionSnapshot],
+    selected: &str,
+) -> Option<&'a RemoteSessionSnapshot> {
+    previous
+        .iter()
+        .find(|row| row.alive && row.name == selected && should_sync(Some(row)))
 }
 
 fn selected_sync_request(prior: &RemoteSessionSnapshot) -> Request {
@@ -1279,19 +1336,25 @@ fn schedule_remote_poll(
     let Some(permit) = workers.acquire(target.registry_key.clone()) else {
         return Ok(false);
     };
-    let Some((previous, listed)) = state
+    let Some((ticket, previous, listed)) = state
         .with_node(&target.registry_key, |node| {
             let now = Instant::now();
             if !node.begin_poll(now) {
                 return None;
             }
             let listed = node.take_list(now);
-            if !listed && selected_session.is_none() {
-                // Nothing selected to Sync and no List due: send nothing.
-                node.poll_needs_list(now);
+            if !listed
+                && (!node.sessions.is_current()
+                    || selected_session.as_deref().is_none_or(|selected| {
+                        selected_sync_source(&node.sessions, selected).is_none()
+                    }))
+            {
+                // No valid prior against which to Sync. Wait for the next List
+                // without treating the absence of a request as a failure.
+                node.wait_for_list(now);
                 return None;
             }
-            Some((node.sessions(), listed))
+            Some((node.refresh.active()?, node.sessions(), listed))
         })
         .flatten()
     else {
@@ -1314,9 +1377,9 @@ fn schedule_remote_poll(
             };
             let now = Instant::now();
             let wall_now = SystemTime::now();
-            let _ = state.record(&target.registry_key, |node| match result {
+            state.record_poll(&target.registry_key, ticket, |node| match result {
                 Ok(Some(poll)) => {
-                    node.poll_delivered_at(poll, now, wall_now, selected_session.as_deref())
+                    node.poll_delivered_at(poll, now, wall_now, selected_session.as_deref(), listed)
                 }
                 Ok(None) => node.poll_needs_list(now),
                 Err(error) => node.poll_failed_with_reason(now, Some(error.to_string())),
@@ -1324,7 +1387,7 @@ fn schedule_remote_poll(
         });
     if let Err(error) = worker {
         let now = Instant::now();
-        let _ = failed_state.record(&failed_name, |node| {
+        failed_state.record_poll(&failed_name, ticket, |node| {
             node.poll_failed_with_reason(now, Some(error.to_string()))
         });
         return Err(error);
@@ -2159,6 +2222,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_new_list_restores_catalog_authority_after_sync_requests_it() {
+        let start = Instant::now();
+        let mut node = RemoteNode::new("laptop", start);
+        let rows = || vec![session("proof", "old-instance")];
+        node.poll_succeeded(rows(), start);
+        node.wait_for_list(start);
+        assert!(node.snapshot_at(start).catalog_is_current());
+
+        node.poll_needs_list(start);
+        let snapshot = node.snapshot_at(start);
+        assert_eq!(snapshot.sessions, rows());
+        assert!(!snapshot.catalog_is_current());
+
+        node.poll_delivered_at(
+            rows().into(),
+            start,
+            SystemTime::now(),
+            Some("proof"),
+            false,
+        );
+        assert!(!node.snapshot_at(start).catalog_is_current());
+
+        node.poll_succeeded(vec![session("proof", "replacement")], start);
+        let snapshot = node.snapshot_at(start);
+        assert!(snapshot.catalog_is_current());
+        assert_eq!(
+            snapshot.session_state("proof", "old-instance"),
+            super::ObservedSession::Replaced
+        );
+    }
+
+    #[test]
     fn an_overloaded_peer_gets_backoff_not_the_spacing() {
         let peer = FakePeer::new(SyncMode::AtCapacity);
         let poller = start_selected(Arc::clone(&peer));
@@ -2481,7 +2576,7 @@ mod tests {
             let due = Instant::now();
             state.with_node("fp-a", |node| {
                 node.next_poll = due;
-                node.next_list = due;
+                node.list_cadence.request_now();
             });
             let started = Instant::now();
             assert!(
@@ -2519,6 +2614,65 @@ mod tests {
             state.generation() > failed,
             "completion replaces the retry label"
         );
+    }
+
+    #[test]
+    fn replaced_node_rejects_an_in_flight_catalog_reply() {
+        use std::sync::mpsc;
+
+        struct BlockedList {
+            started: mpsc::Sender<()>,
+            proceed: Mutex<mpsc::Receiver<()>>,
+        }
+        impl RemoteTransport for BlockedList {
+            fn poll_node(
+                &self,
+                _target: &RemoteTarget,
+                _selected: Option<&str>,
+                _previous: &[RemoteSessionSnapshot],
+            ) -> io::Result<RemotePoll> {
+                self.started.send(()).unwrap();
+                self.proceed
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                Ok(vec![session("obsolete", "old")].into())
+            }
+        }
+
+        let (started, ready) = mpsc::channel();
+        let (proceed, blocked) = mpsc::channel();
+        let target = RemoteTarget {
+            name: "laptop".into(),
+            registry_key: "fp-laptop".into(),
+            addr_override: None,
+        };
+        let poller = RemotePoller::new(
+            vec![target.clone()],
+            Arc::new(BlockedList {
+                started,
+                proceed: Mutex::new(blocked),
+            }),
+        );
+        assert!(poller.poll_node(target.clone(), None).unwrap());
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        assert!(poller.state.remove_node(&target.registry_key).is_some());
+        poller.add_node(&target);
+        proceed.send(()).unwrap();
+        // The worker drops its permit after trying to publish the reply.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let _completed = loop {
+            if let Some(permit) = poller.workers.acquire(target.registry_key.clone()) {
+                break permit;
+            }
+            assert!(Instant::now() < deadline, "old catalog worker stuck");
+            std::thread::yield_now();
+        };
+        let replacement = &poller.state.snapshot_at(Instant::now()).nodes[0];
+        assert_eq!(replacement.state, RemoteState::Unreachable);
+        assert!(replacement.sessions.is_empty());
     }
 
     #[test]

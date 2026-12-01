@@ -33,6 +33,10 @@ pub struct PendingBatch {
 pub(super) type BatchIdentity = (Option<String>, String, String, String, u64);
 
 impl PendingBatch {
+    pub(super) fn has_uncertain_attempt(&self) -> bool {
+        self.io_retries > 0
+    }
+
     pub(super) fn identity(&self) -> BatchIdentity {
         (
             self.remote_node.clone(),
