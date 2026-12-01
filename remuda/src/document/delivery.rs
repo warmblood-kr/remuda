@@ -1,0 +1,307 @@
+//! Document publication, window subscriptions and presentation receipts.
+
+mod subscription;
+pub mod wire;
+
+pub use subscription::{subscribe, DocumentSource, Receipt};
+
+pub use remuda_core::protocol::{BrowserDocumentOrigin, BrowserDocumentOutcome as Outcome};
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+const SINK_TTL: Duration = Duration::from_secs(5);
+// Allow the pinned read budget plus time for the native view to present.
+pub const DELIVERY_TTL: Duration = Duration::from_secs(210);
+const MAX_RESULTS: usize = 64;
+const MAX_SUBSCRIBERS: usize = 16;
+
+pub use remuda_core::protocol::BrowserDocumentRequest as DocumentRequest;
+
+pub(crate) fn valid_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+enum Recipient {
+    Waiting,
+    Dispatched,
+    Finished(Outcome),
+}
+
+struct Pending {
+    request: DocumentRequest,
+    deadline: Instant,
+    discovery_deadline: Instant,
+    recipients: HashMap<String, Recipient>,
+}
+
+#[derive(Default)]
+pub(crate) struct Delivery {
+    pending: Option<Pending>,
+    results: VecDeque<(DocumentRequest, Outcome)>,
+    subscribers: HashMap<String, Instant>,
+}
+
+impl Delivery {
+    pub(crate) fn publish(&mut self, request: DocumentRequest, now: Instant) -> Outcome {
+        self.publish_with_discovery(request, now, Duration::ZERO)
+    }
+
+    pub(crate) fn publish_workspace(&mut self, request: DocumentRequest, now: Instant) -> Outcome {
+        self.publish_with_discovery(request, now, SINK_TTL)
+    }
+
+    fn publish_with_discovery(
+        &mut self,
+        request: DocumentRequest,
+        now: Instant,
+        discovery: Duration,
+    ) -> Outcome {
+        self.expire(now);
+        if let Some((prior, outcome)) = self
+            .results
+            .iter()
+            .find(|(prior, _)| prior.id == request.id && prior.origin == request.origin)
+        {
+            return if *prior == request {
+                *outcome
+            } else {
+                Outcome::ConflictingRequest
+            };
+        }
+        if let Some(pending) = &self.pending {
+            return if pending.request == request {
+                Outcome::Pending
+            } else if pending.request.id == request.id && pending.request.origin == request.origin {
+                Outcome::ConflictingRequest
+            } else {
+                Outcome::Busy
+            };
+        }
+        if discovery.is_zero() && self.subscribers.is_empty() {
+            return Outcome::NoActiveBrowser;
+        }
+        self.pending = Some(Pending {
+            request,
+            deadline: now + DELIVERY_TTL,
+            discovery_deadline: now + discovery,
+            recipients: self
+                .subscribers
+                .keys()
+                .map(|instance| (instance.clone(), Recipient::Waiting))
+                .collect(),
+        });
+        Outcome::Pending
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        instance: &str,
+        now: Instant,
+    ) -> Result<Option<DocumentRequest>, Outcome> {
+        self.expire(now);
+        if !self.subscribers.contains_key(instance) && self.subscribers.len() >= MAX_SUBSCRIBERS {
+            return Err(Outcome::Busy);
+        }
+        self.subscribers.insert(instance.to_owned(), now);
+        Ok(self.pending.as_mut().and_then(|pending| {
+            if now < pending.discovery_deadline && pending.recipients.len() < MAX_SUBSCRIBERS {
+                pending
+                    .recipients
+                    .entry(instance.to_owned())
+                    .or_insert(Recipient::Waiting);
+            }
+            let recipient = pending.recipients.get_mut(instance)?;
+            if matches!(recipient, Recipient::Finished(_)) {
+                return None;
+            }
+            *recipient = Recipient::Dispatched;
+            Some(pending.request.clone())
+        }))
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        instance: &str,
+        request: &DocumentRequest,
+        outcome: Outcome,
+        now: Instant,
+    ) -> bool {
+        self.expire(now);
+        if !matches!(
+            outcome,
+            Outcome::Displayed | Outcome::ReadFailed | Outcome::TooLarge
+        ) {
+            return false;
+        }
+        let Some(pending) = self
+            .pending
+            .as_mut()
+            .filter(|pending| pending.request == *request)
+        else {
+            return false;
+        };
+        let Some(recipient) = pending.recipients.get_mut(instance) else {
+            return false;
+        };
+        if !matches!(recipient, Recipient::Dispatched) {
+            return false;
+        }
+        *recipient = Recipient::Finished(outcome);
+        self.expire(now);
+        true
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.subscribers
+            .retain(|_, last| now.saturating_duration_since(*last) < SINK_TTL);
+        let Some(pending) = self.pending.as_mut() else {
+            return;
+        };
+        for (instance, recipient) in &mut pending.recipients {
+            if now < pending.deadline && self.subscribers.contains_key(instance) {
+                continue;
+            }
+            match recipient {
+                Recipient::Waiting => *recipient = Recipient::Finished(Outcome::NoActiveBrowser),
+                Recipient::Dispatched => *recipient = Recipient::Finished(Outcome::Unknown),
+                Recipient::Finished(_) => {}
+            }
+        }
+        if now < pending.discovery_deadline {
+            return;
+        }
+        let mut outcomes = pending
+            .recipients
+            .values()
+            .map(|recipient| match recipient {
+                Recipient::Finished(outcome) => Some(*outcome),
+                _ => None,
+            });
+        let mut displayed = 0;
+        let mut read_failed = false;
+        let mut too_large = false;
+        let mut unknown = false;
+        for outcome in &mut outcomes {
+            match outcome {
+                Some(Outcome::Displayed) => displayed += 1,
+                Some(Outcome::ReadFailed) => read_failed = true,
+                Some(Outcome::TooLarge) => too_large = true,
+                Some(Outcome::Unknown) => unknown = true,
+                Some(_) => {}
+                None => return,
+            }
+        }
+        let outcome = if displayed > 0 && displayed == pending.recipients.len() {
+            Outcome::Displayed
+        } else if displayed > 0 {
+            Outcome::PartiallyDisplayed
+        } else if too_large {
+            Outcome::TooLarge
+        } else if unknown {
+            Outcome::Unknown
+        } else if read_failed {
+            Outcome::ReadFailed
+        } else {
+            Outcome::NoActiveBrowser
+        };
+        self.complete(outcome);
+    }
+
+    fn complete(&mut self, outcome: Outcome) {
+        if let Some(pending) = self.pending.take() {
+            if self.results.len() == MAX_RESULTS {
+                self.results.pop_front();
+            }
+            self.results.push_back((pending.request, outcome));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> DocumentRequest {
+        DocumentRequest {
+            id: "first".into(),
+            uri: "remuda:///pilot/reading.md".into(),
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn publisher_can_arrive_first_and_each_window_must_ack_its_own_delivery() {
+        let now = Instant::now();
+        let request = request();
+        let mut delivery = Delivery::default();
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), now),
+            Outcome::Pending
+        );
+        assert!(!delivery.finish("one", &request, Outcome::Displayed, now));
+        assert_eq!(delivery.poll("one", now), Ok(Some(request.clone())));
+        assert!(delivery.finish("one", &request, Outcome::Displayed, now));
+        assert_eq!(delivery.poll("one", now), Ok(None));
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), now),
+            Outcome::Pending
+        );
+        assert_eq!(delivery.poll("two", now), Ok(Some(request.clone())));
+        assert!(!delivery.finish("other", &request, Outcome::Displayed, now));
+        assert!(delivery.finish("two", &request, Outcome::Displayed, now));
+        let closed = now + SINK_TTL;
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), closed),
+            Outcome::Displayed
+        );
+        assert_eq!(delivery.poll("late", closed), Ok(None));
+        let other = DocumentRequest {
+            uri: "remuda:///other.md".into(),
+            ..request
+        };
+        assert_eq!(
+            delivery.publish_workspace(other, closed),
+            Outcome::ConflictingRequest
+        );
+    }
+
+    #[test]
+    fn one_window_expiring_does_not_erase_another_windows_display_receipt() {
+        let now = Instant::now();
+        let request = request();
+        let mut delivery = Delivery::default();
+        assert_eq!(delivery.poll("one", now), Ok(None));
+        assert_eq!(delivery.poll("two", now), Ok(None));
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), now),
+            Outcome::Pending
+        );
+        assert_eq!(delivery.poll("one", now), Ok(Some(request.clone())));
+        assert_eq!(delivery.poll("two", now), Ok(Some(request.clone())));
+        assert!(delivery.finish("one", &request, Outcome::Displayed, now));
+        let expired = now + SINK_TTL;
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), expired),
+            Outcome::PartiallyDisplayed
+        );
+        assert!(!delivery.finish("two", &request, Outcome::Displayed, expired));
+    }
+
+    #[test]
+    fn publication_without_subscribers_expires() {
+        let now = Instant::now();
+        let request = request();
+        let mut delivery = Delivery::default();
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), now),
+            Outcome::Pending
+        );
+        assert_eq!(
+            delivery.publish_workspace(request, now + SINK_TTL),
+            Outcome::NoActiveBrowser
+        );
+    }
+}

@@ -1,0 +1,5 @@
+# Socket operations are isolated in the connection and cluster transport modules.
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "socket code belongs in connection or cluster transport" },
+    { path = "std::net::TcpListener", reason = "socket code belongs in connection or cluster transport" },
+]

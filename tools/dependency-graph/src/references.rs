@@ -431,14 +431,14 @@ mod tests {
                     targets: vec![library("remuda_core", "core/src/lib.rs")],
                 },
                 Package {
-                    name: "remuda-native".into(),
-                    manifest_path: "native/Cargo.toml".into(),
+                    name: "remuda".into(),
+                    manifest_path: "remuda/Cargo.toml".into(),
                     dependencies: vec![
                         dependency("remuda-core", "domain", Some("core")),
                         dependency("serde", "codec", None),
                         dependency("unused", "unused", None),
                     ],
-                    targets: vec![library("remuda_native", "native/src/lib.rs")],
+                    targets: vec![library("remuda", "remuda/src/lib.rs")],
                 },
             ],
             sources: [
@@ -447,7 +447,7 @@ mod tests {
                 source(0, "core/src/model.rs", "pub struct Session;"),
                 source(
                     1,
-                    "native/src/lib.rs",
+                    "remuda/src/lib.rs",
                     r#"
                     #[path = "bridge"]
                     mod outer { #[path = "reader.rs"] mod reader; }
@@ -458,7 +458,7 @@ mod tests {
                 ),
                 source(
                     1,
-                    "native/src/bridge/reader.rs",
+                    "remuda/src/bridge/reader.rs",
                     r#"
                     use domain::api::Session;
                     use crate::local::{self as sibling, Thing};
@@ -470,20 +470,20 @@ mod tests {
                     }
                 "#,
                 ),
-                source(1, "native/src/local.rs", "pub struct Thing;"),
+                source(1, "remuda/src/local.rs", "pub struct Thing;"),
                 source(
                     1,
-                    "native/src/platform.rs",
+                    "remuda/src/platform.rs",
                     "pub const PLATFORM: &str = \"one\";",
                 ),
                 source(
                     1,
-                    "native/src/windows.rs",
+                    "remuda/src/windows.rs",
                     "pub const PLATFORM: &str = \"two\";",
                 ),
                 source(
                     1,
-                    "native/src/orphan.rs",
+                    "remuda/src/orphan.rs",
                     "use codec::Deserialize; use std::fmt;",
                 ),
             ]
@@ -492,7 +492,7 @@ mod tests {
         };
 
         let graph = Graph::scan(&repo);
-        let reader = "native/src/bridge/reader.rs";
+        let reader = "remuda/src/bridge/reader.rs";
         let from_reader: BTreeMap<_, _> = graph
             .edges
             .iter()
@@ -503,9 +503,9 @@ mod tests {
             from_reader.keys().copied().collect::<Vec<_>>(),
             [
                 "core/src/api.rs",
-                "native/src/local.rs",
-                "native/src/platform.rs",
-                "native/src/windows.rs",
+                "remuda/src/local.rs",
+                "remuda/src/platform.rs",
+                "remuda/src/windows.rs",
                 "serde"
             ]
         );
@@ -515,7 +515,7 @@ mod tests {
             .references
             .iter()
             .any(|site| site.syntax == "qualified"));
-        assert_eq!(from_reader["native/src/local.rs"].references.len(), 2);
+        assert_eq!(from_reader["remuda/src/local.rs"].references.len(), 2);
         let codec = from_reader["serde"];
         assert_eq!(codec.destination.kind, Kind::ThirdParty);
         assert_eq!(codec.references.first().unwrap().line, 7);
@@ -525,7 +525,7 @@ mod tests {
         let orphan = graph
             .files
             .iter()
-            .find(|file| file.file == "native/src/orphan.rs")
+            .find(|file| file.file == "remuda/src/orphan.rs")
             .unwrap();
         let scope = &graph.scopes[orphan.modules.first().unwrap().scope];
         assert_eq!(scope.kind, "unassigned");

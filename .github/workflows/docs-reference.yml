@@ -7,7 +7,7 @@ on:
       - Cargo.lock
       - Cargo.toml
       - core/**
-      - native/**
+      - remuda/**
       - packages/**
       - scripts/generate-lua-reference.sh
       - docs/lua-reference.rst

@@ -12,7 +12,7 @@
 disallowed-types = [
     { path = "std::time::Instant", reason = "policy takes a Clock; see remuda_core::Clock" },
     { path = "std::time::SystemTime", reason = "policy takes a Clock, and never wall-clock" },
-    { path = "std::process::Command", reason = "spawning is the host layer's job — remuda-native" },
+    { path = "std::process::Command", reason = "spawning is the host layer's job — remuda" },
     { path = "std::net::TcpStream", reason = "no sockets in the policy layer" },
     { path = "std::net::TcpListener", reason = "no sockets in the policy layer" },
 ]

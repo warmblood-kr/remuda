@@ -413,12 +413,15 @@ First slice. Three joints are here because they cannot be retrofitted later:
 ## Layering
 
 ```
-  policy / orchestration      pure. no syscalls. compiles to wasm32.
-  ---------------------- AgentProcess ------------------------------
-  host: pty, processes, terminal emulation   native only, `native` feature
+  remuda-core: policy and orchestration. compiles to wasm32.
+  -------------------- AgentProcess -----------------------
+  remuda: actual PTYs, processes, and terminal emulation.
 ```
 
-The boundary is checked by the compiler:
+The Remuda library exposes domain paths such as `remuda::session`,
+`remuda::workspace`, `remuda::document`, and `remuda::cluster`. The GUI and
+terminal views use shared workspace contracts. The compiler checks the core
+boundary:
 
 ```sh
 cargo check -p remuda-core --target wasm32-unknown-unknown

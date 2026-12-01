@@ -3,16 +3,23 @@
 //! Input acts stay indivisible, sessions do not resize, and one viewer owns an
 //! attachment at a time.
 
-use crate::agent::{
+pub mod agent;
+pub mod identity;
+pub mod input;
+pub mod operations;
+pub mod registry;
+pub mod screen_sync;
+
+use crate::clock::Clock;
+use agent::{
     AgentError, AgentProcess, ChainOutcome, Cursor, ExitInfo, MouseState, OutputWakeup, Result,
     ScreenSnapshot, Size, StyledCell, VersionedSnapshot,
 };
-use crate::clock::Clock;
-use crate::input::{
+use core::time::Duration;
+use input::{
     ClearInputRateLimiter, ExpectedInstanceInputError, InputBatch, InputDeduplicator, InputError,
     InputOutcome, InputRateLimiter, Step,
 };
-use core::time::Duration;
 use std::borrow::Borrow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -126,8 +133,8 @@ mod expected_instance_input_tests {
 #[cfg(test)]
 mod clear_input_tests {
     use super::*;
-    use crate::agent::{AgentError, AgentProcess, AgentWriter, Cursor, Size};
     use crate::clock::ManualClock;
+    use crate::session::agent::{AgentError, AgentProcess, AgentWriter, Cursor, Size};
     use std::sync::mpsc::{self, Receiver, Sender};
 
     struct TestWriter {
@@ -369,8 +376,8 @@ mod clear_input_tests {
 #[cfg(test)]
 mod submit_window_tests {
     use super::*;
-    use crate::agent::{AgentProcess, Cursor, Size};
     use crate::clock::ManualClock;
+    use crate::session::agent::{AgentProcess, Cursor, Size};
 
     /// Each screen-version read moves the manual clock by one poll step, so a
     /// run depends only on the script, never on wall-clock luck (#637).
@@ -450,7 +457,7 @@ mod submit_window_tests {
         fn write(&mut self, bytes: &[u8]) -> Result<()> {
             let now = self.clock.now();
             let mut script = self.script.lock().unwrap();
-            if bytes == crate::keys::RETURN_BYTES {
+            if bytes == crate::terminal::keys::RETURN_BYTES {
                 script.returns.push(now);
             } else {
                 script.typed = String::from_utf8_lossy(bytes).into_owned();
@@ -504,7 +511,7 @@ mod submit_window_tests {
                 }),
                 clock.clone(),
             );
-            let batch = crate::input::InputBatch {
+            let batch = crate::session::input::InputBatch {
                 instance_id: session.instance_id(),
                 client_id: [6; 16],
                 seq: 1,
@@ -512,11 +519,11 @@ mod submit_window_tests {
             };
             assert_eq!(
                 session.apply_input_line_batch(batch).unwrap(),
-                crate::input::InputOutcome::Ack { duplicate: false }
+                crate::session::input::InputOutcome::Ack { duplicate: false }
             );
             assert_eq!(
                 session.apply_input_line_batch(batch).unwrap(),
-                crate::input::InputOutcome::Ack { duplicate: true }
+                crate::session::input::InputOutcome::Ack { duplicate: true }
             );
             let script = script.lock().unwrap();
             assert_eq!(script.typed, "alpha");
@@ -1131,12 +1138,12 @@ impl Session {
             if let Ok(mut pending) = self.pending_input.lock() {
                 *pending = None;
             }
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
         if self.output_version().is_none() || self.screen_text().is_err() {
             let mut bytes = body.into_bytes();
-            bytes.extend_from_slice(crate::keys::RETURN_BYTES);
+            bytes.extend_from_slice(crate::terminal::keys::RETURN_BYTES);
             self.write_one_burst(&bytes)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
@@ -1158,7 +1165,7 @@ impl Session {
                         .input_writer()
                         .map(|writer| {
                             writer.chain_after_stalled(
-                                crate::keys::RETURN_BYTES,
+                                crate::terminal::keys::RETURN_BYTES,
                                 settle.max(DEFAULT_INPUT_SETTLE),
                             )
                         })
@@ -1228,15 +1235,15 @@ impl Session {
         retry_return: bool,
     ) -> Result<InputSubmitOutcome> {
         if tail.is_empty() {
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
         let Some(mut version) = self.output_version() else {
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         };
         if self.screen_text().is_err() {
-            self.write_one_burst(crate::keys::RETURN_BYTES)?;
+            self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
             return Ok(InputSubmitOutcome::Submitted);
         }
         let echo_started = self.clock.now();
@@ -1248,7 +1255,7 @@ impl Session {
         let before_raw = self.screen_text().unwrap_or_default();
         let before_compact = compact_screen(&before_raw);
         let before_version = self.output_version().unwrap_or(version);
-        self.write_one_burst(crate::keys::RETURN_BYTES)?;
+        self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
         if !visible {
             return Ok(InputSubmitOutcome::Unverified);
         }
@@ -1270,7 +1277,7 @@ impl Session {
         // that proof the delivery stays unverified.
         let newline_raw = self.screen_text().unwrap_or_default();
         let newline_compact = compact_screen(&newline_raw);
-        self.write_one_burst(crate::keys::RETURN_BYTES)?;
+        self.write_one_burst(crate::terminal::keys::RETURN_BYTES)?;
         let left = budget_end.saturating_sub(self.clock.now());
         let window = submit_window(echo).min(left);
         let (submitted, _, _) =
@@ -1748,7 +1755,7 @@ impl Session {
     }
 
     /// The last OSC 7501 report, advisory and independent of liveness.
-    pub fn program_status(&self) -> Option<crate::agent::ProgramStatusObservation> {
+    pub fn program_status(&self) -> Option<crate::session::agent::ProgramStatusObservation> {
         self.agent
             .lock()
             .map(|mut agent| agent.program_status())

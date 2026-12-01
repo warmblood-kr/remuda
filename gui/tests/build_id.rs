@@ -49,7 +49,7 @@ fn reports_embedded_build_without_starting_gui_or_touching_state() {
     assert!(out.status.success());
     assert_eq!(
         out.stdout,
-        format!("{}\n", remuda_native::dist::BUILD_VERSION).as_bytes()
+        format!("{}\n", remuda::distribution::BUILD_VERSION).as_bytes()
     );
     assert!(out.stderr.is_empty());
     let invalid = probe(true, &scratch.0);

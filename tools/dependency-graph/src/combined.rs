@@ -173,8 +173,14 @@ fn owner<'a>(graph: &'a Graph, file: &'a SourceFile) -> Owner<'a> {
         };
     };
     let scope = &graph.scopes[member.scope];
+    let has_library = || {
+        graph
+            .scopes
+            .iter()
+            .any(|candidate| candidate.package == scope.package && candidate.kind == "lib")
+    };
     let mut path = match scope.kind.as_str() {
-        "bin" if scope.target != file.package => vec![scope.target.as_str()],
+        "bin" if scope.target != file.package || has_library() => vec![scope.target.as_str()],
         "example" => vec!["examples", scope.target.as_str()],
         "custom-build" => vec!["build"],
         _ => Vec::new(),
@@ -362,15 +368,55 @@ fn edge_table(edges: &Edges) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::{Package, Repository, Source, Target};
 
     #[test]
     fn recognizes_in_tree_tests_and_integration_tests() {
         assert!(test_path(
-            "native/src/session_host/inventory/model_tests.rs"
+            "remuda/src/session/host/inventory/model_tests.rs"
         ));
-        assert!(test_path("native/src/tui/tests.rs"));
-        assert!(test_path("native/src/net/testing.rs"));
+        assert!(test_path("remuda/src/tui/tests.rs"));
+        assert!(test_path("remuda/src/net/testing.rs"));
         assert!(test_path("gui/tests/nodes_worker.rs"));
-        assert!(!test_path("native/src/terminal_output.rs"));
+        assert!(!test_path("remuda/src/terminal_output.rs"));
+    }
+
+    #[test]
+    fn same_name_binary_keeps_its_own_module_family() {
+        let targets = [("lib", "src/lib.rs"), ("bin", "src/main.rs")];
+        let repo = Repository {
+            revision: "fixture".into(),
+            packages: vec![Package {
+                name: "remuda".into(),
+                manifest_path: "Cargo.toml".into(),
+                dependencies: vec![],
+                targets: targets
+                    .iter()
+                    .map(|(kind, path)| Target {
+                        name: "remuda".into(),
+                        src_path: (*path).into(),
+                        kind: vec![(*kind).into()],
+                    })
+                    .collect(),
+            }],
+            sources: targets
+                .into_iter()
+                .map(|(_, path)| {
+                    let source = Source {
+                        package: 0,
+                        syntax: syn::parse_file("").unwrap(),
+                    };
+                    (path.into(), source)
+                })
+                .collect(),
+        };
+        let graph = Graph::scan(&repo);
+        let families: BTreeMap<_, _> = graph
+            .files
+            .iter()
+            .map(|file| (file.file.as_str(), owner(&graph, file).family()))
+            .collect();
+        assert_eq!(families["src/lib.rs"], "remuda::crate");
+        assert_eq!(families["src/main.rs"], "remuda::remuda");
     }
 }

@@ -4,7 +4,7 @@
 # and re-runs `remuda exec butler` whenever no session is named exactly
 # "butler" -- reviving the Matrix bridge after a daemon crash, `remuda
 # restart`, or a reboot, none of which anything in `remuda` itself recovers
-# from on its own (native/tests/daemon.rs,
+# from on its own (remuda/tests/daemon.rs,
 # a_daemon_restart_does_not_relaunch_the_butler_session).
 #
 #   curl -fsSL https://warmblood-kr.github.io/remuda/install-butler.sh | sh
@@ -18,7 +18,7 @@
 #
 # `remuda exec butler` is a one-shot registration call, not a long-running
 # process (it returns as soon as the package is registered in the daemon's
-# image -- see native/src/bin/remuda.rs's exec_command) -- so the persistence
+# image -- see remuda/src/bin/remuda.rs's exec_command) -- so the persistence
 # layer here is poll-and-relaunch, not Restart=on-failure/KeepAlive: wrapping
 # a call that always exits 0 in either would just relaunch it in a tight loop
 # without ever noticing the daemon underneath had died.
@@ -47,7 +47,7 @@
 # feature's to solve; naming it here so it isn't rediscovered as a surprise.
 #
 # This script also writes $config_home/remuda/init.lua (sibling to
-# remuda/butler/, not inside it) -- native/src/daemon.rs's `load_user_config`
+# remuda/butler/, not inside it) -- remuda/src/daemon.rs's `load_user_config`
 # evaluates that file automatically, once, every time a FRESH daemon boots
 # (mirroring how Neovim/Hammerspoon/WezTerm auto-load a user init file). That
 # makes the poller (`butler-poll.sh` below) redundant for the *daemon-restart*
@@ -167,7 +167,7 @@ fi
 #
 # This makes the exact-match `remuda ls` check the THIRD consumer of one
 # liveness instrument, alongside butler-poll.sh below and
-# native/tests/daemon.rs's a_daemon_restart_does_not_relaunch_the_butler_session.
+# remuda/tests/daemon.rs's a_daemon_restart_does_not_relaunch_the_butler_session.
 # That repetition is only safe because the daemon.rs test is a negative
 # control on `remuda ls` itself -- if `remuda ls` ever lied about a session's
 # presence, that test goes red. Weakening or deleting it re-enables a known
@@ -179,7 +179,7 @@ fi
 status "butler registered for this run."
 
 # Sibling to remuda/butler/, not inside it: the generic per-daemon loader
-# (native/src/daemon.rs's `load_user_config`), evaluated automatically by
+# (remuda/src/daemon.rs's `load_user_config`), evaluated automatically by
 # every FRESH remuda daemon at boot -- this is what re-registers butler
 # after a `remuda stop` or a reboot, with no human hand and no need to
 # wait for butler-poll.sh's next tick below. Unconditional: nothing else
@@ -214,7 +214,7 @@ fi
 # still has to restore the butler session on its own.
 env -u PWD remuda -e 'return true' >/dev/null
 
-# Bounded retry, not a single immediate check: native/src/daemon.rs's
+# Bounded retry, not a single immediate check: remuda/src/daemon.rs's
 # load_user_config runs on its own thread, CONCURRENTLY with
 # listener.incoming() starting, not strictly before it (see steps/035's "A
 # real deadlock" section) -- so there is a real, if narrow, window right
@@ -234,7 +234,7 @@ status "confirmed: butler came back automatically after a daemon restart, with n
 # Exact first-field match on `remuda ls`, never a substring: a substring
 # match (e.g. `grep -q butler`) would also match a session named
 # `butler-test` or `my-butler-thing` and silently never relaunch. See
-# native/tests/daemon.rs's exact-match discussion.
+# remuda/tests/daemon.rs's exact-match discussion.
 remuda_dir="$config_home/remuda"
 mkdir -p "$remuda_dir"
 poll_script="$remuda_dir/butler-poll.sh"
