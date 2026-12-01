@@ -4055,7 +4055,6 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda_native::cluster::join_line::JoinLine;
     use remuda_native::net::join;
     use remuda_native::net::paired_workspace::{PairedConnection, PairedProfile};
-    use remuda_native::strict_input::InputTransport;
 
     let gateway = Node::start("ipad-gateway");
     let peer = Node::start_with_env(
@@ -4143,54 +4142,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .iter()
         .find(|session| session.name == "proof")
         .unwrap();
-    let instance = session.instance_id.as_ref().unwrap();
-    let mut terminal = connection
-        .bind(Some(&fingerprint), &session.name, instance)
-        .unwrap();
-    assert_eq!(terminal.source_node(), fingerprint);
-    let contains = |screen: Response, needle: &str| match screen {
-        Response::StyledScreen { rows, .. } => rows
-            .iter()
-            .flatten()
-            .map(|run| run.text.as_str())
-            .collect::<String>()
-            .contains(needle),
-        other => panic!("unexpected workspace terminal screen: {other:?}"),
-    };
-    wait_for("peer terminal ready", Duration::from_secs(3), || {
-        contains(terminal.capture(0).unwrap(), "ready")
-    });
-    assert!(matches!(terminal.send(&Request::InstanceMouseState {
-        name: session.name.clone(), instance_id: instance.clone(),
-    }).unwrap(), Response::MouseState(state) if state.encoding == remuda_core::agent::MouseEncoding::Sgr));
-    let mut input = Request::RemoteInputLine {
-        name: session.name.clone(),
-        instance_id: "stale-instance".into(),
-        client_id: "0123456789abcdef0123456789abcdef".into(),
-        seq: 1,
-        bytes: b"ipad-test".to_vec(),
-    };
-    assert_eq!(terminal.send(&input).unwrap(), Response::WrongInstance);
-    let Request::RemoteInputLine { instance_id, .. } = &mut input else {
-        unreachable!()
-    };
-    instance_id.clone_from(instance);
-    assert_eq!(
-        terminal.send(&input).unwrap(),
-        Response::Ack { duplicate: false }
-    );
-    wait_for(
-        "input reflected on iPad terminal",
-        Duration::from_secs(3),
-        || contains(terminal.capture(0).unwrap(), "received:ipad-test"),
-    );
-    for _ in 0..12 {
-        assert!(contains(terminal.capture(0).unwrap(), "received:ipad-test"));
-    }
-    assert_eq!(
-        terminal.read_session_file(url.as_str()).unwrap(),
-        b"# Peer document"
-    );
+    check_paired_session(&connection, &fingerprint, session, &url);
     use remuda_native::net::browser::Reply;
     let listing = |directory| connection.list_drive(directory, None).unwrap();
     assert!(matches!(listing(None), Reply::Denied));
@@ -4243,6 +4195,64 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     assert_eq!(
         connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
+    );
+}
+
+fn check_paired_session(
+    connection: &remuda_native::net::paired_workspace::PairedConnection,
+    fingerprint: &str,
+    session: &remuda_native::net::join::ClientSession,
+    url: &url::Url,
+) {
+    use remuda_native::strict_input::InputTransport;
+
+    let instance = session.instance_id.as_ref().unwrap();
+    let mut terminal = connection
+        .bind(Some(fingerprint), &session.name, instance)
+        .unwrap();
+    assert_eq!(terminal.source_node(), fingerprint);
+    let contains = |screen: Response, needle: &str| match screen {
+        Response::StyledScreen { rows, .. } => rows
+            .iter()
+            .flatten()
+            .map(|run| run.text.as_str())
+            .collect::<String>()
+            .contains(needle),
+        other => panic!("unexpected workspace terminal screen: {other:?}"),
+    };
+    wait_for("peer terminal ready", Duration::from_secs(3), || {
+        contains(terminal.capture(0).unwrap(), "ready")
+    });
+    assert!(matches!(terminal.send(&Request::InstanceMouseState {
+        name: session.name.clone(), instance_id: instance.clone(),
+    }).unwrap(), Response::MouseState(state) if state.encoding == remuda_core::agent::MouseEncoding::Sgr));
+    let mut input = Request::RemoteInputLine {
+        name: session.name.clone(),
+        instance_id: "stale-instance".into(),
+        client_id: "0123456789abcdef0123456789abcdef".into(),
+        seq: 1,
+        bytes: b"ipad-test".to_vec(),
+    };
+    assert_eq!(terminal.send(&input).unwrap(), Response::WrongInstance);
+    let Request::RemoteInputLine { instance_id, .. } = &mut input else {
+        unreachable!()
+    };
+    instance_id.clone_from(instance);
+    assert_eq!(
+        terminal.send(&input).unwrap(),
+        Response::Ack { duplicate: false }
+    );
+    wait_for(
+        "input reflected on iPad terminal",
+        Duration::from_secs(3),
+        || contains(terminal.capture(0).unwrap(), "received:ipad-test"),
+    );
+    for _ in 0..12 {
+        assert!(contains(terminal.capture(0).unwrap(), "received:ipad-test"));
+    }
+    assert_eq!(
+        terminal.read_session_file(url.as_str()).unwrap(),
+        b"# Peer document"
     );
 }
 
