@@ -19,6 +19,8 @@
 use crate::client;
 use crate::client::RawMode;
 use crate::mcp;
+use crate::net::browser::DocumentRequest;
+use crate::tui_documents;
 use remuda_core::agent::{Color, Cursor, StyledCell};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::SessionSummary;
@@ -3670,11 +3672,102 @@ pub(crate) fn paste_input(text: &str, bracketed: bool) -> Vec<u8> {
     bytes
 }
 
+struct HerdDocuments {
+    subscription: tui_documents::Subscription,
+    active: Option<HerdDocument>,
+}
+
+struct HerdDocument {
+    presentation: Option<DocumentRequest>,
+    title: String,
+    body: String,
+    offset: usize,
+}
+
+impl HerdDocuments {
+    fn new(socket: &Path) -> Self {
+        Self {
+            subscription: tui_documents::Subscription::new(socket, tui_documents::Scope::Local),
+            active: None,
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
+        let Some((request, body)) = self.subscription.next() else {
+            return false;
+        };
+        self.active = Some(HerdDocument {
+            title: tui_documents::filename(&request.uri),
+            presentation: Some(request),
+            body,
+            offset: 0,
+        });
+        true
+    }
+
+    fn paint(&mut self, painted: &mut String) -> Option<std::io::Result<(u16, u16)>> {
+        let document = self.active.as_mut()?;
+        Some(document.paint(&self.subscription, painted))
+    }
+
+    fn event(&mut self, event: &Event, rows: u16, painted: &mut String) -> bool {
+        let Some(document) = self.active.as_mut() else {
+            return false;
+        };
+        if let Event::Key(key) = event {
+            if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE {
+                if key.code == KeyCode::Esc {
+                    self.active = None;
+                    painted.clear();
+                } else {
+                    document.offset =
+                        tui_documents::scroll(&document.body, document.offset, key.code, rows);
+                }
+            }
+        }
+        true
+    }
+}
+
+impl HerdDocument {
+    fn paint(
+        &mut self,
+        subscription: &tui_documents::Subscription,
+        painted: &mut String,
+    ) -> std::io::Result<(u16, u16)> {
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+        let document_rows = rows.saturating_sub(1);
+        let mut lines =
+            tui_documents::lines(&self.title, &self.body, self.offset, cols, document_rows);
+        if rows > 1 {
+            lines.resize(usize::from(document_rows), String::new());
+            lines.push(remuda_core::session_view::fit(
+                "↑/↓ scroll · Esc back",
+                cols,
+            ));
+        }
+        let frame = format!("\x1b[?25l\x1b[H\x1b[2J{}", lines.join("\r\n"));
+        if frame != *painted {
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(frame.as_bytes())?;
+            stdout.flush()?;
+            *painted = frame;
+            if cols > 0 {
+                subscription.presented(&mut self.presentation, document_rows);
+            }
+        }
+        Ok((cols, rows))
+    }
+}
+
 /// Draw the herd until the user quits. One screen for the whole run: focus
 /// moves between the panes, and the terminal is never handed over, so the
 /// alternate screen is entered exactly once. `notice` is what stderr cannot reach.
 pub fn run(path: &Path, server: &str, notice: Option<String>) -> std::io::Result<()> {
-    run_port(path, path, server, notice)
+    run_node_port(path, path, server, notice, None, Some(path)).map(|_| ())
 }
 
 /// The session screen for PORT's node. LOCAL is this machine's daemon, which
@@ -3687,7 +3780,7 @@ pub fn run_port<P: SessionPort + ?Sized>(
     notice: Option<String>,
 ) -> std::io::Result<()> {
     let browser = port.remote_node().is_some().then_some(false);
-    run_node_port(local, port, server, notice, browser).map(|_| ())
+    run_node_port(local, port, server, notice, browser, None).map(|_| ())
 }
 
 /// Return true when the user opens the cluster tree from the local session list.
@@ -3697,7 +3790,14 @@ pub fn run_local_browser(
     notice: Option<String>,
     cluster_browser: bool,
 ) -> std::io::Result<bool> {
-    run_node_port(path, path, server, notice, Some(cluster_browser))
+    run_node_port(
+        path,
+        path,
+        server,
+        notice,
+        Some(cluster_browser),
+        Some(path),
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3707,6 +3807,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     server: &str,
     notice: Option<String>,
     browser: Option<bool>,
+    document_socket: Option<&Path>,
 ) -> std::io::Result<bool> {
     let path = port;
     let keymap = crate::keybindings::fetch(local, Duration::from_secs(3))
@@ -3739,6 +3840,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
         },
     );
     let mut painted = String::new();
+    let mut documents = document_socket.map(HerdDocuments::new);
     // The exclusive hold on the focused session, and the name it was taken on.
     // Its `Drop` is the detach, so letting it fall out of scope is the release.
     let mut held: Option<(String, P::Keys)> = None;
@@ -3764,6 +3866,12 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let (mut cols, mut rows) = (80u16, 24u16);
 
     loop {
+        if ui.focus == Focus::List && ui.mode == Mode::Browse && !ui.visual && held.is_none() {
+            if documents.as_mut().is_some_and(HerdDocuments::poll) {
+                painted.clear();
+                force_refresh = true;
+            }
+        }
         let tick = if ui.focus == Focus::Session {
             TICK_TYPING
         } else {
@@ -3774,16 +3882,23 @@ fn run_node_port<P: SessionPort + ?Sized>(
             last_refresh = Instant::now();
             ui.node_status
                 .update(ui.node_status_visible().then(|| status_node.clone()));
-            (cols, rows) = refresh(
-                path,
-                server,
-                &mut ui,
-                &mut held,
-                &mut painted,
-                &mut shown,
-                skip_list,
-                selection_moved,
-            )?;
+            let document_size = documents
+                .as_mut()
+                .and_then(|documents| documents.paint(&mut painted))
+                .transpose()?;
+            (cols, rows) = match document_size {
+                Some(size) => size,
+                None => refresh(
+                    path,
+                    server,
+                    &mut ui,
+                    &mut held,
+                    &mut painted,
+                    &mut shown,
+                    skip_list,
+                    selection_moved,
+                )?,
+            };
             // A composer needs whole pastes too: a key-by-key paste would
             // turn its first newline into Enter and send half of it.
             paste_capture.set(held.is_some() || ui.composing().is_some())?;
@@ -3812,7 +3927,15 @@ fn run_node_port<P: SessionPort + ?Sized>(
         // Reset before every read: a stale `true` from a prior iteration
         // must never leak into an unrelated tick.
         selection_moved = false;
-        let action = match crossterm::event::read()? {
+        let event = crossterm::event::read()?;
+        if documents
+            .as_mut()
+            .is_some_and(|documents| documents.event(&event, rows.saturating_sub(1), &mut painted))
+        {
+            force_refresh = true;
+            continue;
+        }
+        let action = match event {
             // Windows delivers Release as well, and acting on both double-fires.
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let before = ui.selected;

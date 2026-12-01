@@ -1530,6 +1530,20 @@ impl RemoteTui {
     }
 
     fn start_at_size(node: &Node, target: Option<&str>, cols: u16, rows: u16) -> Self {
+        Self::start_with_args(
+            node,
+            ["cluster", "remote"].into_iter().chain(target),
+            cols,
+            rows,
+        )
+    }
+
+    fn start_with_args<'a>(
+        node: &Node,
+        args: impl IntoIterator<Item = &'a str>,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows,
@@ -1539,10 +1553,8 @@ impl RemoteTui {
             })
             .unwrap();
         let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
-        command.args(["-s", &node.name, "cluster", "remote"]);
-        if let Some(target) = target {
-            command.arg(target);
-        }
+        command.args(["-s", &node.name]);
+        command.args(args);
         command.env("REMUDA_RUNTIME_DIR", &node.runtime);
         command.env("XDG_RUNTIME_DIR", &node.runtime);
         command.env("HOME", node.root.join("home"));
@@ -5909,6 +5921,73 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
             assert!(child.wait().unwrap().success());
         }
     }
+}
+
+#[test]
+fn herd_tui_displays_a_local_document_and_returns_to_the_session_list() {
+    let node = Node::start_with_binary_env_named(
+        "herd-doc",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    let note = node.root.join("herd-document.md");
+    fs::write(&note, "HERD_DOCUMENT_BODY\n").unwrap();
+    let uri = "remuda:///notes/herd-document.md";
+    put_fixture_doc(&node, &note, uri, false);
+
+    let mut tui = RemoteTui::start_with_args(&node, [], 100, 24);
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("q quit"),
+            Duration::from_secs(4),
+            Duration::from_millis(50),
+        ),
+        "herd screen did not start:\n{}",
+        tui.screen_text()
+    );
+    let receipt = node.root.join("herd-document-receipt.json");
+    node.start_named_session(
+        "writer",
+        &format!(
+            "'{}' browser open-document --session herd-document '{}' > '{}'; sleep 20",
+            node.binary.display(),
+            uri,
+            receipt.display(),
+        ),
+    );
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("HERD_DOCUMENT_BODY"),
+            Duration::from_secs(6),
+            Duration::from_millis(50),
+        ),
+        "published body never reached the herd:\n{}",
+        tui.screen_text()
+    );
+    assert!(
+        wait_for_marker(
+            || fs::read(&receipt)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|receipt| receipt["status"] == "displayed"),
+            Duration::from_secs(8),
+            Duration::from_millis(50),
+        ),
+        "publisher receipt: {:?}",
+        fs::read_to_string(&receipt),
+    );
+
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.writer.flush().unwrap();
+    assert!(wait_for_marker(
+        || {
+            let text = tui.screen_text();
+            !text.contains("HERD_DOCUMENT_BODY") && text.contains("writer")
+        },
+        Duration::from_secs(4),
+        Duration::from_millis(50),
+    ));
 }
 
 #[test]

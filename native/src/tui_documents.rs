@@ -2,27 +2,113 @@ use crate::net::browser::{
     read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
     DocumentRequest, DriveReadError, Operation, Outcome, Reply,
 };
-use crate::net::workspace_documents::{self, DocumentSource};
+use crate::net::workspace_documents::{self, DocumentSource, Receipt};
+use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
-pub(super) const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 
-#[derive(Clone)]
-pub(super) struct TerminalDocuments {
-    socket: PathBuf,
-    peer: Option<String>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Local,
+    Cluster,
 }
 
-impl TerminalDocuments {
-    pub(super) fn new(socket: &Path) -> Self {
+pub(crate) struct Subscription {
+    documents: mpsc::Receiver<(DocumentRequest, String)>,
+    receipts: mpsc::Sender<Receipt>,
+}
+
+impl Subscription {
+    pub(crate) fn new(socket: &Path, scope: Scope) -> Self {
+        let (loaded, documents) = mpsc::sync_channel(1);
+        let (receipts, results) = mpsc::channel();
+        workspace_documents::subscribe(
+            TerminalDocuments {
+                socket: socket.to_path_buf(),
+                peer: None,
+                scope,
+            },
+            loaded,
+            results,
+        );
         Self {
-            socket: socket.to_path_buf(),
-            peer: None,
+            documents,
+            receipts,
         }
     }
 
+    pub(crate) fn next(&self) -> Option<(DocumentRequest, String)> {
+        self.documents.try_recv().ok()
+    }
+
+    /// Call only after a renderer has flushed a visible document frame.
+    pub(crate) fn presented(&self, request: &mut Option<DocumentRequest>, rows: u16) {
+        if let Some(request) = request.take_if(|_| rows > HEADER_ROWS) {
+            let _ = self.receipts.send((request, Outcome::Displayed));
+        }
+    }
+}
+
+const HEADER_ROWS: u16 = 2;
+
+pub(crate) fn filename(uri: &str) -> String {
+    uri.rsplit('/').next().unwrap_or(uri).to_owned()
+}
+
+pub(crate) fn lines(title: &str, body: &str, offset: usize, cols: u16, rows: u16) -> Vec<String> {
+    fn clip(text: &str, cols: u16) -> String {
+        use unicode_width::UnicodeWidthChar;
+
+        let mut remaining = usize::from(cols);
+        crate::text::strip_terminal_controls(text)
+            .chars()
+            .take_while(|ch| match remaining.checked_sub(ch.width().unwrap_or(0)) {
+                Some(width) => {
+                    remaining = width;
+                    true
+                }
+                None => false,
+            })
+            .collect()
+    }
+
+    let height = usize::from(rows.saturating_sub(HEADER_ROWS));
+    let offset = offset.min(body.lines().count().saturating_sub(height));
+    let mut frame = vec![clip(title, cols), String::new()];
+    frame.extend(
+        body.lines()
+            .skip(offset)
+            .take(height)
+            .map(|line| clip(line, cols)),
+    );
+    frame.truncate(usize::from(rows));
+    frame
+}
+
+pub(crate) fn scroll(body: &str, offset: usize, key: KeyCode, rows: u16) -> usize {
+    let page = usize::from(rows.saturating_sub(HEADER_ROWS)).max(1);
+    let maximum = body.lines().count().saturating_sub(page);
+    match key {
+        KeyCode::Up => offset.saturating_sub(1),
+        KeyCode::Down => offset.saturating_add(1).min(maximum),
+        KeyCode::PageUp => offset.saturating_sub(page),
+        KeyCode::PageDown => offset.saturating_add(page).min(maximum),
+        _ => offset,
+    }
+}
+
+#[derive(Clone)]
+struct TerminalDocuments {
+    socket: PathBuf,
+    peer: Option<String>,
+    scope: Scope,
+}
+
+impl TerminalDocuments {
     fn workspace(&self, operation: WorkspaceDocumentOp) -> io::Result<Reply> {
         let request = match &self.peer {
             Some(peer) => Request::WorkspacePeerDocument {
@@ -101,6 +187,9 @@ impl DocumentSource for TerminalDocuments {
     }
 
     fn discover(&self) -> io::Result<Vec<String>> {
+        if self.scope == Scope::Local {
+            return Ok(Vec::new());
+        }
         match self.workspace(WorkspaceDocumentOp::Peers)? {
             Reply::WorkspacePeers(peers) => Ok(peers),
             _ => Err(io::Error::other("workspace document peers unavailable")),
@@ -111,6 +200,7 @@ impl DocumentSource for TerminalDocuments {
         Some(Self {
             socket: self.socket.clone(),
             peer: Some(fingerprint),
+            scope: self.scope,
         })
     }
 }

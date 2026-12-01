@@ -7,10 +7,8 @@ use crate::cluster_remote::{
     RemoteSelection as RemotePollSelection, RemoteSessionSnapshot, RemoteSnapshot, RemoteSource,
     RemoteState,
 };
-use crate::net::{
-    browser::{DocumentRequest, Outcome},
-    workspace_documents,
-};
+use crate::net::browser::DocumentRequest;
+use crate::tui_documents;
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
 use confirm::{Confirmation, Decision};
@@ -106,7 +104,6 @@ pub mod composer;
 pub mod confirm;
 mod drive;
 pub mod ended;
-mod open_document;
 pub mod queue;
 pub mod remote_calls;
 pub mod sender;
@@ -4591,8 +4588,8 @@ impl DocumentPreview {
     }
 
     fn load_drive(uri: String, size: Option<u64>, loading: Arc<AtomicBool>) -> Option<Self> {
-        use open_document::MAX_TEXT_BYTES;
-        let title = uri.rsplit('/').next().unwrap_or(&uri).to_owned();
+        use tui_documents::MAX_TEXT_BYTES;
+        let title = tui_documents::filename(&uri);
         Self::load(title, None, loading, move || {
             if size.is_some_and(|size| size > MAX_TEXT_BYTES) {
                 return Err("Text preview is limited to 1 MiB.".into());
@@ -4646,12 +4643,7 @@ impl DocumentPreview {
 
     fn from_delivery(request: DocumentRequest, text: String) -> Self {
         Self {
-            title: request
-                .uri
-                .rsplit('/')
-                .next()
-                .unwrap_or(&request.uri)
-                .to_owned(),
+            title: tui_documents::filename(&request.uri),
             result: None,
             presentation: Some(request),
             content: Some(Ok(text)),
@@ -4660,13 +4652,6 @@ impl DocumentPreview {
             maximized: None,
             origin: None,
         }
-    }
-
-    fn mark_painted(&mut self, layout: PreviewLayout, rows: u16) -> Option<DocumentRequest> {
-        if matches!(layout, PreviewLayout::Terminal) || rows < 4 {
-            return None;
-        }
-        self.presentation.take()
     }
 
     fn layout(&self, ui: &ClusterUi, cols: u16, now: Duration) -> PreviewLayout {
@@ -4710,23 +4695,13 @@ impl DocumentPreview {
         } else {
             ""
         };
-        let title = crate::text::strip_terminal_controls(&self.title);
-        let header = format!("{header}{title}");
+        let title = format!("{header}{}", self.title);
         let body = match &self.content {
             Some(Ok(body)) => body.as_str(),
             Some(Err(error)) => error,
             None => "Loading from the source node…",
         };
-        let height = usize::from(rows.saturating_sub(2));
-        let offset = self.offset.min(body.lines().count().saturating_sub(height));
-        let mut frame = vec![truncate(&header, usize::from(cols)), String::new()];
-        frame.extend(body.lines().skip(offset).take(height).map(|line| {
-            truncate(
-                &crate::text::strip_terminal_controls(line),
-                usize::from(cols),
-            )
-        }));
-        frame
+        tui_documents::lines(&title, body, self.offset, cols, rows)
     }
 
     fn terminal_navigation(ui: &ClusterUi) -> bool {
@@ -4847,19 +4822,14 @@ impl DocumentPreview {
             _ if !document_focused => return (false, false),
             KeyCode::Esc => return (true, true),
             _ => {
-                let page = usize::from(rows.saturating_sub(3)).max(1);
-                let max_offset = self
+                let body = self
                     .content
                     .as_ref()
-                    .and_then(|content| content.as_ref().ok())
-                    .map_or(0, |body| body.lines().count().saturating_sub(page));
-                self.offset = match key.code {
-                    KeyCode::Up => self.offset.saturating_sub(1),
-                    KeyCode::Down => self.offset.saturating_add(1).min(max_offset),
-                    KeyCode::PageUp => self.offset.saturating_sub(page),
-                    KeyCode::PageDown => self.offset.saturating_add(page).min(max_offset),
-                    _ => self.offset,
-                };
+                    .and_then(|content| content.as_ref().ok());
+                if let Some(body) = body {
+                    self.offset =
+                        tui_documents::scroll(body, self.offset, key.code, rows.saturating_sub(1));
+                }
             }
         }
         (true, false)
@@ -5016,13 +4986,7 @@ fn run_loop(
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
-    let (send_document, documents) = mpsc::sync_channel(1);
-    let (displayed, results) = mpsc::channel();
-    workspace_documents::subscribe(
-        open_document::TerminalDocuments::new(path),
-        send_document,
-        results,
-    );
+    let documents = tui_documents::Subscription::new(path, tui_documents::Scope::Cluster);
     let mut link_press = None;
     let mut last_full_repaint = clock.now();
     let mut frames = frame_writer()?;
@@ -5063,7 +5027,7 @@ fn run_loop(
                 .as_ref()
                 .is_none_or(|preview| preview.presentation.is_none())
         {
-            if let Ok((request, text)) = documents.try_recv() {
+            if let Some((request, text)) = documents.next() {
                 file_preview = Some(DocumentPreview::from_delivery(request, text));
                 previous = None;
             }
@@ -5114,10 +5078,12 @@ fn run_loop(
             // Anything another writer left in stdout's buffer goes first.
             io::stdout().flush()?;
             write_frame(&mut frames, &output)?;
-            if let (Some(layout), Some(preview)) = (layout, &mut file_preview) {
-                if let Some(request) = preview.mark_painted(layout, rows) {
-                    let _ = displayed.send((request, Outcome::Displayed));
-                }
+            if let (
+                Some(PreviewLayout::Split { .. } | PreviewLayout::Document { .. }),
+                Some(preview),
+            ) = (layout, &mut file_preview)
+            {
+                documents.presented(&mut preview.presentation, rows.saturating_sub(1));
             }
         }
         previous = Some(next);

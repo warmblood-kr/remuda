@@ -66,6 +66,7 @@ pub mod terminal_link;
 pub mod text;
 pub mod tick;
 pub mod tui;
+mod tui_documents;
 pub mod vfs_cli;
 mod vfs_lua;
 pub mod vfs_publish;
