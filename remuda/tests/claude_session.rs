@@ -53,7 +53,7 @@ fn daemon_at(path: &Path) -> impl Drop {
         let _ = daemon::serve(&serving);
     });
     let deadline = Instant::now() + LOCAL_PATIENCE;
-    while remuda::ipc::connect(path).is_err() {
+    while remuda::connection::ipc::connect(path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound {path:?}");
         std::thread::sleep(Duration::from_millis(10));
     }

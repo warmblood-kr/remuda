@@ -6,7 +6,7 @@ use objc2_app_kit::{NSScreen, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 #[cfg(not(test))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use remuda::fs_lock::{self, Outcome};
+use remuda::platform::fs::lock::{self as fs_lock, Outcome};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},

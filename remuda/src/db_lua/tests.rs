@@ -81,7 +81,7 @@ fn each_mod_gets_its_own_directory_and_files() {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&scratch.0.join("butler")), 0o700);
-        for file in crate::sqlite::files(&scratch.0.join("butler/notes.db")) {
+        for file in crate::platform::sqlite::files(&scratch.0.join("butler/notes.db")) {
             assert_eq!(mode(&file), 0o600, "{}", file.display());
         }
     }

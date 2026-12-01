@@ -99,7 +99,7 @@ impl Daemon {
             .stderr(Stdio::null());
         let daemon = Self(command.spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&root.socket()).is_err() {
+        while remuda::connection::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }

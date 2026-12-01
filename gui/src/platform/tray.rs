@@ -1,4 +1,4 @@
-use remuda::fs_lock::{self, Outcome};
+use remuda::platform::fs::lock::{self as fs_lock, Outcome};
 use std::{
     io,
     path::{Path, PathBuf},

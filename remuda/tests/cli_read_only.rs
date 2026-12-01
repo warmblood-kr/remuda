@@ -36,7 +36,7 @@ fn read_only_verbs_without_a_daemon_fail_without_starting_one() {
             socket.display()
         );
         let started = stderr.contains("started a daemon");
-        let daemon_alive = remuda::ipc::connect(&socket).is_ok();
+        let daemon_alive = remuda::connection::ipc::connect(&socket).is_ok();
 
         // Clean any unexpected auto-start before assertions can fail.
         if daemon_alive {

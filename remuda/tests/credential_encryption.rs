@@ -79,7 +79,9 @@ impl Node {
         );
         let socket = remuda::daemon::socket_path_in(&self.runtime, &self.name);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
+        while remuda::connection::local::request(&socket, &remuda_core::protocol::Request::List)
+            .is_err()
+        {
             if let Some(status) = daemon.0.try_wait().unwrap() {
                 panic!("isolated daemon exited before binding: {status}");
             }

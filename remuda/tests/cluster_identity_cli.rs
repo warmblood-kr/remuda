@@ -47,7 +47,9 @@ fn init_and_status_never_print_private_key_material() {
     );
     let socket = remuda::daemon::socket_path_in(&runtime, name);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while remuda::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
+    while remuda::connection::local::request(&socket, &remuda_core::protocol::Request::List)
+        .is_err()
+    {
         if let Some(status) = daemon.0.try_wait().unwrap() {
             panic!("isolated daemon exited before binding: {status}");
         }

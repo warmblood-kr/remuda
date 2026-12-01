@@ -151,7 +151,7 @@ fn worker_preview(
 fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => decode_capture(
-            remuda::client::request(
+            remuda::connection::local::request(
                 remuda::daemon::socket_path("default").as_path(),
                 &Request::CaptureStyled {
                     name: s.name.clone(),

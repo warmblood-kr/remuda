@@ -63,7 +63,7 @@ impl Daemon {
         let daemon = Self(child, hosts::HostSweep::new(dir));
         let path = daemon::socket_path_in(dir, "s");
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&path).is_err() {
+        while remuda::connection::ipc::connect(&path).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound {path:?}");
             std::thread::sleep(Duration::from_millis(10));
         }

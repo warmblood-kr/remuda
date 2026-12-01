@@ -69,7 +69,7 @@ pub(crate) fn run(path: &Path) -> io::Result<()> {
     if bytes.len() > 8192 {
         return Err(invalid("host manifest byte budget"));
     }
-    crate::fs_atomic::write_atomic_lua_private(&path.join("session.json"), &bytes)?;
+    crate::platform::fs::atomic::write_atomic_lua_private(&path.join("session.json"), &bytes)?;
     let host = staged.publish();
     let server = Arc::new(Server::new(endpoint, host));
     // Commit precedes acknowledgement. A dead/stalled launcher must not kill

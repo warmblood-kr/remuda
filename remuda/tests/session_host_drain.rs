@@ -61,7 +61,7 @@ impl Daemon {
                 .unwrap(),
         );
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&root.socket()).is_err() {
+        while remuda::connection::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -157,7 +157,7 @@ fn a_clean_stop_lets_an_admitted_hosted_act_finish_and_frees_the_host() {
     // The stop answers at once and the socket goes away at once.
     let asked = Instant::now();
     assert_eq!(request(&path, &shutdown()), Response::Ok);
-    while remuda::ipc::connect(&path).is_ok() {
+    while remuda::connection::ipc::connect(&path).is_ok() {
         assert!(asked.elapsed() < Duration::from_secs(2), "socket stayed up");
         std::thread::sleep(Duration::from_millis(10));
     }

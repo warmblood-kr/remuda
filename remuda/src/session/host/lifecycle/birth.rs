@@ -224,7 +224,7 @@ fn publish(start: Start) {
         }
     }
     loop {
-        if crate::fs_atomic::write_atomic_lua_private(
+        if crate::platform::fs::atomic::write_atomic_lua_private(
             &start.root.join("session.json"),
             &start.manifest,
         )

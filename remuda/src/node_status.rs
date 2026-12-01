@@ -103,7 +103,7 @@ fn sample_loop(cache: &Mutex<Sample>, host_storage: impl Fn() -> (Option<bool>, 
 // Probe the executable at the daemon's launch path, so an atomically replaced
 // CLI can report its own build while the old daemon is still running.
 fn installed_cli_version(path: &Path) -> Option<String> {
-    let output = crate::process::run_sync(
+    let output = crate::platform::process::run_sync(
         vec![path.to_str()?.to_owned(), "--version".into()],
         None,
         1.0,
@@ -228,7 +228,7 @@ impl Node {
 
     pub fn request(self) -> io::Result<Option<NodeMetrics>> {
         let response = match self {
-            Self::Local(path) => crate::client::request_with_timeout(
+            Self::Local(path) => crate::connection::local::request_with_timeout(
                 &path,
                 &Request::NodeStatus,
                 Duration::from_secs(2),
@@ -249,7 +249,9 @@ impl Node {
         };
         let timeout = Duration::from_secs(8);
         match self {
-            Self::Local(path) => crate::client::request_with_timeout(&path, &request, timeout),
+            Self::Local(path) => {
+                crate::connection::local::request_with_timeout(&path, &request, timeout)
+            }
             Self::Peer(peer) => request_peer(&peer, &request, timeout),
         }
     }

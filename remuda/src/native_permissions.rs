@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::net::http_client::{perform, HttpRequest};
+use crate::connection::http::{perform, HttpRequest};
 
 const PROTOCOLS: [&str; 2] = ["opencode-http-v1", "opencode-http-adopt-v1"];
 const MAX_TEXT: usize = 120;
@@ -497,7 +497,7 @@ pub fn scan_cancellable(root: &Path, cancel: Option<&AtomicBool>) -> Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::testing::ScriptedHttpServer;
+    use crate::connection::testing::ScriptedHttpServer;
 
     const PERMISSION_PATH: &str = "/api/session/ses_abc123/permission";
 

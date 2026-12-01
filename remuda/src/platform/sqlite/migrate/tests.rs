@@ -14,7 +14,7 @@ impl Scratch {
         Self(path)
     }
     fn open(&self) -> Connection {
-        crate::sqlite::open(&self.0, "t.db").unwrap()
+        crate::platform::sqlite::open(&self.0, "t.db").unwrap()
     }
 }
 impl Drop for Scratch {
@@ -546,7 +546,7 @@ fn crash_migrator_child() {
     let Some(root) = std::env::var_os(CRASH_ROOT) else {
         return;
     };
-    let mut conn = crate::sqlite::open(Path::new(&root), "t.db").unwrap();
+    let mut conn = crate::platform::sqlite::open(Path::new(&root), "t.db").unwrap();
     define_midway(&conn, true);
     upgrade(&mut conn, "t.db", &crash_steps(), false).unwrap();
     println!("finished");

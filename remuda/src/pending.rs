@@ -1,6 +1,6 @@
 //! Bounded completion channels for deferred extension-command replies.
 
-use crate::reply_limit::MAX_REPLY_BYTES;
+use crate::connection::reply_limit::MAX_REPLY_BYTES;
 use mlua::{LuaString, UserData, UserDataMethods};
 use remuda_core::protocol::SecretBytes;
 use std::collections::HashMap;

@@ -1,6 +1,5 @@
-# Socket types are denied throughout remuda. The only exception is the
-# network boundary in src/net, shared by remuda.http and cluster PR7's listener.
+# Socket operations are isolated in the connection and cluster transport modules.
 disallowed-types = [
-    { path = "std::net::TcpStream", reason = "socket code belongs only in remuda/src/net" },
-    { path = "std::net::TcpListener", reason = "socket code belongs only in remuda/src/net" },
+    { path = "std::net::TcpStream", reason = "socket code belongs in connection or cluster transport" },
+    { path = "std::net::TcpListener", reason = "socket code belongs in connection or cluster transport" },
 ]

@@ -197,7 +197,7 @@ mod platform {
             return Err(denied("expected a local disk path"));
         }
         let mut parent = OpenOptions::new()
-            .access_mode(crate::windows_security::WORKDIR_DIRECTORY_ACCESS)
+            .access_mode(crate::platform::windows::security::WORKDIR_DIRECTORY_ACCESS)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(volume)?;
         for part in components {
@@ -210,7 +210,7 @@ mod platform {
     }
 
     pub(super) fn open_component(parent: &File, name: &OsStr, directory: bool) -> io::Result<File> {
-        crate::windows_security::open_workdir_component(parent, name, directory)
+        crate::platform::windows::security::open_workdir_component(parent, name, directory)
     }
 
     pub(super) fn has_multiple_links(handle: &File, _metadata: &Metadata) -> io::Result<bool> {

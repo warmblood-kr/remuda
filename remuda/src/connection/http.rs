@@ -1723,7 +1723,10 @@ mod tests {
 
     #[test]
     fn peer_certificate_reports_trust_and_never_sends_http_bytes() {
-        let ca_file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/net/testdata/test-ca.pem");
+        let ca_file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/connection/testdata/test-ca.pem"
+        );
         let (url, seen) = tls_stub();
         let mut req = request(url);
         req.ca_file = Some(ca_file.into());
@@ -1759,7 +1762,10 @@ mod tests {
 
     #[test]
     fn peer_certificate_spki_sha256_is_accepted_as_request_pin() {
-        let ca_file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/net/testdata/test-ca.pem");
+        let ca_file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/connection/testdata/test-ca.pem"
+        );
         let (url, seen) = tls_stub();
         let mut req = request(url);
         req.ca_file = Some(ca_file.into());
@@ -1785,7 +1791,7 @@ mod tests {
         req.ca_file = Some(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/src/net/testdata/invalid-ca.pem"
+                "/src/connection/testdata/invalid-ca.pem"
             )
             .into(),
         );
@@ -1798,8 +1804,13 @@ mod tests {
     fn custom_ca_and_spki_pin_pass_and_mismatch_fails_before_http_bytes() {
         let (url, seen) = tls_stub();
         let mut req = request(url);
-        req.ca_file =
-            Some(concat!(env!("CARGO_MANIFEST_DIR"), "/src/net/testdata/test-ca.pem").into());
+        req.ca_file = Some(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/connection/testdata/test-ca.pem"
+            )
+            .into(),
+        );
         req.pin = Some(test_pin());
         let response = perform(req, None).unwrap();
         assert_eq!(response.status, 200);
@@ -1818,8 +1829,13 @@ mod tests {
 
         let (url, seen) = tls_stub();
         let mut req = request(url);
-        req.ca_file =
-            Some(concat!(env!("CARGO_MANIFEST_DIR"), "/src/net/testdata/test-ca.pem").into());
+        req.ca_file = Some(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/connection/testdata/test-ca.pem"
+            )
+            .into(),
+        );
         req.pin = Some(format!(
             "sha256/{}",
             base64::engine::general_purpose::STANDARD.encode([0u8; 32])
@@ -1836,7 +1852,7 @@ mod tests {
         let key = include_str!("testdata/selfsigned-ca-key.pem");
         let ca_file = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/net/testdata/selfsigned-ca.pem"
+            "/src/connection/testdata/selfsigned-ca.pem"
         );
 
         let (url, seen) = tls_stub_with(cert, key, false, "localhost");
@@ -1858,7 +1874,7 @@ mod tests {
         req.ca_file = Some(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/src/net/testdata/selfsigned-other.pem"
+                "/src/connection/testdata/selfsigned-other.pem"
             )
             .into(),
         );
@@ -2020,7 +2036,10 @@ mod tests {
     #[test]
     fn pin_only_ignores_ca_file() {
         let pin = pin_of(include_str!("testdata/selfsigned-ca.pem"));
-        let test_ca = concat!(env!("CARGO_MANIFEST_DIR"), "/src/net/testdata/test-ca.pem");
+        let test_ca = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/connection/testdata/test-ca.pem"
+        );
         for ca_file in [test_ca, "/this/path/does/not/exist/remuda-test-ca.pem"] {
             let (url, seen) = selfsigned_stub("localhost");
             let mut req = pin_only_request(url, Some(pin.clone()));
@@ -2268,7 +2287,7 @@ mod tests {
         req.ca_file = Some(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/src/net/testdata/selfsigned-ca.pem"
+                "/src/connection/testdata/selfsigned-ca.pem"
             )
             .into(),
         );

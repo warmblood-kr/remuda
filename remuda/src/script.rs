@@ -18,7 +18,7 @@
 
 mod http;
 
-use crate::client;
+use crate::connection::local as client;
 use mlua::{Lua, Table, Value};
 use remuda_core::keys;
 use remuda_core::protocol::{Request, Response, Step};
@@ -597,8 +597,8 @@ fn registry_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.set("json", crate::json::bindings(lua)?)?;
     table.set("cli", cli_parse_bindings(lua)?)?;
     table.set("daemon", daemon_bindings(lua)?)?;
-    table.set("system", crate::credential::bindings(lua)?)?;
-    table.set("storage", crate::storage::bindings(lua)?)?;
+    table.set("system", crate::platform::credential::bindings(lua)?)?;
+    table.set("storage", crate::platform::storage::bindings(lua)?)?;
     table.set("vfs", crate::vfs_lua::bindings(lua)?)?;
     table.set("cluster", crate::cluster_lua::bindings(lua)?)?;
     crate::db_lua::register(lua, table)?;
@@ -1735,7 +1735,7 @@ fn random_bytes_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
 fn hostname_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.set(
         "hostname",
-        lua.create_function(|_, ()| match crate::hostname::hostname() {
+        lua.create_function(|_, ()| match crate::platform::hostname::hostname() {
             Ok(name) => Ok((Some(name), None)),
             Err(error) => Ok((None, Some(error.to_string()))),
         })?,
@@ -2260,9 +2260,16 @@ fn fs_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                     }
                 }
                 let result = if private {
-                    crate::fs_atomic::write_atomic_lua_private(Path::new(&path), &bytes.as_bytes())
+                    crate::platform::fs::atomic::write_atomic_lua_private(
+                        Path::new(&path),
+                        &bytes.as_bytes(),
+                    )
                 } else {
-                    crate::fs_atomic::write_atomic(Path::new(&path), &bytes.as_bytes(), 0o644)
+                    crate::platform::fs::atomic::write_atomic(
+                        Path::new(&path),
+                        &bytes.as_bytes(),
+                        0o644,
+                    )
                 };
                 match result {
                     Ok(()) => Ok((Some(true), None::<String>)),
@@ -2358,7 +2365,7 @@ fn session_of(socket: &Path) -> String {
 }
 
 fn fs_lock_binding(lua: &Lua, table: &Table, socket: &Path) -> mlua::Result<()> {
-    use crate::fs_lock::{acquire, info_line, Outcome};
+    use crate::platform::fs::lock::{acquire, info_line, Outcome};
 
     let session = session_of(socket);
     if lua.named_registry_value::<Value>(FS_LOCKS)?.is_nil() {
@@ -2474,7 +2481,7 @@ fn parse_process_environment(
     env: Value,
     clear_env: Value,
     word: &str,
-) -> Result<crate::process::ChildEnvironment, String> {
+) -> Result<crate::platform::process::ChildEnvironment, String> {
     let clear = match clear_env {
         Value::Nil => false,
         Value::Boolean(clear) => clear,
@@ -2505,7 +2512,7 @@ fn parse_process_environment(
         }
         _ => return Err(format!("{word} env must be a table of strings")),
     }
-    crate::process::ChildEnvironment::new(word, clear, vars)
+    crate::platform::process::ChildEnvironment::new(word, clear, vars)
 }
 
 /// `remuda.process`'s Rust half — split out of `bindings` to stay under its
@@ -2514,7 +2521,7 @@ fn parse_process_environment(
 // in `tools.lua` and calls `_process_spawn` here; `kill` and `processes` are
 // plain Rust words with nothing to validate.
 fn process_bindings(lua: &Lua, table: &Table, image: crate::image::Image) -> mlua::Result<()> {
-    let processes = crate::process::Processes::new();
+    let processes = crate::platform::process::Processes::new();
     table.set(
         "_process_spawn",
         process_spawn_binding(lua, processes.clone(), image.clone())?,
@@ -2554,7 +2561,7 @@ fn process_bindings(lua: &Lua, table: &Table, image: crate::image::Image) -> mlu
 
 fn process_spawn_binding(
     lua: &Lua,
-    spawner: crate::process::Processes,
+    spawner: crate::platform::process::Processes,
     image: crate::image::Image,
 ) -> mlua::Result<mlua::Function> {
     lua.create_function(
@@ -2571,10 +2578,11 @@ fn process_spawn_binding(
                 Ok(environment) => environment,
                 Err(refused) => return Ok((None, Some(refused))),
             };
-            let cwd = match crate::process::checked_cwd("process", cwd.as_deref(), &mut argv) {
-                Ok(cwd) => cwd,
-                Err(refused) => return Ok((None, Some(refused))),
-            };
+            let cwd =
+                match crate::platform::process::checked_cwd("process", cwd.as_deref(), &mut argv) {
+                    Ok(cwd) => cwd,
+                    Err(refused) => return Ok((None, Some(refused))),
+                };
             let id = spawner
                 .spawn_with_env(
                     image.clone(),
@@ -2611,11 +2619,15 @@ fn process_run_binding(lua: &Lua) -> mlua::Result<mlua::Function> {
                 Ok(lines) => lines,
                 Err(refused) => return Ok((Value::Nil, Some(refused))),
             };
-            let cwd = match crate::process::checked_cwd("process.run", cwd.as_deref(), &mut argv) {
+            let cwd = match crate::platform::process::checked_cwd(
+                "process.run",
+                cwd.as_deref(),
+                &mut argv,
+            ) {
                 Ok(cwd) => cwd,
                 Err(refused) => return Ok((Value::Nil, Some(refused))),
             };
-            let output = crate::process::run_sync_with_env(
+            let output = crate::platform::process::run_sync_with_env(
                 argv,
                 stdin.map(|value| value.as_bytes().to_vec()),
                 timeout,
@@ -2951,7 +2963,7 @@ mod binding_tests {
     }
 
     fn spawn_fake_new_daemon(
-        listener: crate::ipc::Listener,
+        listener: crate::connection::ipc::Listener,
         new_seen_tx: mpsc::Sender<()>,
         release_rx: mpsc::Receiver<()>,
         stop_rx: mpsc::Receiver<()>,
@@ -3057,7 +3069,7 @@ mod binding_tests {
         #[cfg(unix)]
         std::fs::create_dir_all(path.parent().expect("Unix socket parent"))
             .expect("create Unix socket parent");
-        let listener = crate::ipc::listen(&path).expect("test IPC listener");
+        let listener = crate::connection::ipc::listen(&path).expect("test IPC listener");
         listener
             .set_nonblocking(ListenerNonblockingMode::Accept)
             .expect("nonblocking test listener");

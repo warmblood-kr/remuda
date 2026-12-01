@@ -166,7 +166,7 @@ fn a_sync_waiting_on_a_child_that_exits_answers_exited_in_both_backends() {
             let socket = daemon.socket();
             let instance = instance.clone();
             std::thread::spawn(move || {
-                remuda::client::request(
+                remuda::connection::local::request(
                     &socket,
                     &Request::Sync {
                         name: "sh".into(),

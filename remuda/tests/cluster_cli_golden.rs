@@ -101,7 +101,9 @@ fn start_daemon(scratch: &Scratch) -> TrackedChild {
     let mut daemon = TrackedChild(child);
     let socket = remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while remuda::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
+    while remuda::connection::local::request(&socket, &remuda_core::protocol::Request::List)
+        .is_err()
+    {
         if let Some(status) = daemon.0.try_wait().expect("check isolated daemon") {
             panic!("isolated daemon exited before ready: {status}");
         }
@@ -696,11 +698,13 @@ fn listen_off_without_daemon_saves_config_without_starting_one() {
     assert!(String::from_utf8_lossy(&output.stdout)
         .contains("Cluster listener stays off (daemon not running)."));
     assert!(String::from_utf8_lossy(&output.stdout).contains("Next:"));
-    assert!(remuda::ipc::connect(&remuda::daemon::socket_path_in(
-        &scratch.runtime,
-        &scratch.name
-    ))
-    .is_err());
+    assert!(
+        remuda::connection::ipc::connect(&remuda::daemon::socket_path_in(
+            &scratch.runtime,
+            &scratch.name
+        ))
+        .is_err()
+    );
 }
 
 fn golden_uninitialized_cases(scratch: &Scratch) {
@@ -1274,7 +1278,7 @@ fn failed_join_with_listener_config(
     }
     if enable_initial {
         let daemon_path = remuda::daemon::socket_path_in(&joiner.runtime, &joiner.name);
-        let response = remuda::client::request(
+        let response = remuda::connection::local::request(
             &daemon_path,
             &remuda_core::protocol::Request::ClusterListener(
                 remuda_core::protocol::ListenerOp::Reload,
@@ -1341,7 +1345,7 @@ fn configure_listener(
         },
     )
     .expect("write isolated listener configuration");
-    match remuda::client::request(
+    match remuda::connection::local::request(
         &remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name),
         &Request::ClusterListener(ListenerOp::Reload),
     )

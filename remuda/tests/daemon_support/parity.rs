@@ -92,7 +92,7 @@ impl Parity {
 
     fn wait_bound(&self) {
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&self.socket()).is_err() {
+        while remuda::connection::ipc::connect(&self.socket()).is_err() {
             assert!(
                 Instant::now() < deadline,
                 "{:?}: daemon never bound",

@@ -15,7 +15,7 @@
 //! output pump may never *call into* Lua. If `on_output(session, fn)` is ever
 //! added, the pump must post a job to this loop, not run the callback itself.
 
-use crate::reply_limit::MAX_REPLY_BYTES;
+use crate::connection::reply_limit::MAX_REPLY_BYTES;
 use crate::script;
 use mlua::debug::Debug;
 use mlua::{HookTriggers, Lua, Thread, VmState};
@@ -247,7 +247,7 @@ enum JobKind {
     },
     PeerCertificateComplete {
         id: u64,
-        result: Result<crate::net::http_client::PeerCertificate, String>,
+        result: Result<crate::connection::http::PeerCertificate, String>,
     },
     SessionOutput(SessionOutputNotifier),
     SessionOutputFlush(SessionOutputNotifier),
@@ -1133,7 +1133,7 @@ fn remove_execution_guard_helpers(lua: &Lua) -> mlua::Result<()> {
 fn deliver_peer_certificate(
     lua: &Lua,
     id: u64,
-    result: Result<crate::net::http_client::PeerCertificate, String>,
+    result: Result<crate::connection::http::PeerCertificate, String>,
 ) -> mlua::Result<()> {
     let key = format!("remuda.http.callback.{id}");
     let callback: mlua::Function = lua.named_registry_value(&key)?;
@@ -1540,7 +1540,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use crate::reply_limit::MAX_REPLY_BYTES;
+    use crate::connection::reply_limit::MAX_REPLY_BYTES;
 
     fn lifecycle_lua() -> Lua {
         let lua = Lua::new();

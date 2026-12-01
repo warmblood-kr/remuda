@@ -89,7 +89,9 @@ impl Node {
     fn wait_ready(&mut self) {
         let path = remuda::daemon::socket_path_in(&self.runtime, &self.name);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&path, &remuda_core::protocol::Request::List).is_err() {
+        while remuda::connection::local::request(&path, &remuda_core::protocol::Request::List)
+            .is_err()
+        {
             if let Some(status) = self.daemon.try_wait().unwrap() {
                 panic!("daemon exited before ready: {status}");
             }
@@ -442,7 +444,7 @@ fn start_proof_session(server: &Node) -> String {
         .unwrap();
     assert!(start.status.success(), "session start failed: {start:?}");
     let daemon = remuda::daemon::socket_path_in(&server.runtime, &server.name);
-    match remuda::client::request(&daemon, &Request::List).unwrap() {
+    match remuda::connection::local::request(&daemon, &Request::List).unwrap() {
         Response::Sessions(sessions) => sessions
             .into_iter()
             .find(|session| session.name == "proof")
@@ -490,7 +492,9 @@ fn node_status_samples_through_local_ipc_and_authenticated_peer() {
             )
             .unwrap()
     });
-    let local = wait_for_sample(|| remuda::client::request(&path, &Request::NodeStatus).unwrap());
+    let local = wait_for_sample(|| {
+        remuda::connection::local::request(&path, &Request::NodeStatus).unwrap()
+    });
     assert!(remote.age_ms < 15_000);
     assert!(local.age_ms < 15_000);
     let build = Some(remuda::dist::BUILD_VERSION.to_owned());
@@ -812,7 +816,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
     );
     assert_eq!(legacy, Response::error("remote front refuses Close"));
 
-    let closed_previous = remuda::client::request(
+    let closed_previous = remuda::connection::local::request(
         &daemon,
         &Request::Close {
             name: "proof".into(),
@@ -840,7 +844,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
         "stale Close: {stale:?}"
     );
     assert!(matches!(
-        remuda::client::request(&daemon, &Request::List),
+        remuda::connection::local::request(&daemon, &Request::List),
         Ok(Response::Sessions(sessions)) if sessions.iter().any(|session| session.name == "proof")
     ));
 
@@ -856,7 +860,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
     );
     assert_eq!(closed, Response::Ok);
     assert!(matches!(
-        remuda::client::request(&daemon, &Request::List),
+        remuda::connection::local::request(&daemon, &Request::List),
         Ok(Response::Sessions(sessions)) if sessions.iter().all(|session| session.name != "proof")
     ));
 }

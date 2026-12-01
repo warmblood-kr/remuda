@@ -15,7 +15,7 @@ use parity::{Mode, Parity, MODES, PATIENCE};
 /// One attached viewer: everything the daemon streams lands in `seen`.
 struct Viewer {
     mode: Mode,
-    stream: remuda::ipc::Stream,
+    stream: remuda::connection::ipc::Stream,
     seen: Arc<Mutex<Vec<u8>>>,
     ended: Arc<Mutex<bool>>,
     generation: u64,
@@ -23,13 +23,14 @@ struct Viewer {
 
 impl Viewer {
     fn attach(daemon: &Parity, name: &str) -> Self {
-        let mut stream = remuda::ipc::connect(&daemon.socket()).expect("connect");
+        let mut stream = remuda::connection::ipc::connect(&daemon.socket()).expect("connect");
         let mut line =
             serde_json::to_string(&Request::AttachTracked { name: name.into() }).unwrap();
         line.push('\n');
         stream.write_all(line.as_bytes()).unwrap();
         stream.flush().unwrap();
-        let mut reader = BufReader::new(remuda::ipc::TryClone::try_clone(&stream).expect("clone"));
+        let mut reader =
+            BufReader::new(remuda::connection::ipc::TryClone::try_clone(&stream).expect("clone"));
         let mut ack = String::new();
         reader.read_line(&mut ack).unwrap();
         let generation = match serde_json::from_str::<Response>(&ack) {
@@ -93,7 +94,7 @@ impl Viewer {
 impl Drop for Viewer {
     /// Detach: the reader thread holds a clone, so close both directions.
     fn drop(&mut self) {
-        remuda::ipc::wake(&self.stream);
+        remuda::connection::ipc::wake(&self.stream);
     }
 }
 
@@ -169,7 +170,7 @@ fn attach_paints_the_screen_and_follows_output_in_both_backends() {
 fn attaching_to_a_missing_session_is_refused_in_both_backends() {
     for mode in MODES {
         let daemon = Parity::start(mode);
-        let mut stream = remuda::ipc::connect(&daemon.socket()).expect("connect");
+        let mut stream = remuda::connection::ipc::connect(&daemon.socket()).expect("connect");
         let mut line = serde_json::to_string(&Request::AttachTracked {
             name: "nobody".into(),
         })
@@ -323,7 +324,7 @@ fn a_takeover_mid_paste_leaves_later_typing_close_and_stop_working_in_both_backe
             ],
         );
         let first = Viewer::attach(&daemon, "p");
-        let mut paste = remuda::ipc::TryClone::try_clone(&first.stream).unwrap();
+        let mut paste = remuda::connection::ipc::TryClone::try_clone(&first.stream).unwrap();
         std::thread::spawn(move || {
             let _ = paste.write_all(&[b'x'; 512 * 1024]);
         });

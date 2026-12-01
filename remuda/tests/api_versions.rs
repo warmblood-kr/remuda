@@ -384,7 +384,7 @@ fn frozen_api_fixtures_and_new_v13_v16_surface_run() {
             exercise_expect_wakes_on_session_output(&path);
         }
         assert_eq!(
-            remuda::client::request(
+            remuda::connection::local::request(
                 &path,
                 &remuda_core::protocol::Request::Shutdown {
                     requester_daemon_id: None,

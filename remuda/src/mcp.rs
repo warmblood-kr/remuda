@@ -16,7 +16,7 @@
 //! protocol, so qualifying it by node later changes the resolver and not the
 //! shape of any message.
 
-use crate::client;
+use crate::connection::local as client;
 use remuda_core::protocol::{Request, Response};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};

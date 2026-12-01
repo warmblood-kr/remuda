@@ -9,7 +9,7 @@ use self::reachability::{PeerStatus, Reachability};
 use crate::connection::ssh::SshWorkspace;
 use crate::workspace::session::{Selection, Session};
 use crate::workspace::worker::STALE_HELPER;
-use remuda::remote_front::WorkspacePeerInfo as Peer;
+use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use remuda::session::identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
     SnapshotFreshness,

@@ -62,7 +62,7 @@ impl Daemon {
             _hosts: hosts::HostSweep::new(&dir),
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::ipc::connect(&daemon.socket).is_err() {
+        while remuda::connection::ipc::connect(&daemon.socket).is_err() {
             assert!(
                 Instant::now() < deadline,
                 "daemon never bound {:?}",
@@ -145,7 +145,7 @@ fn sighup_is_logged_and_ignored_by_a_detached_daemon() {
         "SIGHUP killed the daemon"
     );
     assert!(
-        remuda::ipc::connect(&daemon.socket).is_ok(),
+        remuda::connection::ipc::connect(&daemon.socket).is_ok(),
         "stopped answering"
     );
     let log = daemon.log();
@@ -177,7 +177,7 @@ fn children_of_a_detached_daemon_keep_the_default_sighup() {
         probe(&pty_file),
         probe(&process_file)
     );
-    let answer = remuda::client::request(
+    let answer = remuda::connection::local::request(
         &daemon.socket,
         &remuda_core::protocol::Request::Eval { code, name: None },
     )

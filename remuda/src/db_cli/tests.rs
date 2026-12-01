@@ -1,5 +1,5 @@
 use super::*;
-use crate::sqlite_migrate::Step;
+use crate::platform::sqlite::migrate::Step;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Scratch(PathBuf);
@@ -37,7 +37,7 @@ fn steps(first_down: Option<&str>) -> Vec<Step> {
 }
 
 fn migrated(root: &Path, first_down: Option<&str>) {
-    let mut conn = crate::sqlite::open(&root.join("butler"), "notes.db").unwrap();
+    let mut conn = crate::platform::sqlite::open(&root.join("butler"), "notes.db").unwrap();
     sqlite_migrate::upgrade(&mut conn, "notes.db", &steps(first_down), false).unwrap();
     conn.execute("INSERT INTO notes (body, tag) VALUES ('kept', 't')", [])
         .unwrap();
@@ -50,7 +50,7 @@ fn db(root: &Path, args: &[&str]) -> (u8, String, String) {
 }
 
 fn version(root: &Path) -> u32 {
-    let conn = crate::sqlite::open(&root.join("butler"), "notes.db").unwrap();
+    let conn = crate::platform::sqlite::open(&root.join("butler"), "notes.db").unwrap();
     sqlite_migrate::version(&conn).unwrap()
 }
 

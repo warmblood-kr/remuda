@@ -608,7 +608,9 @@ pub(crate) fn paired_drive(operation: Operation) -> Reply {
     }
 
     let Ok(directory) =
-        crate::storage::resolve_dir_for("config", cfg!(windows), &|key| std::env::var_os(key))
+        crate::platform::storage::resolve_dir_for("config", cfg!(windows), &|key| {
+            std::env::var_os(key)
+        })
     else {
         return Reply::Denied;
     };
@@ -679,9 +681,9 @@ fn session_file_enabled(session: &str) -> bool {
     fn default_enabled() -> bool {
         true
     }
-    let Ok(config) =
-        crate::storage::resolve_dir_for("config", cfg!(windows), &|name| std::env::var_os(name))
-    else {
+    let Ok(config) = crate::platform::storage::resolve_dir_for("config", cfg!(windows), &|name| {
+        std::env::var_os(name)
+    }) else {
         return false;
     };
     let path = config.join("session-file-policy.json");

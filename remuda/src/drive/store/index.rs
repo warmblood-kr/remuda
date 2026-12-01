@@ -44,7 +44,7 @@ pub(super) fn open(root: &Path) -> VfsResult<Connection> {
             "index.db was stepped back for an older remuda; stop this daemon and start that remuda",
         ));
     }
-    let mut conn = crate::sqlite::open(root, DB_FILE)?;
+    let mut conn = crate::platform::sqlite::open(root, DB_FILE)?;
     let known = STEPS.len() as i64;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > known {
@@ -55,7 +55,7 @@ pub(super) fn open(root: &Path) -> VfsResult<Connection> {
             ),
         ));
     }
-    crate::sqlite_migrate::upgrade(&mut conn, DB_FILE, &steps(), true)
+    crate::platform::sqlite::migrate::upgrade(&mut conn, DB_FILE, &steps(), true)
         .map_err(|error| VfsError::new(VfsErrorKind::Corrupt, error))?;
     let tx = immediate(&mut conn)?;
     // `meta` is not a schema step on purpose: #794 builds create it the same
@@ -254,10 +254,10 @@ const STEPS: [(&str, &str, Option<&str>); 3] = [
     ),
 ];
 
-fn steps() -> Vec<crate::sqlite_migrate::Step> {
+fn steps() -> Vec<crate::platform::sqlite::migrate::Step> {
     STEPS
         .iter()
-        .map(|(name, up, down)| crate::sqlite_migrate::Step {
+        .map(|(name, up, down)| crate::platform::sqlite::migrate::Step {
             name: (*name).to_owned(),
             up: (*up).to_owned(),
             down: down.map(str::to_owned),
@@ -901,7 +901,7 @@ mod tests {
         let scratch = Scratch::new();
         let root = scratch.root();
         storage::private_directory(&root).unwrap();
-        let conn = crate::sqlite::open(&root, DB_FILE).unwrap();
+        let conn = crate::platform::sqlite::open(&root, DB_FILE).unwrap();
         conn.execute_batch(STEPS[0].1).unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
         conn.execute(
@@ -913,7 +913,7 @@ mod tests {
         drop(conn);
         let conn = open(&root).unwrap();
         assert_eq!(load(&conn).unwrap().entries.len(), 1);
-        let applied = crate::sqlite_migrate::status(&conn).unwrap();
+        let applied = crate::platform::sqlite::migrate::status(&conn).unwrap();
         assert_eq!(
             applied.len(),
             STEPS.len(),
@@ -963,7 +963,7 @@ mod tests {
     fn a_newer_schema_is_refused() {
         let scratch = Scratch::new();
         drop(open(&scratch.root()).unwrap());
-        let conn = crate::sqlite::open(&scratch.root(), DB_FILE).unwrap();
+        let conn = crate::platform::sqlite::open(&scratch.root(), DB_FILE).unwrap();
         conn.pragma_update(None, "user_version", STEPS.len() as i64 + 1)
             .unwrap();
         let error = open(&scratch.root()).unwrap_err();

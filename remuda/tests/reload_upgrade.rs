@@ -65,7 +65,7 @@ impl Root {
         }
         let child = Reaped(command.spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&self.socket()).is_err() {
+        while remuda::connection::ipc::connect(&self.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }

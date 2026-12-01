@@ -16,8 +16,8 @@
 //! testable on a machine with no tty; everything needing one lives in [`run`].
 
 #[cfg(test)]
-use crate::client;
-use crate::client::RawMode;
+use crate::connection::local as client;
+use crate::connection::local::RawMode;
 use crate::mcp;
 use crate::net::browser::DocumentRequest;
 use crate::terminal_input::{
@@ -1983,7 +1983,7 @@ mod visual_mode_tests {
             text.into(),
         ];
         assert!(matches!(
-            crate::client::request(
+            crate::connection::local::request(
                 &path,
                 &Request::New {
                     name: Some(name.into()),
@@ -2038,7 +2038,7 @@ mod visual_mode_tests {
         press(&mut ui, "vb");
         assert_eq!(at(&ui), TextPoint { row: 0, col: 15 });
 
-        let _ = crate::client::request(
+        let _ = crate::connection::local::request(
             &path,
             &Request::Close {
                 name: name.into(),
@@ -4099,7 +4099,7 @@ fn copy_selection<P: SessionPort + ?Sized>(path: &P, ui: &mut Ui, name: &str) {
 /// Start a replacement only after the user presses `r` in the gone-daemon
 /// state. The child owns the daemon socket and is detached from this terminal.
 fn restart_daemon(path: &Path, server: &str) -> Result<(), String> {
-    if crate::ipc::connect(path).is_ok() {
+    if crate::connection::ipc::connect(path).is_ok() {
         return Ok(());
     }
     if path.exists() && !socket_lock_is_free(path) {
@@ -4136,7 +4136,7 @@ fn restart_daemon(path: &Path, server: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot restart daemon: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if crate::ipc::connect(path).is_ok() {
+        if crate::connection::ipc::connect(path).is_ok() {
             return Ok(());
         }
         if let Some(status) = child
@@ -4715,7 +4715,7 @@ fn serve_in_scratch(dir: &std::path::Path, path: &std::path::Path) -> test_hosts
     });
     let deadline = Instant::now() + Duration::from_secs(5);
     // Served, not just connectable: the listener task reads the env after bind.
-    while crate::client::request(path, &Request::List).is_err() {
+    while crate::connection::local::request(path, &Request::List).is_err() {
         assert!(
             Instant::now() < deadline,
             "private test daemon did not start"
@@ -4727,7 +4727,7 @@ fn serve_in_scratch(dir: &std::path::Path, path: &std::path::Path) -> test_hosts
     #[cfg(unix)]
     assert!(
         matches!(
-            crate::client::request(
+            crate::connection::local::request(
                 path,
                 &Request::ClusterListener(remuda_core::protocol::ListenerOp::Status)
             ),
@@ -5062,7 +5062,7 @@ mod composer_tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let listener = crate::ipc::listen(&path).unwrap();
+        let listener = crate::connection::ipc::listen(&path).unwrap();
         let server = std::thread::spawn(move || {
             let _stream = listener.incoming().next().unwrap().unwrap();
             std::thread::sleep(Duration::from_secs(4));
@@ -5162,7 +5162,7 @@ mod peer_view_fit_acceptance {
     fn rendered_peer_rows_cannot_replace_catalog_authority() {
         struct RenderedPeer(SessionView);
         impl SessionPort for RenderedPeer {
-            type Keys = crate::client::Hold;
+            type Keys = crate::connection::local::Hold;
 
             fn request(&self, _: &Request) -> std::io::Result<Response> {
                 unreachable!("only the rendered view is requested")

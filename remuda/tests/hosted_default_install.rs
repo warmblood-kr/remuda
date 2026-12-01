@@ -165,7 +165,7 @@ fn isolated_installer_upgrade_keeps_old_host_instance_pid_and_input() {
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(15);
-    while remuda::ipc::connect(&f.socket()).is_err() {
+    while remuda::connection::ipc::connect(&f.socket()).is_err() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }

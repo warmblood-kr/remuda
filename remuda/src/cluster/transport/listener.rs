@@ -25,7 +25,7 @@ pub const MAX_BODY_BYTES: usize = 65_535;
 /// and the local front's frame cap (#592).
 pub const MAX_CLUSTER_REQUEST_BYTES: usize = frame::MAX_REQUEST_PAYLOAD;
 const _: () = assert!(MAX_CLUSTER_REQUEST_BYTES < MAX_BODY_BYTES);
-const _: () = assert!(MAX_CLUSTER_REQUEST_BYTES < crate::remote_front::MAX_FRAME_BYTES);
+const _: () = assert!(MAX_CLUSTER_REQUEST_BYTES < crate::connection::gateway::MAX_FRAME_BYTES);
 pub const MAX_GLOBAL_REQUESTS: usize = 64;
 pub const MAX_PREAUTH_REQUESTS: usize = 64;
 pub const MAX_PEER_REQUESTS: usize = 8;
@@ -1108,7 +1108,7 @@ fn remote_input_bytes(request: &Request) -> Option<usize> {
 
 #[cfg(test)]
 fn authorize_remote_request(request: &Request) -> io::Result<()> {
-    crate::remote_front::authorize(request)
+    crate::connection::gateway::authorize(request)
         .map_err(|reason| io::Error::new(io::ErrorKind::PermissionDenied, reason))
 }
 
@@ -1192,7 +1192,7 @@ fn authorize_remote_request_with_control(
             )),
         };
     }
-    crate::remote_front::authorize(request).map_err(Response::error)
+    crate::connection::gateway::authorize(request).map_err(Response::error)
 }
 
 impl MemberRegistryCache {
@@ -1312,7 +1312,7 @@ fn forward_peer_delivery(
             envelope,
         },
     };
-    crate::remote_front::forward_request_with_timeout(
+    crate::connection::gateway::forward_request_with_timeout(
         daemon_path,
         &local_request,
         LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
@@ -1425,7 +1425,7 @@ fn dispatch_payload(
         }
         request @ Request::WorkspaceOperatorDocument { .. } => {
             let result = if trusted_operator_document_gateway(peer_static) {
-                crate::remote_front::forward_request_with_timeout(
+                crate::connection::gateway::forward_request_with_timeout(
                     daemon_path,
                     &request,
                     Duration::from_secs(3),
@@ -1456,7 +1456,7 @@ fn dispatch_payload(
             {
                 return serde_json::to_vec(&response).map_err(io::Error::other);
             }
-            crate::remote_front::forward_frame_with_timeout(
+            crate::connection::gateway::forward_frame_with_timeout(
                 daemon_path,
                 payload,
                 LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
@@ -1472,12 +1472,12 @@ fn dispatch_payload_with_control_source(
     daemon_path: &Path,
     control_source: &ControlSource,
 ) -> io::Result<Vec<u8>> {
-    let request = crate::remote_front::decode_frame(payload)
+    let request = crate::connection::gateway::decode_frame(payload)
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
     if let Err(response) = authorize_remote_request_with_source(&request, control_source) {
         return serde_json::to_vec(&response).map_err(io::Error::other);
     }
-    crate::remote_front::forward_frame_with_timeout(
+    crate::connection::gateway::forward_frame_with_timeout(
         daemon_path,
         payload,
         LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
@@ -1657,8 +1657,9 @@ fn operator_document_reply(
     };
     if source == local.node_fp {
         let path = state.daemon_path.as_deref().ok_or_else(permission_denied)?;
-        let bytes = crate::remote_front::forward_request_with_timeout(path, &operation, timeout)
-            .map_err(io::Error::other)?;
+        let bytes =
+            crate::connection::gateway::forward_request_with_timeout(path, &operation, timeout)
+                .map_err(io::Error::other)?;
         return serde_json::from_slice(&bytes).map_err(io::Error::other);
     }
     let peer = cluster::resolve_target(&source, None)?;
@@ -2107,7 +2108,7 @@ fn client_terminal_input_reply(
             bytes: input.bytes,
         }
     };
-    if let Err(reason) = crate::remote_front::authorize(&request) {
+    if let Err(reason) = crate::connection::gateway::authorize(&request) {
         return Response::error(reason);
     }
     let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
@@ -2140,7 +2141,7 @@ fn client_workspace_request(
     key: &[u8],
     dispatch: &FrameDispatcher,
 ) -> Response {
-    if let Err(reason) = crate::remote_front::authorize(request) {
+    if let Err(reason) = crate::connection::gateway::authorize(request) {
         return Response::error(reason);
     }
     let Ok(Some(snapshot)) = cluster::snapshot() else {
@@ -3024,7 +3025,7 @@ mod tests {
             std::process::id(),
             LISTENER_ERROR_COUNT.fetch_add(1, Ordering::Relaxed)
         ));
-        let listener = crate::ipc::listen(&path).unwrap();
+        let listener = crate::connection::ipc::listen(&path).unwrap();
         let document = BrowserDocumentRequest {
             id: "open-note".into(),
             uri: "remuda:///notes/readme.md".into(),
@@ -3729,7 +3730,9 @@ mod tests {
     fn ninth_concurrent_remote_sync_is_refused_by_listener_dispatch() {
         use interprocess::local_socket::traits::ListenerExt as _;
 
-        let _capacity_lock = crate::remote_front::SYNC_CAPACITY_TEST_LOCK.lock().unwrap();
+        let _capacity_lock = crate::connection::gateway::SYNC_CAPACITY_TEST_LOCK
+            .lock()
+            .unwrap();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -3737,12 +3740,12 @@ mod tests {
         let base =
             PathBuf::from("/tmp").join(format!("rsync-capacity-{}-{stamp}", std::process::id()));
         let daemon_path = crate::daemon::socket_path_in(&base, "fake");
-        let daemon_listener = crate::ipc::listen(&daemon_path).unwrap();
+        let daemon_listener = crate::connection::ipc::listen(&daemon_path).unwrap();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let fake_daemon = std::thread::spawn(move || {
             let mut held = Vec::new();
-            for _ in 0..crate::remote_front::MAX_REMOTE_SYNCS {
+            for _ in 0..crate::connection::gateway::MAX_REMOTE_SYNCS {
                 let stream = daemon_listener.incoming().next().unwrap().unwrap();
                 let mut reader = std::io::BufReader::new(stream);
                 let mut request = Vec::new();
@@ -3769,7 +3772,7 @@ mod tests {
         })
         .unwrap();
         let mut workers = Vec::new();
-        for _ in 0..crate::remote_front::MAX_REMOTE_SYNCS {
+        for _ in 0..crate::connection::gateway::MAX_REMOTE_SYNCS {
             let path = daemon_path.clone();
             let payload = payload.clone();
             workers.push(std::thread::spawn(move || {
@@ -3963,7 +3966,7 @@ mod tests {
             instance_id: "instance".into(),
             client_id: "00000000000000000000000000000001".into(),
             seq: 1,
-            bytes: vec![u8::MAX; crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES],
+            bytes: vec![u8::MAX; crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES],
         };
         let expected = request.clone();
         let dispatched = Arc::new(AtomicUsize::new(0));
@@ -3975,7 +3978,7 @@ mod tests {
             Arc::new(|_| Ok(())),
             Arc::new(move |payload, _| {
                 assert_eq!(
-                    crate::remote_front::decode_frame(payload).unwrap(),
+                    crate::connection::gateway::decode_frame(payload).unwrap(),
                     expected
                 );
                 seen.fetch_add(1, Ordering::SeqCst);
@@ -4020,7 +4023,7 @@ mod tests {
             instance_id: "instance".into(),
             client_id: "00000000000000000000000000000001".into(),
             seq: 1,
-            bytes: vec![u8::MAX; crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES + 1],
+            bytes: vec![u8::MAX; crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES + 1],
         };
         let sealed = sealed_payload_request(&peer, &server, &serde_json::to_vec(&request).unwrap());
         let (status, response) = server.exchange(sealed);
@@ -4029,7 +4032,7 @@ mod tests {
             serde_json::from_slice::<Response>(&response).unwrap(),
             Response::Error(format!(
                 "remote Input batch exceeds {} bytes",
-                crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES
+                crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES
             ))
         );
         assert_eq!(dispatched.load(Ordering::SeqCst), 0);
@@ -4651,7 +4654,7 @@ mod tests {
             bytes: b"hello".to_vec(),
         };
         assert_eq!(
-            crate::remote_front::peer_input_request(input),
+            crate::connection::gateway::peer_input_request(input),
             Request::RemoteInput {
                 name: "session".into(),
                 instance_id: "instance".into(),
@@ -4669,7 +4672,7 @@ mod tests {
             bytes: b"hello".to_vec(),
         };
         assert_eq!(
-            crate::remote_front::peer_input_request(line),
+            crate::connection::gateway::peer_input_request(line),
             Request::RemoteInput {
                 name: "session".into(),
                 instance_id: "instance".into(),
@@ -4687,7 +4690,7 @@ mod tests {
             bytes: b"hello".to_vec(),
         };
         assert!(matches!(
-            crate::remote_front::peer_input_request(guarded),
+            crate::connection::gateway::peer_input_request(guarded),
             Request::RemoteInput { line: true, .. }
         ));
     }

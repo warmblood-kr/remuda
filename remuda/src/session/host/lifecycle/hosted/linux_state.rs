@@ -3,7 +3,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub(super) fn default_state_base() -> io::Result<PathBuf> {
-    crate::storage::base_dir_for(crate::storage::Kind::State, false, &|name| {
+    crate::platform::storage::base_dir_for(crate::platform::storage::Kind::State, false, &|name| {
         std::env::var_os(name)
     })
     .map(|base| base.join("remuda/session-hosts"))

@@ -92,7 +92,7 @@ pub(crate) fn base_dir_for(kind: Kind, windows: bool, env: Env<'_>) -> Result<Pa
         return Ok(path);
     }
     if windows {
-        return crate::windows_security::local_appdata_for(env);
+        return crate::platform::windows::security::local_appdata_for(env);
     }
     if let Some(home) = env_absolute(env, "HOME", false) {
         return Ok(home.join(kind.unix_subdir()));
@@ -317,7 +317,7 @@ const MAX_STORAGE_PARTS: usize = 8;
 #[cfg(windows)]
 struct WindowsFileRoot {
     path: PathBuf,
-    directory: crate::windows_security::StorageDirectory,
+    directory: crate::platform::windows::security::StorageDirectory,
 }
 
 struct FileLocation {
@@ -326,7 +326,7 @@ struct FileLocation {
     #[cfg(unix)]
     name: CString,
     #[cfg(windows)]
-    directory: crate::windows_security::StorageDirectory,
+    directory: crate::platform::windows::security::StorageDirectory,
     #[cfg(windows)]
     name: String,
     #[cfg(not(any(unix, windows)))]
@@ -682,7 +682,7 @@ fn write_location(location: &FileLocation, bytes: &[u8]) -> io::Result<()> {
     #[cfg(all(not(unix), not(windows)))]
     {
         fs::create_dir_all(location.path.parent().unwrap())?;
-        crate::fs_atomic::write_atomic_lua_private(&location.path, bytes)
+        crate::platform::fs::atomic::write_atomic_lua_private(&location.path, bytes)
     }
 }
 
@@ -759,7 +759,7 @@ fn list_location(location: &FileLocation, prefix: &str, limit: usize) -> io::Res
 
 #[cfg(windows)]
 fn collect_windows(
-    directory: &crate::windows_security::StorageDirectory,
+    directory: &crate::platform::windows::security::StorageDirectory,
     relative: &str,
     prefix: &str,
     parts: usize,
@@ -771,7 +771,7 @@ fn collect_windows(
     }
     for component in directory.names()? {
         if component.starts_with(ATOMIC_TEMP_PREFIX)
-            || crate::windows_security::relative_component_utf16(&component).is_none()
+            || crate::platform::windows::security::relative_component_utf16(&component).is_none()
         {
             continue;
         }
@@ -845,8 +845,11 @@ fn file_roots(env: Env<'_>) -> Result<FileRoots, String> {
                     None => resolve_dir_for(kind.as_str(), true, env)?,
                 };
                 let storage_path = root.join("storage");
-                let directory = crate::windows_security::ensure_storage_root(&storage_path)
-                    .map_err(|_| "unavailable: storage root security check failed".to_owned())?;
+                let directory =
+                    crate::platform::windows::security::ensure_storage_root(&storage_path)
+                        .map_err(|_| {
+                            "unavailable: storage root security check failed".to_owned()
+                        })?;
                 Ok((
                     kind.as_str(),
                     WindowsFileRoot {
@@ -858,13 +861,13 @@ fn file_roots(env: Env<'_>) -> Result<FileRoots, String> {
             .collect::<Result<_, String>>()?;
         let secret_path = match &override_root {
             Some(root) => root.join("secret").join("storage"),
-            None => crate::windows_security::local_appdata_for(env)
+            None => crate::platform::windows::security::local_appdata_for(env)
                 .map_err(|_| "unavailable: storage root could not be resolved".to_owned())?
                 .join("remuda")
                 .join("secret")
                 .join("storage"),
         };
-        let directory = crate::windows_security::ensure_storage_root(&secret_path)
+        let directory = crate::platform::windows::security::ensure_storage_root(&secret_path)
             .map_err(|_| "unavailable: storage root security check failed".to_owned())?;
         roots.insert(
             "secret",
@@ -1544,7 +1547,7 @@ mod tests {
     #[cfg(windows)]
     fn xdg_data_handle(root: &Path, namespace: &str) -> KindHandle {
         let path = root.join("data/storage");
-        let directory = crate::windows_security::ensure_storage_root(&path).unwrap();
+        let directory = crate::platform::windows::security::ensure_storage_root(&path).unwrap();
         let roots = BTreeMap::from([("data", WindowsFileRoot { path, directory })]);
         KindHandle {
             namespace: namespace.to_owned(),
@@ -1555,7 +1558,9 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn assert_no_atomic_temporary_files(directory: &crate::windows_security::StorageDirectory) {
+    fn assert_no_atomic_temporary_files(
+        directory: &crate::platform::windows::security::StorageDirectory,
+    ) {
         assert!(
             directory
                 .names()
@@ -1950,7 +1955,8 @@ mod tests {
         let root = TestRoot::new();
         let namespace = root.0.join("data/storage/listed");
         #[cfg(windows)]
-        crate::windows_security::ensure_storage_root(&root.0.join("data/storage")).unwrap();
+        crate::platform::windows::security::ensure_storage_root(&root.0.join("data/storage"))
+            .unwrap();
         fs::create_dir_all(&namespace).unwrap();
         fs::write(namespace.join("regular"), b"file").unwrap();
         fs::write(namespace.join(".remuda-atomic-123.tmp"), b"temporary").unwrap();
@@ -2054,11 +2060,11 @@ mod tests {
             ("S-1-5-32-544", 0, ALL, 0),
             ("S-1-1-0", 0, ALL, 0),
         ];
-        assert!(!crate::windows_security::secret_owner_matches(
+        assert!(!crate::platform::windows::security::secret_owner_matches(
             "S-1-5-32-544",
             current
         ));
-        assert!(!crate::windows_security::secret_dacl_matches(
+        assert!(!crate::platform::windows::security::secret_dacl_matches(
             false, true, &widened
         ));
     }
@@ -2099,7 +2105,8 @@ mod tests {
         let root = TestRoot::new();
         let namespace = root.0.join("data/storage/reader");
         #[cfg(windows)]
-        crate::windows_security::ensure_storage_root(&root.0.join("data/storage")).unwrap();
+        crate::platform::windows::security::ensure_storage_root(&root.0.join("data/storage"))
+            .unwrap();
         fs::create_dir_all(&namespace).unwrap();
         fs::write(namespace.join("large"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
         let lua = lua_with_xdg_root(&root.0);
@@ -2510,7 +2517,7 @@ mod tests {
         for kind in ["config", "data", "state", "cache"] {
             let storage_root = root.0.join(kind).join("storage");
             assert!(storage_root.is_dir());
-            crate::windows_security::verify_storage_root(&storage_root).unwrap();
+            crate::platform::windows::security::verify_storage_root(&storage_root).unwrap();
         }
     }
 

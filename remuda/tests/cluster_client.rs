@@ -71,7 +71,7 @@ impl PrivateNode {
     fn wait_ready(&mut self) {
         let path = remuda::daemon::socket_path_in(&self.runtime, &self.name);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&path, &Request::List).is_err() {
+        while remuda::connection::local::request(&path, &Request::List).is_err() {
             if let Some(status) = self.daemon.try_wait().unwrap() {
                 panic!("isolated daemon exited before ready: {status}");
             }

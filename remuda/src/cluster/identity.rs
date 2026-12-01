@@ -445,7 +445,7 @@ mod tests {
     }
 
     fn write_mode_600(path: &Path, bytes: &[u8]) {
-        crate::fs_atomic::write_atomic_exact_mode(path, bytes, 0o600).unwrap();
+        crate::platform::fs::atomic::write_atomic_exact_mode(path, bytes, 0o600).unwrap();
     }
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {

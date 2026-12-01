@@ -179,7 +179,7 @@ pub(super) fn cut(stage: u8) {
         return;
     }
     let root = PathBuf::from(std::env::var_os("REMUDA_TEST_RECOVERY_ROOT").unwrap());
-    crate::fs_atomic::write_atomic_lua_private(&root.join("cut"), &[stage]).unwrap();
+    crate::platform::fs::atomic::write_atomic_lua_private(&root.join("cut"), &[stage]).unwrap();
     let until = Instant::now() + Duration::from_secs(8);
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));

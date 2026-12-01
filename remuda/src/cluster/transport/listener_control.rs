@@ -88,7 +88,7 @@ pub fn restore(
 }
 
 fn request(daemon_path: &Path, operation: ListenerOp) -> io::Result<ListenerStatus> {
-    match crate::client::request(daemon_path, &Request::ClusterListener(operation))? {
+    match crate::connection::local::request(daemon_path, &Request::ClusterListener(operation))? {
         Response::ClusterListenerStatus(status) => Ok(status),
         Response::Error(reason) => Err(io::Error::other(reason)),
         response => Err(io::Error::new(

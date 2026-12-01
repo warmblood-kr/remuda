@@ -98,7 +98,7 @@ struct Context {
     mode: String,
 }
 fn context(root: &Path, context: &Context) {
-    crate::fs_atomic::write_atomic_lua_private(
+    crate::platform::fs::atomic::write_atomic_lua_private(
         &root.join("fixture.json"),
         &serde_json::to_vec(context).unwrap(),
     )
@@ -169,7 +169,7 @@ fn child_fixture() {
                 panic!("original reservation absent")
             };
             assert_eq!(pending.act.digest().unwrap(), act().digest().unwrap());
-            crate::fs_atomic::write_atomic_lua_private(
+            crate::platform::fs::atomic::write_atomic_lua_private(
                 &root.join("recovered.json"),
                 &serde_json::to_vec(pending).unwrap(),
             )

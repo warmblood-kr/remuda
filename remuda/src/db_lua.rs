@@ -3,7 +3,7 @@
 //! Each mod owns a namespace: `remuda.db.open("notes")` in mod `butler`
 //! opens `<state>/remuda/db/butler/notes.db`. `tools.lua` passes the running
 //! mod's name (its `current_owner`), so a mod names only the database. Files
-//! are private through `crate::sqlite::open`.
+//! are private through `crate::platform::sqlite::open`.
 //!
 //! Lua is not a sandbox (`script.rs`), so the limits guard against mistakes
 //! that would hang or bloat the daemon, not against an attacker:
@@ -20,7 +20,7 @@
 //! Failures are `nil, "code: detail"`; Lua usage errors raise.
 
 use crate::cluster::storage;
-use crate::sqlite_migrate;
+use crate::platform::sqlite::migrate as sqlite_migrate;
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::Value as SqlValue;
@@ -233,9 +233,9 @@ fn open_db(
 ) -> Result<Db, String> {
     let file = format!("{name}.db");
     let mut conn = if must_exist {
-        crate::sqlite::open_existing(dir, &file)
+        crate::platform::sqlite::open_existing(dir, &file)
     } else {
-        crate::sqlite::open(dir, &file)
+        crate::platform::sqlite::open(dir, &file)
     }
     .map_err(|e| format!("io: {e}"))?;
     let page_size: i64 = conn

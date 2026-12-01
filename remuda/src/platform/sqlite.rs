@@ -12,6 +12,7 @@
 //! The SQLite library is compiled in (`rusqlite` `bundled`); no system
 //! libsqlite is used on any target.
 
+pub(crate) mod migrate;
 use crate::cluster::storage;
 use rusqlite::{Connection, OpenFlags};
 use std::io;

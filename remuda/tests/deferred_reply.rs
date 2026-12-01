@@ -420,7 +420,7 @@ fn disconnect_notifies_on_cancel_and_drops_the_pending_reply() {
         "private daemon and module boot: {boot:?}"
     );
     let socket = remuda::daemon::socket_path_in(&dir, "s");
-    let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+    let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
     let request = Request::Eval {
         code: "return remuda._dispatch_extension_command('deferred', {'disconnect'}, {})".into(),
         name: None,
@@ -528,7 +528,7 @@ fn maximum_deferred_output_round_trips_with_base64_wire_encoding() {
 
 #[test]
 fn secret_prompt_non_tty_fallback_and_answer_do_not_leak() {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response, SecretBytes};
     use std::io::{BufRead, BufReader, Write};
 
@@ -541,7 +541,7 @@ fn secret_prompt_non_tty_fallback_and_answer_do_not_leak() {
 
     let sentinel = b"S3CRET-probe";
     let socket = remuda::daemon::socket_path_in(&dir, "s");
-    let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+    let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
     let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
     let request = Request::Eval {
         code: "return remuda._dispatch_extension_command('deferred', {'secret'}, {})".into(),
@@ -618,7 +618,7 @@ fn secret_prompt_non_tty_fallback_and_answer_do_not_leak() {
 
 #[test]
 fn secret_answer_frame_round_trips_at_four_kib_and_reports_too_long() {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response, SecretAnswerRefusal, SecretBytes};
     use std::io::{BufRead, BufReader, Write};
 
@@ -631,7 +631,7 @@ fn secret_answer_frame_round_trips_at_four_kib_and_reports_too_long() {
     let socket = remuda::daemon::socket_path_in(&dir, "s");
 
     let answer_over_socket = |word: &str, secret: Option<SecretBytes>, refusal| {
-        let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+        let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
         let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
         let request = Request::Eval {
             code: format!(
@@ -717,7 +717,7 @@ fn secret_prompt_in_session(
     binary: &str,
     columns: u16,
 ) -> String {
-    use remuda::client;
+    use remuda::connection::local as client;
     use remuda_core::protocol::{Request, Response, Step};
     use remuda_core::Size;
     use std::time::{Duration, Instant};
@@ -1057,7 +1057,7 @@ fn secret_entered_in_session_pane_is_absent_from_capture_and_scrollback() {
 }
 
 fn secret_prompt_label_for_word(tag: &str, word: &str) -> String {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response};
     use std::io::{BufRead, BufReader, Write};
 
@@ -1068,7 +1068,7 @@ fn secret_prompt_label_for_word(tag: &str, word: &str) -> String {
         "private daemon and module boot: {boot:?}"
     );
     let socket = remuda::daemon::socket_path_in(&dir, "s");
-    let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+    let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
     let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
     let request = Request::Eval {
         code: format!("return remuda._dispatch_extension_command('deferred', {{'{word}'}}, {{}})"),
@@ -1127,7 +1127,7 @@ fn prompt_line_from_a_non_tty_reports_not_a_terminal() {
 
 #[test]
 fn prompt_line_value_round_trips_over_the_daemon_socket() {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response};
     use std::io::{BufRead, BufReader, Write};
 
@@ -1140,7 +1140,7 @@ fn prompt_line_value_round_trips_over_the_daemon_socket() {
     let socket = remuda::daemon::socket_path_in(&dir, "s");
 
     let answer_over_socket = |word: &str, line: &str, expected_default: &str| {
-        let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+        let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
         let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
         let request = Request::Eval {
             code: format!(
@@ -1200,7 +1200,7 @@ fn prompt_line_value_round_trips_over_the_daemon_socket() {
 
 #[test]
 fn prompt_line_sanitizes_raw_socket_answer() {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response};
     use std::io::{BufRead, BufReader, Write};
 
@@ -1211,7 +1211,7 @@ fn prompt_line_sanitizes_raw_socket_answer() {
         "private daemon and module boot: {boot:?}"
     );
     let socket = remuda::daemon::socket_path_in(&dir, "s");
-    let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+    let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
     let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
     let request = Request::Eval {
         code: "return remuda._dispatch_extension_command('deferred', {'line_answers'}, {})".into(),
@@ -1263,7 +1263,7 @@ fn prompt_line_sanitizes_raw_socket_answer() {
 
 #[test]
 fn deferred_prompt_rejects_crossed_answer_types_and_calls_back_once() {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response, SecretBytes};
     use std::io::{BufRead, BufReader, Write};
 
@@ -1276,7 +1276,7 @@ fn deferred_prompt_rejects_crossed_answer_types_and_calls_back_once() {
     let socket = remuda::daemon::socket_path_in(&dir, "s");
 
     let cross_answer = |word: &str, line_prompt: bool| {
-        let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+        let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
         let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
         let request = Request::Eval {
             code: format!(
@@ -1664,7 +1664,7 @@ fn prompt_line_preface_over_the_cap_is_an_error() {
 
 #[test]
 fn prompt_line_wire_is_compatible_without_a_preface() {
-    use remuda::ipc::TryClone;
+    use remuda::connection::ipc::TryClone;
     use remuda_core::protocol::{Request, Response};
     use std::io::{BufRead, BufReader, Write};
 
@@ -1680,7 +1680,7 @@ fn prompt_line_wire_is_compatible_without_a_preface() {
     assert!(boot.status.success(), "{boot:?}");
     let socket = remuda::daemon::socket_path_in(&dir, "s");
     let prompt_frame = |word: &str| -> serde_json::Value {
-        let mut stream = remuda::ipc::connect(&socket).expect("private daemon socket");
+        let mut stream = remuda::connection::ipc::connect(&socket).expect("private daemon socket");
         let mut reader = BufReader::new(stream.try_clone().expect("clone private socket"));
         let request = Request::Eval {
             code: format!(

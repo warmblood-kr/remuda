@@ -98,7 +98,7 @@ impl Endpoint {
                 trusted_ancestors(parent)?;
                 DirBuilder::new().mode(0o700).create(parent)?;
                 self::directory(parent)?;
-                crate::fs_atomic::write_atomic_lua_private(
+                crate::platform::fs::atomic::write_atomic_lua_private(
                     &path.join("socket-path"),
                     socket.as_os_str().as_bytes(),
                 )?;
@@ -333,7 +333,7 @@ pub(in crate::session::host) fn record_owner(
         host: std::process::id() as libc::pid_t,
         child,
     };
-    crate::fs_atomic::write_atomic_lua_private(
+    crate::platform::fs::atomic::write_atomic_lua_private(
         &path.join(OWNER_RECORD),
         &serde_json::to_vec(&process)?,
     )

@@ -2,8 +2,8 @@ use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
     WindowOptions,
 };
+use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use remuda::node_status::Status as NodeMetricsStatus;
-use remuda::remote_front::WorkspacePeerInfo as Peer;
 use remuda::session::identity::SelectedSession;
 use remuda_core::workspace::refresh::{RefreshTicket, SelectedRefresh};
 use std::{

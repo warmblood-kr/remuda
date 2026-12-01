@@ -17,8 +17,8 @@
 //! state-creating commands start the daemon on first use; read-only commands
 //! require it to be running already. `-s` names one. See `USAGE`.
 
-use remuda::client::Left;
 use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
+use remuda::connection::local::Left;
 use remuda::net::advertise_addr::CLUSTER_DEFAULT_PORT;
 use remuda::{daemon, dist, terminal_size, BUSY_RETRY_MESSAGE};
 use remuda_core::protocol::{Request, Response};
@@ -186,7 +186,7 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         if stdin_enabled || argv.len() != 1 {
             return fail("invalid browser workspace arguments");
         }
-        return match remuda::remote_front::serve_workspace(&daemon::socket_path(server)) {
+        return match remuda::connection::gateway::serve_workspace(&daemon::socket_path(server)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("browser workspace: {error}")),
         };
@@ -566,12 +566,12 @@ fn version_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     with_existing_daemon(server, path, |path| {
-        let daemon = match remuda::client::request(path, &Request::Version) {
+        let daemon = match remuda::connection::local::request(path, &Request::Version) {
             Ok(Response::Value(build)) => build,
             Ok(other) => return fail(format!("daemon version: unexpected reply {other:?}")),
             Err(error) => return fail(error),
         };
-        let hosts = match remuda::client::request(path, &Request::SessionHostBuilds) {
+        let hosts = match remuda::connection::local::request(path, &Request::SessionHostBuilds) {
             Ok(Response::SessionHostBuilds(hosts)) => Some(hosts),
             Ok(Response::Error(_)) => None,
             Ok(other) => return fail(format!("session host builds: unexpected reply {other:?}")),
@@ -592,11 +592,15 @@ fn doctor_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     println!("CLI (this invocation): {}", dist::BUILD_VERSION);
     println!("Daemon endpoint: {}", path.display());
     let request = |request| {
-        remuda::client::request_with_timeout(path, request, std::time::Duration::from_secs(2))
+        remuda::connection::local::request_with_timeout(
+            path,
+            request,
+            std::time::Duration::from_secs(2),
+        )
     };
     match request(&Request::Version) {
         Ok(Response::Value(build)) => println!("Daemon (running): {build}"),
-        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => {
             println!("Daemon (running): not running");
             return ExitCode::SUCCESS;
         }
@@ -663,7 +667,11 @@ fn force_close_command(path: &Path, args: &[&str]) -> ExitCode {
         return fail("force close requires --yes");
     }
     let request = |request| {
-        remuda::client::request_with_timeout(path, request, std::time::Duration::from_secs(8))
+        remuda::connection::local::request_with_timeout(
+            path,
+            request,
+            std::time::Duration::from_secs(8),
+        )
     };
     let sessions = match request(&Request::List) {
         Ok(Response::Sessions(sessions)) => sessions,
@@ -781,7 +789,7 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         let before = remuda::reload::post_check::config_error_before(path);
         #[cfg(windows)]
         let before: Option<String> = None;
-        match remuda::client::request(path, &request) {
+        match remuda::connection::local::request(path, &request) {
             Ok(Response::Value(report)) => {
                 println!("{report}");
                 if report.starts_with("reloaded:") {
@@ -1770,7 +1778,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) => fail(format!("cluster control: {error}")),
         },
         ClusterCommand::Remote(target) => {
-            let node = remote_node_label(remuda::hostname::hostname);
+            let node = remote_node_label(remuda::platform::hostname::hostname);
             cluster_remote(server, path, &node, target.as_deref())
         }
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
@@ -1949,7 +1957,7 @@ fn cluster_listen_foreground(
 }
 
 fn cluster_listen_off(server: &str, path: &Path) -> ExitCode {
-    match remuda::ipc::connect(path) {
+    match remuda::connection::ipc::connect(path) {
         Ok(_) => with_existing_daemon(server, path, |daemon_path| {
             match remuda::cluster::listener_control::stop(daemon_path) {
                 Ok(remuda_core::protocol::ListenerStatus::Off) => {
@@ -1972,7 +1980,7 @@ fn cluster_listen_off(server: &str, path: &Path) -> ExitCode {
                 )),
             }
         }),
-        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => {
             let config = match remuda::cluster::listener_control::config() {
                 Ok(config) => config.unwrap_or(ListenerConfig {
                     enabled: false,
@@ -2048,7 +2056,7 @@ fn cluster_status(server: &str, path: &Path) -> ExitCode {
 }
 
 fn print_cluster_listener_status(server: &str, path: &Path) -> ExitCode {
-    match remuda::ipc::connect(path) {
+    match remuda::connection::ipc::connect(path) {
         Ok(stream) => {
             drop(stream);
             with_existing_daemon(server, path, |daemon_path| {
@@ -2059,7 +2067,7 @@ fn print_cluster_listener_status(server: &str, path: &Path) -> ExitCode {
                 ExitCode::SUCCESS
             })
         }
-        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => {
             for line in cluster_listener_status_lines(None) {
                 println!("{line}");
             }
@@ -3204,7 +3212,7 @@ fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) ->
         match remuda::tui::run_local_browser(path, server, notice.take(), clustered) {
             Ok(false) => return ExitCode::SUCCESS,
             Ok(true) => {
-                let node = remote_node_label(remuda::hostname::hostname);
+                let node = remote_node_label(remuda::platform::hostname::hostname);
                 let result = cluster_remote(server, path, &node, None);
                 if result != ExitCode::SUCCESS {
                     return result;
@@ -3693,7 +3701,7 @@ fn cluster_leave(path: &Path, yes: bool) -> ExitCode {
         }
         Err(error) => return fail(format!("cluster leave: {error}")),
     }
-    let daemon_up = remuda::ipc::connect(path).is_ok();
+    let daemon_up = remuda::connection::ipc::connect(path).is_ok();
     if peers > 0 {
         let mut asked = leave::ask_peers();
         if matches!(asked, Ok(Asked::Refused(_))) && daemon_up {
@@ -5930,7 +5938,7 @@ fn run_session(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             cwd: None,
             env: None,
         };
-        match remuda::client::request(path, &request) {
+        match remuda::connection::local::request(path, &request) {
             Ok(Response::Value(made)) => ride(path, &made),
             other => fail(describe(other)),
         }
@@ -6047,7 +6055,7 @@ fn ride(path: &Path, name: &str) -> ExitCode {
 }
 
 fn ride_with_mouse(path: &Path, name: &str, mouse: bool) -> ExitCode {
-    match remuda::client::attach_with_mouse(path, name, mouse) {
+    match remuda::connection::local::attach_with_mouse(path, name, mouse) {
         Ok(Left::Detached) => {
             eprintln!(
                 "remuda: detached from {name} — still running, `remuda attach {name}` to go back"
@@ -6055,7 +6063,7 @@ fn ride_with_mouse(path: &Path, name: &str, mouse: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Left::Exited) => {
-            use remuda::client::{aftermath, Aftermath};
+            use remuda::connection::local::{aftermath, Aftermath};
             match aftermath(path, name) {
                 Aftermath::Running => eprintln!(
                     "remuda: the attach ended (a reload, a restart or an input failure); {name} is still running, `remuda attach {name}` to go back"
@@ -6077,7 +6085,7 @@ fn ride_with_mouse(path: &Path, name: &str, mouse: bool) -> ExitCode {
 /// daemon knows whether it was started with REMUDA_KEEP_EXITED, and `List` is
 /// where an exited session is dropped, so this reads the answer it just made.
 fn fate(path: &Path, name: &str) -> String {
-    match remuda::client::request(path, &Request::List) {
+    match remuda::connection::local::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) if sessions.iter().any(|s| s.name == name) => {
             "kept as dead, its last screen is in `remuda ls`".into()
         }
@@ -6094,7 +6102,7 @@ fn stop(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         Err(code) => return code,
     };
     let force = cli_flag(&values, "force");
-    match remuda::ipc::connect(path) {
+    match remuda::connection::ipc::connect(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => return fail(error),
         Err(error)
@@ -6209,7 +6217,7 @@ fn cli_flag(values: &serde_json::Map<String, serde_json::Value>, name: &str) -> 
 }
 
 fn session_count(path: &Path) -> usize {
-    match remuda::client::request(path, &Request::List) {
+    match remuda::connection::local::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) => sessions.len(),
         _ => 0,
     }
@@ -6224,7 +6232,7 @@ fn stop_notice(sessions: usize) -> String {
 /// process and scrollback and the whole Lua image with it, so an empty herd is
 /// the only case that goes without asking.
 fn confirm_losses(path: &Path) -> Result<(), String> {
-    let live = match remuda::client::request(path, &Request::List) {
+    let live = match remuda::connection::local::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) => sessions,
         // It cannot even list. That is itself the reason someone typed this.
         _ => return Ok(()),
@@ -6258,7 +6266,7 @@ fn confirm_losses(path: &Path) -> Result<(), String> {
 }
 
 fn stop_daemon(path: &Path, shutdown: Request) -> Result<(), String> {
-    let asked = remuda::client::request(path, &shutdown);
+    let asked = remuda::connection::local::request(path, &shutdown);
     if !matches!(&asked, Ok(Response::Ok)) {
         return Err(match asked {
             Ok(Response::Error(reason)) => reason,
@@ -6270,7 +6278,7 @@ fn stop_daemon(path: &Path, shutdown: Request) -> Result<(), String> {
     // The daemon closes host-backed sessions (up to 5 s) before it lets go.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
-        if remuda::ipc::connect(path).is_err() {
+        if remuda::connection::ipc::connect(path).is_err() {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -6306,10 +6314,10 @@ fn version_skew(argv: &[&str], path: &Path) -> Result<Option<String>, String> {
     {
         return Ok(None);
     }
-    if remuda::ipc::connect(path).is_err() {
+    if remuda::connection::ipc::connect(path).is_err() {
         return Ok(None);
     }
-    match remuda::client::request(path, &Request::Version) {
+    match remuda::connection::local::request(path, &Request::Version) {
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Err(error.to_string()),
         response => Ok(skew_notice(response)),
     }
@@ -6921,12 +6929,12 @@ fn with_extension_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCod
 
 /// Run a read-only command only against a daemon that already exists.
 fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode) -> ExitCode {
-    match remuda::ipc::connect(path) {
+    match remuda::connection::ipc::connect(path) {
         Ok(_) => f(path),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
             fail(error)
         }
-        Err(error) if remuda::ipc::may_start_daemon(path, &error) => fail(format!(
+        Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => fail(format!(
             "no daemon running for {server:?} (socket {}); start one with remuda run ... or remuda -e ...",
             path.display(),
         )),
@@ -6940,9 +6948,9 @@ fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode
 /// Connect, or start the daemon when nothing proves one is running. The one
 /// place a connect error is worded, so no caller blames a daemon that isn't.
 fn ensure_daemon(server: &str, path: &Path) -> Result<(), String> {
-    match remuda::ipc::connect(path) {
+    match remuda::connection::ipc::connect(path) {
         Ok(_) => Ok(()),
-        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => {
             if server == "default"
                 && (std::env::var_os("REMUDA_SESSION_ID").is_some()
                     || std::env::var_os("REMUDA_SESSION_CAPABILITY").is_some())
@@ -7325,7 +7333,8 @@ fn daemon_start_error(path: &Path, stderr_path: &Path, offset: u64, separator: &
 /// Report live sessions separately from registrations whose host could not
 /// be reached. An unavailable session stays visible for inspection.
 fn report_started_daemon(server: &str, path: &Path) {
-    let Ok(Response::Sessions(sessions)) = remuda::client::request(path, &Request::List) else {
+    let Ok(Response::Sessions(sessions)) = remuda::connection::local::request(path, &Request::List)
+    else {
         eprintln!("remuda: started a daemon for {server:?}; could not verify session state");
         return;
     };
@@ -7338,7 +7347,7 @@ fn report_started_daemon(server: &str, path: &Path) {
             running.push(session.name);
         }
     }
-    let inventory = remuda::client::request(path, &Request::SessionHostReservations);
+    let inventory = remuda::connection::local::request(path, &Request::SessionHostReservations);
     match inventory {
         Ok(Response::Value(names)) => {
             if let Ok(names) = serde_json::from_str::<Vec<String>>(&names) {
@@ -7476,7 +7485,7 @@ fn start_daemon(server: &str, path: &Path) -> Result<(), String> {
             &mut observed_log_bytes,
             &mut announced_lock_wait,
         );
-        if remuda::ipc::connect(path).is_ok() {
+        if remuda::connection::ipc::connect(path).is_ok() {
             // "remuda should always come up in daemon mode" — it already did.
             // What was missing was the line saying so.
             report_started_daemon(server, path);
@@ -7519,7 +7528,7 @@ fn open_unix_daemon_log(path: &Path) -> std::io::Result<fs::File> {
 /// The three-line list a person reads; also what `remuda ls` was inlining
 /// before `main` grew past clippy's line budget with `close` added.
 fn list_sessions(path: &Path, json: bool) -> ExitCode {
-    match remuda::client::request(path, &Request::List) {
+    match remuda::connection::local::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) if json => match sessions_json(&sessions) {
             Ok(text) => {
                 println!("{text}");
@@ -7594,7 +7603,7 @@ fn resize_session(path: &Path, name: &str, cols: &str, rows: &str) -> ExitCode {
         name: name.to_string(),
         size,
     };
-    match remuda::client::request(path, &request) {
+    match remuda::connection::local::request(path, &request) {
         Ok(Response::Ok) => ExitCode::SUCCESS,
         Ok(Response::Error(error)) => fail(error),
         other => fail(format!("resize failed: {}", describe(other))),
@@ -7693,7 +7702,7 @@ fn eval_mod_command_once(path: &Path, code: &str) -> ExitCode {
 }
 
 fn eval_request(path: &Path, code: &str, name: Option<&str>, mod_command: bool) -> ExitCode {
-    match remuda::client::request_with_secret_prompts(
+    match remuda::connection::local::request_with_secret_prompts(
         path,
         &Request::Eval {
             code: code.to_string(),
@@ -7779,8 +7788,10 @@ fn doc_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("rst");
     let encoded = serde_json::to_string(format).expect("format names are valid strings");
-    with_existing_daemon(server, path, |path| {
-        match remuda::client::request(
+    with_existing_daemon(
+        server,
+        path,
+        |path| match remuda::connection::local::request(
             path,
             &Request::Eval {
                 code: format!("return remuda._registry_dump({encoded})"),
@@ -7792,8 +7803,8 @@ fn doc_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             other => fail(describe(other)),
-        }
-    })
+        },
+    )
 }
 
 fn doc_cli_spec() -> remuda::cli_parse::Spec {
@@ -7849,7 +7860,7 @@ fn cli_usage_error(
 
 fn reload_mod_in_daemon(server: &str, path: &Path, name: &str) -> Result<(), String> {
     ensure_daemon(server, path)?;
-    match remuda::client::request(
+    match remuda::connection::local::request(
         path,
         &Request::Eval {
             code: format!("return remuda.reload({})", remuda::mcp::lua_string(name)),
@@ -9052,7 +9063,7 @@ fn repl(path: &Path) -> ExitCode {
 /// One REPL line. An error prints and the loop continues — a typo must not
 /// discard accumulated state.
 fn eval_line(path: &Path, code: &str) {
-    match remuda::client::request(
+    match remuda::connection::local::request(
         path,
         &Request::Eval {
             code: code.to_string(),
@@ -9078,7 +9089,7 @@ fn history_path() -> Option<std::path::PathBuf> {
 /// `send`, and `close`. Only `capture` (returns a screen) and `attach`
 /// (takes the connection over) need their own arm.
 fn simple_request(path: &Path, request: Request) -> ExitCode {
-    match remuda::client::request(path, &request) {
+    match remuda::connection::local::request(path, &request) {
         Ok(Response::Ok) => ExitCode::SUCCESS,
         Ok(response @ (Response::Busy | Response::WriteTimeout)) => {
             let (code, message) = input_write_failure(&response).expect("matched write failure");

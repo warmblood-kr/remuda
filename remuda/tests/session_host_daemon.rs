@@ -76,7 +76,7 @@ impl Daemon {
         }
         let daemon = Self(command.spawn().expect("spawn daemon"));
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&root.socket()).is_err() {
+        while remuda::connection::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -538,7 +538,7 @@ fn an_agent_hosted_by_an_earlier_daemon_cannot_stop_its_replacement() {
     let screen = run_in(&path, "agent", &stripped, "B");
     assert!(screen.contains("cannot stop this daemon"), "{screen}");
     assert!(
-        remuda::ipc::connect(&path).is_ok(),
+        remuda::connection::ipc::connect(&path).is_ok(),
         "the daemon was stopped"
     );
 

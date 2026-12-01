@@ -12,7 +12,7 @@ use super::opencode_tui::{
     ProcessIdentity,
 };
 use super::private_dir::PrivateDir;
-use remuda::net::http_client::{perform, HttpRequest};
+use remuda::connection::http::{perform, HttpRequest};
 
 const MAX_STDIN: u64 = 64 * 1024;
 const MAX_NOTICE: usize = 1024;

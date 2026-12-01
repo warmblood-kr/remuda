@@ -67,7 +67,7 @@ impl Home {
             .unwrap();
         self.daemon = Some(child);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&self.socket(), &Request::List).is_err() {
+        while remuda::connection::local::request(&self.socket(), &Request::List).is_err() {
             assert!(Instant::now() < deadline, "daemon did not start");
             thread::sleep(Duration::from_millis(20));
         }

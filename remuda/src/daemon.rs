@@ -12,10 +12,10 @@
 //! connection stops speaking the protocol and becomes a raw byte pipe, in both
 //! directions, until either end hangs up.
 
+use crate::connection::ipc::{self, Listener, Stream, TryClone};
+pub use crate::connection::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::image::Image;
-use crate::ipc::{self, Listener, Stream, TryClone};
-pub use crate::ipc::{runtime_dir, socket_path, socket_path_in};
-use crate::process_ancestry;
+use crate::platform::process::ancestry as process_ancestry;
 use crate::session::pty::PtyAgent;
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
@@ -155,8 +155,8 @@ pub(crate) fn keep_exited() -> bool {
 /// Where a user's own auto-loaded config lives (XDG `$XDG_CONFIG_HOME`,
 /// else the platform's config directory).
 fn user_config_path() -> Option<PathBuf> {
-    crate::storage::user_file_path_for(
-        crate::storage::Kind::Config,
+    crate::platform::storage::user_file_path_for(
+        crate::platform::storage::Kind::Config,
         "init.lua",
         cfg!(windows),
         &|name| std::env::var_os(name),
@@ -2745,11 +2745,11 @@ fn handle_eval(
     match image.eval_request(code, name, caller) {
         Ok(value) => match image.pending_replies().pending_id(&value) {
             Some(id) => deferred_reply(stream, reader, image, id),
-            None if value.len() > crate::reply_limit::MAX_REPLY_BYTES => reply(
+            None if value.len() > crate::connection::reply_limit::MAX_REPLY_BYTES => reply(
                 &stream,
                 &Response::error(format!(
                     "synchronous reply exceeds the {} MiB output limit ({} bytes)",
-                    crate::reply_limit::MAX_REPLY_BYTES / (1024 * 1024),
+                    crate::connection::reply_limit::MAX_REPLY_BYTES / (1024 * 1024),
                     value.len()
                 )),
             ),
@@ -3078,7 +3078,7 @@ fn deferred_reply(
             }
             #[cfg(windows)]
             {
-                crate::ipc::peer_disconnected(reader.borrow().get_ref()).unwrap_or(true)
+                crate::connection::ipc::peer_disconnected(reader.borrow().get_ref()).unwrap_or(true)
             }
         },
         |prompt, timeout| {
@@ -3253,7 +3253,7 @@ fn read_secret_answer_pipe(
             answer
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            crate::ipc::stop_reader(&stop_stream, &stop, || worker.is_finished());
+            crate::connection::ipc::stop_reader(&stop_stream, &stop, || worker.is_finished());
             let _ = worker.join();
             Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -3387,7 +3387,7 @@ fn read_line_answer_pipe(
             answer
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            crate::ipc::stop_reader(&stop_stream, &stop, || worker.is_finished());
+            crate::connection::ipc::stop_reader(&stop_stream, &stop, || worker.is_finished());
             let _ = worker.join();
             Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -4954,7 +4954,7 @@ impl std::io::Write for LimitedReplyWriter<'_> {
 }
 
 fn reply(mut stream: &Stream, response: &Response) -> std::io::Result<()> {
-    let wire_limit = crate::reply_limit::max_reply_wire_bytes();
+    let wire_limit = crate::connection::reply_limit::max_reply_wire_bytes();
     let mut line = Vec::with_capacity(1024);
     let serialized = serde_json::to_writer(
         LimitedReplyWriter {
@@ -5022,7 +5022,7 @@ mod tests {
     };
     #[cfg(not(windows))]
     use super::{AutoAddressDetector, ListenerStatus, ListenerTask};
-    use crate::process_ancestry::Ancestry;
+    use crate::platform::process::ancestry::Ancestry;
     use interprocess::local_socket::traits::Listener as _;
     use remuda_core::protocol::collapse_runs;
     use remuda_core::protocol::Response;
@@ -5065,7 +5065,7 @@ mod tests {
 
     fn read_adapter_response(path: &Path) -> Response {
         use std::io::BufRead as _;
-        let stream = crate::ipc::connect(path).expect("connect to shutdown adapter");
+        let stream = crate::connection::ipc::connect(path).expect("connect to shutdown adapter");
         let mut reader = std::io::BufReader::new(stream);
         let mut line = Vec::new();
         reader
@@ -5248,15 +5248,18 @@ mod tests {
 
     #[test]
     fn failed_process_enumeration_refuses_with_the_override_hint() {
-        let ancestry =
-            crate::process_ancestry::ancestry_from_parent_table(40, &[], |pid| match pid {
+        let ancestry = crate::platform::process::ancestry::ancestry_from_parent_table(
+            40,
+            &[],
+            |pid| match pid {
                 40 => Ok(Some((30, 100))),
                 30 => Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "process enumeration denied",
                 )),
                 _ => unreachable!(),
-            });
+            },
+        );
         let Ancestry::Unreadable { pid, error } = ancestry else {
             panic!("a process enumeration error must remain unreadable");
         };
@@ -5417,7 +5420,8 @@ mod tests {
         ));
         std::fs::create_dir_all(&scratch_dir).expect("create shutdown refusal test runtime");
         let socket_path = super::socket_path_in(&scratch_dir, "x");
-        let listener = crate::ipc::listen(&socket_path).expect("listen for shutdown refusal test");
+        let listener =
+            crate::connection::ipc::listen(&socket_path).expect("listen for shutdown refusal test");
         let shutdown_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let server_calls = Arc::clone(&shutdown_calls);
         let server = std::thread::spawn(move || {
@@ -5476,7 +5480,8 @@ mod tests {
         ));
         std::fs::create_dir_all(&scratch_dir).expect("create refusal adapter test runtime");
         let socket_path = super::socket_path_in(&scratch_dir, "x");
-        let listener = crate::ipc::listen(&socket_path).expect("listen for refusal adapter test");
+        let listener =
+            crate::connection::ipc::listen(&socket_path).expect("listen for refusal adapter test");
         let server = std::thread::spawn(move || {
             let stream = listener.accept().expect("accept refusal adapter client");
             let mut shutdown_called = false;

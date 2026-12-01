@@ -39,7 +39,7 @@ impl SshRemoteTransport {
     ) -> io::Result<Response> {
         self.0.request_peer(
             &target.registry_key,
-            crate::remote_front::WorkspacePeerSessionOp::Capture {
+            crate::connection::gateway::WorkspacePeerSessionOp::Capture {
                 name: wire_name.to_owned(),
                 instance_id: instance.to_owned(),
                 scrollback: 0,
@@ -58,7 +58,7 @@ impl RemoteTransport for SshRemoteTransport {
         let started = Instant::now();
         let sessions = match self.0.request_peer(
             &target.registry_key,
-            crate::remote_front::WorkspacePeerSessionOp::List,
+            crate::connection::gateway::WorkspacePeerSessionOp::List,
         )? {
             Response::Sessions(rows) => rows,
             Response::Error(reason) => return Err(io::Error::other(reason)),
@@ -157,7 +157,7 @@ impl RemoteTransport for SshRemoteTransport {
 impl RemoteInputTransport for SshRemoteTransport {
     fn send_input(&self, node: &str, request: &Request) -> io::Result<Response> {
         use crate::cluster::transport::peer_link::PeerLink as _;
-        use crate::remote_front::WorkspacePeerSessionOp;
+        use crate::connection::gateway::WorkspacePeerSessionOp;
         use crate::session::input::InputTransport as _;
         if !matches!(
             request,
@@ -203,7 +203,7 @@ impl RemoteInputTransport for SshRemoteTransport {
     }
 
     fn send_close(&self, node: &str, request: &Request) -> io::Result<Response> {
-        use crate::remote_front::WorkspacePeerSessionOp;
+        use crate::connection::gateway::WorkspacePeerSessionOp;
         let Request::Close {
             name,
             instance_id: Some(instance_id),
@@ -233,7 +233,7 @@ impl RemoteInputTransport for SshRemoteTransport {
     fn send_view(&self, node: &str, width: u16) -> io::Result<Response> {
         self.0.request_peer(
             node,
-            crate::remote_front::WorkspacePeerSessionOp::RenderedList { width },
+            crate::connection::gateway::WorkspacePeerSessionOp::RenderedList { width },
         )
     }
 }

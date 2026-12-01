@@ -71,7 +71,7 @@ impl Daemon {
                 .unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(15);
-        while remuda::ipc::connect(&root.socket()).is_err() {
+        while remuda::connection::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -153,5 +153,5 @@ fn version_hosts_without_a_daemon_fails_and_starts_none() {
     let out = root.remuda(&["version", "--hosts"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no daemon running"));
-    assert!(remuda::ipc::connect(&root.socket()).is_err());
+    assert!(remuda::connection::ipc::connect(&root.socket()).is_err());
 }

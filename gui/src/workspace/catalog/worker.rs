@@ -6,7 +6,7 @@ use crate::workspace::worker::{
     self as provider, read_worker_reply, read_worker_reply_with_abi, worker_deadline,
     write_worker_reply, write_worker_reply_with_abi, WORKER_ABI,
 };
-use remuda::remote_front::WorkspacePeerInfo as Peer;
+use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use std::time::Duration;
 
 const DIRECTORY_ABI: &str = "--remuda-gui-directory-abi-2";
@@ -60,11 +60,12 @@ pub(in crate::workspace) fn list_worker(abi: Option<&str>) -> i32 {
     let tagged = abi == Some(WORKER_ABI);
     worker_deadline();
     let path = remuda::daemon::socket_path("default");
-    let rows = match remuda::client::request(&path, &remuda_core::protocol::Request::List) {
-        Ok(remuda_core::protocol::Response::Sessions(rows)) => rows,
-        _ => return 1,
-    };
-    let view = match remuda::client::request_with_timeout(
+    let rows =
+        match remuda::connection::local::request(&path, &remuda_core::protocol::Request::List) {
+            Ok(remuda_core::protocol::Response::Sessions(rows)) => rows,
+            _ => return 1,
+        };
+    let view = match remuda::connection::local::request_with_timeout(
         &path,
         &remuda_core::protocol::Request::RenderedSessionList {
             width: SESSION_VIEW_WIDTH,

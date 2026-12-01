@@ -11,7 +11,7 @@ use remuda_core::{
 };
 use std::{io, path::PathBuf, time::Duration};
 
-pub const MAX_BATCH: usize = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+pub const MAX_BATCH: usize = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
 
 /// A transport must make exactly one attempt and must not log input bytes.
 pub trait InputTransport {
@@ -21,7 +21,7 @@ pub trait InputTransport {
 pub struct LocalInput(pub PathBuf);
 impl InputTransport for LocalInput {
     fn send(&mut self, request: &Request) -> io::Result<Response> {
-        crate::client::request_with_timeout(&self.0, request, Duration::from_secs(8))
+        crate::connection::local::request_with_timeout(&self.0, request, Duration::from_secs(8))
     }
 }
 

@@ -7,8 +7,10 @@
 //!
 //! Every handshake/frame failure consumes the connection: the stream is
 //! poisoned and later reads/writes refuse with [`io::ErrorKind::NotConnected`].
+use crate::platform::windows::security::{
+    create_private_root, verify_private_root, StorageDirectory,
+};
 use crate::session::host::endpoint::wire::{self, MAX_FRAME};
-use crate::windows_security::{create_private_root, verify_private_root, StorageDirectory};
 use sha2::{Digest, Sha256};
 use std::ffi::{c_void, OsStr};
 use std::io::{self, Read, Write};

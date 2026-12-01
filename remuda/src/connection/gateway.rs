@@ -1,6 +1,6 @@
 //! Restricted request front for later remote transports.
 
-use crate::ipc::TryClone as _;
+use crate::connection::ipc::TryClone as _;
 use interprocess::local_socket::traits::ListenerExt as _;
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::input::validate_batch;
@@ -142,7 +142,7 @@ pub(crate) fn forward_request_with_timeout(
     } else {
         None
     };
-    let response = crate::client::request_with_timeout(path, request, timeout)
+    let response = crate::connection::local::request_with_timeout(path, request, timeout)
         .map_err(|error| error.to_string())?;
     serde_json::to_vec(&response).map_err(|error| error.to_string())
 }
@@ -511,8 +511,8 @@ pub fn serve_local(path: &Path, daemon_path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn listen_front(path: &Path) -> std::io::Result<crate::ipc::Listener> {
-    let listener = crate::ipc::listen(path)?;
+fn listen_front(path: &Path) -> std::io::Result<crate::connection::ipc::Listener> {
+    let listener = crate::connection::ipc::listen(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -522,7 +522,7 @@ fn listen_front(path: &Path) -> std::io::Result<crate::ipc::Listener> {
 }
 
 fn accept_front_connection(
-    listener: &crate::ipc::Listener,
+    listener: &crate::connection::ipc::Listener,
     daemon_path: &Path,
     active: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> std::io::Result<()> {
@@ -534,7 +534,7 @@ fn accept_front_connection(
 }
 
 fn dispatch_connection(
-    mut stream: crate::ipc::Stream,
+    mut stream: crate::connection::ipc::Stream,
     daemon_path: &Path,
     active: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> std::io::Result<()> {
@@ -576,7 +576,10 @@ impl Drop for ConnectionSlot {
     }
 }
 
-fn serve_connection(mut stream: crate::ipc::Stream, daemon_path: &Path) -> std::io::Result<()> {
+fn serve_connection(
+    mut stream: crate::connection::ipc::Stream,
+    daemon_path: &Path,
+) -> std::io::Result<()> {
     let (read_done, read_timer) = timeout_timer(&stream, CONNECTION_TIMEOUT)?;
     let mut frame = Vec::new();
     let limited = (&mut stream).take((MAX_FRAME_BYTES + 1) as u64);
@@ -627,20 +630,23 @@ fn request_timeout(request: &Request) -> std::time::Duration {
 }
 
 fn timeout_timer(
-    stream: &crate::ipc::Stream,
+    stream: &crate::connection::ipc::Stream,
     timeout: std::time::Duration,
 ) -> std::io::Result<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)> {
     let wake_stream = stream.try_clone()?;
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let timer = std::thread::spawn(move || {
         if done_rx.recv_timeout(timeout).is_err() {
-            crate::ipc::wake(&wake_stream);
+            crate::connection::ipc::wake(&wake_stream);
         }
     });
     Ok((done_tx, timer))
 }
 
-fn write_response(stream: &mut crate::ipc::Stream, reply: Vec<u8>) -> std::io::Result<()> {
+fn write_response(
+    stream: &mut crate::connection::ipc::Stream,
+    reply: Vec<u8>,
+) -> std::io::Result<()> {
     stream.write_all(&reply)?;
     stream.write_all(b"\n")?;
     stream.flush()
@@ -1418,7 +1424,7 @@ mod tests {
             let stream = listener.incoming().next().unwrap().unwrap();
             let _ = serve_connection(stream, Path::new("unused-daemon-socket"));
         });
-        let mut client = crate::ipc::connect(&socket).unwrap();
+        let mut client = crate::connection::ipc::connect(&socket).unwrap();
         client.write_all(b"{\"type\":").unwrap();
         let start = std::time::Instant::now();
         let mut byte = [0];
@@ -1453,11 +1459,11 @@ mod tests {
         });
         let mut clients = Vec::new();
         for _ in 0..MAX_CONNECTIONS {
-            let mut client = crate::ipc::connect(&socket).unwrap();
+            let mut client = crate::connection::ipc::connect(&socket).unwrap();
             client.write_all(b"{").unwrap();
             clients.push(client);
         }
-        let mut overflow = crate::ipc::connect(&socket).unwrap();
+        let mut overflow = crate::connection::ipc::connect(&socket).unwrap();
         let _ = worker.join();
         let mut reply = Vec::new();
         overflow.read_to_end(&mut reply).unwrap();

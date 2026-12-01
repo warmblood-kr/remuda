@@ -166,7 +166,7 @@ fn stop_reports_and_preserves_a_reservation_with_unverifiable_ownership() {
         "{stderr}"
     );
     assert!(stderr.contains("Restart in the same runtime"), "{stderr}");
-    assert!(remuda::ipc::connect(&daemon.socket()).is_err());
+    assert!(remuda::connection::ipc::connect(&daemon.socket()).is_err());
 
     let out = daemon.cli(&["-e", "return 1"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -235,7 +235,7 @@ fn autostart_after_a_crash_names_the_sessions_it_found() {
 /// running, no daemon, or one that ended. Only a host-backed one survives.
 #[test]
 fn an_ended_attach_tells_a_lost_daemon_from_an_ended_session() {
-    use remuda::client::{aftermath, Aftermath};
+    use remuda::connection::local::{aftermath, Aftermath};
     for mode in MODES {
         let mut daemon = Parity::start(mode);
         sleeper(&daemon);
@@ -262,14 +262,15 @@ fn an_ended_attach_tells_a_lost_daemon_from_an_ended_session() {
 }
 
 /// Hold a tracked attach open, as a human terminal does.
-fn attach(daemon: &Parity, name: &str) -> remuda::ipc::Stream {
+fn attach(daemon: &Parity, name: &str) -> remuda::connection::ipc::Stream {
     use std::io::{BufRead, BufReader, Write};
-    let mut stream = remuda::ipc::connect(&daemon.socket()).expect("connect");
+    let mut stream = remuda::connection::ipc::connect(&daemon.socket()).expect("connect");
     let mut line = serde_json::to_string(&Request::AttachTracked { name: name.into() }).unwrap();
     line.push('\n');
     stream.write_all(line.as_bytes()).unwrap();
     stream.flush().unwrap();
-    let mut reader = BufReader::new(remuda::ipc::TryClone::try_clone(&stream).expect("clone"));
+    let mut reader =
+        BufReader::new(remuda::connection::ipc::TryClone::try_clone(&stream).expect("clone"));
     let mut ack = String::new();
     reader.read_line(&mut ack).unwrap();
     assert!(

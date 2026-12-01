@@ -7,7 +7,7 @@
 //! `--yes`, only prints what it would undo.
 
 use crate::cli_parse::{self, ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
-use crate::sqlite_migrate::{self, Applied};
+use crate::platform::sqlite::migrate::{self as sqlite_migrate, Applied};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use remuda_core::protocol::{Request, Response};
@@ -121,7 +121,7 @@ pub fn run(server: &str, socket: &Path, args: &[&str]) -> ExitCode {
         Ok((verb, _)) => verb,
         Err(code) => return finish(&out, code),
     };
-    if crate::ipc::connect(socket).is_err() {
+    if crate::connection::ipc::connect(socket).is_err() {
         eprintln!(
             "remuda: db {verb} needs the remuda daemon, and none is running for {server:?}; start it with `remuda run ...` or `remuda -e 1`, then retry"
         );
@@ -130,7 +130,7 @@ pub fn run(server: &str, socket: &Path, args: &[&str]) -> ExitCode {
     let request = Request::Db {
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
     };
-    match crate::client::request(socket, &request) {
+    match crate::connection::local::request(socket, &request) {
         Ok(Response::CommandResult {
             exit_code,
             stdout_base64,
@@ -212,7 +212,7 @@ fn plain(what: &str, text: &str) -> Result<(), String> {
     }
 }
 
-/// An existing database `MOD/NAME.db`, opened through `crate::sqlite`.
+/// An existing database `MOD/NAME.db`, opened through `crate::platform::sqlite`.
 fn open_existing(
     root: &Path,
     owner: &str,
@@ -225,8 +225,8 @@ fn open_existing(
     if !path.is_file() {
         return Err(format!("no database {owner}/{name}.db"));
     }
-    let conn =
-        crate::sqlite::open(&dir, &format!("{name}.db")).map_err(|error| format!("io: {error}"))?;
+    let conn = crate::platform::sqlite::open(&dir, &format!("{name}.db"))
+        .map_err(|error| format!("io: {error}"))?;
     Ok((path, conn))
 }
 

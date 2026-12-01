@@ -154,12 +154,12 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
 
 #[cfg(not(windows))]
 fn write_sidecar(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::fs_atomic::write_atomic_lua_private(path, bytes)
+    crate::platform::fs::atomic::write_atomic_lua_private(path, bytes)
 }
 
 #[cfg(windows)]
 fn write_sidecar(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::fs_atomic::write_atomic_private(path, bytes)
+    crate::platform::fs::atomic::write_atomic_private(path, bytes)
 }
 
 #[cfg(test)]

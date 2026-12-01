@@ -26,10 +26,10 @@ pub enum AfterUpgrade {
 
 /// Reload the daemon at `socket` into `installed`, unless it already runs it.
 pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
-    if crate::ipc::connect(socket).is_err() {
+    if crate::connection::ipc::connect(socket).is_err() {
         return AfterUpgrade::NoDaemon;
     }
-    let running = match crate::client::request(socket, &Request::Version) {
+    let running = match crate::connection::local::request(socket, &Request::Version) {
         Ok(Response::Value(build)) => Some(build),
         _ => None,
     };
@@ -43,7 +43,7 @@ pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
         check: false,
     };
     let before = super::post_check::config_error_before(socket);
-    match crate::client::request(socket, &request) {
+    match crate::connection::local::request(socket, &request) {
         Ok(Response::Value(report)) if report.starts_with("reloaded:") => {
             let checked = super::post_check::post_check(
                 socket,

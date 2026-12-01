@@ -40,7 +40,7 @@ pub fn post_check(
         .next()
         .and_then(|line| line.strip_prefix("reloaded: "))
         .and_then(|line| line.strip_suffix(" now serves this socket"));
-    match crate::client::request(socket, &Request::Version) {
+    match crate::connection::local::request(socket, &Request::Version) {
         Ok(Response::Value(build)) if Some(build.as_str()) == target || target.is_none() => {
             lines.push(format!("daemon now {build}"));
         }
@@ -68,7 +68,7 @@ pub fn post_check(
         .filter_map(|line| line.split_once(": "))
         .map(|(name, rest)| (name, rest.starts_with("now unreachable")))
         .collect();
-    match crate::client::request(socket, &Request::List) {
+    match crate::connection::local::request(socket, &Request::List) {
         Ok(Response::Sessions(sessions)) => {
             let reachable = |name: &str| {
                 sessions
@@ -142,7 +142,7 @@ fn config_status(socket: &Path, deadline: Duration) -> Config {
                        return (s.ready and 'done' or 'loading') .. '\\t' .. (s.diagnostic or '')";
     let until = Instant::now() + deadline;
     loop {
-        let answer = crate::client::request(
+        let answer = crate::connection::local::request(
             socket,
             &Request::Eval {
                 code: ASK.into(),

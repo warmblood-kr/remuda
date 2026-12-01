@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use remuda::net::http_client::{perform, HttpRequest};
+use remuda::connection::http::{perform, HttpRequest};
 
 use super::private_dir::{CreatedFile, PrivateDir};
 
@@ -331,20 +331,23 @@ fn opencode_file_name() -> &'static str {
 /// Resolve `opencode` once: PATH first, then the installer's per-user location.
 fn opencode_program() -> Result<PathBuf, String> {
     resolve_opencode(
-        remuda::find_command::find_on_path("opencode"),
+        remuda::platform::process::find_command::find_on_path("opencode"),
         home_dir(),
         &executable_file,
     )
 }
 
 fn resolve_opencode(
-    found: Result<String, remuda::find_command::Refusal>,
+    found: Result<String, remuda::platform::process::find_command::Refusal>,
     home: Option<PathBuf>,
     is_executable: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, String> {
     match found {
         Ok(path) => Ok(PathBuf::from(path)),
-        Err(remuda::find_command::Refusal::NotFound(_) | remuda::find_command::Refusal::NoPath) => {
+        Err(
+            remuda::platform::process::find_command::Refusal::NotFound(_)
+            | remuda::platform::process::find_command::Refusal::NoPath,
+        ) => {
             let fallback = home
                 .filter(|home| home.is_absolute())
                 .map(|home| {
@@ -371,7 +374,7 @@ fn server_command(opencode: &Path, password: &str) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     configure_auth(&mut command, password);
-    remuda::child_guard::harden(&mut command);
+    remuda::platform::process::child_guard::harden(&mut command);
     command
 }
 
@@ -829,7 +832,7 @@ fn random_hex(bytes: usize) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda::find_command::Refusal;
+    use remuda::platform::process::find_command::Refusal;
 
     #[test]
     fn reads_only_the_fixed_sessions_current_model() {

@@ -77,7 +77,7 @@ impl Root {
             .unwrap();
         let socket = daemon::socket_path_in(&self.0, "s");
         let deadline = Instant::now() + PATIENCE;
-        while remuda::ipc::connect(&socket).is_err() {
+        while remuda::connection::ipc::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -258,7 +258,7 @@ fn listen(root: &Root) -> std::net::SocketAddr {
         },
     )
     .unwrap();
-    remuda::client::request(
+    remuda::connection::local::request(
         &daemon::socket_path_in(&root.0, "s"),
         &remuda_core::protocol::Request::ClusterListener(remuda_core::protocol::ListenerOp::Reload),
     )

@@ -277,7 +277,7 @@ fn serve_tui(
     // Keep the app-server and any descendants in a group the session CLI can
     // reap together. Linux also gets the kernel parent-death signal; on other
     // Unix hosts the watcher below notices when this CLI is orphaned.
-    remuda::child_guard::harden(&mut server_command);
+    remuda::platform::process::child_guard::harden(&mut server_command);
     let mut server = match server_command.spawn() {
         Ok(child) => child,
         Err(error) => {

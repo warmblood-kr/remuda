@@ -183,7 +183,7 @@ fn new_registers_the_launch_when_its_reply_cannot_be_delivered() {
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
     {
-        let mut stream = remuda::ipc::connect(&path).expect("connect");
+        let mut stream = remuda::connection::ipc::connect(&path).expect("connect");
         let mut line = serde_json::to_string(&Request::NewWithInstance {
             name: Some("orphan".into()),
             command: Vec::new(),

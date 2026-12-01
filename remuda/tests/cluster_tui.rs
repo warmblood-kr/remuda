@@ -70,7 +70,7 @@ impl PrivateDaemon {
 
     fn wait_ready(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&self.path(), &Request::List).is_err() {
+        while remuda::connection::local::request(&self.path(), &Request::List).is_err() {
             if let Some(status) = self.child.try_wait().unwrap() {
                 panic!("private daemon exited before binding: {status}");
             }
@@ -234,7 +234,7 @@ fn stopped_daemon_input_becomes_uncertain_and_later_input_recovers() {
 
     let mut daemon = PrivateDaemon::start();
     daemon.wait_ready();
-    let response = remuda::client::request(
+    let response = remuda::connection::local::request(
         &daemon.path(),
         &Request::New {
             name: Some("tui-session".into()),
@@ -250,14 +250,15 @@ fn stopped_daemon_input_becomes_uncertain_and_later_input_recovers() {
     )
     .unwrap();
     assert!(matches!(response, Response::Value(name) if name == "tui-session"));
-    let instance_id = match remuda::client::request(&daemon.path(), &Request::List).unwrap() {
-        Response::Sessions(sessions) => sessions
-            .into_iter()
-            .find(|session| session.name == "tui-session")
-            .and_then(|session| session.instance_id)
-            .expect("the session instance id is listed"),
-        other => panic!("unexpected List response: {other:?}"),
-    };
+    let instance_id =
+        match remuda::connection::local::request(&daemon.path(), &Request::List).unwrap() {
+            Response::Sessions(sessions) => sessions
+                .into_iter()
+                .find(|session| session.name == "tui-session")
+                .and_then(|session| session.instance_id)
+                .expect("the session instance id is listed"),
+            other => panic!("unexpected List response: {other:?}"),
+        };
 
     let mut tui = TuiPty::start(&daemon.runtime);
     tui.wait_for("tui-session", Duration::from_secs(5));
@@ -304,7 +305,7 @@ fn stopped_daemon_input_becomes_uncertain_and_later_input_recovers() {
     daemon.resume();
     tui.writer.write_all(b"second line\r").unwrap();
     tui.wait_for("got:second line", Duration::from_secs(15));
-    let close = remuda::client::request(
+    let close = remuda::connection::local::request(
         &daemon.path(),
         &Request::Close {
             name: "tui-session".into(),
@@ -335,7 +336,7 @@ fn empty_cluster_tree_shows_live_local_node_status() {
 fn local_tree_lists_and_captures_a_session_from_a_private_daemon() {
     let mut daemon = PrivateDaemon::start();
     daemon.wait_ready();
-    let response = remuda::client::request(
+    let response = remuda::connection::local::request(
         &daemon.path(),
         &Request::New {
             name: Some("tree-session".into()),
@@ -385,7 +386,7 @@ fn local_tree_frame_uses_daemon_registered_decorations_and_depth() {
     ));
     daemon.wait_ready();
     for name in ["tree-parent", "tree-child"] {
-        let response = remuda::client::request(
+        let response = remuda::connection::local::request(
             &daemon.path(),
             &Request::New {
                 name: Some(name.into()),
@@ -432,7 +433,7 @@ fn typing_stays_responsive_while_the_local_view_decorator_is_slow() {
         "#,
     ));
     daemon.wait_ready();
-    let response = remuda::client::request(
+    let response = remuda::connection::local::request(
         &daemon.path(),
         &Request::New {
             name: Some("slow-session".into()),
@@ -480,7 +481,7 @@ fn strip_sgr(text: &str) -> String {
 fn local_daemon_composer_input_appears_once_in_capture() {
     let mut daemon = PrivateDaemon::start();
     daemon.wait_ready();
-    let response = remuda::client::request(
+    let response = remuda::connection::local::request(
         &daemon.path(),
         &Request::New {
             name: Some("composer-session".into()),
@@ -496,14 +497,15 @@ fn local_daemon_composer_input_appears_once_in_capture() {
     )
     .unwrap();
     assert!(matches!(response, Response::Value(name) if name == "composer-session"));
-    let instance_id = match remuda::client::request(&daemon.path(), &Request::List).unwrap() {
-        Response::Sessions(sessions) => sessions
-            .into_iter()
-            .find(|session| session.name == "composer-session")
-            .and_then(|session| session.instance_id)
-            .expect("List must expose the running session instance id"),
-        other => panic!("unexpected List response: {other:?}"),
-    };
+    let instance_id =
+        match remuda::connection::local::request(&daemon.path(), &Request::List).unwrap() {
+            Response::Sessions(sessions) => sessions
+                .into_iter()
+                .find(|session| session.name == "composer-session")
+                .and_then(|session| session.instance_id)
+                .expect("List must expose the running session instance id"),
+            other => panic!("unexpected List response: {other:?}"),
+        };
 
     let keymap = remuda::keybindings::fetch(&daemon.path(), Duration::from_secs(3)).unwrap();
     let mut composer = LineComposer::default();
@@ -525,14 +527,14 @@ fn local_daemon_composer_input_appears_once_in_capture() {
         .enqueue(&mut queue, "composer-session", &instance_id, bytes, now)
         .unwrap();
     let result = sender.attempt_due(&mut queue, now, |request| {
-        remuda::client::request(&daemon.path(), request)
+        remuda::connection::local::request(&daemon.path(), request)
     });
     assert!(matches!(result, Some(QueueEvent::Sent { seq: 1, .. })));
     assert_eq!(queue.items().next().unwrap().state, QueueState::Sent);
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let screen = loop {
-        let screen = match remuda::client::request(
+        let screen = match remuda::connection::local::request(
             &daemon.path(),
             &Request::Capture {
                 name: "composer-session".into(),
@@ -559,7 +561,7 @@ fn local_daemon_composer_input_appears_once_in_capture() {
 fn lost_sequence_rotates_client_before_the_next_line() {
     let mut daemon = PrivateDaemon::start();
     daemon.wait_ready();
-    let response = remuda::client::request(
+    let response = remuda::connection::local::request(
         &daemon.path(),
         &Request::New {
             name: Some("recovery-session".into()),
@@ -575,14 +577,15 @@ fn lost_sequence_rotates_client_before_the_next_line() {
     )
     .unwrap();
     assert!(matches!(response, Response::Value(name) if name == "recovery-session"));
-    let instance_id = match remuda::client::request(&daemon.path(), &Request::List).unwrap() {
-        Response::Sessions(sessions) => sessions
-            .into_iter()
-            .find(|session| session.name == "recovery-session")
-            .and_then(|session| session.instance_id)
-            .expect("List must expose the running session instance id"),
-        other => panic!("unexpected List response: {other:?}"),
-    };
+    let instance_id =
+        match remuda::connection::local::request(&daemon.path(), &Request::List).unwrap() {
+            Response::Sessions(sessions) => sessions
+                .into_iter()
+                .find(|session| session.name == "recovery-session")
+                .and_then(|session| session.instance_id)
+                .expect("List must expose the running session instance id"),
+            other => panic!("unexpected List response: {other:?}"),
+        };
 
     let now = Instant::now();
     let mut sender = InputSender::with_client_id([0x31; 16]);
@@ -628,13 +631,13 @@ fn lost_sequence_rotates_client_before_the_next_line() {
     assert_eq!(next.seq, 1);
     assert_ne!(next.client_id, first_client);
     let result = sender.attempt_due(&mut queue, now + Duration::from_secs(11), |request| {
-        remuda::client::request(&daemon.path(), request)
+        remuda::connection::local::request(&daemon.path(), request)
     });
     assert!(matches!(result, Some(QueueEvent::Sent { seq: 1, .. })));
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let screen = loop {
-        let screen = match remuda::client::request(
+        let screen = match remuda::connection::local::request(
             &daemon.path(),
             &Request::Capture {
                 name: "recovery-session".into(),

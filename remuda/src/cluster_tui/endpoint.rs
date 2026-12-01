@@ -34,7 +34,9 @@ impl Endpoint {
 
     pub(super) fn request(&self, request: &Request, timeout: Duration) -> io::Result<Response> {
         match self {
-            Self::Daemon(path) => crate::client::request_with_timeout(path, request, timeout),
+            Self::Daemon(path) => {
+                crate::connection::local::request_with_timeout(path, request, timeout)
+            }
             Self::Ssh { root, .. } => root.request(request),
         }
     }
@@ -82,7 +84,7 @@ impl Endpoint {
     }
 
     pub(super) fn update_status(&self, status: &mut Status, root: bool, peer: Option<String>) {
-        use crate::remote_front::WorkspacePeerSessionOp;
+        use crate::connection::gateway::WorkspacePeerSessionOp;
         match self {
             Self::Daemon(path) => status.update(if root {
                 Some(Node::local(path))

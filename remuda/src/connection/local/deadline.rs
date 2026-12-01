@@ -28,7 +28,7 @@ pub fn request_with_deadline(
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::ipc::Stream;
+    use crate::connection::ipc::Stream;
     use interprocess::{
         local_socket::{traits::Stream as _, ConnectOptions},
         ConnectWaitMode,
@@ -70,7 +70,7 @@ mod unix {
     fn connect(path: &Path, deadline: &Deadline) -> io::Result<Stream> {
         use std::os::fd::{AsFd, AsRawFd};
         let stream = ConnectOptions::new()
-            .name(crate::ipc::name(path)?)
+            .name(crate::connection::ipc::name(path)?)
             .wait_mode(ConnectWaitMode::Timeout(deadline.remaining()?))
             .nonblocking_stream(true)
             .connect_sync()?;
@@ -115,7 +115,7 @@ mod unix {
                 Err(error) => return Err(error),
             }
         }
-        let limit = crate::reply_limit::max_reply_wire_bytes();
+        let limit = crate::connection::reply_limit::max_reply_wire_bytes();
         let mut bytes = Vec::with_capacity(8192);
         let mut chunk = [0; 8192];
         loop {
@@ -183,7 +183,7 @@ mod unix {
                 .unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             }
-            let listener = crate::ipc::listen(&endpoint.0).unwrap();
+            let listener = crate::connection::ipc::listen(&endpoint.0).unwrap();
             let server = std::thread::spawn(move || {
                 for _ in 0..8 {
                     let mut stream = listener.accept().unwrap();
@@ -281,7 +281,7 @@ mod unix {
         #[test]
         fn exhausted_connect_budget_sends_no_request_bytes() {
             let endpoint = Endpoint::new();
-            let listener = crate::ipc::listen(&endpoint.0).unwrap();
+            let listener = crate::connection::ipc::listen(&endpoint.0).unwrap();
             let server = std::thread::spawn(move || {
                 let mut stream = listener.accept().unwrap();
                 stream
@@ -307,7 +307,7 @@ mod unix {
         #[test]
         fn connect_and_read_share_the_original_budget() {
             let endpoint = Endpoint::new();
-            let listener = crate::ipc::listen(&endpoint.0).unwrap();
+            let listener = crate::connection::ipc::listen(&endpoint.0).unwrap();
             let (release, wait) = std::sync::mpsc::channel();
             let server = std::thread::spawn(move || {
                 let _stream = listener.accept().unwrap();
@@ -338,7 +338,7 @@ mod unix {
         #[test]
         fn a_peer_that_never_reads_cannot_hold_a_large_write() {
             let endpoint = Endpoint::new();
-            let listener = crate::ipc::listen(&endpoint.0).unwrap();
+            let listener = crate::connection::ipc::listen(&endpoint.0).unwrap();
             let (release, wait) = std::sync::mpsc::channel();
             let server = std::thread::spawn(move || {
                 let _stream = listener.accept().unwrap();

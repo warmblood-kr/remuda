@@ -208,9 +208,12 @@ fn assert_private_window_at(scratch: &Scratch, public: PathBuf, boundary: Bounda
         ));
         reply(&stream, &Response::Value(crate::dist::BUILD_VERSION.into())).unwrap();
     });
-    let response =
-        crate::client::request_with_timeout(&public, &Request::Version, harness.remaining())
-            .unwrap();
+    let response = crate::connection::local::request_with_timeout(
+        &public,
+        &Request::Version,
+        harness.remaining(),
+    )
+    .unwrap();
     assert!(matches!(response, Response::Value(_)));
     server.join().unwrap();
     drop(owner);
@@ -773,7 +776,7 @@ fn staged_startup_queued_clients_are_served_after_publish() {
     // One more client through the published name, behind the queued ones.
     let remaining = deadline.saturating_duration_since(Instant::now());
     assert!(matches!(
-        crate::client::request_with_timeout(&public, &Request::Version, remaining),
+        crate::connection::local::request_with_timeout(&public, &Request::Version, remaining),
         Ok(Response::Value(_))
     ));
     for stream in queued {

@@ -12,7 +12,9 @@
 //! batch at a time — the schedule ticker and any other caller queued behind
 //! it still gets a turn between batches.
 
-use crate::child_guard;
+pub(crate) mod ancestry;
+pub mod child_guard;
+pub mod find_command;
 use crate::image::Image;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
@@ -311,13 +313,14 @@ pub fn checked_cwd(
     // relative PATH entry finds a file planted there. Search here instead,
     // absolute entries only, and start that exact file.
     if path.is_relative() {
-        let found = crate::find_command::find_on_path(program).map_err(|_| {
-            format!(
-                "{word} with cwd could not find {} on PATH. \
+        let found =
+            crate::platform::process::find_command::find_on_path(program).map_err(|_| {
+                format!(
+                    "{word} with cwd could not find {} on PATH. \
                  Next: pass the full path of the program.",
-                crate::find_command::shown(program)
-            )
-        })?;
+                    crate::platform::process::find_command::shown(program)
+                )
+            })?;
         argv[0] = found;
     }
     Ok(Some(dir.to_path_buf()))

@@ -1,7 +1,7 @@
 //! Lua options and callbacks for the HTTP APIs.
 
+use crate::connection::http::{validate_pin_only, HttpRequest};
 use crate::image::Image;
-use crate::net::http_client::{validate_pin_only, HttpRequest};
 use std::time::Duration;
 
 fn tls_options(

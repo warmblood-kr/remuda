@@ -3,8 +3,8 @@
 mod deadline;
 pub use deadline::request_with_deadline;
 
-use crate::ipc::{self, Stream, TryClone};
-use crate::reply_limit::max_reply_wire_bytes;
+use crate::connection::ipc::{self, Stream, TryClone};
+use crate::connection::reply_limit::max_reply_wire_bytes;
 #[cfg(unix)]
 use interprocess::local_socket::traits::Stream as _;
 use remuda_core::protocol::{Request, Response};
@@ -2918,7 +2918,7 @@ mod tests {
     #[cfg(unix)]
     use super::{read_response_with_timeout, request_with_timeout};
     #[cfg(unix)]
-    use crate::ipc;
+    use crate::connection::ipc;
     #[cfg(unix)]
     use interprocess::local_socket::traits::Listener as _;
     use remuda_core::protocol::{
@@ -3271,7 +3271,7 @@ mod tests {
 
     #[test]
     fn hold_keys_returns_by_pty_write_timeout_when_peer_never_drains() {
-        use crate::ipc::TryClone as _;
+        use crate::connection::ipc::TryClone as _;
         use interprocess::local_socket::traits::Listener as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::mpsc;
@@ -3292,7 +3292,7 @@ mod tests {
         ))
         .to_path_buf();
 
-        let listener = crate::ipc::listen(&path).expect("listen on a local pipe");
+        let listener = crate::connection::ipc::listen(&path).expect("listen on a local pipe");
         let (accepted_tx, accepted_rx) = mpsc::sync_channel(1);
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let peer = std::thread::spawn(move || {
@@ -3301,7 +3301,7 @@ mod tests {
             release_rx.recv().expect("release the undrained peer");
             drop(stream);
         });
-        let stream = crate::ipc::connect(&path).expect("connect Hold");
+        let stream = crate::connection::ipc::connect(&path).expect("connect Hold");
         accepted_rx
             .recv_timeout(TEST_DEADLINE)
             .expect("pipe peer did not accept Hold");
@@ -3351,16 +3351,12 @@ mod tests {
     #[test]
     fn reply_reader_rejects_a_line_over_the_shared_reply_limit() {
         use super::read_response;
-        use crate::ipc;
-        use crate::reply_limit::max_reply_wire_bytes;
+        use crate::connection::ipc;
+        use crate::connection::reply_limit::max_reply_wire_bytes;
         use interprocess::local_socket::traits::Listener as _;
         use std::io::Write;
 
-        let path = std::path::PathBuf::from(format!(
-            "/tmp/r-reply-{}-{}.sock",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
+        let path = std::path::PathBuf::from(format!("/tmp/r-reply-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = ipc::listen(&path).unwrap();
         let server = std::thread::spawn(move || {
@@ -3384,7 +3380,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn response_is_read_when_peer_closes_before_timeout_is_set() {
-        use crate::ipc;
+        use crate::connection::ipc;
         use std::io::Write;
 
         let path = std::env::temp_dir().join(format!(
@@ -3431,7 +3427,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let listener = crate::ipc::listen(&path).unwrap();
+        let listener = crate::connection::ipc::listen(&path).unwrap();
         let server = std::thread::spawn(move || {
             let _stream = listener.incoming().next().unwrap().unwrap();
             std::thread::sleep(Duration::from_millis(250));

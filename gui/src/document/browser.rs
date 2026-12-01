@@ -2326,7 +2326,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
                 &session,
                 &instance,
                 url.as_str(),
-                |request| remuda::client::request(&socket, &request),
+                |request| remuda::connection::local::request(&socket, &request),
             )
             .map_err(|error| error.to_string())?;
             (Some(node), bytes)

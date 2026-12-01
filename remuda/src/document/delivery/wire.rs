@@ -164,7 +164,7 @@ pub fn decode_reply(response: Response) -> io::Result<Reply> {
 }
 
 pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> {
-    crate::client::request_with_timeout(socket, request, Duration::from_secs(3))
+    crate::connection::local::request_with_timeout(socket, request, Duration::from_secs(3))
 }
 
 #[cfg(test)]

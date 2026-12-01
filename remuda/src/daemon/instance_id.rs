@@ -26,7 +26,7 @@ pub(super) fn load_or_create(path: &Path) -> io::Result<String> {
     let mut bytes = [0u8; HEX_LEN / 2];
     getrandom::fill(&mut bytes).map_err(|error| io::Error::other(format!("entropy: {error}")))?;
     let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    crate::fs_atomic::write_atomic_exact_mode(path, id.as_bytes(), 0o600)?;
+    crate::platform::fs::atomic::write_atomic_exact_mode(path, id.as_bytes(), 0o600)?;
     Ok(id)
 }
 

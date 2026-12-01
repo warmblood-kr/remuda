@@ -606,7 +606,7 @@ impl PtyAgent {
         // remuda/tests/pty_survives_daemon_death.rs, which pins it. On Windows
         // the session's job ends its assigned child and descendants started
         // after assignment.
-        crate::child_guard::documented_pty_hangup_accident();
+        crate::platform::process::child_guard::documented_pty_hangup_accident();
         drop(pair.slave); // Or the master never sees EOF when the child exits.
 
         let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer().map_err(io)?));

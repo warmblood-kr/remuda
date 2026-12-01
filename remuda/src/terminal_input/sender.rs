@@ -1,5 +1,5 @@
 use super::queue::{InputQueue, InputTarget, PendingBatch, QueueEvent, SendOutcome};
-use crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+use crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::input::{InputError, InputOutcome, MAX_INPUT_BYTES};
 use std::collections::{HashMap, HashSet};
@@ -217,7 +217,7 @@ impl InputSender {
             } else {
                 INPUT_SEND_TIMEOUT
             };
-            crate::client::request_with_timeout(path, request, timeout)
+            crate::connection::local::request_with_timeout(path, request, timeout)
         })
     }
 
@@ -251,7 +251,9 @@ impl InputSender {
         let request = input_request(&batch);
         let result = send(&request);
         let outcome = input_receipt(&result).unwrap_or_else(|| match result {
-            Ok(Response::Error(reason)) if reason == crate::client::EMPTY_REPLY_ERROR => {
+            Ok(Response::Error(reason))
+                if reason == crate::connection::local::EMPTY_REPLY_ERROR =>
+            {
                 SendOutcome::IoFailure(reason)
             }
             Ok(Response::Error(reason)) => SendOutcome::Error(reason),
@@ -875,7 +877,7 @@ mod tests {
         let now = Instant::now();
         let mut sender = InputSender::with_client_id([7; 16]);
         let mut queue = InputQueue::default();
-        let limit = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+        let limit = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
         let seqs = sender
             .enqueue_remote(
                 &mut queue,
@@ -1157,7 +1159,7 @@ mod tests {
         let now = Instant::now();
         let mut sender = InputSender::with_client_id([7; 16]);
         let mut queue = InputQueue::default();
-        let limit = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+        let limit = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
         sender
             .enqueue_remote(
                 &mut queue,
@@ -1229,7 +1231,7 @@ mod tests {
         let mut first_request = None;
         let oversize = Response::Error(format!(
             "remote Input batch exceeds {} bytes",
-            crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES
+            crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES
         ));
         for attempt in 0..=super::super::queue::MAX_IO_RETRIES {
             let attempt_at = now + Duration::from_secs(u64::from(attempt));

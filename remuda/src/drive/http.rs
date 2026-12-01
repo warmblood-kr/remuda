@@ -133,7 +133,7 @@ impl DaemonSource {
             args: args.to_vec(),
             input_base64: None,
         };
-        let reply = crate::client::request(&self.socket, &request).map_err(|error| {
+        let reply = crate::connection::local::request(&self.socket, &request).map_err(|error| {
             StoreError::new(Kind::Io, format!("daemon request failed: {error}"))
         })?;
         match reply {

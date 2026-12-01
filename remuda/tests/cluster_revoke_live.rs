@@ -107,7 +107,7 @@ impl PrivateNode {
 
     fn wait_ready(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&self.daemon_path(), &Request::List).is_err() {
+        while remuda::connection::local::request(&self.daemon_path(), &Request::List).is_err() {
             if let Some(status) = self.child.try_wait().unwrap() {
                 panic!("private daemon exited before binding: {status}");
             }
@@ -195,7 +195,7 @@ impl ListenerProcess {
             },
         )
         .unwrap();
-        let response = remuda::client::request(
+        let response = remuda::connection::local::request(
             &remuda::daemon::socket_path_in(&self.runtime, &self.name),
             &Request::ClusterListener(remuda_core::protocol::ListenerOp::Reload),
         )

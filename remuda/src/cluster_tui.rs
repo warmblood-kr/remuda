@@ -1,7 +1,7 @@
 //! Cluster tree for local sessions and read-only remote snapshots. Kept
 //! separate from the herd TUI so its navigation cannot change that workflow.
 
-use crate::client::RawMode;
+use crate::connection::local::RawMode;
 use crate::net::browser::DocumentRequest;
 use crate::terminal_input::{
     paste_input, to_bytes, unsupported_request_reason, BracketedPasteCapture,
@@ -5849,7 +5849,7 @@ mod tests {
         let clock = ManualClock::new();
         let mut ui = selected_remote_ui(&clock, remote_screen("body"));
         ui.enter_selected(clock.now());
-        let draft = "x".repeat(crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES);
+        let draft = "x".repeat(crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES);
         ui.composer.restore_draft(&draft);
         ui.key(crossterm::event::KeyCode::Enter);
         assert_eq!(ui.composer.text(), draft);
@@ -8016,7 +8016,7 @@ mod tests {
 
         let clock = ManualClock::new();
         let mut ui = selected_remote_ui(&clock, remote_screen("remote"));
-        let limit = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+        let limit = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
         let text = "x".repeat(limit + 1);
         let transport = FakeRemoteInput::new(Response::Uncertain);
         key_event(&mut ui, KeyCode::Char('k'), KeyModifiers::NONE, clock.now());
@@ -11053,7 +11053,7 @@ mod tests {
     #[test]
     fn failed_remote_paste_chunk_drops_later_chunks_with_one_notice() {
         let clock = ManualClock::new();
-        let limit = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+        let limit = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
         let oversize = Response::Error(format!("remote Input batch exceeds {limit} bytes"));
         let mut ui = make_ui("studio", sessions(), clock.now());
         let mut snapshot = remote_snapshot(

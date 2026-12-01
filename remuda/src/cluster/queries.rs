@@ -142,7 +142,7 @@ fn capture_remote(
 /// Upper bound for one remote send line. This is the receiver's batch bound,
 /// and it is the text length: the receiver appends the one Return, so a sender
 /// that adds its own newline would submit twice.
-pub const MAX_REMOTE_SEND_BYTES: usize = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
+pub const MAX_REMOTE_SEND_BYTES: usize = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
 
 /// The result of a remote-aware send.
 #[derive(Clone, Debug, PartialEq, Eq)]

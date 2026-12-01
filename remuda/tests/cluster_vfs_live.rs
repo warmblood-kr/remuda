@@ -97,7 +97,7 @@ impl Node {
             .stderr(Stdio::inherit());
         self.child = Some(command.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::client::request(&self.daemon_path(), &Request::List).is_err() {
+        while remuda::connection::local::request(&self.daemon_path(), &Request::List).is_err() {
             assert!(Instant::now() < deadline, "private daemon did not start");
             thread::sleep(Duration::from_millis(20));
         }
@@ -118,7 +118,7 @@ impl Node {
             },
         )
         .unwrap();
-        remuda::client::request(
+        remuda::connection::local::request(
             &self.daemon_path(),
             &Request::ClusterListener(remuda_core::protocol::ListenerOp::Reload),
         )
@@ -133,7 +133,7 @@ impl Node {
     /// Kill the daemon but keep the node's files (`kill` is also `Drop`'s).
     fn kill_daemon_only(&self) {
         let path = self.daemon_path();
-        let _ = remuda::client::request(
+        let _ = remuda::connection::local::request(
             &path,
             &Request::Shutdown {
                 requester_daemon_id: None,
@@ -144,7 +144,7 @@ impl Node {
             },
         );
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda::ipc::connect(&path).is_ok() {
+        while remuda::connection::ipc::connect(&path).is_ok() {
             assert!(Instant::now() < deadline, "daemon did not stop");
             thread::sleep(Duration::from_millis(20));
         }
@@ -1384,7 +1384,7 @@ fn vfs_writes_survive_a_reload_to_the_older_build_and_back() {
         wait_for_body(&b, uri, body);
     }
     // The daemon serving now may not be `a`'s child: stop it by request.
-    let _ = remuda::client::request(
+    let _ = remuda::connection::local::request(
         &a.daemon_path(),
         &Request::Shutdown {
             requester_daemon_id: None,

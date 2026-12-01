@@ -282,7 +282,7 @@ fn set(env: Env, name: &str) -> Option<PathBuf> {
 
 // Platform and environment are arguments so every arm runs on any host.
 fn data_home_for(windows: bool, env: Env) -> Option<PathBuf> {
-    crate::storage::base_dir_for(crate::storage::Kind::Data, windows, env).ok()
+    crate::platform::storage::base_dir_for(crate::platform::storage::Kind::Data, windows, env).ok()
 }
 
 fn cache_path_for(windows: bool, env: Env) -> PathBuf {

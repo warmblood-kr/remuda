@@ -401,7 +401,7 @@ pub(crate) fn test_snapshot(overrides: &str) -> Snapshot {
 pub fn fetch(path: &Path, timeout: Duration) -> Result<Snapshot, String> {
     wait_for_snapshot(timeout, |remaining| {
         let request = snapshot_request();
-        match crate::client::request_with_timeout(path, &request, remaining)
+        match crate::connection::local::request_with_timeout(path, &request, remaining)
             .map_err(|e| e.to_string())?
         {
             remuda_core::protocol::Response::Value(json) => Snapshot::from_json(&json),

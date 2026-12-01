@@ -163,7 +163,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    crate::fs_atomic::write_atomic_private(path, bytes)
+    crate::platform::fs::atomic::write_atomic_private(path, bytes)
 }
 
 #[cfg(windows)]
@@ -309,7 +309,7 @@ fn check_private_metadata(_meta: &fs::Metadata, description: &str, path: &Path) 
 
 #[cfg(not(windows))]
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::fs_atomic::write_atomic_exact_mode(path, bytes, 0o600)
+    crate::platform::fs::atomic::write_atomic_exact_mode(path, bytes, 0o600)
 }
 
 /// Verify an existing private directory without creating it.

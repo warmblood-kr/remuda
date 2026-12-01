@@ -11,7 +11,7 @@ use interprocess::local_socket::traits::StreamCommon as _;
 use remuda_core::session::registry::{LiveSessionProcess, SessionAttribution};
 use std::io;
 
-pub(crate) fn peer_pid(stream: &crate::ipc::Stream) -> io::Result<Option<u32>> {
+pub(crate) fn peer_pid(stream: &crate::connection::ipc::Stream) -> io::Result<Option<u32>> {
     #[cfg(target_os = "macos")]
     {
         use interprocess::local_socket::Stream;
@@ -61,7 +61,7 @@ pub(crate) fn peer_pid(stream: &crate::ipc::Stream) -> io::Result<Option<u32>> {
 /// handle keeps it from being reused while the caller holds it.
 #[cfg(windows)]
 pub(crate) fn current_peer(
-    stream: &crate::ipc::Stream,
+    stream: &crate::connection::ipc::Stream,
     accepted: std::time::SystemTime,
 ) -> Option<(u32, crate::session::jobs::Opened)> {
     use crate::session::jobs::{file_time, peer_is_current, Opened};

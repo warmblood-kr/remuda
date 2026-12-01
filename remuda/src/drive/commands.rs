@@ -368,7 +368,7 @@ pub fn run(server: &str, socket: &Path, args: &[&str], command: &str) -> ExitCod
         Ok(parsed) => parsed,
         Err(code) => return finish(out, code),
     };
-    if crate::ipc::connect(socket).is_err() {
+    if crate::connection::ipc::connect(socket).is_err() {
         eprintln!(
             "remuda: {command} {verb} needs the remuda daemon, and none is running for {server:?}; start it with `remuda run ...` or `remuda -e 1`, then retry"
         );
@@ -413,7 +413,7 @@ pub fn run(server: &str, socket: &Path, args: &[&str], command: &str) -> ExitCod
         args: forward(&verb, &values),
         input_base64: input,
     };
-    let (code, stdout, stderr) = match crate::client::request(socket, &request) {
+    let (code, stdout, stderr) = match crate::connection::local::request(socket, &request) {
         Ok(Response::CommandResult {
             exit_code,
             stdout_base64,
@@ -457,7 +457,7 @@ pub fn drain_in_daemon(socket: &Path) -> Result<u8, String> {
         args: vec!["drain".into(), "--timeout".into(), timeout],
         input_base64: None,
     };
-    match crate::client::request(socket, &request) {
+    match crate::connection::local::request(socket, &request) {
         Ok(Response::CommandResult {
             exit_code,
             stdout_base64,
@@ -559,7 +559,7 @@ pub(crate) fn daemon_call(
         args,
         input_base64: input.map(|bytes| BASE64.encode(bytes)),
     };
-    decode_answer(crate::client::request(socket, &request))
+    decode_answer(crate::connection::local::request(socket, &request))
 }
 
 /// Turn the daemon's reply into (exit, stdout, one-line stderr). Pure, so the

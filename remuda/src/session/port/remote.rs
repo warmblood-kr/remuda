@@ -243,7 +243,7 @@ impl Drop for RemoteKeys {
 impl KeyStream for RemoteKeys {
     fn keys(&self, bytes: &[u8]) -> io::Result<()> {
         self.check()?;
-        if bytes.len() > crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES {
+        if bytes.len() > crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES {
             return Err(io::Error::other(
                 "remote input exceeds the batch limit; nothing was queued",
             ));

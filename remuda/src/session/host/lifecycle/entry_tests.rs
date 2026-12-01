@@ -108,7 +108,7 @@ fn missing_required_capability_refuses_before_any_controller_mutation() {
             agent: "fixture".into(),
             cwd: path.to_string_lossy().into(),
         };
-        crate::fs_atomic::write_atomic_lua_private(
+        crate::platform::fs::atomic::write_atomic_lua_private(
             &path.join("session.json"),
             &serde_json::to_vec(&manifest).unwrap(),
         )

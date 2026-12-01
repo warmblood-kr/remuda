@@ -573,10 +573,10 @@ impl VfsStore {
     /// backup. Without `run`, only say what it would undo. Afterwards this
     /// daemon stops using the index, so it cannot upgrade it again.
     pub fn index_downgrade(&self, to: u32, run: bool) -> VfsResult<String> {
-        use crate::sqlite_migrate as migrate;
+        use crate::platform::sqlite::migrate;
         let _guard = self.lock()?;
         let corrupt = |error: String| VfsError::new(VfsErrorKind::Corrupt, error);
-        let mut conn = crate::sqlite::open(&self.root, index::DB_FILE)?;
+        let mut conn = crate::platform::sqlite::open(&self.root, index::DB_FILE)?;
         let from = migrate::version(&conn).map_err(corrupt)?;
         if to >= from {
             return Err(corrupt(format!(

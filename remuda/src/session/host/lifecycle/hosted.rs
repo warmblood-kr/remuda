@@ -147,7 +147,12 @@ fn read_symlink(path: &Path) -> io::Result<Option<PathBuf>> {
 fn managed_default_socket(socket: &Path) -> bool {
     std::env::var_os("REMUDA_RUNTIME_DIR").is_none()
         && (!cfg!(target_os = "macos") || std::env::var_os("XDG_RUNTIME_DIR").is_none())
-        && socket.parent() == Some(crate::ipc::runtime_dir().join("remuda").as_path())
+        && socket.parent()
+            == Some(
+                crate::connection::ipc::runtime_dir()
+                    .join("remuda")
+                    .as_path(),
+            )
 }
 
 #[cfg(target_os = "macos")]

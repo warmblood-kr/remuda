@@ -19,7 +19,7 @@ fn eventually<T>(mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 fn marker(root: &Path, name: &str) {
-    crate::fs_atomic::write_atomic_lua_private(&root.join(name), b"1").unwrap();
+    crate::platform::fs::atomic::write_atomic_lua_private(&root.join(name), b"1").unwrap();
 }
 pub(super) fn cut(stage: &str) {
     if std::env::var("REMUDA_TEST_BIRTH_CUT").ok().as_deref() != Some(stage) {
@@ -198,7 +198,7 @@ impl Fixture {
             lease,
             launch: RawValue::from_string(raw).unwrap(),
         };
-        crate::fs_atomic::write_atomic_lua_private(
+        crate::platform::fs::atomic::write_atomic_lua_private(
             &root.join("bootstrap.json"),
             &serde_json::to_vec(&bootstrap).unwrap(),
         )
@@ -477,14 +477,14 @@ fn wrong_payload_lease_store_or_required_schema_refuses_before_endpoint_and_chil
                     .as_array_mut()
                     .unwrap()
                     .push("future-owner-v2".into());
-                crate::fs_atomic::write_atomic_lua_private(
+                crate::platform::fs::atomic::write_atomic_lua_private(
                     &fixture.root.join("inventory/inventory.json"),
                     &serde_json::to_vec(&index).unwrap(),
                 )
                 .unwrap();
             }
         }
-        crate::fs_atomic::write_atomic_lua_private(
+        crate::platform::fs::atomic::write_atomic_lua_private(
             &fixture.root.join("bootstrap.json"),
             &serde_json::to_vec(&bootstrap).unwrap(),
         )

@@ -5,11 +5,10 @@
 //! crate already proves. Cargo enforces the direction: `remuda-core` does not
 //! depend on this crate and cannot be made to.
 
-pub mod child_guard;
 pub mod cli_parse;
 pub mod cli_spec_check;
-pub mod client;
 pub mod cluster;
+pub mod platform;
 pub use cluster::queries as cluster_api;
 mod cluster_lua;
 pub mod cluster_remote;
@@ -18,25 +17,18 @@ pub mod cmd_arguments;
 #[doc(hidden)]
 pub mod codex_observer;
 pub mod connection;
-pub(crate) mod credential;
 pub mod daemon;
 pub mod db_cli;
 pub(crate) mod db_lua;
 pub mod dist;
 pub mod document;
 pub mod drive;
-pub mod find_command;
-pub(crate) mod fs_atomic;
-pub mod fs_lock;
-pub mod hostname;
 pub mod image;
-pub mod ipc;
 pub mod json;
 pub mod keybindings;
 pub mod mcp;
 pub mod mouse;
 pub mod native_permissions;
-#[allow(clippy::disallowed_types)]
 pub mod net;
 pub mod node_status;
 #[doc(hidden)]
@@ -44,20 +36,13 @@ pub use cluster::transport::noise;
 pub mod packages;
 pub mod pending;
 pub mod permission_overlay;
-pub mod process;
-mod process_ancestry;
 #[cfg(unix)]
 pub mod reload;
-pub mod remote_front;
-pub mod reply_limit;
 pub mod script;
 pub mod session;
-pub mod sqlite;
-pub(crate) mod sqlite_migrate;
 pub use connection::ssh as ssh_workspace;
 #[cfg(unix)]
 mod staged_socket;
-pub(crate) mod storage;
 mod terminal_input;
 pub mod terminal_link;
 mod terminal_output;
@@ -67,7 +52,6 @@ pub mod tui;
 mod tui_documents;
 pub mod tui_workspace;
 mod vfs_lua;
-pub(crate) mod windows_security;
 pub mod workspace;
 
 /// Path used to persist command history for the REPL binary.
@@ -81,6 +65,10 @@ pub fn repl_history_path() -> Option<std::path::PathBuf> {
     )
 }
 
+pub use connection::gateway as remote_front;
+pub use connection::ipc;
+pub use connection::local as client;
+pub use connection::reply_limit;
 pub use document::{
     delivery as document_delivery, html as document_html, markdown as document_markdown,
 };
@@ -88,6 +76,13 @@ pub use drive::{
     commands as vfs_cli, directory_sync as vfs_sync_files, http as vfs_serve,
     publish as vfs_publish,
 };
+pub use platform::fs::lock as fs_lock;
+pub use platform::hostname;
+pub use platform::process;
+pub use platform::process::child_guard;
+pub use platform::process::find_command;
+pub use platform::sqlite;
+pub(crate) use platform::storage;
 pub use portable_pty::CommandBuilder;
 #[doc(hidden)]
 pub use session::host as session_host;

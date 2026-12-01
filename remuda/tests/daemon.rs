@@ -11,7 +11,7 @@
 //! remuda, and that is not circular — the pty under the test is this crate's,
 //! the terminal under test is the binary's.
 
-use remuda::ipc::TryClone;
+use remuda::connection::ipc::TryClone;
 use remuda::{client, daemon, ipc, CommandBuilder, PtyAgent, SystemClock};
 #[cfg(not(windows))]
 use remuda_core::protocol::{ListenerOp, ListenerStatus};
@@ -155,7 +155,7 @@ fn daemon_at(path: &Path) -> impl Drop {
     });
 
     let deadline = Instant::now() + PATIENCE;
-    while remuda::ipc::connect(path).is_err() {
+    while remuda::connection::ipc::connect(path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound {path:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -1811,7 +1811,7 @@ fn session_identity_survives_as_a_new_value_after_daemon_restart_and_output_vers
     })
     .expect("encode front request");
     let front_capture: Response = serde_json::from_slice(
-        &remuda::remote_front::forward_frame(&socket, &front_request)
+        &remuda::connection::gateway::forward_frame(&socket, &front_request)
             .expect("front forwards capture"),
     )
     .expect("decode front response");
@@ -6356,7 +6356,7 @@ fn stop_stops_a_daemon_and_leaves_the_next_command_free_to_start_one() {
     assert!(out.status.success(), "restart failed: {said}");
     assert!(said.contains("stopped the daemon"), "{said}");
     assert!(
-        remuda::ipc::connect(&path).is_err(),
+        remuda::connection::ipc::connect(&path).is_err(),
         "the daemon is still answering after restart"
     );
     assert!(daemon.left_on_its_own(), "it did not exit 0 on its own");
@@ -6433,7 +6433,7 @@ fn stop_refuses_to_kill_a_live_session_without_being_told_twice() {
         "it did not name what it would lose: {said}"
     );
     assert!(
-        remuda::ipc::connect(&path).is_ok(),
+        remuda::connection::ipc::connect(&path).is_ok(),
         "the daemon died despite refusing"
     );
 
@@ -6498,7 +6498,10 @@ fn force_stop_requires_a_caller_outside_the_target_daemon_sessions() {
         screen.contains("terminal outside"),
         "missing outside-terminal guidance: {screen}"
     );
-    assert!(remuda::ipc::connect(&path).is_ok(), "the daemon died");
+    assert!(
+        remuda::connection::ipc::connect(&path).is_ok(),
+        "the daemon died"
+    );
     let stopped = remuda(&dir, &["-s", "s", "stop", "--force"]);
     assert!(stopped.status.success(), "{stopped:?}");
     assert!(daemon.left_on_its_own(), "daemon did not exit");
@@ -6616,7 +6619,10 @@ fn shutdown_uses_peer_ancestry_when_session_environment_is_stripped() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(raw_screen.contains("ok"), "raw helper failed: {raw_screen}");
-    assert!(remuda::ipc::connect(&path).is_ok(), "daemon was stopped");
+    assert!(
+        remuda::connection::ipc::connect(&path).is_ok(),
+        "daemon was stopped"
+    );
 
     let stopped = client::request(
         &path,
@@ -6750,7 +6756,7 @@ fn a_session_can_stop_a_different_private_daemon() {
         "different daemon was not stopped"
     );
     assert!(
-        remuda::ipc::connect(&path_a).is_ok(),
+        remuda::connection::ipc::connect(&path_a).is_ok(),
         "the session's own daemon was stopped"
     );
     let stopped_a = client::request(

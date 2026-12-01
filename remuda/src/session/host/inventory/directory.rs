@@ -15,7 +15,7 @@ pub(super) struct Directory {
     #[cfg(unix)]
     handle: File,
     #[cfg(windows)]
-    handle: crate::windows_security::StorageDirectory,
+    handle: crate::platform::windows::security::StorageDirectory,
 }
 impl Directory {
     pub fn create(path: &Path) -> io::Result<Self> {
@@ -28,7 +28,7 @@ impl Directory {
         #[cfg(windows)]
         {
             Ok(Self {
-                handle: crate::windows_security::create_private_root(path)?,
+                handle: crate::platform::windows::security::create_private_root(path)?,
             })
         }
     }
@@ -43,7 +43,7 @@ impl Directory {
         #[cfg(windows)]
         {
             Ok(Self {
-                handle: crate::windows_security::verify_private_root(path)?,
+                handle: crate::platform::windows::security::verify_private_root(path)?,
             })
         }
     }

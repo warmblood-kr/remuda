@@ -1,5 +1,5 @@
 //! Session queries and terminal input through a local daemon or a cluster peer.
-use crate::client::{self, Hold};
+use crate::connection::local::{self as client, Hold};
 use remuda_core::protocol::{Request, Response};
 use std::io;
 use std::path::Path;
@@ -144,7 +144,7 @@ impl SessionPort for Path {
     }
 
     fn probe(&self) -> io::Result<()> {
-        crate::ipc::connect(self).map(|_| ())
+        crate::connection::ipc::connect(self).map(|_| ())
     }
 
     fn probe_verdict(&self, error: &io::Error) -> (bool, bool) {

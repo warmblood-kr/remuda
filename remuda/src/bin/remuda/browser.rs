@@ -151,7 +151,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
                 Ok(_) => None,
                 Err(_) => Some(Outcome::Unknown),
             },
-            None => match remuda::client::request_with_deadline(
+            None => match remuda::connection::local::request_with_deadline(
                 &socket,
                 &request,
                 Duration::from_secs(4),

@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "docs" / "install-butler.sh"
 DAEMON_RS = ROOT / "remuda" / "src" / "daemon.rs"
-STORAGE_RS = ROOT / "remuda" / "src" / "storage.rs"
+STORAGE_RS = ROOT / "remuda" / "src" / "platform" / "storage.rs"
 
 for path in (INSTALLER, DAEMON_RS, STORAGE_RS):
     if not path.is_file():
@@ -65,7 +65,7 @@ rust_config_subdir = re.search(
     r'fn unix_subdir\(self\)[\s\S]*?Self::Config => "([^"]+)"', storage_rs
 )
 rust_config_file = re.search(
-    r'user_file_path_for\(\s*crate::storage::Kind::Config,\s*"([^"]+)"',
+    r'user_file_path_for\(\s*crate::platform::storage::Kind::Config,\s*"([^"]+)"',
     daemon_rs,
     re.S,
 )
