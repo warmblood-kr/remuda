@@ -1033,6 +1033,11 @@ impl CatalogState {
         self.sessions.mark_stale();
         self.loading = false;
         workspace.list_failures = 0;
+        let mut issuers = nodes.iter().filter(|node| node.issuer);
+        self.primary_fingerprint = issuers
+            .next()
+            .filter(|node| !node.fingerprint.is_empty() && issuers.next().is_none())
+            .map(|node| node.fingerprint.clone());
         workspace
             .node_failures
             .retain(|fingerprint, _| nodes.iter().any(|node| &node.fingerprint == fingerprint));
@@ -1073,7 +1078,8 @@ impl CatalogState {
                                     decoration: team
                                         .as_ref()
                                         .and_then(crate::session_team_decoration),
-                                    leader: team.and_then(|team| team.leader),
+                                    leader: team.as_ref().and_then(|team| team.leader.clone()),
+                                    remote_leader: team.and_then(|team| team.remote_leader),
                                 }
                             })
                             .collect()
@@ -1099,6 +1105,7 @@ impl CatalogState {
                 let mut remote = previous_sessions.remove(&fingerprint).unwrap_or_default();
                 let observed = remote.rows.observe(rows.ok_or(())).is_ok();
                 remote.status.state = if observed {
+                    remote.status.last_updated_at = Some(std::time::SystemTime::now());
                     Reachability::Reachable
                 } else if *misses >= 3 || remote.status.state == Reachability::Unknown {
                     Reachability::Offline

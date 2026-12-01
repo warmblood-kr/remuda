@@ -42,8 +42,8 @@ use theme::theme;
 #[cfg(test)]
 use workspace_catalog::PeerSessions;
 use workspace_catalog::{
-    CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
-    DisconnectedCatalog, SessionCatalogSource, SplitCatalog,
+    CatalogCoordinator, CatalogDirectory, CatalogEffect, CatalogInterest, CatalogState,
+    CatalogTarget, DisconnectedCatalog, SessionCatalogSource, SplitCatalog,
 };
 use workspace_node_ops::{NativeNodeOperations, NodeOperations, NodeTarget};
 use workspace_platform::WorkspacePlatform;
@@ -62,6 +62,7 @@ mod windows_icon;
 mod windows_input;
 
 const WORKER_ABI: &str = "--remuda-gui-worker-abi-1";
+const DIRECTORY_ABI: &str = "--remuda-gui-directory-abi-2";
 gpui_kit::assets::icon_assets!(
     WorkspaceIcons,
     [
@@ -143,6 +144,8 @@ struct Session {
     decoration: Option<SessionDecoration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     leader: Option<remuda_core::registry::TeamLeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_leader: Option<remuda_core::registry::RemoteTeamLeader>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +215,9 @@ fn session_rows(
             let decoration = decoration
                 .filter(|value| !value.detail.is_empty() || value.glyph != "●")
                 .or_else(|| team.as_ref().and_then(session_team_decoration));
+            let (leader, remote_leader) = team
+                .map(|team| (team.leader, team.remote_leader))
+                .unwrap_or_default();
             Session {
                 name: row.name,
                 instance_id: row.instance_id,
@@ -219,7 +225,8 @@ fn session_rows(
                 unavailable: row.unavailable,
                 mouse_tracking: row.mouse_tracking,
                 decoration,
-                leader: team.and_then(|team| team.leader),
+                leader,
+                remote_leader,
             }
         })
         .collect()
@@ -254,9 +261,14 @@ impl SessionCatalogSource for WorkerCatalog {
         )
     }
 
-    fn peers(&self) -> Result<Vec<Peer>, String> {
+    fn directory(&self) -> Result<CatalogDirectory, String> {
         let path = std::env::current_exe().map_err(|error| error.to_string())?;
-        Self::fetch(path, &["--internal-nodes-worker", WORKER_ABI])
+        let output = provider::output(
+            &path,
+            &["--internal-nodes-worker", DIRECTORY_ABI],
+            provider::TIMEOUT,
+        )?;
+        read_worker_reply_with_abi(&output, DIRECTORY_ABI)
     }
 
     fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String> {
@@ -361,11 +373,20 @@ fn peer_worker(fingerprint: &str, tagged: bool) -> i32 {
 
 // A missing cluster is the normal local-only case; other errors are not.
 fn discover_peers() -> std::io::Result<Vec<Peer>> {
-    remuda_native::cluster::snapshot().map(peers_from_snapshot)
+    discover_directory().map(|directory| directory.peers)
 }
 
-fn peers_from_snapshot(snapshot: Option<remuda_native::cluster::ClusterSnapshot>) -> Vec<Peer> {
-    snapshot.map(Peer::from_snapshot).unwrap_or_default()
+fn discover_directory() -> std::io::Result<CatalogDirectory> {
+    remuda_native::cluster::snapshot().map(directory_from_snapshot)
+}
+
+fn directory_from_snapshot(
+    snapshot: Option<remuda_native::cluster::ClusterSnapshot>,
+) -> CatalogDirectory {
+    snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
+        primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
+        peers: Peer::from_snapshot(snapshot),
+    })
 }
 
 fn node_status_worker(peer: Option<String>) -> i32 {
@@ -398,10 +419,11 @@ fn fetch_node_status(
     read_worker_reply(&bytes).map_err(std::io::Error::other)
 }
 
-fn nodes_worker(tagged: bool) -> i32 {
+fn nodes_worker(abi: Option<&str>) -> i32 {
     worker_deadline();
-    match discover_peers() {
-        Ok(rows) => write_worker_reply(&rows, tagged),
+    match discover_directory() {
+        Ok(directory) if abi == Some(DIRECTORY_ABI) => write_worker_reply_with_abi(&directory, abi),
+        Ok(directory) => write_worker_reply(&directory.peers, abi == Some(WORKER_ABI)),
         Err(_) => 1,
     }
 }
@@ -1507,9 +1529,7 @@ fn main() {
         });
     }
     if std::env::args().nth(1).as_deref() == Some("--internal-nodes-worker") {
-        std::process::exit(nodes_worker(
-            std::env::args().nth(2).as_deref() == Some(WORKER_ABI),
-        ));
+        std::process::exit(nodes_worker(std::env::args().nth(2).as_deref()));
     }
     if std::env::args().nth(1).as_deref() == Some("--internal-peer-worker") {
         let tagged = std::env::args().nth(3).as_deref() == Some(WORKER_ABI);
@@ -2236,7 +2256,7 @@ mod tests {
     #[test]
     fn node_snapshot_keeps_membership_states_and_local_only_is_empty() {
         use remuda_native::cluster::{ClusterSnapshot, NodeIdentity, Registry};
-        assert!(peers_from_snapshot(None).is_empty());
+        assert!(directory_from_snapshot(None).peers.is_empty());
         let entries = serde_json::json!([
             {"node_fp":"self","static_pubkey":"x","state":"admitted","version":1,"by":"self"},
             {"node_fp":"peer1","static_pubkey":"x","state":"admitted","version":1,"by":"self"},
@@ -2253,7 +2273,9 @@ mod tests {
             },
             aliases: [("peer1".into(), "alpha".into())].into_iter().collect(),
         };
-        let peers = peers_from_snapshot(Some(snapshot));
+        let directory = directory_from_snapshot(Some(snapshot));
+        assert_eq!(directory.primary_fingerprint.as_deref(), Some("self"));
+        let peers = directory.peers;
         assert_eq!(peers[0], peer("peer1", "alpha"));
         assert_eq!(peers[1].fingerprint, "peer2");
         assert!(!peers[1].admitted);
@@ -2654,7 +2676,13 @@ mod tests {
         gui.catalog_state.node_refresh.invalidate();
         gui.catalog_state
             .nodes_sender
-            .send((old, Ok(vec![peer("wrong", "stale")])))
+            .send((
+                old,
+                Ok(CatalogDirectory {
+                    peers: vec![peer("wrong", "stale")],
+                    ..Default::default()
+                }),
+            ))
             .unwrap();
         gui.drain();
         assert!(gui.catalog_state.nodes_loading);
@@ -2679,6 +2707,7 @@ mod tests {
             mouse_tracking: false,
             decoration: None,
             leader: None,
+            remote_leader: None,
         }
     }
     #[test]

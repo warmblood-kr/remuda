@@ -685,12 +685,28 @@ impl LocalGui {
                 };
                 let openable = session.alive && !session.unavailable && !unavailable;
                 let name = display_label(&session.name);
-                let (glyph, detail) = match session.decoration.as_ref().filter(|_| openable) {
+                let (glyph, mut detail) = match session.decoration.as_ref().filter(|_| openable) {
                     Some(decoration) => (decoration.glyph.clone(), decoration.detail.clone()),
                     None if unavailable || session.unavailable => ("!".into(), String::new()),
                     None if session.alive => ("●".into(), String::new()),
                     None => ("●".into(), String::new()),
                 };
+                if let Some(relation) = session.remote_leader.as_ref().filter(|_| openable) {
+                    if let Some(node) = self.catalog_state.remote_leader_label(
+                        fp.as_deref(),
+                        relation,
+                        &self.terminal.primary_name(),
+                    ) {
+                        if !detail.is_empty() {
+                            detail.push_str(" · ");
+                        }
+                        detail.push_str(&format!(
+                            "Led by {} / {}",
+                            display_label(node),
+                            display_label(&relation.leader.name)
+                        ));
+                    }
+                }
                 let (status, dot) = match glyph.as_str() {
                     "🏇" => ("Working", dot),
                     "○" => ("Idle", dot),
@@ -1792,6 +1808,7 @@ mod tests {
             unavailable: false,
             mouse_tracking: false,
             decoration: None,
+            remote_leader: None,
             leader: leader.map(|(name, instance)| TeamLeader {
                 name: name.into(),
                 instance_id: instance.into(),
@@ -1827,6 +1844,9 @@ mod tests {
             "member-instance",
             serde_json::json!({"depth": 1, "leader": {
                 "name": "lead", "instance_id": "lead-instance"
+            }, "remote_leader": {
+                "node_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "name": "elsewhere", "instance_id": "other-instance"
             }}),
         );
         let leader = peer_row("lead", "lead-instance", serde_json::Value::Null);
@@ -1835,5 +1855,9 @@ mod tests {
         let decoded: Vec<Session> = serde_json::from_slice(&payload).unwrap();
         assert_eq!(team_order(&decoded), vec![(1, 0), (0, 1)]);
         assert_eq!(team_order(&decoded[..1]), vec![(0, 0)]);
+        assert_eq!(
+            decoded[0].remote_leader.as_ref().unwrap().leader.name,
+            "elsewhere"
+        );
     }
 }

@@ -16,6 +16,21 @@ fn discovery_distinguishes_uninitialized_from_invalid_state_without_enrolling() 
     assert_eq!(output.stdout, b"[]");
     assert!(!absent.exists(), "discovery must not initialize a cluster");
 
+    let output = Command::new(env!("CARGO_BIN_EXE_remuda-gui"))
+        .args(["--internal-nodes-worker", "--remuda-gui-directory-abi-2"])
+        .env("XDG_STATE_HOME", &absent)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!({
+            "abi": "--remuda-gui-directory-abi-2",
+            "payload": {"primary_fingerprint": null, "peers": []}
+        })
+    );
+    assert!(!absent.exists(), "directory must not initialize a cluster");
+
     let invalid = dir.join("invalid");
     fs::create_dir_all(invalid.join("remuda")).unwrap();
     symlink(&dir, invalid.join("remuda/cluster")).unwrap();
