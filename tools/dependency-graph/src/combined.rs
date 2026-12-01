@@ -273,6 +273,13 @@ fn node_id(kind: &Kind, label: &str) -> String {
     quote(&format!("{}:{label}", kind.name()))
 }
 
+fn show_in_diagram(kind: &Kind, target: &str) -> bool {
+    !matches!(
+        (kind, target),
+        (Kind::Standard, "std") | (Kind::ThirdParty, "serde" | "serde_json" | "base64")
+    )
+}
+
 fn dot_graph(
     graph: &Graph,
     title: &str,
@@ -289,14 +296,18 @@ fn dot_graph(
          label=<<FONT POINT-SIZE=\"24\"><B>{title}</B></FONT><BR ALIGN=\"LEFT\"/>\
          <FONT POINT-SIZE=\"13\">{detail} · source {revision}</FONT><BR ALIGN=\"LEFT\"/>\
          <FONT POINT-SIZE=\"12\">Referrer → dependency · Blue: internal · Amber: external crate \
-         · Gray: Rust standard library · Test files excluded</FONT>>];\n\
+         · Gray: Rust standard library · Test files and common libraries hidden</FONT>>];\n\
          node [shape=box, style=\"rounded,filled\", fontname=\"Helvetica\", fontsize=10, \
          margin=\"0.09,0.06\", color=\"#92a2b1\", fillcolor=\"#ffffff\", fontcolor=\"#17293d\"];\n\
          edge [arrowsize=0.45];\n"
     );
     out.push_str(nodes);
-    let external: BTreeSet<_> = edges
-        .keys()
+    let visible_edges = edges
+        .iter()
+        .filter(|((_, kind, target), _)| show_in_diagram(kind, target));
+    let external: BTreeSet<_> = visible_edges
+        .clone()
+        .map(|(key, _)| key)
         .filter(|(_, kind, _)| *kind != Kind::Internal)
         .map(|(_, kind, name)| (kind, name))
         .collect();
@@ -313,7 +324,7 @@ fn dot_graph(
             quote(name)
         );
     }
-    for ((source, kind, target), &sites) in edges {
+    for ((source, kind, target), &sites) in visible_edges {
         let color = match kind {
             Kind::Internal => "#4a647b75",
             Kind::ThirdParty => "#97631783",

@@ -17,10 +17,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Graphviz
         run: |
-          if ! command -v dot >/dev/null; then
+          supports_force_layouts() {
+            for engine in fdp sfdp; do
+              printf 'graph { a -- b; }\n' | dot -K"$engine" -Tsvg >/dev/null 2>&1 || return 1
+            done
+          }
+          if ! supports_force_layouts; then
             sudo apt-get update
             sudo apt-get install --no-install-recommends -y graphviz
+            if ! supports_force_layouts; then
+              sudo apt-get install --no-install-recommends -y libgvplugin-neato-layout8
+            fi
           fi
+          supports_force_layouts
       - name: Test graph resolution
         run: cargo test --locked --manifest-path tools/dependency-graph/Cargo.toml
       - name: Generate dependency report

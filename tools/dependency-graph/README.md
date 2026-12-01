@@ -31,7 +31,9 @@ directory to produce DOT and TSV without Graphviz.
   top-level Rust module families. Edge weight reflects the number of source
   references. The SVG tooltip gives the within-module count for each family.
 - Both views show internal references, direct Cargo crates, and Rust standard
-  library references. They exclude test targets, separate test files including
+  library references. The DOT, SVG, and PNG hide `std`, `serde`, `serde_json`,
+  and `base64` to make the architecture easier to read. TSV keeps those edges.
+  The combined reports exclude test targets, separate test files including
   `tests.rs` and `*_tests.rs`, and recognized named test module references.
   The syntax scan does not evaluate every condition on inline code.
 
