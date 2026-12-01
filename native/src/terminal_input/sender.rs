@@ -292,7 +292,7 @@ impl InputSender {
         self.prepare_remote_via(queue, now, None)
     }
 
-    pub(super) fn prepare_remote_via(
+    pub(crate) fn prepare_remote_via(
         &mut self,
         queue: &mut InputQueue,
         now: Instant,
@@ -348,7 +348,7 @@ impl InputSender {
         self.finish(queue, &started.batch, outcome, now)
     }
 
-    pub(super) fn refuse_started(
+    pub(crate) fn refuse_started(
         &mut self,
         queue: &mut InputQueue,
         batch: &PendingBatch,
@@ -541,7 +541,7 @@ fn increment_client_id(mut client_id: [u8; 16]) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::InputSender;
-    use crate::cluster_tui::queue::{InputQueue, QueueEvent, QueueState, MAX_QUEUED_BATCHES};
+    use crate::terminal_input::queue::{InputQueue, QueueEvent, QueueState, MAX_QUEUED_BATCHES};
     use remuda_core::input::MAX_INPUT_BYTES;
     use remuda_core::protocol::{Request, Response};
     use std::collections::HashSet;
@@ -665,7 +665,7 @@ mod tests {
 
     #[test]
     fn old_receiver_rejection_is_reported_unsupported_without_retry_or_partial_warning() {
-        use crate::cluster_tui::queue::InputTarget;
+        use crate::terminal_input::queue::InputTarget;
 
         let now = Instant::now();
         let mut sender = InputSender::with_client_id([7; 16]);

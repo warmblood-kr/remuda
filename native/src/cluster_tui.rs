@@ -8,6 +8,9 @@ use crate::cluster_remote::{
     RemoteState,
 };
 use crate::net::browser::DocumentRequest;
+use crate::terminal_input::{
+    paste_input, to_bytes, unsupported_request_reason, BracketedPasteCapture,
+};
 use crate::terminal_output::{render_preview_row, visible_width};
 use crate::tui_documents;
 use close_request::confirmed_close;
@@ -53,24 +56,6 @@ fn session_row_index(
     .index
 }
 
-fn unsupported_request_reason(request: &Request, response: &Response) -> Option<&'static str> {
-    let Response::Error(reason) = response else {
-        return None;
-    };
-    if reason != INVALID_REMOTE_REQUEST {
-        return None;
-    }
-    match request {
-        Request::InputLine { .. } => Some(
-            "remote receiver is too old for InputLine; upgrade it; this line was not submitted",
-        ),
-        Request::ResizeSession { .. } => {
-            Some("remote receiver is too old for ResizeSession; upgrade it; pane was not resized")
-        }
-        _ => None,
-    }
-}
-
 pub mod close_request;
 /// Below this many columns there is no room for two panes: the tree stacks above the pane.
 const SPLIT_MIN_COLS: usize = 60;
@@ -101,15 +86,14 @@ const REMOTE_PASTE_FAILURE_NOTICE: &str =
     "remote input stopped after a failed chunk; remaining lines dropped";
 const REMOTE_PARTIAL_INPUT_NOTICE: &str =
     "partial input may remain at the remote prompt; your new line would be appended to the leftover fragment and run with it — confirm sending again to send anyway";
-pub mod composer;
+// Retain the original public paths for existing TUI input users.
+pub use crate::terminal_input::{composer, queue, sender};
 pub mod confirm;
 mod drive;
 mod endpoint;
 use endpoint::Endpoint;
 pub mod ended;
-pub mod queue;
 pub mod remote_calls;
-pub mod sender;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AttentionSignals {
@@ -2375,7 +2359,7 @@ impl ClusterUi {
                     let bracketed_paste = self
                         .remote_session(&target)
                         .is_some_and(|(_, session)| session.bracketed_paste);
-                    let bytes = crate::tui::paste_input(&text, bracketed_paste);
+                    let bytes = paste_input(&text, bracketed_paste);
                     self.enqueue_remote_key_bytes(&target, bytes, now);
                 }
                 false
@@ -4158,7 +4142,7 @@ fn remote_key_bytes(mut event: crossterm::event::KeyEvent) -> Option<Vec<u8>> {
     {
         event.code = crossterm::event::KeyCode::Char('\\');
     }
-    crate::tui::to_bytes(event)
+    to_bytes(event)
 }
 
 fn remote_keys_hint(node: &str, session: &str, width: usize, help: &str) -> Vec<String> {
@@ -4592,7 +4576,7 @@ fn run_endpoint(
 ) -> io::Result<()> {
     let terminal_mode = RawMode::enable()?;
     let sync_reset = SyncReset(io::stdout());
-    let mut paste_capture = crate::tui::BracketedPasteCapture::new(io::stdout());
+    let mut paste_capture = BracketedPasteCapture::new(io::stdout());
     let clock = crate::SystemClock::new();
     let result = {
         let mut runtime = ClusterTuiRuntime {
@@ -4652,7 +4636,7 @@ pub fn read_frame(
 
 struct ClusterTuiRuntime<'a> {
     clock: &'a dyn Clock,
-    paste_capture: &'a mut crate::tui::BracketedPasteCapture<io::Stdout>,
+    paste_capture: &'a mut BracketedPasteCapture<io::Stdout>,
     documents: &'a tui_documents::Subscription,
 }
 
@@ -5494,6 +5478,7 @@ mod tests {
     use crate::cluster_remote::{
         RemoteNodeSnapshot, RemoteSessionSnapshot, RemoteSnapshot, RemoteState,
     };
+    use crate::terminal_input::BracketedPasteCapture;
     use crate::terminal_output::visible_width;
     use remuda_core::agent::{Color, Cursor, ScreenSnapshot, StyledCell};
     use remuda_core::clock::{Clock, ManualClock};
@@ -5826,10 +5811,10 @@ mod tests {
         ui.key(KeyCode::Enter);
         assert_eq!(ui.input_queue.items().count(), 1);
         let now = Instant::now();
-        let sending = ui.input_queue.begin_due(now).unwrap();
-        let event =
-            ui.input_queue
-                .finish_batch(&sending, SendOutcome::Ack { duplicate: false }, now);
+        assert!(ui.input_sender.begin_due(&mut ui.input_queue, now));
+        let event = ui.input_sender.send_started(&mut ui.input_queue, now, |_| {
+            Ok(Response::Ack { duplicate: false })
+        });
         ui.handle_send_event(event, clock.now());
         assert_eq!(ui.composer.text(), "");
         ui.handle_event(Event::Paste("again".into()), clock.now());
@@ -7641,7 +7626,7 @@ mod tests {
         key_event(&mut ui, KeyCode::Char('k'), KeyModifiers::NONE, clock.now());
         let mut output = Vec::new();
         {
-            let mut capture = crate::tui::BracketedPasteCapture::new(&mut output);
+            let mut capture = BracketedPasteCapture::new(&mut output);
             capture.set(ui.remote_keys_mode.is_some()).unwrap();
             key_event(
                 &mut ui,
@@ -7668,7 +7653,7 @@ mod tests {
 
             let mut output = Vec::new();
             {
-                let mut capture = crate::tui::BracketedPasteCapture::new(&mut output);
+                let mut capture = BracketedPasteCapture::new(&mut output);
                 capture.set(ui.remote_keys_mode.is_some()).unwrap();
                 let mut snapshot = remote_snapshot(
                     RemoteState::Reachable,
@@ -7687,27 +7672,6 @@ mod tests {
             }
             assert_eq!(output, b"\x1b[?2004h\x1b[?2004l");
         }
-    }
-
-    #[test]
-    fn bracketed_paste_capture_disables_when_dropped_on_return_or_panic() {
-        fn enable_then_drop(output: &mut Vec<u8>) {
-            let mut capture = crate::tui::BracketedPasteCapture::new(output);
-            capture.set(true).unwrap();
-        }
-
-        let mut returned = Vec::new();
-        enable_then_drop(&mut returned);
-        assert_eq!(returned, b"\x1b[?2004h\x1b[?2004l");
-
-        let mut panicked = Vec::new();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut capture = crate::tui::BracketedPasteCapture::new(&mut panicked);
-            capture.set(true).unwrap();
-            panic!("exercise capture guard unwind");
-        }));
-        assert!(result.is_err());
-        assert_eq!(panicked, b"\x1b[?2004h\x1b[?2004l");
     }
 
     #[test]

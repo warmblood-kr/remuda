@@ -20,6 +20,13 @@ use crate::client;
 use crate::client::RawMode;
 use crate::mcp;
 use crate::net::browser::DocumentRequest;
+use crate::terminal_input::{
+    composer::{ComposerAction, LineComposer},
+    paste_input,
+    queue::{InputQueue, InputTarget, QueueEvent},
+    sender::{InputSender, RemoteStarted, INPUT_SEND_TIMEOUT},
+    to_bytes, BracketedPasteCapture,
+};
 use crate::terminal_output::{render_styled_row, visible_width};
 use crate::tui_documents;
 #[cfg(test)]
@@ -191,7 +198,7 @@ pub struct Ui {
     /// Line composer (`m`): keys edit a local draft, never the pty, and Enter
     /// sends one InputLine batch written under the session input lock, so
     /// injected text (a Butler notice) cannot land inside a half-typed line.
-    composer: crate::cluster_tui::composer::LineComposer,
+    composer: LineComposer,
     /// `(name, instance_id)` the composer writes to; `None` = raw keys.
     compose_target: Option<(String, String)>,
     /// Read-only pending permissions overlay; `None` when closed.
@@ -326,7 +333,6 @@ impl Ui {
     }
 
     fn compose_key(&mut self, key: KeyEvent) -> Action {
-        use crate::cluster_tui::composer::ComposerAction;
         let Some((name, instance_id)) = self.compose_target.clone() else {
             return Action::Nothing;
         };
@@ -1446,43 +1452,6 @@ impl Ui {
 fn is_detach(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('\\') | KeyCode::Char('4'))
-}
-
-/// A keypress as the bytes a terminal would have sent, or `None` for a key we
-/// cannot spell — refused rather than sent as an empty burst, the rule
-/// `remuda_core::keys` already states. The spelling is that module's, reused.
-pub(crate) fn to_bytes(key: KeyEvent) -> Option<Vec<u8>> {
-    let base = match key.code {
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::Enter => "RET".into(),
-        KeyCode::Tab => "TAB".into(),
-        KeyCode::BackTab => "<backtab>".into(),
-        KeyCode::Backspace => "DEL".into(),
-        KeyCode::Esc => "ESC".into(),
-        KeyCode::Up => "<up>".into(),
-        KeyCode::Down => "<down>".into(),
-        KeyCode::Right => "<right>".into(),
-        KeyCode::Left => "<left>".into(),
-        KeyCode::Home => "<home>".into(),
-        KeyCode::End => "<end>".into(),
-        KeyCode::Insert => "<insert>".into(),
-        KeyCode::Delete => "<delete>".into(),
-        KeyCode::PageUp => "<prior>".into(),
-        KeyCode::PageDown => "<next>".into(),
-        KeyCode::F(n) => format!("<f{n}>"),
-        _ => return None,
-    };
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
-    // Shift is deliberately absent: crossterm has already applied it to the
-    // character, and naming it again would ask for `C-S-a`, which xterm spells
-    // with a CSI parameter that a plain letter has no room for.
-    let spec = format!(
-        "{}{}{base}",
-        if ctrl { "C-" } else { "" },
-        if alt { "M-" } else { "" }
-    );
-    remuda_core::keys::key(&spec)
 }
 
 /// List width and preview width, divider excluded. The preview claims what the
@@ -3487,62 +3456,6 @@ impl Drop for MouseCapture {
     }
 }
 
-pub(crate) struct BracketedPasteCapture<W: Write> {
-    output: W,
-    enabled: bool,
-}
-
-impl<W: Write> BracketedPasteCapture<W> {
-    pub(crate) fn new(output: W) -> Self {
-        Self {
-            output,
-            enabled: false,
-        }
-    }
-
-    pub(crate) fn set(&mut self, enabled: bool) -> std::io::Result<()> {
-        if self.enabled == enabled {
-            return Ok(());
-        }
-        if enabled {
-            crossterm::execute!(&mut self.output, crossterm::event::EnableBracketedPaste)?;
-        } else {
-            crossterm::execute!(&mut self.output, crossterm::event::DisableBracketedPaste)?;
-        }
-        self.enabled = enabled;
-        Ok(())
-    }
-}
-
-impl<W: Write> Drop for BracketedPasteCapture<W> {
-    fn drop(&mut self) {
-        if self.enabled {
-            let _ = crossterm::execute!(&mut self.output, crossterm::event::DisableBracketedPaste);
-        }
-    }
-}
-
-pub(crate) fn paste_input(text: &str, bracketed: bool) -> Vec<u8> {
-    let text: String = text
-        .chars()
-        .filter(|character| {
-            let codepoint = *character as u32;
-            matches!(codepoint, 0x09 | 0x0a | 0x0d)
-                || (0x20..=0x7e).contains(&codepoint)
-                || codepoint >= 0xa0
-        })
-        .collect();
-    let mut bytes = Vec::new();
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[200~");
-    }
-    bytes.extend_from_slice(text.as_bytes());
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[201~");
-    }
-    bytes
-}
-
 struct HerdDocuments<'a> {
     subscription: &'a tui_documents::Subscription,
     active: Option<HerdDocument>,
@@ -3706,35 +3619,19 @@ pub fn run_local_browser(
     )
 }
 
-/// Open the normal session workspace over an authenticated connection to its daemon.
-pub fn run_ssh_browser(workspace: crate::ssh_workspace::SshWorkspace) -> std::io::Result<()> {
-    let root = std::sync::Arc::new(RemotePort::with_link(
-        workspace.destination(),
-        std::sync::Arc::new(workspace.clone()),
-    ));
-    let documents = tui_documents::Subscription::subscribe(
-        tui_documents::TerminalConnection::ssh(workspace.clone()),
-        tui_documents::Scope::Local,
-    );
-    let result = (|| {
-        while run_node_port(
-            NodeEndpoint::Ssh(&workspace),
-            root.as_ref(),
-            "default",
-            None,
-            Some(workspace.source_node().is_some()),
-            Some(&documents),
-        )? {
-            documents.set_scope(tui_documents::Scope::Cluster);
-            crate::cluster_tui::run_ssh(&workspace, root.clone(), &documents)?;
-            documents.set_scope(tui_documents::Scope::Local);
-        }
-        Ok(())
-    })();
-    drop(documents);
-    drop(root);
-    workspace.disconnect();
-    result
+pub(crate) fn run_ssh(
+    workspace: &crate::ssh_workspace::SshWorkspace,
+    root: &RemotePort,
+    documents: &tui_documents::Subscription,
+) -> std::io::Result<bool> {
+    run_node_port(
+        NodeEndpoint::Ssh(workspace),
+        root,
+        "default",
+        None,
+        Some(workspace.source_node().is_some()),
+        Some(documents),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -3835,10 +3732,10 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let mut paste_capture = BracketedPasteCapture::new(std::io::stdout());
     // Composed lines wait here until the daemon acknowledges them. Each has a
     // client id and sequence, so a retry is deduplicated, never written twice.
-    let mut line_sender = crate::cluster_tui::sender::InputSender::random()?;
-    let mut line_queue = crate::cluster_tui::queue::InputQueue::default();
+    let mut line_sender = InputSender::random()?;
+    let mut line_queue = InputQueue::default();
     // The one remote line in flight; its reply arrives through `take_replies`.
-    let mut line_in_flight: Option<crate::cluster_tui::sender::RemoteStarted> = None;
+    let mut line_in_flight: Option<RemoteStarted> = None;
     // What the window last reported showing — refreshed only on a
     // non-skip_list wake, and reused as-is on a Type-forced one.
     let mut shown: Option<ShownTarget> = None;
@@ -4080,9 +3977,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
 /// Queue a composed line for NAME, or refuse it on a port that takes none.
 fn queue_line<P: SessionPort + ?Sized>(
     port: &P,
-    composer: &mut crate::cluster_tui::composer::LineComposer,
-    sender: &mut crate::cluster_tui::sender::InputSender,
-    queue: &mut crate::cluster_tui::queue::InputQueue,
+    composer: &mut LineComposer,
+    sender: &mut InputSender,
+    queue: &mut InputQueue,
     name: String,
     instance_id: String,
     bytes: Vec<u8>,
@@ -4090,7 +3987,7 @@ fn queue_line<P: SessionPort + ?Sized>(
     if !port.accepts_lines() {
         return format!("{name}: lines to {} are not available yet", port.label());
     }
-    let target = crate::cluster_tui::queue::InputTarget {
+    let target = InputTarget {
         remote_node: port.remote_node(),
         name: name.clone(),
         instance_id,
@@ -4102,12 +3999,12 @@ fn queue_line<P: SessionPort + ?Sized>(
 }
 
 fn send_due_line<P: SessionPort + ?Sized>(
-    sender: &mut crate::cluster_tui::sender::InputSender,
-    queue: &mut crate::cluster_tui::queue::InputQueue,
+    sender: &mut InputSender,
+    queue: &mut InputQueue,
     path: &P,
-) -> Option<crate::cluster_tui::queue::QueueEvent> {
+) -> Option<QueueEvent> {
     sender.attempt_due(queue, Instant::now(), |request| {
-        path.request_bounded(request, crate::cluster_tui::sender::INPUT_SEND_TIMEOUT)
+        path.request_bounded(request, INPUT_SEND_TIMEOUT)
     })
 }
 
@@ -4115,10 +4012,10 @@ fn send_due_line<P: SessionPort + ?Sized>(
 /// background sender for a peer, one line at a time and in order.
 fn pump_lines<P: SessionPort + ?Sized>(
     path: &P,
-    sender: &mut crate::cluster_tui::sender::InputSender,
-    queue: &mut crate::cluster_tui::queue::InputQueue,
-    in_flight: &mut Option<crate::cluster_tui::sender::RemoteStarted>,
-) -> Option<crate::cluster_tui::queue::QueueEvent> {
+    sender: &mut InputSender,
+    queue: &mut InputQueue,
+    in_flight: &mut Option<RemoteStarted>,
+) -> Option<QueueEvent> {
     if path.remote_node().is_none() {
         return send_due_line(sender, queue, path);
     }
@@ -4145,8 +4042,7 @@ fn pump_lines<P: SessionPort + ?Sized>(
 
 /// What the footer says about a composed line. A retry stays quiet; an
 /// uncertain line is reported, never sent again under a new id.
-fn line_notice(event: crate::cluster_tui::queue::QueueEvent) -> Option<String> {
-    use crate::cluster_tui::queue::QueueEvent;
+fn line_notice(event: QueueEvent) -> Option<String> {
     match event {
         QueueEvent::Sent { .. } => Some("line sent".into()),
         QueueEvent::RetryScheduled { .. } => None,
@@ -4850,26 +4746,6 @@ mod port_tests;
 mod tests;
 
 #[cfg(test)]
-mod key_bytes_tests {
-    use super::to_bytes;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    fn key(code: KeyCode, modifiers: KeyModifiers) -> Vec<u8> {
-        to_bytes(KeyEvent::new(code, modifiers)).expect("terminal key spelling")
-    }
-
-    #[test]
-    fn terminal_key_events_spell_the_expected_pty_bytes() {
-        assert_eq!(key(KeyCode::Esc, KeyModifiers::NONE), b"\x1b");
-        assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL), b"\x03");
-        assert_eq!(key(KeyCode::Up, KeyModifiers::NONE), b"\x1b[A");
-        assert_eq!(key(KeyCode::Tab, KeyModifiers::NONE), b"\t");
-        assert_eq!(key(KeyCode::Enter, KeyModifiers::NONE), b"\r");
-        assert_eq!(key(KeyCode::Char('y'), KeyModifiers::NONE), b"y");
-    }
-}
-
-#[cfg(test)]
 mod keybindings_adopter_tests {
     use super::*;
 
@@ -5094,9 +4970,9 @@ mod composer_tests {
 
     #[test]
     fn a_composed_line_is_one_idempotent_input_line_request() {
-        let mut sender = crate::cluster_tui::sender::InputSender::with_client_id([7; 16]);
-        let mut queue = crate::cluster_tui::queue::InputQueue::default();
-        let target = crate::cluster_tui::queue::InputTarget {
+        let mut sender = InputSender::with_client_id([7; 16]);
+        let mut queue = InputQueue::default();
+        let target = InputTarget {
             remote_node: None,
             name: "agent".into(),
             instance_id: "instance-agent".into(),
@@ -5159,8 +5035,8 @@ mod composer_tests {
 
     #[test]
     fn a_port_that_takes_no_lines_refuses_m_and_queues_nothing() {
-        let mut sender = crate::cluster_tui::sender::InputSender::with_client_id([7; 16]);
-        let mut queue = crate::cluster_tui::queue::InputQueue::default();
+        let mut sender = InputSender::with_client_id([7; 16]);
+        let mut queue = InputQueue::default();
         let notice = queue_line(
             &NoLinesPort,
             &mut Default::default(),
@@ -5191,8 +5067,8 @@ mod composer_tests {
             let _stream = listener.incoming().next().unwrap().unwrap();
             std::thread::sleep(Duration::from_secs(4));
         });
-        let mut sender = crate::cluster_tui::sender::InputSender::with_client_id([7; 16]);
-        let mut queue = crate::cluster_tui::queue::InputQueue::default();
+        let mut sender = InputSender::with_client_id([7; 16]);
+        let mut queue = InputQueue::default();
         let notice = queue_line(
             path.as_path(),
             &mut Default::default(),

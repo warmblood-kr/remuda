@@ -67,7 +67,7 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
     }
 
     match SshWorkspace::connect(destination) {
-        Ok(workspace) => match remuda_native::tui::run_ssh_browser(workspace) {
+        Ok(workspace) => match remuda_native::tui_workspace::run_ssh_browser(workspace) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(error) => return super::fail(format!("remuda browser: {error}")),
         },
