@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{div, prelude::*, px, rgb, Div, MouseButton, MouseMoveEvent, Stateful};
 
 const DIVIDER_WIDTH: f32 = if cfg!(target_os = "ios") { 20. } else { 8. };
@@ -99,7 +100,7 @@ impl DocumentSplit {
             .w(px(DIVIDER_WIDTH))
             .flex_none()
             .cursor_col_resize()
-            .bg(rgb(0x354055))
+            .bg(rgb(theme().split))
             .when(cfg!(target_os = "ios"), |divider| {
                 divider.relative().child(
                     div()
@@ -108,10 +109,10 @@ impl DocumentSplit {
                         .top(px(0.))
                         .bottom(px(0.))
                         .w(px(2.))
-                        .bg(rgb(0x63768d)),
+                        .bg(rgb(theme().handle)),
                 )
             })
-            .hover(|divider| divider.bg(rgb(0x799ebe)))
+            .hover(|divider| divider.bg(rgb(theme().accent)))
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
@@ -1184,8 +1185,8 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(0x232834))
-            .text_color(rgb(0xebeff8))
+            .bg(rgb(theme().browser_sidebar))
+            .text_color(rgb(theme().browser_sidebar_fg))
             .text_sm()
             .child(switcher)
             .child(body)
@@ -1246,9 +1247,10 @@ impl Browser {
                     .rounded_sm()
                     .text_xs()
                     .cursor_pointer()
-                    .hover(|row| row.bg(rgb(0x34445a)))
+                    .hover(|row| row.bg(rgb(theme().control_hover)))
                     .when(selected, |row| {
-                        row.bg(rgb(0x233e57)).text_color(rgb(0xf4f6fc))
+                        row.bg(rgb(theme().selected))
+                            .text_color(rgb(theme().on_selected))
                     })
                     .child(
                         div()
@@ -1268,7 +1270,7 @@ impl Browser {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_color(rgb(0xb5beca))
+                                .text_color(rgb(theme().muted))
                                 .child(drive_file_size(size)),
                         )
                     })
@@ -1640,7 +1642,7 @@ impl Browser {
             .overflow_x_scroll()
             .gap_1()
             .px_2()
-            .bg(rgb(0xe5e8e8))
+            .bg(rgb(theme().doc_bar))
             .children(self.document_tabs.iter().enumerate().map(|(index, tab)| {
                 let generation = tab.generation;
                 let selected = index == self.document_index;
@@ -1664,7 +1666,10 @@ impl Browser {
                     .flex_none()
                     .rounded_sm()
                     .cursor_pointer()
-                    .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    .focus_visible(|d| {
+                        d.bg(rgb(theme().doc_hover))
+                            .text_color(rgb(theme().on_selected))
+                    })
                     .child(div().truncate().child(label))
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::session_tree::FullName(full_name.clone()))
@@ -1686,7 +1691,10 @@ impl Browser {
                     .rounded_sm()
                     .line_height(gpui::TextStyle::default().line_height)
                     .cursor_pointer()
-                    .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                    .focus_visible(|d| {
+                        d.bg(rgb(theme().doc_hover))
+                            .text_color(rgb(theme().on_selected))
+                    })
                     .debug_selector(move || {
                         if selected {
                             "close-document".into()
@@ -1704,10 +1712,22 @@ impl Browser {
                     .items_center()
                     .flex_none()
                     .rounded_sm()
-                    .bg(rgb(if selected { 0x365370 } else { 0xd7dcde }))
-                    .text_color(rgb(if selected { 0xf4f6fc } else { 0x1c2327 }))
+                    .bg(rgb(if selected {
+                        theme().doc_selected
+                    } else {
+                        theme().doc_tab
+                    }))
+                    .text_color(rgb(if selected {
+                        theme().on_selected
+                    } else {
+                        theme().doc_ink
+                    }))
                     .when(!selected, |group| {
-                        group.hover(|style| style.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+                        group.hover(|style| {
+                            style
+                                .bg(rgb(theme().doc_hover))
+                                .text_color(rgb(theme().on_selected))
+                        })
                     })
                     .child(tab)
                     .child(close.on_click(cx.listener(move |this, _, window, cx| {
@@ -1727,7 +1747,7 @@ impl Browser {
             .flex()
             .flex_none()
             .items_center()
-            .bg(rgb(0xe5e8e8))
+            .bg(rgb(theme().doc_bar))
             .child(tabs)
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
@@ -1913,8 +1933,8 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(0xf7f7f5))
-            .text_color(rgb(0x1c2327))
+            .bg(rgb(theme().doc_paper))
+            .text_color(rgb(theme().doc_ink))
             .relative()
             .track_focus(&self.document_focus)
             .child(self.document_tab_bar(layout_controls, cx))
@@ -1928,7 +1948,7 @@ impl Browser {
                         .gap_2()
                         .items_center()
                         .p_2()
-                        .bg(rgb(0xe5e8e8))
+                        .bg(rgb(theme().doc_bar))
                         .justify_end()
                         .child(
                             icon_button("zoom-in", IconName::ZoomIn, "Zoom in").on_click(
@@ -2560,13 +2580,25 @@ fn tab(id: &'static str, label: &'static str, selected: bool) -> Tab {
     Tab::new(id)
         .debug_selector(move || id.into())
         .selected(selected)
-        .styles(|style| style.selected(|style| style.bg(rgb(0x365370)).text_color(rgb(0xf4f6fc))))
+        .styles(|style| {
+            style.selected(|style| {
+                style
+                    .bg(rgb(theme().doc_selected))
+                    .text_color(rgb(theme().on_selected))
+            })
+        })
         .px_2()
         .py_1()
         .rounded_sm()
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
-        .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+        .hover(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+        .focus_visible(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
         .child(label)
 }
 
@@ -2601,8 +2633,14 @@ fn styled_action_button(button: Button) -> Button {
         .line_height(gpui::TextStyle::default().line_height)
         .cursor_pointer()
         .styles(|style| style.disabled(|style| style.opacity(0.55)))
-        .hover(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
-        .focus_visible(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+        .hover(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+        .focus_visible(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
 }
 
 fn drive_icon(entry: &remuda_native::net::browser::DriveEntry) -> IconName {
@@ -2645,8 +2683,14 @@ fn button(
         .py_1()
         .rounded_sm()
         .cursor_pointer()
-        .when(selected, |d| d.bg(rgb(0x365370)).text_color(rgb(0xf4f6fc)))
-        .hover(|d| d.bg(rgb(0x52647a)).text_color(rgb(0xf4f6fc)))
+        .when(selected, |d| {
+            d.bg(rgb(theme().doc_selected))
+                .text_color(rgb(theme().on_selected))
+        })
+        .hover(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
         .child(label.into())
 }
 
@@ -2673,7 +2717,7 @@ impl Render for Browser {
                         .flex()
                         .gap_2()
                         .p_2()
-                        .bg(rgb(0xe5e8e8))
+                        .bg(rgb(theme().doc_bar))
                         .child(
                             tab("terminal-tab", "Terminal", self.active == Content::Terminal)
                                 .debug_selector(|| "browser-terminal-tab".into())
@@ -2757,7 +2801,7 @@ impl Render for Browser {
                 let bottom = window.viewport_size().height - visible.bottom();
                 root.pt(top).pb(bottom)
             })
-            .text_color(rgb(0x1c2327))
+            .text_color(rgb(theme().doc_ink))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     if this.document_split.mouse_move(event, available) {

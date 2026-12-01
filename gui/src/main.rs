@@ -29,7 +29,9 @@ mod macos_lifecycle;
 mod native_document;
 mod preview;
 mod terminal_view;
+mod theme;
 use terminal_view::Screen;
+use theme::theme;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod provider;
@@ -1890,9 +1892,9 @@ fn scroll_area(
         .child(content)
         .child(Scrollbar::vertical(scroll).mode(mode).styles(|styles| {
             styles
-                .thumb(|thumb| thumb.bg(rgb(0x647083)))
-                .thumb_hover(|thumb| thumb.bg(rgb(0x8a9bb2)))
-                .thumb_active(|thumb| thumb.bg(rgb(0xadcceb)))
+                .thumb(|thumb| thumb.bg(rgb(theme().thumb)))
+                .thumb_hover(|thumb| thumb.bg(rgb(theme().thumb_hover)))
+                .thumb_active(|thumb| thumb.bg(rgb(theme().info)))
         }))
 }
 
