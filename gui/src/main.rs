@@ -29,6 +29,8 @@ mod live_session;
 mod macos_lifecycle;
 #[cfg(any(target_os = "macos", windows))]
 mod native_document;
+#[cfg(any(target_os = "ios", test))]
+mod paired_route;
 mod preview;
 mod terminal_view;
 mod workspace_catalog;
@@ -756,7 +758,7 @@ impl LocalGui {
             .as_ref()
             .filter(|s| self.selection_current(s))
         {
-            let live = self.terminal.input(&self.catalog_state, selection, compose);
+            let live = self.terminal.input(selection, compose);
             match live {
                 Ok(live) => {
                     let history = compose.then(|| {
@@ -839,7 +841,7 @@ impl LocalGui {
             let Some(selection) = self.selection.as_ref() else {
                 return;
             };
-            match self.terminal.input(&self.catalog_state, selection, true) {
+            match self.terminal.input(selection, true) {
                 Ok(live) => self.live = Some(live),
                 Err(_) => {
                     self.live_notice = Some("Could not reconnect · draft retained");
@@ -1103,9 +1105,7 @@ impl LocalGui {
         if self.selection.as_ref() != Some(&selection) || !self.selection_current(&selection) {
             return;
         }
-        let source = self
-            .terminal
-            .preview_source(&self.catalog_state, &selection);
+        let source = self.terminal.preview_source(&selection);
         let resize = self
             .terminal
             .viewport

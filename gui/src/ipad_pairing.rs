@@ -1,4 +1,5 @@
 use crate::cluster_status::Reachability;
+use crate::paired_route::{BoundPairedTarget, PairedRoute};
 use crate::{
     terminal_view::Screen, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState,
     CatalogTarget, LocalGui, Peer, Selection, Session,
@@ -12,9 +13,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use remuda_core::protocol::{Request, Response};
 use remuda_native::{
     cluster::join_line::{validate_endpoint, JoinLine, OperatorJoinLine},
-    net::join::{
-        self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
-    },
+    net::join::{self, ClientNodeSessions, ClientTerminalInput, OperatorGateway},
     strict_input::InputTransport,
 };
 use security_framework::{
@@ -29,7 +28,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, RwLock,
+        mpsc, Arc,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -78,10 +77,7 @@ struct Pairing {
 }
 
 pub(super) struct PairedWorkspace {
-    profile: Profile,
-    drive_standby: Arc<RwLock<Option<OperatorGateway>>>,
-    pub(super) issuer: String,
-    pub(super) issuer_label: String,
+    connection: PairedConnection,
     next_refresh: Instant,
     list_failures: u8,
     node_failures: std::collections::HashMap<String, u8>,
@@ -110,23 +106,23 @@ impl CatalogCoordinator for PairedCatalog {
     fn tick(
         &self,
         state: &mut CatalogState,
-        _interest: CatalogInterest<'_>,
+        interest: CatalogInterest<'_>,
         now: Instant,
     ) -> Vec<CatalogEffect> {
-        state.advance_paired_catalog(now)
+        state.advance_paired_catalog(now, interest.selected_peer)
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct PairedTransport {
-    profile: Profile,
-    target: ClientTerminalTarget,
+    profile: Arc<Profile>,
+    bound: BoundPairedTarget,
     pub(crate) cancelled: Arc<AtomicBool>,
 }
 
 impl PairedTransport {
     pub(crate) fn source_node(&self) -> &str {
-        &self.target.node
+        &self.bound.target.node
     }
 
     pub(crate) fn read_session_file(&self, uri: &str) -> Result<Vec<u8>, String> {
@@ -134,9 +130,10 @@ impl PairedTransport {
             .profile
             .credentials()
             .map_err(|error| error.to_string())?;
+        let standby = self.bound.standby();
         remuda_native::net::browser::read_session_file_using(
-            &self.target.name,
-            &self.target.instance_id,
+            &self.bound.target.name,
+            &self.bound.target.instance_id,
             uri,
             |request| {
                 let Request::ReadSessionFile {
@@ -155,14 +152,14 @@ impl PairedTransport {
                     &private,
                     timestamp()?,
                     &join::ClientSessionFile {
-                        node: self.target.node.clone(),
+                        node: self.bound.target.node.clone(),
                         name,
                         instance_id,
                         uri,
                         offset,
                         revision,
                     },
-                    self.profile.standby.as_ref(),
+                    standby.as_ref(),
                 )
             },
         )
@@ -179,19 +176,20 @@ impl PairedTransport {
             .profile
             .credentials()
             .map_err(|error| CaptureFailure::from_io(&error))?;
+        let standby = self.bound.standby();
         let (reply, _) = join::client_terminal_capture_with_standby(
             self.profile.address,
             &key,
             &private,
             timestamp().map_err(|error| CaptureFailure::from_io(&error))?,
-            &self.target,
+            &self.bound.target,
             scrollback,
-            self.profile.standby.as_ref(),
+            standby.as_ref(),
         )
         .map_err(|error| CaptureFailure::from_io(&error))?;
         decode_capture(
             Ok(reply),
-            Some(&self.target.instance_id),
+            Some(&self.bound.target.instance_id),
             IdentityPolicy::Strict,
             true,
         )
@@ -222,14 +220,18 @@ impl InputTransport for PairedTransport {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(io::Error::other("Terminal input detached."));
         }
+        if name != &self.bound.target.name || instance_id != &self.bound.target.instance_id {
+            return Ok(Response::WrongInstance);
+        }
         let (key, private) = self.profile.credentials()?;
+        let standby = self.bound.standby();
         join::client_terminal_input_via_ready_gateway(
             self.profile.address,
             &key,
             &private,
             timestamp()?,
             &ClientTerminalInput {
-                node: self.target.node.clone(),
+                node: self.bound.target.node.clone(),
                 name: name.clone(),
                 instance_id: instance_id.clone(),
                 client_id: client_id.clone(),
@@ -237,7 +239,7 @@ impl InputTransport for PairedTransport {
                 bytes: bytes.clone(),
                 line,
             },
-            self.profile.standby.as_ref(),
+            standby.as_ref(),
         )
     }
 }
@@ -272,30 +274,69 @@ struct Profile {
 }
 
 #[derive(Clone)]
-pub(crate) struct PairedDrive {
-    profile: Profile,
-    standby: Arc<RwLock<Option<OperatorGateway>>>,
+pub(super) struct PairedConnection {
+    profile: Arc<Profile>,
+    route: PairedRoute,
 }
+
+impl PairedConnection {
+    fn new(mut profile: Profile) -> Self {
+        let route = PairedRoute::new(profile.issuer.clone(), profile.standby.take());
+        Self {
+            profile: Arc::new(profile),
+            route,
+        }
+    }
+
+    pub(super) fn primary_label(&self) -> String {
+        self.route
+            .read(|route| route.primary_label.clone())
+            .unwrap_or_else(|| "Cluster".into())
+    }
+
+    fn transport(&self, peer: Option<&str>, name: &str, instance: &str) -> Option<PairedTransport> {
+        Some(PairedTransport {
+            profile: Arc::clone(&self.profile),
+            bound: self.route.bind(peer, name, instance)?,
+            cancelled: Default::default(),
+        })
+    }
+
+    pub(super) fn terminal_transport(&self, selection: &Selection) -> Option<PairedTransport> {
+        self.transport(
+            selection.peer.as_deref(),
+            &selection.name,
+            &selection.instance,
+        )
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PairedDrive(PairedConnection);
 
 impl PairedDrive {
     pub(crate) fn is_operator(&self) -> bool {
-        self.profile.standby_fingerprint.is_some() || self.profile.standby.is_some()
+        self.0.profile.standby_fingerprint.is_some()
+            || self.0.route.read(|route| route.standby.is_some())
     }
 
     pub(crate) fn workspace_request(&self, request: &Request) -> io::Result<Response> {
         use remuda_core::protocol::WorkspaceDocumentOp;
+        let (primary, standby) = self
+            .0
+            .route
+            .read(|route| (route.primary.clone(), route.standby.clone()));
         let (source, operation) = match request {
             Request::WorkspaceDocument(WorkspaceDocumentOp::Peers) => {
                 (None, &WorkspaceDocumentOp::Peers)
             }
-            Request::WorkspaceDocument(operation) => (self.profile.issuer.as_deref(), operation),
+            Request::WorkspaceDocument(operation) => (primary.as_deref(), operation),
             Request::WorkspacePeerDocument { peer, operation } => (Some(peer.as_str()), operation),
             _ => return Err(io::Error::other("unsupported operator document request")),
         };
-        let (key, private) = self.profile.credentials()?;
-        let standby = self.standby.read().ok().and_then(|route| route.clone());
+        let (key, private) = self.0.profile.credentials()?;
         let response = join::operator_workspace_document(
-            self.profile.address,
+            self.0.profile.address,
             &key,
             &private,
             timestamp()?,
@@ -307,7 +348,7 @@ impl PairedDrive {
             if let Response::Value(value) = response {
                 use remuda_native::net::browser::Reply;
                 if let Reply::WorkspacePeers(mut peers) = serde_json::from_str(&value)? {
-                    peers.retain(|peer| Some(peer.as_str()) != self.profile.issuer.as_deref());
+                    peers.retain(|peer| Some(peer.as_str()) != primary.as_deref());
                     return Ok(Response::Value(serde_json::to_string(
                         &Reply::WorkspacePeers(peers),
                     )?));
@@ -324,31 +365,16 @@ impl PairedDrive {
         name: &str,
         instance: &str,
     ) -> Option<PairedTransport> {
-        let node = peer.or(self.profile.issuer.as_deref())?.to_owned();
-        Some(
-            self.document_source(&remuda_core::protocol::BrowserDocumentOrigin {
-                node,
-                session: name.to_owned(),
-                instance_id: instance.to_owned(),
-            }),
-        )
+        self.0.transport(peer, name, instance)
     }
 
     pub(crate) fn document_source(
         &self,
         origin: &remuda_core::protocol::BrowserDocumentOrigin,
     ) -> PairedTransport {
-        let mut profile = self.profile.clone();
-        profile.standby = self.standby.read().ok().and_then(|route| route.clone());
-        PairedTransport {
-            profile,
-            target: ClientTerminalTarget {
-                node: origin.node.clone(),
-                name: origin.session.clone(),
-                instance_id: origin.instance_id.clone(),
-            },
-            cancelled: Default::default(),
-        }
+        self.0
+            .transport(Some(&origin.node), &origin.session, &origin.instance_id)
+            .expect("a document origin supplies its own source node")
     }
 
     pub(crate) fn list(
@@ -357,13 +383,14 @@ impl PairedDrive {
     ) -> Result<remuda_native::net::browser::DriveListing, String> {
         use remuda_native::net::browser::Reply;
         let (key, private) = self
+            .0
             .profile
             .credentials()
             .map_err(|error| error.to_string())?;
         let now = timestamp().map_err(|error| error.to_string())?;
-        let standby = self.standby.read().ok().and_then(|route| route.clone());
+        let standby = self.0.route.standby();
         match join::client_drive_with_standby(
-            self.profile.address,
+            self.0.profile.address,
             &key,
             &private,
             now,
@@ -382,13 +409,14 @@ impl PairedDrive {
 
     pub(crate) fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
         let (key, private) = self
+            .0
             .profile
             .credentials()
             .map_err(|error| error.to_string())?;
         let now = timestamp().map_err(|error| error.to_string())?;
-        let standby = self.standby.read().ok().and_then(|route| route.clone());
+        let standby = self.0.route.standby();
         join::client_read_drive_with_standby(
-            self.profile.address,
+            self.0.profile.address,
             &key,
             &private,
             now,
@@ -1230,18 +1258,13 @@ impl Render for Pairing {
 }
 
 impl Profile {
-    fn discover_standby(&self) -> Option<OperatorGateway> {
+    fn discover_standby(&self, standby: Option<&OperatorGateway>) -> Option<OperatorGateway> {
         let expected = self.standby_fingerprint.clone().or_else(|| {
-            self.standby
-                .as_ref()
+            standby
                 .map(|gateway| remuda_native::cluster::encoding::fingerprint(&gateway.public_key))
         })?;
         let now = timestamp().ok()?;
-        if self
-            .standby
-            .as_ref()
-            .is_some_and(|gateway| gateway.expires_at > (now as u64).saturating_add(90))
-        {
+        if standby.is_some_and(|gateway| gateway.expires_at > (now as u64).saturating_add(90)) {
             return None;
         }
         let (key, private) = self.credentials().ok()?;
@@ -1251,13 +1274,17 @@ impl Profile {
     }
 
     fn list(&self) -> io::Result<Vec<ClientNodeSessions>> {
+        self.list_via(self.standby.as_ref())
+    }
+
+    fn list_via(&self, standby: Option<&OperatorGateway>) -> io::Result<Vec<ClientNodeSessions>> {
         let (key, private) = self.credentials()?;
         join::client_cluster_sessions_with_standby(
             self.address,
             &key,
             &private,
             timestamp()?,
-            self.standby.as_ref(),
+            standby,
         )
     }
 }
@@ -1268,22 +1295,16 @@ fn paired_browser(
     window: &mut Window,
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
+    let connection = PairedConnection::new(profile);
     let mut gui = LocalGui::with_components(
         crate::WorkspacePlatform::current().edge_to_edge(),
-        crate::WorkspaceTerminal::paired(),
+        crate::WorkspaceTerminal::paired(connection.clone()),
         Box::new(PairedCatalog),
         None,
     );
-    let drive_standby = Arc::new(RwLock::new(profile.standby.clone()));
-    let drive = PairedDrive {
-        profile: profile.clone(),
-        standby: drive_standby.clone(),
-    };
+    let drive = PairedDrive(connection.clone());
     gui.catalog_state.paired = Some(PairedWorkspace {
-        profile,
-        drive_standby,
-        issuer: String::new(),
-        issuer_label: String::new(),
+        connection,
         next_refresh: Instant::now() + Duration::from_secs(12),
         list_failures: 0,
         node_failures: Default::default(),
@@ -1292,7 +1313,7 @@ fn paired_browser(
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents = Some(cx.new(|cx| crate::browser::Browser::paired(drive, focus, cx)));
-    let effects = gui.catalog_state.apply_paired_nodes(nodes);
+    let effects = gui.catalog_state.apply_paired_nodes(nodes, None);
     gui.apply_catalog_effects(effects);
     let handle = window.window_handle();
     cx.spawn(async move |weak, cx| loop {
@@ -1314,7 +1335,11 @@ fn paired_browser(
 }
 
 impl CatalogState {
-    fn apply_paired_nodes(&mut self, nodes: Vec<ClientNodeSessions>) -> Vec<CatalogEffect> {
+    fn apply_paired_nodes(
+        &mut self,
+        nodes: Vec<ClientNodeSessions>,
+        selected_peer: Option<&str>,
+    ) -> Vec<CatalogEffect> {
         let Some(workspace) = &mut self.paired else {
             return Vec::new();
         };
@@ -1370,11 +1395,17 @@ impl CatalogState {
                     })
                 });
             if node.issuer {
-                let same_issuer = workspace.issuer == fingerprint;
-                workspace.issuer = fingerprint;
-                workspace.issuer_label = node.label;
-                if rows.is_none() && !same_issuer {
-                    self.sessions.presentation_rows_mut().clear();
+                let primary_changed = workspace
+                    .connection
+                    .route
+                    .observe_primary(fingerprint, node.label);
+                if primary_changed {
+                    if selected_peer.is_none() {
+                        effects.push(CatalogEffect::ClearSelection);
+                    }
+                    if rows.is_none() {
+                        self.sessions.presentation_rows_mut().clear();
+                    }
                 }
                 let _ = self.sessions.observe(rows.ok_or(()));
             } else {
@@ -1421,35 +1452,37 @@ impl CatalogState {
         if workspace.refresh.is_some() {
             return;
         }
-        let profile = workspace.profile.clone();
+        let connection = workspace.connection.clone();
         let (sender, receiver) = mpsc::channel();
         workspace.refresh = Some(receiver);
         workspace.next_refresh = now + Duration::from_secs(12);
         std::thread::spawn(move || {
-            let nodes = profile.list();
-            let standby = profile.discover_standby();
-            let _ = sender.send((standby, nodes));
+            let current = connection.route.standby();
+            let nodes = connection.profile.list_via(current.as_ref());
+            let renewed = connection.profile.discover_standby(current.as_ref());
+            let _ = sender.send((renewed, nodes));
         });
     }
 
-    fn advance_paired_catalog(&mut self, now: Instant) -> Vec<CatalogEffect> {
+    fn advance_paired_catalog(
+        &mut self,
+        now: Instant,
+        selected_peer: Option<&str>,
+    ) -> Vec<CatalogEffect> {
         let Some(workspace) = &mut self.paired else {
             return Vec::new();
         };
         if let Some(refresh) = &workspace.refresh {
             let result = refresh.try_recv().map(|(standby, nodes)| {
                 if let Some(standby) = standby {
-                    if let Ok(mut route) = workspace.drive_standby.write() {
-                        *route = Some(standby.clone());
-                    }
-                    workspace.profile.standby = Some(standby);
+                    workspace.connection.route.observe_standby(standby);
                 }
                 nodes
             });
             match result {
                 Ok(Ok(nodes)) => {
                     workspace.refresh = None;
-                    return self.apply_paired_nodes(nodes);
+                    return self.apply_paired_nodes(nodes, selected_peer);
                 }
                 result @ (Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected)) => {
                     workspace.refresh = None;
@@ -1472,23 +1505,6 @@ impl CatalogState {
             self.start_paired_catalog(now);
         }
         Vec::new()
-    }
-}
-
-impl PairedWorkspace {
-    pub(super) fn terminal_transport(&self, selection: &Selection) -> PairedTransport {
-        PairedTransport {
-            profile: self.profile.clone(),
-            target: ClientTerminalTarget {
-                node: selection
-                    .peer
-                    .clone()
-                    .unwrap_or_else(|| self.issuer.clone()),
-                name: selection.name.clone(),
-                instance_id: selection.instance.clone(),
-            },
-            cancelled: Default::default(),
-        }
     }
 }
 

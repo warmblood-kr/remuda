@@ -2,8 +2,8 @@
 
 use crate::live_session::LiveSession;
 use crate::preview::{self, ViewportPolicy};
-use crate::workspace_catalog::CatalogState;
 use crate::{Selection, SshWorkspace};
+use std::borrow::Cow;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ enum Connection {
     Ssh(SshWorkspace),
     Disconnected(String),
     #[cfg(target_os = "ios")]
-    Paired,
+    Paired(crate::ipad_pairing::PairedConnection),
 }
 
 pub(super) struct WorkspaceTerminal {
@@ -55,9 +55,9 @@ impl WorkspaceTerminal {
     }
 
     #[cfg(target_os = "ios")]
-    pub(super) fn paired() -> Self {
+    pub(super) fn paired(connection: crate::ipad_pairing::PairedConnection) -> Self {
         Self::new(
-            Connection::Paired,
+            Connection::Paired(connection),
             ViewportPolicy::Reflow,
             Some(PreviewRetry {
                 delay: Duration::from_secs(2),
@@ -66,16 +66,13 @@ impl WorkspaceTerminal {
         )
     }
 
-    pub(super) fn primary_name<'a>(&'a self, _catalog: &'a CatalogState) -> &'a str {
+    pub(super) fn primary_name(&self) -> Cow<'_, str> {
         match &self.connection {
-            Connection::Native => "This device",
-            Connection::Ssh(connection) => connection.destination(),
-            Connection::Disconnected(destination) => destination,
+            Connection::Native => "This device".into(),
+            Connection::Ssh(connection) => connection.destination().into(),
+            Connection::Disconnected(destination) => destination.as_str().into(),
             #[cfg(target_os = "ios")]
-            Connection::Paired => _catalog
-                .paired
-                .as_ref()
-                .map_or("Cluster", |workspace| workspace.issuer_label.as_str()),
+            Connection::Paired(connection) => connection.primary_label().into(),
         }
     }
 
@@ -94,44 +91,30 @@ impl WorkspaceTerminal {
         ) && selection.is_none_or(|selection| selection.peer.is_none())
     }
 
-    pub(super) fn input(
-        &self,
-        _catalog: &CatalogState,
-        selection: &Selection,
-        compose: bool,
-    ) -> io::Result<LiveSession> {
+    pub(super) fn input(&self, selection: &Selection, compose: bool) -> io::Result<LiveSession> {
         match &self.connection {
             Connection::Native => LiveSession::new(selection, compose),
             Connection::Ssh(connection) => LiveSession::ssh(connection.clone(), selection, compose),
             Connection::Disconnected(_) => Err(io::Error::other("Terminal route unavailable")),
             #[cfg(target_os = "ios")]
-            Connection::Paired => {
-                let transport = _catalog
-                    .paired
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Paired terminal route unavailable"))?
-                    .terminal_transport(selection);
+            Connection::Paired(connection) => {
+                let transport = connection
+                    .terminal_transport(selection)
+                    .ok_or_else(|| io::Error::other("Paired terminal route unavailable"))?;
                 LiveSession::paired(transport, selection, compose)
             }
         }
     }
 
-    pub(super) fn preview_source(
-        &self,
-        _catalog: &CatalogState,
-        _selection: &Selection,
-    ) -> preview::Source {
+    pub(super) fn preview_source(&self, _selection: &Selection) -> preview::Source {
         match &self.connection {
             Connection::Native => preview::Source::Worker,
             Connection::Ssh(connection) => preview::Source::Ssh(connection.clone()),
             Connection::Disconnected(_) => preview::Source::Unavailable,
             #[cfg(target_os = "ios")]
-            Connection::Paired => _catalog
-                .paired
-                .as_ref()
-                .map_or(preview::Source::Unavailable, |workspace| {
-                    preview::Source::Paired(workspace.terminal_transport(_selection))
-                }),
+            Connection::Paired(connection) => connection
+                .terminal_transport(_selection)
+                .map_or(preview::Source::Unavailable, preview::Source::Paired),
         }
     }
 

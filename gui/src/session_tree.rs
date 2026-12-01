@@ -129,6 +129,7 @@ impl LocalGui {
     fn entries(&self) -> Vec<Entry<'_>> {
         let query = self.search.as_deref().unwrap_or("").to_lowercase();
         let filtering = !query.is_empty() || self.attention_only;
+        let primary_name = self.terminal.primary_name();
         let mut entries = Vec::new();
         let groups =
             std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
@@ -160,7 +161,7 @@ impl LocalGui {
                 )
             } else {
                 (
-                    self.primary_node_name(),
+                    primary_name.as_ref(),
                     self.local_expanded,
                     self.catalog_state.sessions.rows(),
                     self.catalog_state.loading,
@@ -394,12 +395,8 @@ impl LocalGui {
         }
     }
 
-    fn primary_node_name(&self) -> &str {
-        self.terminal.primary_name(&self.catalog_state)
-    }
-
     pub(super) fn primary_node_label(&self) -> String {
-        display_label(self.primary_node_name())
+        display_label(&self.terminal.primary_name())
     }
 
     fn selected_node_panel(
