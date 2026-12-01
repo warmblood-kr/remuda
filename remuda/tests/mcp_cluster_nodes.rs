@@ -8,7 +8,7 @@
 #![cfg(unix)]
 
 use remuda::cluster::NodeIdentity;
-use remuda::mcp;
+use remuda::script::mcp;
 use serde_json::{json, Value};
 use std::io;
 use std::path::{Path, PathBuf};

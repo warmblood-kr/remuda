@@ -78,7 +78,7 @@ grep -F '"nightly":"0.1.0-nightly.20260929120000.abcdef1"' "$tmp/latest.json" >/
 }
 echo "ok — stale nightly candidate leaves the newer latest.json pointer intact"
 
-# Match remuda/src/dist.rs numeric ordering: 0.10.0 outranks 0.9.0.
+# Match remuda/src/distribution.rs numeric ordering: 0.10.0 outranks 0.9.0.
 printf '{"stable":"0.9.0","nightly":"0.1.0-nightly.20260929120000.abcdef1"}\n' \
 	>"$tmp/numeric.json"
 numeric_result=$("$remuda_bin" _latest-index "$tmp/numeric.json" stable 0.10.0 2026-09-29T00:00:00Z)

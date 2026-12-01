@@ -37,7 +37,6 @@ use std::sync::mpsc::Receiver;
 #[cfg(test)]
 const TEST_BARRIER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[path = "timers.rs"]
 pub(crate) mod timers;
 
 // `Response::Error` remains a plain string on the wire. This reserved control
@@ -399,7 +398,7 @@ fn deliver_session_output(lua: &Lua, notifier: &SessionOutputNotifier, version: 
     }
     let code = format!(
         "remuda.emit('session_output', {}, {{version={version}}})",
-        crate::mcp::lua_string(&notifier.state.name)
+        crate::script::mcp::lua_string(&notifier.state.name)
     );
     if let Err(error) = eval(lua, &code, None) {
         eprintln!("remuda session_output hook error: {error}");
@@ -439,7 +438,7 @@ impl Image {
     pub fn spawn(
         socket: &Path,
         registry: Arc<remuda_core::Registry>,
-        counters: Arc<crate::tick::Counters>,
+        counters: Arc<crate::script::tick::Counters>,
     ) -> Self {
         let (jobs, inbox) = channel::<Job>();
         let socket: PathBuf = socket.to_path_buf();
@@ -495,7 +494,7 @@ impl Image {
                     // The tool frame loads after bindings and guard helpers,
                     // before any caller can access it.
                     .and_then(|()| {
-                        lua.load(include_str!("tools.lua"))
+                        lua.load(include_str!("../tools.lua"))
                             .set_name("@remuda/tools.lua")
                             .exec()
                     })
@@ -1549,7 +1548,7 @@ mod tests {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("tools.lua")).exec().unwrap();
+        lua.load(include_str!("../tools.lua")).exec().unwrap();
         lua
     }
 
@@ -1821,7 +1820,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let attributed = || CallerContext {
             kind: CallerKind::Session,
@@ -1922,7 +1921,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
 
         image
@@ -1987,7 +1986,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
         image
             .eval(
@@ -2065,7 +2064,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
         let (entered, release) = image.install_test_barrier();
         image
@@ -2123,7 +2122,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
         image
             .eval(
@@ -2224,7 +2223,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
         image
             .eval("protected_effects=0; remuda.tool{ name='probe', about='A protected side-effect probe for caller liveness validation.', run=function() protected_effects=protected_effects+1; return 'ran' end }", None)
@@ -2305,7 +2304,7 @@ mod tests {
         let image = Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
         image
             .eval("windows_effects=0; remuda.tool{ name='probe', about='A protected side-effect probe for caller liveness validation.', run=function() windows_effects=windows_effects+1; return 'ran' end }", None)
@@ -2694,7 +2693,7 @@ mod tests {
         let image = super::Image::spawn(
             &socket,
             Arc::clone(&registry),
-            Arc::new(crate::tick::Counters::default()),
+            Arc::new(crate::script::tick::Counters::default()),
         );
         // Registered, and never finished: no monitor thread is behind it.
         let _monitor = image.session_output_notifier("stuck", session.id());

@@ -206,7 +206,11 @@ fn assert_private_window_at(scratch: &Scratch, public: PathBuf, boundary: Bounda
             read_request(&stream, &mut reader).unwrap(),
             Some(Request::Version)
         ));
-        reply(&stream, &Response::Value(crate::dist::BUILD_VERSION.into())).unwrap();
+        reply(
+            &stream,
+            &Response::Value(crate::distribution::BUILD_VERSION.into()),
+        )
+        .unwrap();
     });
     let response = crate::connection::local::request_with_timeout(
         &public,
@@ -779,7 +783,11 @@ fn staged_startup_queued_clients_are_served_after_publish() {
                 read_request(&stream, &mut reader).unwrap(),
                 Some(Request::Version)
             ));
-            reply(&stream, &Response::Value(crate::dist::BUILD_VERSION.into())).unwrap();
+            reply(
+                &stream,
+                &Response::Value(crate::distribution::BUILD_VERSION.into()),
+            )
+            .unwrap();
         }
     });
     // One more client through the published name, behind the queued ones.

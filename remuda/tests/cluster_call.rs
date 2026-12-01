@@ -497,7 +497,7 @@ fn node_status_samples_through_local_ipc_and_authenticated_peer() {
     });
     assert!(remote.age_ms < 15_000);
     assert!(local.age_ms < 15_000);
-    let build = Some(remuda::dist::BUILD_VERSION.to_owned());
+    let build = Some(remuda::distribution::BUILD_VERSION.to_owned());
     assert_eq!(local.daemon_version, build);
     assert_eq!(local.cli_version, build);
     assert_eq!(remote.daemon_version, local.daemon_version);

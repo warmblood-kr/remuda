@@ -16,7 +16,15 @@
 //! worth writing. That changes the day a script arrives from another node; the
 //! restricted stdlib belongs in *that* change, where the boundary appears.
 
+pub(crate) mod cluster;
+pub(crate) mod db;
+pub(crate) mod drive;
 mod http;
+pub mod image;
+pub mod json;
+pub mod mcp;
+pub mod packages;
+pub mod tick;
 
 use crate::connection::local as client;
 use mlua::{Lua, Table, Value};
@@ -594,14 +602,14 @@ fn registry_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
         row.set("signature", *signature)?;
         registry.set(*name, row)?;
     }
-    table.set("json", crate::json::bindings(lua)?)?;
+    table.set("json", crate::script::json::bindings(lua)?)?;
     table.set("cli", cli_parse_bindings(lua)?)?;
     table.set("daemon", daemon_bindings(lua)?)?;
     table.set("system", crate::platform::credential::bindings(lua)?)?;
     table.set("storage", crate::platform::storage::bindings(lua)?)?;
-    table.set("vfs", crate::vfs_lua::bindings(lua)?)?;
-    table.set("cluster", crate::cluster_lua::bindings(lua)?)?;
-    crate::db_lua::register(lua, table)?;
+    table.set("vfs", crate::script::drive::bindings(lua)?)?;
+    table.set("cluster", crate::script::cluster::bindings(lua)?)?;
+    crate::script::db::register(lua, table)?;
     fs_bindings(lua, table)?;
     table.set("_registry", registry)
 }
@@ -640,15 +648,15 @@ fn cli_parse_bindings(lua: &Lua) -> mlua::Result<Table> {
                 spec_table.raw_get::<Value>("report_version")?,
                 Value::Integer(2)
             );
-            let strict = match crate::cli_spec_check::check(&spec_table) {
+            let strict = match crate::cli::spec::check(&spec_table) {
                 Ok(strict) => strict,
                 Err((kind, text)) => {
-                    let spec = crate::cli_parse::Spec {
+                    let spec = crate::cli::parse::Spec {
                         name: String::new(),
                         options: vec![],
                         verbs: vec![],
                     };
-                    let report = crate::cli_parse::Report::failure(kind, text, 2);
+                    let report = crate::cli::parse::Report::failure(kind, text, 2);
                     return cli_report_to_lua(lua, &spec, &report, spec_table_wants_v2);
                 }
             };
@@ -658,7 +666,7 @@ fn cli_parse_bindings(lua: &Lua) -> mlua::Result<Table> {
             };
             let argv = cli_argv_from_lua(argv_table)?;
             let words = argv.iter().map(String::as_str).collect::<Vec<_>>();
-            let report = crate::cli_parse::parse(&spec, &words);
+            let report = crate::cli::parse::parse(&spec, &words);
             cli_report_to_lua(lua, &spec, &report, spec_table_wants_v2)
         })?,
     )?;
@@ -666,9 +674,9 @@ fn cli_parse_bindings(lua: &Lua) -> mlua::Result<Table> {
         "capabilities",
         lua.create_function(|lua, ()| {
             let caps = serde_json::json!({
-                "spec_versions": crate::cli_parse::SPEC_VERSIONS,
-                "report_versions": crate::cli_parse::REPORT_VERSIONS,
-                "features": crate::cli_parse::FEATURES,
+                "spec_versions": crate::cli::parse::SPEC_VERSIONS,
+                "report_versions": crate::cli::parse::REPORT_VERSIONS,
+                "features": crate::cli::parse::FEATURES,
             });
             json_value_to_lua(lua, &caps)
         })?,
@@ -678,12 +686,12 @@ fn cli_parse_bindings(lua: &Lua) -> mlua::Result<Table> {
 
 fn cli_report_to_lua(
     lua: &Lua,
-    spec: &crate::cli_parse::Spec,
-    report: &crate::cli_parse::Report,
+    spec: &crate::cli::parse::Spec,
+    report: &crate::cli::parse::Report,
     v2: bool,
 ) -> mlua::Result<Value> {
     if v2 {
-        return json_value_to_lua(lua, &crate::cli_parse::report_v2(spec, report));
+        return json_value_to_lua(lua, &crate::cli::parse::report_v2(spec, report));
     }
     let result = lua.create_table()?;
     result.set("ok", report.ok)?;
@@ -699,8 +707,8 @@ fn cli_report_to_lua(
     Ok(Value::Table(result))
 }
 
-fn cli_spec_from_lua(table: Table) -> mlua::Result<crate::cli_parse::Spec> {
-    use crate::cli_parse::{ArgSpec, Spec, VerbSpec};
+fn cli_spec_from_lua(table: Table) -> mlua::Result<crate::cli::parse::Spec> {
+    use crate::cli::parse::{ArgSpec, Spec, VerbSpec};
 
     let name = table.get::<String>("name")?;
     let options = cli_options_from_lua(table.get::<Option<Table>>("options")?)?;
@@ -790,7 +798,7 @@ fn cli_spec_valid_token(value: &str, allow_underscore: bool) -> bool {
 }
 
 fn validate_cli_options(
-    options: &[crate::cli_parse::OptionSpec],
+    options: &[crate::cli::parse::OptionSpec],
     ids: &mut std::collections::HashSet<String>,
     shorts: &mut std::collections::HashSet<char>,
 ) -> mlua::Result<()> {
@@ -835,7 +843,7 @@ fn validate_cli_options(
     Ok(())
 }
 
-pub(crate) fn validate_cli_spec(spec: &crate::cli_parse::Spec) -> mlua::Result<()> {
+pub(crate) fn validate_cli_spec(spec: &crate::cli::parse::Spec) -> mlua::Result<()> {
     use std::collections::HashSet;
 
     let mut verb_names = HashSet::new();
@@ -905,7 +913,7 @@ pub(crate) fn validate_cli_spec(spec: &crate::cli_parse::Spec) -> mlua::Result<(
     Ok(())
 }
 
-fn cli_options_from_lua(table: Option<Table>) -> mlua::Result<Vec<crate::cli_parse::OptionSpec>> {
+fn cli_options_from_lua(table: Option<Table>) -> mlua::Result<Vec<crate::cli::parse::OptionSpec>> {
     let mut options = Vec::new();
     if let Some(table) = table {
         for item in table.sequence_values::<Table>() {
@@ -922,7 +930,7 @@ fn cli_options_from_lua(table: Option<Table>) -> mlua::Result<Vec<crate::cli_par
                     }
                 })
                 .transpose()?;
-            options.push(crate::cli_parse::OptionSpec {
+            options.push(crate::cli::parse::OptionSpec {
                 long: item.get("long")?,
                 short,
                 value: item.get("value")?,
@@ -1049,7 +1057,7 @@ fn new_request(
 fn caller_binding(
     lua: &Lua,
     table: &Table,
-    caller: Rc<RefCell<crate::image::CallerContext>>,
+    caller: Rc<RefCell<crate::script::image::CallerContext>>,
 ) -> mlua::Result<()> {
     table.set(
         "caller",
@@ -1057,9 +1065,9 @@ fn caller_binding(
             let caller = caller.borrow().clone();
             let value = lua.create_table()?;
             let kind = match caller.kind {
-                crate::image::CallerKind::Session => "session",
-                crate::image::CallerKind::Outside => "outside",
-                crate::image::CallerKind::Unknown => "unknown",
+                crate::script::image::CallerKind::Session => "session",
+                crate::script::image::CallerKind::Outside => "outside",
+                crate::script::image::CallerKind::Unknown => "unknown",
             };
             value.set("kind", kind)?;
             value.set("session", caller.session)?;
@@ -1229,10 +1237,10 @@ pub(crate) fn bindings(
     lua: &Lua,
     socket: &Path,
     registry: std::sync::Arc<remuda_core::Registry>,
-    counters: std::sync::Arc<crate::tick::Counters>,
-    image: crate::image::Image,
-    caller: Rc<RefCell<crate::image::CallerContext>>,
-    timers: crate::image::timers::SharedTimerService,
+    counters: std::sync::Arc<crate::script::tick::Counters>,
+    image: crate::script::image::Image,
+    caller: Rc<RefCell<crate::script::image::CallerContext>>,
+    timers: crate::script::image::timers::SharedTimerService,
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     let at = || socket.to_path_buf();
@@ -1369,7 +1377,7 @@ fn session_list_binding(
     lua: &Lua,
     table: &Table,
     registry: Arc<remuda_core::Registry>,
-    image: crate::image::Image,
+    image: crate::script::image::Image,
 ) -> mlua::Result<()> {
     // The image and registry share a daemon, so each refresh can read it in process.
     table.set(
@@ -1664,7 +1672,7 @@ fn close_binding(lua: &Lua, table: &Table, path: std::path::PathBuf) -> mlua::Re
 fn timer_bindings(
     lua: &Lua,
     table: &Table,
-    timers: crate::image::timers::SharedTimerService,
+    timers: crate::script::image::timers::SharedTimerService,
 ) -> mlua::Result<()> {
     let clock = Rc::clone(&timers);
     table.set(
@@ -1680,7 +1688,7 @@ fn timer_bindings(
                     let id = timers
                         .borrow_mut()
                         .schedule(lua, seconds, callback, owner, repeating)?;
-                    lua.create_userdata(crate::image::timers::TimerHandle::new(
+                    lua.create_userdata(crate::script::image::timers::TimerHandle::new(
                         id,
                         Rc::clone(&timers),
                     ))
@@ -1746,7 +1754,7 @@ fn pending_bindings(
     lua: &Lua,
     table: &Table,
     pending: crate::daemon::pending::PendingReplies,
-    caller: Rc<RefCell<crate::image::CallerContext>>,
+    caller: Rc<RefCell<crate::script::image::CallerContext>>,
 ) -> mlua::Result<()> {
     let create = pending.clone();
     let caller_context = Rc::clone(&caller);
@@ -1761,14 +1769,15 @@ fn pending_bindings(
             }
             let duration = Duration::from_secs_f64(seconds.max(0.000_000_001));
             let (id, handle) = create.create(duration).map_err(|message| {
-                mlua::Error::external(crate::image::TypedFailure { message, code: 1 })
+                mlua::Error::external(crate::script::image::TypedFailure { message, code: 1 })
             })?;
             let context = caller_context.borrow();
-            let caller_session = if matches!(&context.kind, crate::image::CallerKind::Session) {
-                context.session.clone()
-            } else {
-                None
-            };
+            let caller_session =
+                if matches!(&context.kind, crate::script::image::CallerKind::Session) {
+                    context.session.clone()
+                } else {
+                    None
+                };
             drop(context);
             let mut handle = handle;
             handle.set_caller_session(caller_session);
@@ -1895,7 +1904,7 @@ fn package_sources_changed(lua: &Lua, owner: &str) -> mlua::Result<bool> {
                 .strip_prefix(owner)
                 .is_some_and(|suffix| suffix.starts_with('/'))
         {
-            let current = crate::packages::resolve(&name).ok().flatten();
+            let current = crate::script::packages::resolve(&name).ok().flatten();
             if current.as_ref().map(|package| package.source.as_str()) != Some(source.as_str()) {
                 return Ok(true);
             }
@@ -1978,8 +1987,10 @@ fn load_package(
     commands_only: bool,
 ) -> mlua::Result<()> {
     if !name.contains('/') {
-        for host in crate::packages::requirement_order(name).map_err(mlua::Error::runtime)? {
-            let lifecycle = crate::packages::resolve(&host)
+        for host in
+            crate::script::packages::requirement_order(name).map_err(mlua::Error::runtime)?
+        {
+            let lifecycle = crate::script::packages::resolve(&host)
                 .map_err(mlua::Error::runtime)?
                 .is_some_and(|package| package.lifecycle.is_some());
             if lifecycle {
@@ -1996,7 +2007,7 @@ fn activate_package(
     require_lifecycle: bool,
     commands_only: bool,
 ) -> mlua::Result<()> {
-    let package = crate::packages::resolve(name)
+    let package = crate::script::packages::resolve(name)
         .map_err(mlua::Error::runtime)?
         .ok_or_else(|| mlua::Error::runtime(format!("no such package: {name}")))?;
     if require_lifecycle && package.lifecycle.is_none() {
@@ -2137,7 +2148,7 @@ fn fail_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
                         "remuda.fail exit code must be an integer from 1 through 255",
                     ));
                 }
-                Err(mlua::Error::external(crate::image::TypedFailure {
+                Err(mlua::Error::external(crate::script::image::TypedFailure {
                     message,
                     code: code as u8,
                 }))
@@ -2424,7 +2435,7 @@ fn mkdir_new(path: &Path, raw_path: &str) -> std::io::Result<()> {
 fn tick_bindings(
     lua: &Lua,
     table: &Table,
-    counters: std::sync::Arc<crate::tick::Counters>,
+    counters: std::sync::Arc<crate::script::tick::Counters>,
 ) -> mlua::Result<()> {
     table.set(
         "schedule_skips",
@@ -2447,7 +2458,7 @@ fn tick_bindings(
 fn request_count_bindings(
     lua: &Lua,
     table: &Table,
-    counters: std::sync::Arc<crate::tick::Counters>,
+    counters: std::sync::Arc<crate::script::tick::Counters>,
 ) -> mlua::Result<()> {
     table.set(
         "request_counts",
@@ -2520,7 +2531,11 @@ fn parse_process_environment(
 // `remuda.process` itself (the validated, Lua-facing spec-table word) lives
 // in `tools.lua` and calls `_process_spawn` here; `kill` and `processes` are
 // plain Rust words with nothing to validate.
-fn process_bindings(lua: &Lua, table: &Table, image: crate::image::Image) -> mlua::Result<()> {
+fn process_bindings(
+    lua: &Lua,
+    table: &Table,
+    image: crate::script::image::Image,
+) -> mlua::Result<()> {
     let processes = crate::platform::process::Processes::new();
     table.set(
         "_process_spawn",
@@ -2562,7 +2577,7 @@ fn process_bindings(lua: &Lua, table: &Table, image: crate::image::Image) -> mlu
 fn process_spawn_binding(
     lua: &Lua,
     spawner: crate::platform::process::Processes,
-    image: crate::image::Image,
+    image: crate::script::image::Image,
 ) -> mlua::Result<mlua::Function> {
     lua.create_function(
         move |_,
@@ -2850,8 +2865,8 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
             Ok(Value::Table(rows))
         }
         Response::Error(reason) => {
-            if let Some((code, message)) = crate::image::typed_failure_message(&reason) {
-                Err(mlua::Error::external(crate::image::TypedFailure {
+            if let Some((code, message)) = crate::script::image::typed_failure_message(&reason) {
+                Err(mlua::Error::external(crate::script::image::TypedFailure {
                     code,
                     message: message.to_string(),
                 }))

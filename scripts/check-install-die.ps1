@@ -34,7 +34,7 @@ $out = Run '-File', $script
 if ($LASTEXITCODE -eq 0) { $failures += "run as a file: a failed install exited 0" }
 if ($out -notlike "*$message*") { $failures += "run as a file: the failure did not say why:`n$out" }
 
-# As `remuda upgrade` runs it (remuda/src/dist.rs): a file, inside a command
+# As `remuda upgrade` runs it (remuda/src/distribution.rs): a file, inside a command
 # that passes the exit code on.
 $env:REMUDA_CHECK_SHELL = $shell
 $out = Run '-Command', '& $env:REMUDA_CHECK_SHELL -NoProfile -ExecutionPolicy Bypass -File $env:REMUDA_CHECK_INSTALLER; exit $LASTEXITCODE'

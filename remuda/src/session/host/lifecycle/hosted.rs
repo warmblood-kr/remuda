@@ -1112,7 +1112,7 @@ impl Hosts {
                     "session host {} is not this daemon's build {}: the installed remuda \
                      changed while it started; restart the daemon to use it",
                     exe.display(),
-                    crate::dist::BUILD_VERSION
+                    crate::distribution::BUILD_VERSION
                 ))
             }
             Err(Published::HostEnded(status)) => Err(format!(
@@ -1304,7 +1304,7 @@ fn host_executable() -> Result<PathBuf, String> {
         crate::session::host::lifecycle::host_build::profile_daemon(&daemon).unwrap_or(daemon);
     crate::session::host::lifecycle::host_build::choose(
         &daemon,
-        crate::dist::BUILD_VERSION,
+        crate::distribution::BUILD_VERSION,
         crate::session::host::lifecycle::host_build::probe,
     )
 }
@@ -1328,7 +1328,7 @@ fn start(
         .env("PATH", "/usr/bin:/bin")
         .env(
             crate::session::host::EXPECTED_BUILD,
-            crate::dist::BUILD_VERSION,
+            crate::distribution::BUILD_VERSION,
         )
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

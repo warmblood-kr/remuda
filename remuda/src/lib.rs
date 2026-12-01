@@ -1,42 +1,29 @@
-//! Host layer: everything that touches the operating system.
+//! Remuda session, workspace, document and cluster operations.
 //!
-//! The pty backend, process spawning, and terminal emulation land here, behind
-//! [`remuda_core::AgentProcess`], so none of them can disturb what the pure
-//! crate already proves. Cargo enforces the direction: `remuda-core` does not
-//! depend on this crate and cannot be made to.
+//! Host adapters implement the policy contracts in `remuda-core`, including
+//! [`remuda_core::AgentProcess`] for actual processes and terminal I/O.
 
-pub mod cli_parse;
-pub mod cli_spec_check;
+pub mod agent;
+pub mod cli;
 pub mod cluster;
-pub mod platform;
-pub mod terminal;
-pub use cluster::queries as cluster_api;
-mod cluster_lua;
-pub mod cluster_remote;
-pub mod cmd_arguments;
-#[doc(hidden)]
-pub mod codex_observer;
 pub mod connection;
 pub mod daemon;
-pub mod db_cli;
-pub(crate) mod db_lua;
-pub mod dist;
+pub mod distribution;
 pub mod document;
 pub mod drive;
-pub mod image;
-pub mod json;
-pub mod mcp;
-pub mod native_permissions;
-pub mod net;
-#[doc(hidden)]
-pub use cluster::transport::noise;
-pub mod packages;
+pub mod platform;
 pub mod script;
 pub mod session;
-pub use connection::ssh as ssh_workspace;
-pub mod tick;
-mod vfs_lua;
+pub mod terminal;
 pub mod workspace;
+
+// Compatibility for callers of the original flat module paths.
+pub mod cluster_remote;
+pub mod net;
+pub use cluster::queries as cluster_api;
+#[doc(hidden)]
+pub use cluster::transport::noise;
+pub use connection::ssh as ssh_workspace;
 
 /// Path used to persist command history for the REPL binary.
 #[doc(hidden)]
@@ -49,6 +36,13 @@ pub fn repl_history_path() -> Option<std::path::PathBuf> {
     )
 }
 
+#[doc(hidden)]
+pub use agent::codex::observer as codex_observer;
+pub use agent::opencode::permissions as native_permissions;
+pub use cli::arguments as cmd_arguments;
+pub use cli::db as db_cli;
+pub use cli::parse as cli_parse;
+pub use cli::spec as cli_spec_check;
 pub use connection::gateway as remote_front;
 pub use connection::ipc;
 pub use connection::local as client;
@@ -57,6 +51,7 @@ pub use daemon::pending;
 #[cfg(unix)]
 pub use daemon::reload;
 pub use daemon::status as node_status;
+pub use distribution as dist;
 pub use document::{
     delivery as document_delivery, html as document_html, markdown as document_markdown,
 };
@@ -72,6 +67,11 @@ pub use platform::process::find_command;
 pub use platform::sqlite;
 pub(crate) use platform::storage;
 pub use portable_pty::CommandBuilder;
+pub use script::image;
+pub use script::json;
+pub use script::mcp;
+pub use script::packages;
+pub use script::tick;
 #[doc(hidden)]
 pub use session::host as session_host;
 pub use session::input as strict_input;

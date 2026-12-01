@@ -4,7 +4,7 @@
 //! selection bounds, unavailable-vs-empty wording and detail rendering can be
 //! tested without a terminal.
 
-use crate::native_permissions::{Row, Scan};
+use crate::agent::opencode::permissions::{Row, Scan};
 
 #[derive(Debug)]
 pub struct Overlay {
@@ -198,7 +198,7 @@ fn truncate(value: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_permissions::{BindingStatus, Row, Scan};
+    use crate::agent::opencode::permissions::{BindingStatus, Row, Scan};
 
     fn row(id: &str, session: &str, action: &str) -> Row {
         Row {

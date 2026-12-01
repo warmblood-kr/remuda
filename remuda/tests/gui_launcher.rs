@@ -61,7 +61,7 @@ mod macos {
         scratch
             .0
             .join(".remuda-gui/builds")
-            .join(format!("build-{}", remuda::dist::BUILD_VERSION))
+            .join(format!("build-{}", remuda::distribution::BUILD_VERSION))
             .join("remuda-gui")
     }
 

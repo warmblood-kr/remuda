@@ -105,7 +105,7 @@ pub fn handle_with_capability(
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "remuda", "version": crate::dist::BUILD_VERSION},
+                "serverInfo": {"name": "remuda", "version": crate::distribution::BUILD_VERSION},
             }),
         ),
         "tools/list" => ok_reply(id, json!({"tools": descriptors(socket)})),
@@ -299,7 +299,7 @@ fn call(socket: &Path, id: Value, params: &Value, capability: Option<&str>) -> S
 fn call_response(id: Value, response: Response) -> String {
     match response {
         Response::Error(reason) => {
-            let reason = crate::image::typed_failure_message(&reason)
+            let reason = crate::script::image::typed_failure_message(&reason)
                 .map(|(_, message)| message.to_string())
                 .unwrap_or(reason);
             ok_reply(id, tool_error(&reason))

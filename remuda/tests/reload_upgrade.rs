@@ -190,7 +190,7 @@ fn a_daemon_already_on_the_installed_build_is_left_alone() {
     let root = Root::new("same");
     let _daemon = root.daemon(true);
     let before = lock_pid(&root);
-    let build = remuda::dist::BUILD_VERSION;
+    let build = remuda::distribution::BUILD_VERSION;
     let installed = root.installed(build, &format!("exec '{THIS}' \"$@\""));
     assert_eq!(
         after_upgrade(&root.socket(), &installed),
@@ -349,7 +349,7 @@ fn the_upgrade_command_checks_the_selected_daemon_after_installing() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    let build = remuda::dist::BUILD_VERSION;
+    let build = remuda::distribution::BUILD_VERSION;
     assert!(
         stderr.contains(&format!("The daemon already runs {build}")),
         "{stderr}"

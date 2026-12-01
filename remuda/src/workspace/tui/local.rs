@@ -18,8 +18,8 @@
 #[cfg(test)]
 use crate::connection::local as client;
 use crate::connection::local::RawMode;
-use crate::mcp;
 use crate::net::browser::DocumentRequest;
+use crate::script::mcp;
 use crate::terminal::input::{
     composer::{ComposerAction, LineComposer},
     paste_input,
@@ -48,7 +48,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::native_permissions::Scan;
+use crate::agent::opencode::permissions::Scan;
 use crate::workspace::tui::permissions::Overlay;
 
 use crossterm::event::{
@@ -826,12 +826,15 @@ impl Ui {
         let (tx, rx) = mpsc::channel();
         self.permissions_rx = Some(rx);
         std::thread::spawn(move || {
-            let scan = crate::native_permissions::default_root()
+            let scan = crate::agent::opencode::permissions::default_root()
                 .map(|root| {
-                    crate::native_permissions::scan_cancellable(&root, Some(cancel.as_ref()))
+                    crate::agent::opencode::permissions::scan_cancellable(
+                        &root,
+                        Some(cancel.as_ref()),
+                    )
                 })
                 .unwrap_or_else(|| {
-                    crate::native_permissions::scan(Path::new("/nonexistent/bindings"))
+                    crate::agent::opencode::permissions::scan(Path::new("/nonexistent/bindings"))
                 });
             let _ = tx.send(scan);
         });
@@ -2131,26 +2134,26 @@ mod visual_mode_tests {
     }
 
     fn permission_scan(
-        rows: Vec<crate::native_permissions::Row>,
+        rows: Vec<crate::agent::opencode::permissions::Row>,
         unavailable: bool,
-    ) -> crate::native_permissions::Scan {
-        let mut bindings = vec![crate::native_permissions::BindingStatus {
+    ) -> crate::agent::opencode::permissions::Scan {
+        let mut bindings = vec![crate::agent::opencode::permissions::BindingStatus {
             session: "agent".into(),
             status: "ok",
             reason: None,
         }];
         if unavailable {
-            bindings.push(crate::native_permissions::BindingStatus {
+            bindings.push(crate::agent::opencode::permissions::BindingStatus {
                 session: "stale".into(),
                 status: "unavailable",
                 reason: Some("server_pid"),
             });
         }
-        crate::native_permissions::Scan { bindings, rows }
+        crate::agent::opencode::permissions::Scan { bindings, rows }
     }
 
-    fn permission_row(id: &str, action: &str) -> crate::native_permissions::Row {
-        crate::native_permissions::Row {
+    fn permission_row(id: &str, action: &str) -> crate::agent::opencode::permissions::Row {
+        crate::agent::opencode::permissions::Row {
             id: id.into(),
             session: "agent".into(),
             opencode_session: "ses_abc".into(),

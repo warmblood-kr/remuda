@@ -6119,7 +6119,7 @@ fn the_daemon_names_the_build_it_was_started_from() {
     let _daemon = daemon_at(&path);
 
     match client::request(&path, &Request::Version).expect("version") {
-        Response::Value(said) => assert_eq!(said, remuda::dist::BUILD_VERSION),
+        Response::Value(said) => assert_eq!(said, remuda::distribution::BUILD_VERSION),
         other => panic!("unexpected: {other:?}"),
     }
 }
@@ -6148,7 +6148,7 @@ fn doctor_reports_daemon_resolved_host_storage_without_starting_a_daemon() {
     let report = String::from_utf8_lossy(&online.stdout);
     assert!(report.contains(&format!(
         "Daemon (running): {}",
-        remuda::dist::BUILD_VERSION
+        remuda::distribution::BUILD_VERSION
     )));
     assert!(
         report.lines().any(|line| {
@@ -6200,7 +6200,7 @@ fn idle_daemon_version_requests_do_not_wait_for_a_poll_interval() {
     for _ in 0..50 {
         let started = Instant::now();
         match client::request(&path, &Request::Version).expect("version") {
-            Response::Value(said) => assert_eq!(said, remuda::dist::BUILD_VERSION),
+            Response::Value(said) => assert_eq!(said, remuda::distribution::BUILD_VERSION),
             other => panic!("unexpected: {other:?}"),
         }
         samples.push(started.elapsed());

@@ -35,10 +35,10 @@ pub const BUILD_MISMATCH: i32 = 3;
 #[doc(hidden)]
 pub fn other_build_refusal(expected: Option<&std::ffi::OsStr>) -> Option<String> {
     let expected = expected?;
-    (expected != crate::dist::BUILD_VERSION).then(|| {
+    (expected != crate::distribution::BUILD_VERSION).then(|| {
         format!(
             "this host is build {}, but the daemon expects {}",
-            crate::dist::BUILD_VERSION,
+            crate::distribution::BUILD_VERSION,
             expected.to_string_lossy()
         )
     })

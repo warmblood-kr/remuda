@@ -50,7 +50,11 @@ fn main() {
         if std::env::args().len() != 2 {
             std::process::exit(2);
         }
-        let status = writeln!(std::io::stdout().lock(), "{}", remuda::dist::BUILD_VERSION);
+        let status = writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            remuda::distribution::BUILD_VERSION
+        );
         std::process::exit(i32::from(status.is_err()));
     }
     workspace::run();

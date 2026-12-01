@@ -20,8 +20,8 @@ pub(crate) mod socket_publication;
 pub mod status;
 use crate::connection::ipc::{self, Listener, Stream, TryClone};
 pub use crate::connection::ipc::{runtime_dir, socket_path, socket_path_in};
-use crate::image::Image;
 use crate::platform::process::ancestry as process_ancestry;
+use crate::script::image::Image;
 use crate::session::pty::PtyAgent;
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
@@ -301,7 +301,7 @@ fn serve_from(
     // It is started *after* the bind, so the `remuda` table it binds points at
     // a socket that is already accepting — the interpreter's first call cannot
     // race the listener it will talk to.
-    let counters = Arc::new(crate::tick::Counters::default());
+    let counters = Arc::new(crate::script::tick::Counters::default());
     let image = Image::spawn(path, Arc::clone(&registry), Arc::clone(&counters));
     // Hosts that outlived an earlier daemon come back as checked handles
     // (#713). It reads only this daemon's own private inventory.
@@ -1560,7 +1560,7 @@ fn notify_exited(
     exit_info: Option<&remuda_core::session::agent::ExitInfo>,
 ) {
     image.wait_session_output_monitor(id);
-    let mut fields = vec![format!("reason={}", crate::mcp::lua_string(reason))];
+    let mut fields = vec![format!("reason={}", crate::script::mcp::lua_string(reason))];
     if let Some(exit_info) = exit_info {
         if let Some(exit_code) = exit_info.exit_code {
             fields.push(format!("exit_code={exit_code}"));
@@ -1572,20 +1572,20 @@ fn notify_exited(
             if let Some(signal_name) = &exit_info.signal_name {
                 fields.push(format!(
                     "signal_name={}",
-                    crate::mcp::lua_string(signal_name)
+                    crate::script::mcp::lua_string(signal_name)
                 ));
             }
         }
     }
     fields.push(format!(
         "instance_id={}",
-        crate::mcp::lua_string(instance_id)
+        crate::script::mcp::lua_string(instance_id)
     ));
     let details = format!("{{{}}}", fields.join(", "));
     let _ = image.submit(
         &format!(
             "remuda.emit('session_exited', {}, {})",
-            crate::mcp::lua_string(name),
+            crate::script::mcp::lua_string(name),
             details,
         ),
         None,
@@ -1595,11 +1595,15 @@ fn notify_exited(
 /// Wake the image once a period to run due schedules in separate bounded jobs, and
 /// reap dead sessions, firing `session_exited` for each. Its own thread, so a
 /// wedged schedule stalls only the tick, never the listener loop.
-fn spawn_ticker(image: Image, counters: Arc<crate::tick::Counters>, registry: Arc<Registry>) {
+fn spawn_ticker(
+    image: Image,
+    counters: Arc<crate::script::tick::Counters>,
+    registry: Arc<Registry>,
+) {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let for_submit = Arc::clone(&clock);
     std::thread::spawn(move || {
-        let ticker = crate::tick::Ticker::new(
+        let ticker = crate::script::tick::Ticker::new(
             move || {
                 let now = for_submit.now().as_secs_f64();
                 if !keep_exited() {
@@ -1617,7 +1621,7 @@ fn spawn_ticker(image: Image, counters: Arc<crate::tick::Counters>, registry: Ar
 
 /// The daemon is the one place that sees every round trip, including a
 /// same-process loopback a script's own Eval makes back to itself.
-fn record_request(counters: &crate::tick::Counters, request: &Request) {
+fn record_request(counters: &crate::script::tick::Counters, request: &Request) {
     match request {
         Request::List => counters.counter("request_list").record_hit(),
         Request::Eval { .. } => counters.counter("request_eval").record_hit(),
@@ -1634,7 +1638,7 @@ fn serve_unix(
     mut signals: std::os::unix::net::UnixStream,
     registry: Arc<Registry>,
     image: Image,
-    counters: Arc<crate::tick::Counters>,
+    counters: Arc<crate::script::tick::Counters>,
     lifecycle: (
         Arc<SocketOwnership>,
         Arc<AntiEntropyTask>,
@@ -2149,7 +2153,7 @@ fn handle(
     stream: Stream,
     registry: &Registry,
     image: &Image,
-    counters: &crate::tick::Counters,
+    counters: &crate::script::tick::Counters,
     socket_owner: Arc<SocketOwnership>,
     anti_entropy: Arc<AntiEntropyTask>,
     listener_task: Arc<DaemonListenerControl>,
@@ -2276,7 +2280,10 @@ fn handle_request(
                 Err(error) => reply(&stream, &Response::error(error)),
             }
         }
-        Request::Version => reply(&stream, &Response::Value(crate::dist::BUILD_VERSION.into())),
+        Request::Version => reply(
+            &stream,
+            &Response::Value(crate::distribution::BUILD_VERSION.into()),
+        ),
         Request::RemoteInputSupport => reply(&stream, &Response::Ok),
         Request::SocketPublication => reply(&stream, &Response::Value(socket_publication())),
         Request::SessionHostBuilds => reply(
@@ -2657,7 +2664,7 @@ fn handle_request(
         Request::RemoveDirAll { path: dir } => reply(&stream, &remove_dir_all(&dir)),
 
         Request::LocalButlerMail { source, envelope } => {
-            let response = crate::cluster_lua::receive_butler_mail(image, &source, &envelope);
+            let response = crate::script::cluster::receive_butler_mail(image, &source, &envelope);
             reply(&stream, &response)
         }
         Request::ClusterButlerMail { .. } => reply(
@@ -2674,7 +2681,7 @@ fn handle_request(
             &crate::drive::commands::serve_request(&args, input_base64.as_deref()),
         ),
 
-        Request::Db { args } => reply(&stream, &crate::db_cli::serve_request(&args)),
+        Request::Db { args } => reply(&stream, &crate::cli::db::serve_request(&args)),
 
         Request::SecretAnswer { .. } => reply(
             &stream,
@@ -2746,7 +2753,7 @@ fn handle_eval(
     image: &Image,
     code: &str,
     name: Option<&str>,
-    caller: crate::image::CallerContext,
+    caller: crate::script::image::CallerContext,
 ) -> std::io::Result<()> {
     match image.eval_request(code, name, caller) {
         Ok(value) => match image.pending_replies().pending_id(&value) {
@@ -2793,11 +2800,11 @@ fn escaped_mod_command_error(error: &str) -> String {
 fn publish_browser_document(
     listener: &DaemonListenerControl,
     registry: &Registry,
-    caller: crate::image::CallerContext,
+    caller: crate::script::image::CallerContext,
     id: String,
     uri: String,
 ) -> Response {
-    let (crate::image::CallerKind::Session, Some(session), Some(instance_id)) =
+    let (crate::script::image::CallerKind::Session, Some(session), Some(instance_id)) =
         (caller.kind, caller.session, caller.instance_id)
     else {
         return Response::error("Browser publication requires a live session caller");
@@ -2858,14 +2865,14 @@ fn caller_context(
     stream: &Stream,
     registry: &Registry,
     accepted: std::time::SystemTime,
-) -> crate::image::CallerContext {
+) -> crate::script::image::CallerContext {
     // Windows: a session's job decides first. It still holds a process whose
     // parent has exited, which the parent walk below cannot see. A session
     // child's own PID stays sound there: the daemon holds that process open.
     #[cfg(windows)]
     {
         let Some((pid, held)) = process_ancestry::current_peer(stream, accepted) else {
-            return crate::image::CallerContext::default();
+            return crate::script::image::CallerContext::default();
         };
         let origin = process_ancestry::resolve_job_first(
             || registry.session_attribution_owning(pid, Some(held.raw_handle())),
@@ -2896,7 +2903,8 @@ fn caller_context(
         // A session's child runs before `new` registers it; a host-backed one
         // (#713) waits for its host to publish first. A caller that early is
         // in no session yet, so let in-flight starts finish and look again.
-        if !matches!(caller.kind, crate::image::CallerKind::Session) && wait_for_starting_sessions()
+        if !matches!(caller.kind, crate::script::image::CallerKind::Session)
+            && wait_for_starting_sessions()
         {
             return resolve();
         }
@@ -2911,7 +2919,7 @@ fn caller_context_from_ancestry<F>(
     daemon_pid: u32,
     parent: F,
     registry: &Registry,
-) -> crate::image::CallerContext
+) -> crate::script::image::CallerContext
 where
     F: FnMut(u32) -> std::io::Result<Option<u32>>,
 {
@@ -2927,19 +2935,21 @@ where
 fn caller_context_from_origin(
     origin: process_ancestry::CallerOrigin,
     _registry: &Registry,
-) -> crate::image::CallerContext {
+) -> crate::script::image::CallerContext {
     match origin {
-        process_ancestry::CallerOrigin::Session(attribution) => crate::image::CallerContext {
-            kind: crate::image::CallerKind::Session,
-            session: Some(attribution.name),
-            instance_id: Some(attribution.instance_id),
-        },
-        process_ancestry::CallerOrigin::Outside => crate::image::CallerContext {
-            kind: crate::image::CallerKind::Outside,
+        process_ancestry::CallerOrigin::Session(attribution) => {
+            crate::script::image::CallerContext {
+                kind: crate::script::image::CallerKind::Session,
+                session: Some(attribution.name),
+                instance_id: Some(attribution.instance_id),
+            }
+        }
+        process_ancestry::CallerOrigin::Outside => crate::script::image::CallerContext {
+            kind: crate::script::image::CallerKind::Outside,
             session: None,
             instance_id: None,
         },
-        process_ancestry::CallerOrigin::Unknown => crate::image::CallerContext::default(),
+        process_ancestry::CallerOrigin::Unknown => crate::script::image::CallerContext::default(),
     }
 }
 
@@ -3016,7 +3026,10 @@ mod caller_context_tests {
         };
         let context =
             caller_context_from_ancestry(Ok(Some(40)), &candidates, 99, parent, &registry);
-        assert!(matches!(context.kind, crate::image::CallerKind::Session));
+        assert!(matches!(
+            context.kind,
+            crate::script::image::CallerKind::Session
+        ));
         assert_eq!(context.session.as_deref(), Some("work"));
         assert_eq!(context.instance_id.as_deref(), Some(launch_a.instance_id()));
         assert_ne!(context.instance_id.as_deref(), Some(launch_b.instance_id()));
@@ -4173,7 +4186,7 @@ fn handle_new(
 /// a notification by continually restarting a quiet-period timer.
 fn monitor_session_output(
     output: remuda_core::session::agent::OutputWakeup,
-    notifier: crate::image::SessionOutputNotifier,
+    notifier: crate::script::image::SessionOutputNotifier,
 ) {
     const COALESCE: std::time::Duration = std::time::Duration::from_millis(50);
     std::thread::spawn(move || {
@@ -4498,7 +4511,7 @@ fn pty_program(builder: &CommandBuilder, program: &str) -> Option<std::path::Pat
                 // An entry portable-pty would panic on is skipped here.
                 let candidate = entry
                     .to_str()
-                    .and_then(|entry| crate::cmd_arguments::pty_candidate(&exact, entry));
+                    .and_then(|entry| crate::cli::arguments::pty_candidate(&exact, entry));
                 if candidate
                     .as_ref()
                     .is_some_and(|candidate| candidate.exists())
@@ -4519,7 +4532,7 @@ fn refuse_unsafe_batch_arguments(
     builder: &mut CommandBuilder,
     argv: &[String],
 ) -> Result<(), String> {
-    use crate::cmd_arguments::{batch_arguments_refusal, is_batch_file};
+    use crate::cli::arguments::{batch_arguments_refusal, is_batch_file};
     let program = match pty_program(builder, &argv[0]) {
         // A hit through a relative PATH entry is relative to the daemon's own
         // directory, where `exists` looked. Pinned as it is, the pty would

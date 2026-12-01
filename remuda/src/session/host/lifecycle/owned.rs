@@ -137,7 +137,7 @@ impl Owned {
             output_eof,
             output_end: self.view.output_end(),
             drained_generation: self.view.drained_generation(),
-            host_build: crate::dist::BUILD_VERSION.into(),
+            host_build: crate::distribution::BUILD_VERSION.into(),
             unsupported_osc,
             query_overflow,
             backend_fault,

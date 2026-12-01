@@ -712,7 +712,7 @@ fn a_preflight_reads_every_host_without_claiming_or_taking_the_lease() {
         [Checked {
             name: "synthetic".into(),
             state: CheckedState::Running {
-                build: crate::dist::BUILD_VERSION.into()
+                build: crate::distribution::BUILD_VERSION.into()
             },
         }]
     );

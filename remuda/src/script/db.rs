@@ -182,7 +182,7 @@ fn migrations_from(opts: Option<&Table>) -> mlua::Result<Migrations> {
 
 /// The installed mod's `migrations/NAME/` files.
 fn migration_files(owner: &str, name: &str) -> Result<sqlite_migrate::StepSet, String> {
-    let dir = crate::packages::package_dir(owner)
+    let dir = crate::script::packages::package_dir(owner)
         .map_err(|error| format!("migration: {error}"))?
         .ok_or_else(|| {
             format!("migration: mod {owner} is not installed, so it has no migration files")

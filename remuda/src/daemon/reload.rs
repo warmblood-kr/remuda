@@ -494,7 +494,7 @@ pub fn candidate(socket: &Path) -> Result<(), String> {
         &mut stream,
         &FromCandidate::Hello {
             handoff: HANDOFF,
-            build: crate::dist::BUILD_VERSION.into(),
+            build: crate::distribution::BUILD_VERSION.into(),
             index_db_steps: Some(crate::drive::store::index::known_steps()),
         },
     )

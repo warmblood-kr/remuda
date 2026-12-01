@@ -15,7 +15,7 @@
 pub(crate) mod ancestry;
 pub mod child_guard;
 pub mod find_command;
-use crate::image::Image;
+use crate::script::image::Image;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};

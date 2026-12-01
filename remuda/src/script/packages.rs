@@ -1218,7 +1218,7 @@ pub fn requirement_order(name: &str) -> Result<Vec<String>, String> {
 }
 
 fn mods_dir() -> Result<PathBuf, String> {
-    let base = crate::dist::data_home()
+    let base = crate::distribution::data_home()
         .ok_or_else(|| "HOME or XDG_DATA_HOME is required for mods".to_string())?;
     let remuda = base.join("remuda");
     let mods = remuda.join("mods");

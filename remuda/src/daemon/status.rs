@@ -74,7 +74,7 @@ fn sample_loop(cache: &Mutex<Sample>, host_storage: impl Fn() -> (Option<bool>, 
         let (host_inventory_in_temp, host_sockets_in_temp) = host_storage();
         let sample = NodeMetrics {
             age_ms: 0,
-            daemon_version: Some(crate::dist::BUILD_VERSION.into()),
+            daemon_version: Some(crate::distribution::BUILD_VERSION.into()),
             cli_version,
             host_inventory_in_temp,
             host_sockets_in_temp,

@@ -382,7 +382,7 @@ pub(crate) fn bundled_snapshot(overrides: &str) -> Result<Snapshot, String> {
         let table = lua.create_table()?;
         install(&lua, &table, || (true, None))?;
         table.set("_registry", lua.create_table()?)?;
-        table.set("json", crate::json::bindings(&lua)?)?;
+        table.set("json", crate::script::json::bindings(&lua)?)?;
         lua.globals().set("remuda", table)?;
         lua.load(include_str!("../tools.lua")).exec()?;
         lua.load(overrides).exec()?;
@@ -668,7 +668,7 @@ mod native_tests {
         install(&lua, &table, move || captured.lock().unwrap().clone()).unwrap();
         table.set("_registry", lua.create_table().unwrap()).unwrap();
         table
-            .set("json", crate::json::bindings(&lua).unwrap())
+            .set("json", crate::script::json::bindings(&lua).unwrap())
             .unwrap();
         lua.globals().set("remuda", table).unwrap();
         lua.load(include_str!("../tools.lua")).exec().unwrap();

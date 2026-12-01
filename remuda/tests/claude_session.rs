@@ -232,7 +232,7 @@ fn typing_into_a_real_claude_session_survives_the_trust_dialog() {
 ///
 /// `mcp::TOOLS` inverts routing on membership: a name IN that list is
 /// intercepted by the typed surface and never reaches Lua; a name ABSENT
-/// falls through `remuda._call` into Lua (`remuda/src/mcp.rs`). Calling one
+/// falls through `remuda._call` into Lua (`remuda/src/script/mcp.rs`). Calling one
 /// of the five would prove nothing about that fallthrough — so `name` below
 /// is asserted absent from `TOOLS` before anything else runs, the same
 /// "prove the hazard is real" discipline as the sibling test's step 1.

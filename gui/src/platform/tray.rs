@@ -75,7 +75,7 @@ fn run() -> io::Result<()> {
 }
 
 fn installed_cli() -> io::Result<PathBuf> {
-    std::env::var_os(remuda::dist::TRAY_CLI_ENV)
+    std::env::var_os(remuda::distribution::TRAY_CLI_ENV)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| io::Error::other("Start the installed tray with remuda tray, then retry."))

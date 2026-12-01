@@ -1675,10 +1675,10 @@ mod tests {
         let (url, seen) = tls_stub();
         let socket =
             std::env::temp_dir().join(format!("unused-http-peer-image-{}", std::process::id()));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let code = format!("remuda.http.peer_certificate{{url='{url}', timeout=2, callback=function(r) remuda._peer_done=true; remuda._peer_trusted=r.trusted; remuda._peer_sha=r.sha256; remuda._peer_spki_sha256=r.spki_sha256; remuda._peer_reason=r.reason end}}; return 'started'");
         assert_eq!(image.eval(&code, None).unwrap(), "started");
@@ -2083,10 +2083,10 @@ mod tests {
             "unused-http-pin-only-type-image-{}",
             std::process::id()
         ));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let pin = pin_of(include_str!("testdata/selfsigned-ca.pem"));
         for api in ["request", "peer_certificate"] {
@@ -2114,10 +2114,10 @@ mod tests {
             "unused-http-pin-only-peer-image-{}",
             std::process::id()
         ));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let pin = pin_of(include_str!("testdata/selfsigned-ca.pem"));
         let code = format!("remuda.http.peer_certificate{{url='{url}', timeout=2, pin='{pin}', pin_only=true, callback=function(r) remuda._pin_only_peer_trusted=r.trusted; remuda._pin_only_peer_reason=r.reason; remuda._pin_only_peer_done=true end}}; return 'started'");
@@ -2160,10 +2160,10 @@ mod tests {
             "unused-http-pin-only-missing-peer-{}",
             std::process::id()
         ));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let code = format!("remuda.http.peer_certificate{{url='{url}', timeout=2, pin_only=true, callback=function() end}}");
         let result = image.eval(&code, None);
@@ -2203,10 +2203,10 @@ mod tests {
         let (url, seen) = selfsigned_stub("localhost");
         let socket =
             std::env::temp_dir().join(format!("unused-http-pin-only-image-{}", std::process::id()));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let pin = pin_of(include_str!("testdata/selfsigned-ca.pem"));
         let code = format!("remuda.http.request{{method='GET', url='{url}', timeout=2, pin='{pin}', pin_only=true, callback=function(r) remuda._pin_only_status=r.status; remuda._pin_only_error=r.error; remuda._pin_only_done=true end}}; return 'started'");
@@ -2385,10 +2385,10 @@ mod tests {
             Duration::from_millis(800),
         );
         let socket = std::env::temp_dir().join(format!("unused-http-image-{}", std::process::id()));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let code = format!("remuda.http.request{{method='GET', url='{url}', timeout=2, callback=function(r) remuda._http_done=r.status or r.error end}}; return 'started'");
         assert_eq!(image.eval(&code, None).unwrap(), "started");
@@ -2418,10 +2418,10 @@ mod tests {
         );
         let socket =
             std::env::temp_dir().join(format!("unused-http-error-image-{}", std::process::id()));
-        let image = crate::image::Image::spawn(
+        let image = crate::script::image::Image::spawn(
             &socket,
             std::sync::Arc::new(remuda_core::Registry::new()),
-            std::sync::Arc::new(crate::tick::Counters::default()),
+            std::sync::Arc::new(crate::script::tick::Counters::default()),
         );
         let code = format!("remuda.http.request{{method='GET', url='{url}', timeout=2, callback=function() remuda._callback_started=true; error('callback exploded') end}}; return 'started'");
         assert_eq!(image.eval(&code, None).unwrap(), "started");

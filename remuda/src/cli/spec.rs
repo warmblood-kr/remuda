@@ -1,7 +1,7 @@
 //! Strict validation of opt-in v2 Lua specs, before any clap command is built.
 //! All reads are raw (no `__index`/`__pairs`) and messages never echo values.
 
-use crate::cli_parse::{ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec, FEATURES};
+use crate::cli::parse::{ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec, FEATURES};
 use mlua::{Table, Value};
 use std::collections::BTreeMap;
 

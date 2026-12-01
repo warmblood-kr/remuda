@@ -3,7 +3,7 @@
 //! source and writes `get`'s destination, and the daemon runs the command
 //! (`Request::Vfs`). With no daemon running, it fails with one line.
 
-use crate::cli_parse::{self, ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
+use crate::cli::parse::{self as cli_parse, ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
 use crate::drive::replication;
 use crate::drive::replication::drain::DrainReport;
 use crate::drive::status::StatusReport;

@@ -16,7 +16,7 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(8);
 const PEER_JOB_LIMIT: usize = 32;
 
 pub(crate) fn receive_butler_mail(
-    image: &crate::image::Image,
+    image: &crate::script::image::Image,
     source: &str,
     envelope: &str,
 ) -> Response {

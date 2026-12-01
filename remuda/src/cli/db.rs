@@ -6,7 +6,7 @@
 //! no files from the newer mod. It writes a private backup first and, without
 //! `--yes`, only prints what it would undo.
 
-use crate::cli_parse::{self, ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
+use crate::cli::parse::{self as cli_parse, ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
 use crate::platform::sqlite::migrate::{self as sqlite_migrate, Applied};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -161,7 +161,7 @@ fn fail_now(verb: &str, error: impl std::fmt::Display) -> ExitCode {
 pub fn serve_request(args: &[String]) -> Response {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut out = Out::default();
-    let code = match crate::db_lua::db_root() {
+    let code = match crate::script::db::db_root() {
         Ok(root) => serve(&root, &args, &mut out),
         Err(error) => {
             let _ = writeln!(out.stderr, "remuda: db: {error}");
@@ -278,7 +278,7 @@ fn status(root: &Path, only: Option<&str>, out: &mut Out) -> Result<(), String> 
 
 /// How the installed mod's files compare with the recorded steps.
 fn files_note(owner: &str, name: &str, applied: &[Applied]) -> String {
-    let Ok(Some(dir)) = crate::packages::package_dir(owner) else {
+    let Ok(Some(dir)) = crate::script::packages::package_dir(owner) else {
         return String::new();
     };
     let dir = dir.join("migrations").join(name);
@@ -328,7 +328,7 @@ fn upgrade(root: &Path, values: &Map<String, Value>, out: &mut Out) -> Result<()
     let owner = value(values, "MOD").unwrap_or_default();
     let name = value(values, "NAME").unwrap_or_default();
     let (_, mut conn) = open_existing(root, owner, name)?;
-    let dir = crate::packages::package_dir(owner)?
+    let dir = crate::script::packages::package_dir(owner)?
         .ok_or_else(|| format!("mod {owner} is not installed"))?
         .join("migrations")
         .join(name);
