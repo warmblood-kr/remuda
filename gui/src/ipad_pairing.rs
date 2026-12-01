@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
 use remuda_native::{
     cluster::join_line::{validate_endpoint, JoinLine, OperatorJoinLine},
     net::join::{self, ClientNodeSessions, ClientTerminalInput, OperatorGateway},
@@ -76,12 +77,15 @@ struct Pairing {
     swipe: Option<(SocketAddr, f32, f32)>,
 }
 
+type PairedCatalogReply = (Option<OperatorGateway>, io::Result<Vec<ClientNodeSessions>>);
+
 pub(super) struct PairedWorkspace {
     connection: PairedConnection,
     next_refresh: Instant,
     list_failures: u8,
     node_failures: std::collections::HashMap<String, u8>,
-    refresh: Option<mpsc::Receiver<(Option<OperatorGateway>, io::Result<Vec<ClientNodeSessions>>)>>,
+    refresh_lane: RefreshLane,
+    refresh: Option<(RefreshTicket, mpsc::Receiver<PairedCatalogReply>)>,
 }
 
 struct PairedCatalog;
@@ -1308,6 +1312,7 @@ fn paired_browser(
         next_refresh: Instant::now() + Duration::from_secs(12),
         list_failures: 0,
         node_failures: Default::default(),
+        refresh_lane: RefreshLane::default(),
         refresh: None,
     });
     let focus = cx.focus_handle();
@@ -1449,12 +1454,12 @@ impl CatalogState {
         let Some(workspace) = &mut self.paired else {
             return;
         };
-        if workspace.refresh.is_some() {
+        let Some(ticket) = workspace.refresh_lane.start_now() else {
             return;
-        }
+        };
         let connection = workspace.connection.clone();
         let (sender, receiver) = mpsc::channel();
-        workspace.refresh = Some(receiver);
+        workspace.refresh = Some((ticket, receiver));
         workspace.next_refresh = now + Duration::from_secs(12);
         std::thread::spawn(move || {
             let current = connection.route.standby();
@@ -1472,8 +1477,17 @@ impl CatalogState {
         let Some(workspace) = &mut self.paired else {
             return Vec::new();
         };
-        if let Some(refresh) = &workspace.refresh {
-            let result = refresh.try_recv().map(|(standby, nodes)| {
+        if let Some((ticket, refresh)) = &workspace.refresh {
+            let result = refresh.try_recv();
+            if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+                return Vec::new();
+            }
+            let accepted = workspace.refresh_lane.complete(*ticket);
+            workspace.refresh = None;
+            if !accepted {
+                return Vec::new();
+            }
+            let result = result.map(|(standby, nodes)| {
                 if let Some(standby) = standby {
                     workspace.connection.route.observe_standby(standby);
                 }
@@ -1481,11 +1495,9 @@ impl CatalogState {
             });
             match result {
                 Ok(Ok(nodes)) => {
-                    workspace.refresh = None;
                     return self.apply_paired_nodes(nodes, selected_peer);
                 }
                 result @ (Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected)) => {
-                    workspace.refresh = None;
                     workspace.list_failures = workspace.list_failures.saturating_add(1);
                     workspace.next_refresh = now + Duration::from_secs(3);
                     let denied = matches!(result, Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied);

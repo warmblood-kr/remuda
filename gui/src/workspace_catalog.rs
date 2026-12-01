@@ -4,6 +4,7 @@ use remuda_core::session_identity::{
     observe_selection, SelectedSession, SessionAvailability, SnapshotFreshness,
 };
 use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
@@ -111,7 +112,7 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
         state: &mut CatalogState,
         target: CatalogTarget,
         interest: CatalogInterest<'_>,
-        now: Instant,
+        _now: Instant,
     ) -> Vec<CatalogEffect> {
         match target {
             CatalogTarget::Sessions => {
@@ -119,7 +120,7 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
                 vec![CatalogEffect::InvalidatePreview]
             }
             CatalogTarget::SessionsSoon => {
-                state.next_session_refresh = now;
+                state.session_cadence.request_now();
                 Vec::new()
             }
             CatalogTarget::Nodes => {
@@ -147,13 +148,14 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
         interest: CatalogInterest<'_>,
         now: Instant,
     ) -> Vec<CatalogEffect> {
-        if now >= state.next_session_refresh {
-            state.next_session_refresh = now + Duration::from_secs(5);
-            if !state.busy {
-                state.pending = true;
-                state.launch(&self.0);
+        if state
+            .session_cadence
+            .take(now, Duration::from_secs(5), false)
+        {
+            if let Some(ticket) = state.session_refresh.start_now() {
+                state.load_sessions(&self.0, ticket);
             }
-            if !state.remote_busy {
+            if state.remote_active.is_none() {
                 let visible: Vec<_> = state
                     .peers
                     .iter()
@@ -181,39 +183,35 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
     }
 }
 
-type RemoteResult = (u64, u64, String, Result<Vec<Session>, String>);
+type PeerJob = (RefreshTicket, Option<RefreshTicket>, String);
+type RemoteResult = (PeerJob, Result<Vec<Session>, String>);
 
 #[derive(Default)]
 pub(super) struct PeerSessions {
     pub(super) rows: CatalogSnapshot<Session>,
     pub(super) loading: bool,
-    pub(super) generation: u64,
+    pub(super) refresh: RefreshLane,
 }
 
 pub(super) struct CatalogState {
     pub(super) sessions: CatalogSnapshot<Session>,
     pub(super) loading: bool,
-    pub(super) generation: u64,
-    pub(super) busy: bool,
-    pub(super) pending: bool,
-    pub(super) sender: mpsc::Sender<(u64, Result<Vec<Session>, String>)>,
-    results: mpsc::Receiver<(u64, Result<Vec<Session>, String>)>,
+    pub(super) session_refresh: RefreshLane,
+    pub(super) sender: mpsc::Sender<(RefreshTicket, Result<Vec<Session>, String>)>,
+    results: mpsc::Receiver<(RefreshTicket, Result<Vec<Session>, String>)>,
     pub(super) peers: Vec<Peer>,
     pub(super) nodes_loading: bool,
     pub(super) nodes_error: bool,
-    pub(super) nodes_generation: u64,
-    pub(super) nodes_busy: bool,
-    pub(super) nodes_pending: bool,
-    pub(super) nodes_sender: mpsc::Sender<(u64, Result<Vec<Peer>, String>)>,
-    nodes_results: mpsc::Receiver<(u64, Result<Vec<Peer>, String>)>,
+    pub(super) node_refresh: RefreshLane,
+    pub(super) nodes_sender: mpsc::Sender<(RefreshTicket, Result<Vec<Peer>, String>)>,
+    nodes_results: mpsc::Receiver<(RefreshTicket, Result<Vec<Peer>, String>)>,
     pub(super) remote_sessions: HashMap<String, PeerSessions>,
-    remote_generation: u64,
-    pub(super) remote_busy: bool,
-    pub(super) remote_pending: VecDeque<(u64, u64, String)>,
+    remote_active: Option<PeerJob>,
+    remote_pending: VecDeque<PeerJob>,
     pub(super) remote_sender: mpsc::Sender<RemoteResult>,
     remote_results: mpsc::Receiver<RemoteResult>,
     pub(super) peer_status: HashMap<String, cluster_status::PeerStatus>,
-    next_session_refresh: Instant,
+    session_cadence: RefreshCadence<Instant>,
     #[cfg(target_os = "ios")]
     pub(super) paired: Option<crate::ipad_pairing::PairedWorkspace>,
 }
@@ -226,27 +224,22 @@ impl CatalogState {
         Self {
             sessions: Default::default(),
             loading: false,
-            generation: 0,
-            busy: false,
-            pending: false,
+            session_refresh: RefreshLane::default(),
             sender,
             results,
             peers: vec![],
             nodes_loading: false,
             nodes_error: false,
-            nodes_generation: 0,
-            nodes_busy: false,
-            nodes_pending: false,
+            node_refresh: RefreshLane::default(),
             nodes_sender,
             nodes_results,
             remote_sessions: HashMap::new(),
-            remote_generation: 0,
-            remote_busy: false,
+            remote_active: None,
             remote_pending: VecDeque::new(),
             remote_sender,
             remote_results,
             peer_status: HashMap::new(),
-            next_session_refresh: Instant::now() + Duration::from_secs(5),
+            session_cadence: RefreshCadence::new(Instant::now()),
             #[cfg(target_os = "ios")]
             paired: None,
         }
@@ -290,27 +283,21 @@ impl CatalogState {
         for sessions in self.remote_sessions.values_mut() {
             sessions.loading = false;
             sessions.rows.mark_stale();
+            sessions.refresh.invalidate();
         }
-        self.nodes_generation = self
-            .nodes_generation
-            .checked_add(1)
-            .expect("generation exhausted");
+        self.node_refresh.request();
         self.nodes_loading = true;
-        self.nodes_pending = true;
         self.launch_nodes(catalog);
     }
     fn launch_nodes(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
-        if self.nodes_busy || !self.nodes_pending {
+        let Some(ticket) = self.node_refresh.start() else {
             return;
-        }
-        self.nodes_busy = true;
-        self.nodes_pending = false;
-        let generation = self.nodes_generation;
+        };
         let sender = self.nodes_sender.clone();
         let catalog = catalog.clone();
         std::thread::spawn(move || {
             let result = catalog.peers();
-            let _ = sender.send((generation, result));
+            let _ = sender.send((ticket, result));
         });
     }
     pub(super) fn peer_current(&self, fingerprint: &str) -> bool {
@@ -325,60 +312,87 @@ impl CatalogState {
         if !self.peer_current(&fp) {
             return;
         }
-        self.remote_generation = self
-            .remote_generation
-            .checked_add(1)
-            .expect("generation exhausted");
         let sessions = self.remote_sessions.entry(fp.clone()).or_default();
         sessions.loading |= foreground;
-        sessions.generation = self.remote_generation;
+        let ticket = sessions.refresh.request();
         self.remote_pending.retain(|(_, _, queued)| queued != &fp);
         self.remote_pending
-            .push_back((self.remote_generation, self.nodes_generation, fp));
+            .push_back((ticket, self.node_refresh.latest(), fp));
         self.launch_peer(catalog);
     }
-    fn launch_peer(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
-        if self.remote_busy {
-            return;
+    fn take_peer_job(&mut self) -> Option<PeerJob> {
+        if self.remote_active.is_some() {
+            return None;
         }
-        let (generation, directory, fp) = loop {
-            let Some((generation, directory, fp)) = self.remote_pending.pop_front() else {
-                return;
-            };
-            if directory == self.nodes_generation && self.peer_current(&fp) {
-                break (generation, directory, fp);
+        while let Some(job @ (ticket, directory, _)) = self.remote_pending.pop_front() {
+            let fp = &job.2;
+            if directory == self.node_refresh.latest() && self.peer_current(fp) {
+                let Some(sessions) = self.remote_sessions.get_mut(fp) else {
+                    continue;
+                };
+                if sessions.refresh.latest() != Some(ticket) {
+                    continue;
+                }
+                if sessions.refresh.start() == Some(ticket) {
+                    self.remote_active = Some(job.clone());
+                    return Some(job);
+                }
+            } else if let Some(sessions) = self.remote_sessions.get_mut(fp) {
+                sessions.refresh.invalidate();
+                sessions.loading = false;
             }
+        }
+        None
+    }
+    fn launch_peer(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
+        let Some(job) = self.take_peer_job() else {
+            return;
         };
-        self.remote_busy = true;
         let sender = self.remote_sender.clone();
         let catalog = catalog.clone();
         std::thread::spawn(move || {
-            let result = catalog.peer_sessions(&fp);
-            let _ = sender.send((generation, directory, fp, result));
+            let result = catalog.peer_sessions(&job.2);
+            let _ = sender.send((job, result));
         });
     }
     fn refresh_sessions(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("generation exhausted");
+        self.session_refresh.request();
         self.loading = true;
-        self.pending = true;
         self.launch(catalog);
     }
     fn launch(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
-        if self.busy || !self.pending {
-            return;
+        if let Some(ticket) = self.session_refresh.start() {
+            self.load_sessions(catalog, ticket);
         }
-        self.busy = true;
-        self.pending = false;
-        let generation = self.generation;
+    }
+    fn load_sessions(
+        &self,
+        catalog: &(impl SessionCatalogSource + Clone + 'static),
+        ticket: RefreshTicket,
+    ) {
         let sender = self.sender.clone();
         let catalog = catalog.clone();
         std::thread::spawn(move || {
             let result = catalog.sessions();
-            let _ = sender.send((generation, result));
+            let _ = sender.send((ticket, result));
         });
+    }
+    #[cfg(test)]
+    pub(super) fn pause_peer_worker(&mut self) -> PeerJob {
+        let placeholder = self.remote_active.get_or_insert_with(|| {
+            let ticket = RefreshLane::default().start_now().unwrap();
+            (ticket, None, "fixture-worker".into())
+        });
+        placeholder.clone()
+    }
+    #[cfg(test)]
+    pub(super) fn start_test_peer_job(&mut self) -> PeerJob {
+        self.remote_active = None;
+        self.take_peer_job().unwrap()
+    }
+    #[cfg(test)]
+    pub(super) fn peer_work_is_idle(&self) -> bool {
+        self.remote_active.is_none() && self.remote_pending.is_empty()
     }
     fn drain_split(
         &mut self,
@@ -386,9 +400,8 @@ impl CatalogState {
         interest: CatalogInterest<'_>,
     ) -> Vec<CatalogEffect> {
         let mut effects = Vec::new();
-        while let Ok((generation, result)) = self.results.try_recv() {
-            self.busy = false;
-            if generation == self.generation {
+        while let Ok((ticket, result)) = self.results.try_recv() {
+            if self.session_refresh.complete(ticket) {
                 self.loading = false;
                 if self
                     .sessions
@@ -403,9 +416,8 @@ impl CatalogState {
             }
             self.launch(catalog);
         }
-        while let Ok((generation, result)) = self.nodes_results.try_recv() {
-            self.nodes_busy = false;
-            if generation == self.nodes_generation {
+        while let Ok((ticket, result)) = self.nodes_results.try_recv() {
+            if self.node_refresh.complete(ticket) {
                 self.nodes_loading = false;
                 match result {
                     Ok(peers) => {
@@ -443,14 +455,16 @@ impl CatalogState {
             }
             self.launch_nodes(catalog);
         }
-        while let Ok((generation, directory, fp, result)) = self.remote_results.try_recv() {
-            self.remote_busy = false;
-            if directory == self.nodes_generation && self.peer_current(&fp) {
-                if let Some(sessions) = self
-                    .remote_sessions
-                    .get_mut(&fp)
-                    .filter(|state| state.generation == generation)
-                {
+        while let Ok((job, result)) = self.remote_results.try_recv() {
+            if self.remote_active.as_ref() != Some(&job) {
+                continue;
+            }
+            self.remote_active = None;
+            let (ticket, directory, fp) = job;
+            let admitted = directory == self.node_refresh.latest() && self.peer_current(&fp);
+            if let Some(sessions) = self.remote_sessions.get_mut(&fp) {
+                let accepted = sessions.refresh.complete(ticket);
+                if accepted && admitted {
                     sessions.loading = false;
                     if sessions
                         .rows
@@ -480,7 +494,7 @@ mod tests {
         let mut state = CatalogState::new();
         // An outstanding load leaves the new generation queued and prevents
         // this state-machine test from spawning another worker.
-        state.busy = true;
+        let active = state.session_refresh.start_now().unwrap();
         let expanded = HashSet::new();
         let interest = CatalogInterest::new(None, &expanded);
         let now = Instant::now();
@@ -489,12 +503,17 @@ mod tests {
             effects.as_slice(),
             [CatalogEffect::InvalidatePreview]
         ));
-        assert!(state.loading && state.pending);
-        assert_eq!(state.generation, 1);
+        assert!(state.loading);
+        let queued = state.session_refresh.latest().unwrap();
+        assert_ne!(active, queued);
+        assert_eq!(state.session_refresh.active(), Some(active));
 
         coordinator.refresh(&mut state, CatalogTarget::SessionsSoon, interest, now);
         coordinator.tick(&mut state, interest, now);
-        assert_eq!(state.next_session_refresh, now + Duration::from_secs(5));
-        assert_eq!(state.generation, 1);
+        assert_eq!(
+            state.session_cadence.next(Duration::from_secs(5)),
+            Some(now + Duration::from_secs(5))
+        );
+        assert_eq!(state.session_refresh.latest(), Some(queued));
     }
 }

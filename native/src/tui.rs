@@ -28,6 +28,7 @@ use remuda_core::session_identity::{
     observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
 use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
 use remuda_core::Size;
 use std::collections::HashMap;
 use std::io::Write;
@@ -137,6 +138,7 @@ pub struct Ui {
     node_status: crate::node_status::Status,
     cluster_browser: bool,
     pub sessions: CatalogSnapshot<SessionSummary>,
+    catalog_refresh: RefreshLane,
     pub selected: usize,
     /// A mouse selection can move focus without making the list scroll under
     /// the pointer. Keyboard navigation resumes selection-following scroll.
@@ -223,6 +225,7 @@ impl Ui {
             node_status: crate::node_status::Status::default(),
             cluster_browser: false,
             sessions: CatalogSnapshot::new(sessions),
+            catalog_refresh: RefreshLane::default(),
             selected: 0,
             list_first_visible: None,
             pan: 0,
@@ -3194,13 +3197,6 @@ fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String
     }
 }
 
-/// Whether to relist, recapture and rebuild the frame: forced right after a
-/// key, or because `tick` elapsed. See steps/017 and steps/026 for why the
-/// caller picks `tick` rather than this always using `TICK`.
-fn should_refresh(forced: bool, since_last: Duration, tick: Duration) -> bool {
-    forced || since_last >= tick
-}
-
 /// The one expensive act of a frame: relist the herd, take or release the
 /// focus hold, capture the focused screen and repaint if that changed
 /// anything. `skip_list` skips the relist for a `Type`-forced wake. See steps/022.
@@ -3228,7 +3224,11 @@ fn refresh<P: SessionPort + ?Sized>(
         // attached pane) onto its new neighbour.
         let selected_name = ui.selected().map(|session| session.name.clone());
         let previous_instance = ui.selected().and_then(|s| s.instance_id.clone());
-        match ui.sessions.observe(list(path)) {
+        let result = ui
+            .catalog_refresh
+            .collect(|| list(path))
+            .expect("synchronous TUI owns the catalog refresh lane");
+        match ui.sessions.observe(result) {
             Ok(()) => {
                 if ui.daemon_gone.take().is_some() {
                     ui.notice = None;
@@ -3312,7 +3312,7 @@ fn refresh<P: SessionPort + ?Sized>(
     ui.visual_wrapped = wrapped;
     let frame = render_styled(ui, &cells, cursor, server, cols, rows);
     // The write is gated on change, as it always was — but before
-    // `should_refresh` existed, everything ABOVE this line (a relist, an IPC
+    // refresh cadence existed, everything ABOVE this line (a relist, an IPC
     // round-trip for a full screen snapshot, a rebuilt frame) ran on every
     // wake of the input poll too, key or not. That is what a session with
     // focus cost ~25 times a second while sitting idle, and every keystroke
@@ -3962,7 +3962,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     // What the window last reported showing — refreshed only on a
     // non-skip_list wake, and reused as-is on a Type-forced one.
     let mut shown: Option<ShownTarget> = None;
-    let mut last_refresh = Instant::now();
+    let mut refresh_cadence = RefreshCadence::new(Instant::now());
     let mut force_refresh = true;
     // Set only by an `Action::Type` below, consumed by the very next refresh,
     // then always cleared — never carried into a tick-driven refresh.
@@ -3980,9 +3980,8 @@ fn run_node_port<P: SessionPort + ?Sized>(
         } else {
             TICK
         };
-        if should_refresh(force_refresh, last_refresh.elapsed(), tick) {
+        if refresh_cadence.take(Instant::now(), tick, force_refresh) {
             force_refresh = false;
-            last_refresh = Instant::now();
             let status_visible = ui.node_status_visible();
             endpoint.update_status(&mut ui.node_status, status_visible, remote.as_deref());
             let document_size = documents

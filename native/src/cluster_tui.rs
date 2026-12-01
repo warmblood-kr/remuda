@@ -24,6 +24,7 @@ use remuda_core::session_identity::{
 };
 use remuda_core::session_view::{SessionView, ViewEntry};
 use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::RefreshLane;
 use sender::InputSender;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -198,6 +199,7 @@ pub struct ClusterUi {
     node: String,
     local_targets: Vec<String>,
     sessions: CatalogSnapshot<SessionSummary>,
+    catalog_refresh: RefreshLane,
     local_view: Option<LocalView>,
     local_view_requested_at: Option<Duration>,
     selected: usize,
@@ -572,6 +574,7 @@ impl ClusterUi {
             node: node.into(),
             local_targets: vec![node.into()],
             sessions: CatalogSnapshot::new(sessions),
+            catalog_refresh: RefreshLane::default(),
             local_view: None,
             local_view_requested_at: None,
             selected: 0,
@@ -4289,7 +4292,11 @@ fn sync_local_list(
     local_views: &mut LocalViewLoader,
     now: Duration,
 ) {
-    match list(path) {
+    let result = ui
+        .catalog_refresh
+        .collect(|| list(path))
+        .expect("synchronous cluster TUI owns the local catalog refresh lane");
+    match result {
         Ok(current) => {
             ui.sessions_synced(current, now);
             if let Some((requested_at, result)) = local_views.take_reply() {
