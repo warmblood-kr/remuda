@@ -2,6 +2,7 @@
 //! storage are provided by the host. All adapters share one live gateway lease.
 
 use super::browser::{self, Operation, Reply};
+use super::cluster_client::ClientError;
 use super::join::{
     self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
 };
@@ -245,28 +246,37 @@ impl PairedConnection {
             Some(after) => Operation::ListMore { directory, after },
             None => Operation::List { directory },
         };
-        self.exchange(|exchange| {
-            join::client_drive_with_standby(
-                exchange.address,
-                exchange.issuer_key,
-                exchange.client_key,
-                exchange.now,
-                &operation,
-                exchange.route.standby.as_ref(),
-            )
-        })
+        self.exchange(|exchange| Self::drive_operation(&exchange, &operation))
     }
 
     pub fn read_drive(&self, uri: &str) -> io::Result<Vec<u8>> {
-        self.exchange(|exchange| {
-            join::client_read_drive_with_standby(
-                exchange.address,
-                exchange.issuer_key,
-                exchange.client_key,
-                exchange.now,
-                uri,
-                exchange.route.standby.as_ref(),
-            )
+        self.read_drive_via(uri, Self::drive_operation)
+    }
+
+    fn drive_operation(exchange: &Exchange<'_>, operation: &Operation) -> io::Result<Reply> {
+        join::client_drive_with_standby(
+            exchange.address,
+            exchange.issuer_key,
+            exchange.client_key,
+            exchange.now,
+            operation,
+            exchange.route.standby.as_ref(),
+        )
+    }
+
+    fn read_drive_via(
+        &self,
+        uri: &str,
+        mut send: impl FnMut(&Exchange<'_>, &Operation) -> io::Result<Reply>,
+    ) -> io::Result<Vec<u8>> {
+        self.with_client_key(|key| {
+            browser::drive::read_file_using(uri, |operation| {
+                // The reader pins the URI and revision. Each operation uses the
+                // currently accepted gateway lease, including legacy fallback.
+                self.exchange_context(key)
+                    .and_then(|exchange| send(&exchange, operation))
+                    .map_err(|_| ClientError::BadResponse)
+            })
             .map_err(io::Error::other)
         })
     }
@@ -491,7 +501,9 @@ fn timestamp(clock: &dyn WallClock) -> io::Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster::{encoding::encode_base64, vfs::sha256_hex};
     use remuda_core::clock::ManualWallClock;
+    use std::sync::atomic::AtomicUsize;
 
     fn lease(expires_at: u64) -> OperatorGateway {
         OperatorGateway {
@@ -503,90 +515,161 @@ mod tests {
         }
     }
 
+    struct ChunkReadFixture {
+        connection: PairedConnection,
+        clock: Arc<ManualWallClock>,
+        key_loads: Arc<AtomicUsize>,
+        old_lease: OperatorGateway,
+        new_lease: OperatorGateway,
+        body: Vec<u8>,
+        revision: String,
+        requests: usize,
+    }
+
+    impl ChunkReadFixture {
+        const CHUNK_SIZE: usize = 32 * 1024;
+
+        fn new() -> Self {
+            let mut body = vec![b'a'; Self::CHUNK_SIZE];
+            body.push(b'b');
+            let revision = sha256_hex(&body);
+            let clock = Arc::new(ManualWallClock::new(5));
+            let key_loads = Arc::new(AtomicUsize::new(0));
+            let old_lease = lease(10);
+            let new_lease = OperatorGateway {
+                address: "127.0.0.1:7442".parse().unwrap(),
+                ..lease(20)
+            };
+            let connection = PairedConnection::new(
+                PairedProfile {
+                    address: "127.0.0.1:7440".parse().unwrap(),
+                    issuer: "original".into(),
+                    issuer_key: [0; 32],
+                    standby: Some(old_lease.clone()),
+                    standby_fingerprint: None,
+                },
+                clock.clone(),
+                {
+                    let key_loads = key_loads.clone();
+                    move || {
+                        key_loads.fetch_add(1, Ordering::Relaxed);
+                        Ok(Zeroizing::new(vec![0; 32]))
+                    }
+                },
+            );
+            Self {
+                connection,
+                clock,
+                key_loads,
+                old_lease,
+                new_lease,
+                body,
+                revision,
+                requests: 0,
+            }
+        }
+
+        fn chunk(
+            &mut self,
+            exchange: &Exchange<'_>,
+            requested_offset: u64,
+            requested_revision: Option<&str>,
+        ) -> browser::DriveChunk {
+            let expected = [
+                (0, 5, &self.old_lease, "original"),
+                (Self::CHUNK_SIZE, 11, &self.new_lease, "observed"),
+            ];
+            let (offset, now, lease, primary) = expected[self.requests];
+            let standby = exchange.route.standby.as_ref().unwrap();
+            assert_eq!(standby.address, lease.address);
+            assert_eq!(standby.expires_at, lease.expires_at);
+            assert_eq!(exchange.now, now);
+            assert_eq!(exchange.route.primary, primary);
+            assert_eq!(requested_offset, offset as u64);
+            assert_eq!(
+                requested_revision,
+                (offset != 0).then_some(self.revision.as_str())
+            );
+            self.requests += 1;
+
+            if offset == 0 {
+                let renewal = PairedCatalogRefresh {
+                    connection: self.connection.clone(),
+                    rows: Ok(vec![ClientNodeSessions {
+                        label: "Observed node".into(),
+                        issuer: true,
+                        fingerprint: "observed".into(),
+                        sessions: None,
+                        view: None,
+                    }]),
+                    standby: Some(self.new_lease.clone()),
+                };
+                let rows = renewal.accept().unwrap();
+                assert!(self.connection.observe_primary(&rows[0]));
+                self.clock.set_unix_seconds(11);
+            }
+            let end = (offset + Self::CHUNK_SIZE).min(self.body.len());
+            browser::DriveChunk {
+                revision: self.revision.clone(),
+                offset: offset as u64,
+                size: self.body.len() as u64,
+                data_b64: encode_base64(&self.body[offset..end]),
+            }
+        }
+
+        fn assert_complete(&self, result: Vec<u8>) {
+            assert_eq!(result, self.body);
+            assert_eq!(self.requests, 2);
+            assert_eq!(self.key_loads.load(Ordering::Relaxed), 1);
+        }
+    }
+
     #[test]
     fn file_chunks_keep_the_origin_and_revision_when_the_standby_lease_changes() {
-        use crate::cluster::{encoding::encode_base64, vfs::sha256_hex};
-        use std::sync::atomic::AtomicUsize;
-
-        // The transfer accepts only complete 32 KiB chunks or a final tail.
-        let chunk_size = 32 * 1024;
-        let mut body = vec![b'a'; chunk_size];
-        body.push(b'b');
-        let revision = sha256_hex(&body);
+        let mut fixture = ChunkReadFixture::new();
+        let file = fixture
+            .connection
+            .bind(None, "agent", "first-instance")
+            .unwrap();
         let uri = "file:///fixture/notes.md";
-        let clock = Arc::new(ManualWallClock::new(5));
-        let key_loads = Arc::new(AtomicUsize::new(0));
-        let old_lease = lease(10);
-        let new_lease = OperatorGateway {
-            address: "127.0.0.1:7442".parse().unwrap(),
-            ..lease(20)
-        };
-        let catalog = PairedConnection::new(
-            PairedProfile {
-                address: "127.0.0.1:7440".parse().unwrap(),
-                issuer: "original".into(),
-                issuer_key: [0; 32],
-                standby: Some(old_lease.clone()),
-                standby_fingerprint: None,
-            },
-            clock.clone(),
-            {
-                let key_loads = key_loads.clone();
-                move || {
-                    key_loads.fetch_add(1, Ordering::Relaxed);
-                    Ok(Zeroizing::new(vec![0; 32]))
-                }
-            },
-        );
-        let file = catalog.bind(None, "agent", "first-instance").unwrap();
-        let expected = [(0, 5, &old_lease), (chunk_size, 11, &new_lease)];
-        let mut requests = 0;
         let result = file
             .read_session_file_via(uri, |exchange, request| {
-                let (offset, now, lease) = expected[requests];
-                let standby = exchange.route.standby.as_ref().unwrap();
-                assert_eq!(exchange.now, now);
-                assert_eq!(standby.address, lease.address);
-                assert_eq!(standby.expires_at, lease.expires_at);
                 assert_eq!(request.node, "original");
                 assert_eq!(request.name, "agent");
                 assert_eq!(request.instance_id, "first-instance");
                 assert_eq!(request.uri, uri);
-                assert_eq!(request.offset, offset as u64);
-                assert_eq!(
-                    request.revision.as_deref(),
-                    (offset != 0).then_some(revision.as_str())
-                );
-                requests += 1;
-                if offset == 0 {
-                    let renewal = PairedCatalogRefresh {
-                        connection: catalog.clone(),
-                        rows: Ok(vec![ClientNodeSessions {
-                            label: "Observed node".into(),
-                            issuer: true,
-                            fingerprint: "observed".into(),
-                            sessions: None,
-                            view: None,
-                        }]),
-                        standby: Some(new_lease.clone()),
-                    };
-                    let rows = renewal.accept().unwrap();
-                    assert!(catalog.observe_primary(&rows[0]));
-                    clock.set_unix_seconds(11);
-                }
-                let end = (offset + chunk_size).min(body.len());
-                let chunk = browser::DriveChunk {
-                    revision: revision.clone(),
-                    offset: offset as u64,
-                    size: body.len() as u64,
-                    data_b64: encode_base64(&body[offset..end]),
-                };
+                let chunk = fixture.chunk(exchange, request.offset, request.revision.as_deref());
                 Ok(Response::Value(serde_json::to_string(&chunk)?))
             })
             .unwrap();
-        assert_eq!(result, body);
-        assert_eq!(requests, 2);
-        assert_eq!(key_loads.load(Ordering::Relaxed), 1);
+        fixture.assert_complete(result);
+    }
+
+    #[test]
+    fn drive_chunks_keep_the_uri_and_revision_when_the_standby_lease_changes() {
+        let mut fixture = ChunkReadFixture::new();
+        let uri = "remuda:///shared/notes.md";
+        let result = fixture
+            .connection
+            .clone()
+            .read_drive_via(uri, |exchange, operation| {
+                let Operation::ReadChunk {
+                    uri: requested_uri,
+                    offset,
+                    revision,
+                } = operation
+                else {
+                    panic!("expected a Drive chunk read");
+                };
+                assert_eq!(requested_uri, uri);
+                Ok(Reply::Chunk(fixture.chunk(
+                    exchange,
+                    *offset,
+                    revision.as_deref(),
+                )))
+            })
+            .unwrap();
+        fixture.assert_complete(result);
     }
 
     #[test]
