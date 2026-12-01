@@ -1,9 +1,7 @@
 use super::*;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
-#[cfg(not(target_os = "ios"))]
-use gpui_kit::base::Toggle;
-use gpui_kit::base::{Button, Tab, Tabs};
+use gpui_kit::base::{Button, Tab, Tabs, Toggle};
 
 fn render_node_metric(
     metric: remuda_native::node_status::Metric,
@@ -273,16 +271,10 @@ impl LocalGui {
                 .sidebar_tabs_focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx))
-            || [
-                &self.refresh_focus,
-                #[cfg(not(target_os = "ios"))]
-                &self.attention_focus,
-                #[cfg(not(target_os = "ios"))]
-                &self.keys_focus,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|focus| focus.is_focused(window))
+            || [&self.refresh_focus, &self.attention_focus, &self.keys_focus]
+                .into_iter()
+                .flatten()
+                .any(|focus| focus.is_focused(window))
         {
             return;
         }
@@ -734,7 +726,7 @@ impl LocalGui {
                 if session.alive
                     && !unavailable
                     && self.ssh.is_none()
-                    && (fp.is_some() || cfg!(target_os = "macos"))
+                    && (fp.is_some() || self.platform.local_force_close)
                 {
                     if let Some(instance) = session.instance_id.clone() {
                         let target = Selection {
@@ -819,12 +811,10 @@ impl Render for LocalGui {
             .session_action_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        #[cfg(not(target_os = "ios"))]
         let attention_focus = self
             .attention_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        #[cfg(not(target_os = "ios"))]
         let keys_focus = self
             .keys_focus
             .get_or_insert_with(|| cx.focus_handle())
@@ -834,13 +824,12 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let viewport = window.viewport_size();
-        #[cfg(target_os = "ios")]
-        let visible_height = crate::usable_workspace_bounds(window).size.height;
-        #[cfg(not(target_os = "ios"))]
-        let visible_height = viewport.height;
+        let visible = self.platform.viewport(window);
+        let visible_height = visible.size.height;
         let width = f32::from(viewport.width);
         let narrow = width < 700.;
-        let sidebar_divider = if cfg!(target_os = "ios") { 20. } else { 5. };
+        let touch_dividers = self.platform.touch_dividers;
+        let sidebar_divider = if touch_dividers { 20. } else { 5. };
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
         let live = self.live.is_some();
         let peer = self
@@ -938,11 +927,12 @@ impl Render for LocalGui {
                         }
                     })
             }
-            (Some(ssh), Some(selection)) => browser::FileLinkOrigin::BrowserPeer {
-                workspace: ssh.clone(),
-                session: selection.name.clone(),
-                instance: selection.instance.clone(),
-            },
+            (Some(ssh), Some(selection)) => browser::FileLinkOrigin::ssh_session(
+                ssh.clone(),
+                selection.peer.as_deref(),
+                &selection.name,
+                &selection.instance,
+            ),
             _ => browser::FileLinkOrigin::Unavailable,
         };
         let open_terminal_link = docs
@@ -1051,12 +1041,10 @@ impl Render for LocalGui {
         let entries = self.entries();
         let empty = entries.is_empty();
         let show_help = self.show_help;
-        #[cfg(not(target_os = "ios"))]
         let filtered = self.attention_only;
         div()
             .size_full()
-            .when(cfg!(target_os = "ios") && !self.is_paired_browser(), |root| {
-                let visible = crate::usable_workspace_bounds(window);
+            .when(self.platform.inset_workspace && !self.is_paired_browser(), |root| {
                 let top = visible.origin.y;
                 let bottom = window.viewport_size().height - visible.bottom();
                 root.pt(top).pb(bottom)
@@ -1065,7 +1053,7 @@ impl Render for LocalGui {
             .when(narrow, |root| root.flex_col())
             .bg(rgb(0x101216))
             .text_color(rgb(0xe8eaf0))
-            .when(cfg!(target_os = "macos"), |root| root.font_family("Menlo"))
+            .when_some(self.platform.font_family, |root, font| root.font_family(font))
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.session_menu.take().is_some() {
@@ -1179,11 +1167,7 @@ impl Render for LocalGui {
                                     })),
                             ),
                     )
-                    .children({
-                        #[cfg(target_os = "ios")]
-                        let toolbar = None::<gpui::Div>;
-                        #[cfg(not(target_os = "ios"))]
-                        let toolbar = Some(
+                    .when(self.platform.sidebar_toolbar, |sidebar| sidebar.child(
                         div()
                             .flex()
                             .flex_wrap()
@@ -1229,9 +1213,7 @@ impl Render for LocalGui {
                                         move |pressed, _, window, cx| activate(&pressed, window, cx)
                                     }),
                             ),
-                        );
-                        toolbar
-                    })
+                    ))
                     .when_some(self.search.as_ref(), |d, query| {
                         d.child(
                             div()
@@ -1325,26 +1307,21 @@ impl Render for LocalGui {
                         .flex_none()
                         .h_full()
                         .bg(rgb(0x262e3a))
-                        .when(cfg!(target_os = "ios"), |divider| divider.relative().child(
+                        .when(touch_dividers, |divider| divider.relative().child(
                             div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(0x63768d))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
-                        .children({
-                            #[cfg(target_os = "ios")]
-                            {
-                                let view = cx.weak_entity();
-                                Some(crate::document_split::touch_handle(move |bounds, event, cx| {
-                                    use crate::document_split::{touch_phase, DividerTouch};
-                                    let _ = view.update(cx, |this, cx| {
-                                        if let DividerTouch::Moved(dx) = touch_phase(&mut this.sidebar_touch_resize, event, bounds) {
-                                            this.sidebar_width = (this.sidebar_width + dx).clamp(208., (width - 385.).max(208.));
-                                            cx.notify();
-                                        }
-                                    });
-                                }).into_any_element())
-                            }
-                            #[cfg(not(target_os = "ios"))]
-                            { None::<AnyElement> }
+                        .when(touch_dividers, |divider| {
+                            let view = cx.weak_entity();
+                            divider.child(crate::document_split::touch_handle(move |bounds, event, cx| {
+                                use crate::document_split::{touch_phase, DividerTouch};
+                                let _ = view.update(cx, |this, cx| {
+                                    if let DividerTouch::Moved(dx) = touch_phase(&mut this.sidebar_touch_resize, event, bounds) {
+                                        this.sidebar_width = (this.sidebar_width + dx).clamp(208., (width - 385.).max(208.));
+                                        cx.notify();
+                                    }
+                                });
+                            }))
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1534,17 +1511,12 @@ impl Render for LocalGui {
                                                                 .when_some(
                                                                     self.preview.as_ref(),
                                                                     |d, screen| {
-                                                                        #[cfg(target_os = "ios")]
-                                                                        if let (true, Some(size)) = (self.is_paired_browser(), self.viewport.get()) {
-                                                                            return d.child(screen.reflow(usize::from(size.cols())).view(
+                                                                        d.child(self.preview_viewport
+                                                                            .display(screen, self.viewport.get())
+                                                                            .view(
                                                                                 &self.terminal_selection,
                                                                                 open_terminal_link.clone(),
-                                                                            ));
-                                                                        }
-                                                                        d.child(screen.view(
-                                                                            &self.terminal_selection,
-                                                                            open_terminal_link.clone(),
-                                                                        ))
+                                                                            ))
                                                                     },
                                                                 ),
                                                         ),
@@ -1556,9 +1528,7 @@ impl Render for LocalGui {
                                 )
                             })
                             .when(split, |d| {
-                                let divider = crate::document_split::DocumentSplit::divider();
-                                #[cfg(target_os = "ios")]
-                                let divider = {
+                                let divider = self.document_split.divider().when(touch_dividers, |divider| {
                                     let view = cx.weak_entity();
                                     divider.child(crate::document_split::touch_handle(move |bounds, event, cx| {
                                         let _ = view.update(cx, |this, cx| {
@@ -1567,7 +1537,7 @@ impl Render for LocalGui {
                                             }
                                         });
                                     }))
-                                };
+                                });
                                 d.child(divider.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1659,7 +1629,6 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
         .child(text)
 }
 
-#[cfg(not(target_os = "ios"))]
 fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle {
     Toggle::new(id)
         .debug_selector(move || id.into())
@@ -1679,7 +1648,6 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
         .child(text)
 }
 
-#[cfg(not(target_os = "ios"))]
 fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)

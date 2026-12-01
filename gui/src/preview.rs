@@ -1,6 +1,94 @@
+use crate::terminal_view::Screen;
 use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
+use remuda_core::agent::Size;
 use remuda_native::session_preview::{capture, IdentityPolicy, PreviewFrame};
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ViewportPolicy {
+    #[default]
+    ResizeSession,
+    #[cfg(any(target_os = "ios", test))]
+    Reflow,
+}
+
+impl ViewportPolicy {
+    pub(crate) fn session_resize(self, size: Option<Size>) -> Option<Size> {
+        match self {
+            Self::ResizeSession => size,
+            #[cfg(any(target_os = "ios", test))]
+            Self::Reflow => None,
+        }
+    }
+
+    pub(crate) fn display(self, screen: &Screen, size: Option<Size>) -> Cow<'_, Screen> {
+        match (self, size) {
+            #[cfg(any(target_os = "ios", test))]
+            (Self::Reflow, Some(size)) => Cow::Owned(screen.reflow(usize::from(size.cols()))),
+            _ => Cow::Borrowed(screen),
+        }
+    }
+}
+
+pub(crate) enum Source {
+    Worker,
+    Ssh(crate::SshWorkspace),
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedTransport),
+}
+
+impl Source {
+    pub(crate) fn read(
+        self,
+        selection: &Selection,
+        resize: Option<Size>,
+        scroll: usize,
+    ) -> Result<Screen, String> {
+        match self {
+            Self::Worker => worker_preview(selection, resize, scroll),
+            Self::Ssh(ssh) => ssh.preview(selection, resize, &scroll.to_string()),
+            #[cfg(target_os = "ios")]
+            Self::Paired(transport) => transport.screen(scroll),
+        }
+    }
+}
+
+fn worker_preview(
+    selection: &Selection,
+    resize: Option<Size>,
+    scroll: usize,
+) -> Result<Screen, String> {
+    let peer = selection.peer.as_deref().unwrap_or("");
+    let kind = if selection.peer.is_some() {
+        "peer"
+    } else {
+        "local"
+    };
+    let size = resize
+        .map(|size| format!("{}x{}", size.cols(), size.rows()))
+        .unwrap_or_default();
+    let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let bytes = crate::provider::output(
+        &path,
+        &[
+            "--internal-preview-worker",
+            kind,
+            peer,
+            &selection.name,
+            &selection.instance,
+            &size,
+            &scroll.to_string(),
+            crate::PREVIEW_ABI,
+        ],
+        crate::provider::TIMEOUT,
+    )?;
+    let screen = crate::read_worker_reply_with_abi::<Screen>(&bytes, crate::PREVIEW_ABI)?;
+    if screen.text.len() > 65_536 {
+        return Err("too large".into());
+    }
+    Ok(screen)
+}
 
 pub(crate) fn styled(frame: PreviewFrame) -> Result<crate::terminal_view::Screen, String> {
     let mut screen = crate::terminal_view::Screen::from_cells(frame.cells)?;
@@ -117,6 +205,23 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
 mod tests {
     use super::*;
     use remuda_core::agent::{Color, Cursor, StyledCell};
+    #[test]
+    fn read_only_viewport_reflows_without_requesting_session_resize() {
+        let screen = Screen::from_cells(vec![vec![StyledCell {
+            text: "abcdef".into(),
+            ..Default::default()
+        }]])
+        .unwrap();
+        let size = Some(Size::for_viewport(4, 24));
+        assert!(ViewportPolicy::Reflow.session_resize(size).is_none());
+        assert_eq!(ViewportPolicy::Reflow.display(&screen, size).rows.len(), 2);
+        assert_eq!(ViewportPolicy::ResizeSession.session_resize(size), size);
+        assert!(matches!(
+            ViewportPolicy::ResizeSession.display(&screen, size),
+            Cow::Borrowed(_)
+        ));
+    }
+
     #[test]
     fn text_removes_controls_and_directional_formatting() {
         let frame = PreviewFrame {

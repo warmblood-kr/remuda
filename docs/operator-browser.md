@@ -12,3 +12,36 @@ A paired iPad can use a second gateway to reach the same cluster sessions. The i
 The standby renews its lease through the issuer while the app is connected. Each lease is valid for at most five minutes. When the issuer stays down beyond expiry, the standby denies access until a fresh lease is available. Run `remuda cluster revoke-operator CLIENT_PUBLIC_KEY` on the issuer with the device's Base64 public key. If the standby is offline, the issuer records the revocation immediately. Retry the command to deliver the same revocation to the standby when it returns.
 
 Legacy client invitations keep their existing permissions. Use an operator invitation to enroll a device for standby access.
+
+## Shared workspace architecture
+
+A cluster node and a paired Browser client are two entry points to the same
+workspace. An entry point establishes identity, authorized operations, and
+reachable routes. The paired client has its own identity and can use the
+workspace without a local daemon.
+
+- **Model and commands.** Use the same session instances, terminal snapshots,
+  input semantics, Drive entries, open-document events, and typed failures.
+  Enforce authority where an operation runs.
+- **Workspace controller.** Own selection, refresh, input, subscriptions, and
+  reconnect behavior once. Compose it with a local-daemon, cluster-node, or
+  paired-client connector. Keep session identity stable through route changes,
+  and preserve the outcome of an unconfirmed write.
+- **Views.** TUI and GUI render the same workspace state and dispatch the same
+  commands. Compose view components for available space, including tablet and
+  phone layouts. Compose OS-specific adapters for Keychain and other credential
+  storage, clipboard, text input, dictation, and system UI.
+- **Transport.** Use the same snapshot payload and bounded response contract
+  across connectors. Keep legacy protocol compatibility in the transport layer
+  and surface transport failures through the controller.
+
+After enrollment, the paired client and cluster nodes use the same authenticated
+cluster transport. It negotiates bounded chunked responses up to 4 MiB and
+accepts legacy single-message replies. Invitation redemption still uses the
+legacy exchange. An older gateway can return the latest paired snapshot while
+an updated gateway also supports styled scrollback for the selected instance.
+
+The current workspace shares selection and line acknowledgment rules, the
+GUI catalog orchestration interface, and the GUI/cluster TUI Open Document
+subscriber. Each view owns its presentation. The single-node TUI has no
+document pane, and its refresh loop still differs from the cluster TUI and GUI.

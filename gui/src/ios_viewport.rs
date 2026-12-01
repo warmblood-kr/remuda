@@ -15,25 +15,18 @@ pub(super) fn usable_bounds(window: &Window) -> Bounds<Pixels> {
     let safe = view.safeAreaInsets();
     let bounds = view.bounds();
     let guide = view.keyboardLayoutGuide();
-    if !guide.followsUndockedKeyboard() {
-        guide.setFollowsUndockedKeyboard(true);
-    }
+    // UIKit's default guide tracks a docked keyboard and falls back to the
+    // safe area when the keyboard floats over the content.
     let frame = guide.layoutFrame();
     let viewport = window.viewport_size();
     let top = px(safe.top as f32).max(px(0.)).min(viewport.height);
     let left = px(safe.left as f32).max(px(0.)).min(viewport.width);
     let right = (viewport.width - px(safe.right as f32)).max(left);
     let safe_bottom = (viewport.height - px(safe.bottom as f32)).max(top);
-    let (top, bottom) = if frame.size.width > 0. && frame.size.height > 0. {
-        let keyboard_top = px((frame.origin.y - bounds.origin.y) as f32).clamp(top, safe_bottom);
-        let keyboard_bottom = (px(frame.size.height as f32) + keyboard_top).min(safe_bottom);
-        if keyboard_top - top >= safe_bottom - keyboard_bottom {
-            (top, keyboard_top)
-        } else {
-            (keyboard_bottom, safe_bottom)
-        }
+    let bottom = if frame.size.width > 0. {
+        px((frame.origin.y - bounds.origin.y) as f32).clamp(top, safe_bottom)
     } else {
-        (top, safe_bottom)
+        safe_bottom
     };
     Bounds::from_corners(point(left, top), point(right, bottom))
 }

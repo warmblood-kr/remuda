@@ -1,4 +1,7 @@
-use crate::{terminal_view::Screen, LocalGui, Peer, PeerSessions, Selection, Session};
+use crate::{
+    terminal_view::Screen, CatalogCoordinator, CatalogTarget, LocalGui, Peer, PeerSessions,
+    Selection, Session,
+};
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
     Render, ScrollEvent, ScrollSource, StatefulInteractiveElement, Styled, Subscription,
@@ -87,6 +90,23 @@ pub(super) struct PairedWorkspace {
     refresh: Option<mpsc::Receiver<(Option<OperatorGateway>, io::Result<Vec<ClientNodeSessions>>)>>,
 }
 
+struct PairedCatalog;
+
+impl CatalogCoordinator for PairedCatalog {
+    fn refresh(&self, gui: &mut LocalGui, target: CatalogTarget) {
+        if matches!(
+            target,
+            CatalogTarget::Sessions | CatalogTarget::SessionsSoon
+        ) {
+            gui.start_paired_catalog(Instant::now());
+        }
+    }
+
+    fn tick(&self, gui: &mut LocalGui, now: Instant) {
+        gui.advance_paired_catalog(now);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PairedTransport {
     profile: Profile,
@@ -139,28 +159,33 @@ impl PairedTransport {
         .map_err(|error| error.to_string())
     }
 
-    pub(super) fn screen(&self) -> io::Result<Screen> {
-        let (key, private) = self.profile.credentials()?;
-        let (reply, _) = join::client_terminal_screen_with_standby(
+    pub(super) fn screen(&self, scrollback: usize) -> Result<Screen, String> {
+        use remuda_native::session_preview::{decode_capture, IdentityPolicy};
+
+        let (key, private) = self
+            .profile
+            .credentials()
+            .map_err(|error| error.to_string())?;
+        let (reply, _) = join::client_terminal_capture_with_standby(
             self.profile.address,
             &key,
             &private,
-            timestamp()?,
+            timestamp().map_err(|error| error.to_string())?,
             &self.target,
+            scrollback,
             self.profile.standby.as_ref(),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         match reply {
-            Response::Sync { snapshot, .. } => Ok(Screen {
-                rows: snapshot.rows,
-                wrapped: snapshot.wrapped,
-                scrollback_len: snapshot.scrollback_len,
-                ..Screen::default()
-            }),
-            Response::Error(reason) => Err(io::Error::other(reason)),
-            Response::WrongInstance => Err(io::Error::other(SESSION_RESTARTED)),
-            _ => Err(io::Error::other(
-                "The node did not return a terminal screen.",
-            )),
+            Response::Error(reason) => Err(reason),
+            Response::WrongInstance => Err(SESSION_RESTARTED.into()),
+            response => decode_capture(
+                Ok(response),
+                Some(&self.target.instance_id),
+                IdentityPolicy::Strict,
+                true,
+            )
+            .and_then(crate::preview::styled),
         }
     }
 }
@@ -981,7 +1006,7 @@ impl Pairing {
 
 impl Render for Pairing {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = crate::usable_workspace_bounds(window);
+        let visible = crate::ios_viewport::usable_bounds(window);
         let root = div()
             .id("cluster-screen")
             .bg(rgb(0x101216))
@@ -1218,6 +1243,8 @@ fn paired_browser(
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
     let mut gui = LocalGui::new();
+    gui.preview_viewport = crate::preview::ViewportPolicy::Reflow;
+    gui.catalog = Arc::new(PairedCatalog);
     let drive_standby = Arc::new(RwLock::new(profile.standby.clone()));
     let drive = PairedDrive {
         profile: profile.clone(),
@@ -1281,18 +1308,36 @@ impl LocalGui {
             } else {
                 misses.saturating_add(1)
             };
-            let rows = node.sessions.map(|rows| {
-                rows.into_iter()
-                    .map(|row| Session {
-                        name: row.name,
-                        instance_id: row.instance_id,
-                        alive: row.alive,
-                        unavailable: false,
-                        decoration: None,
-                        leader: None,
+            let rows = node
+                .view
+                .and_then(|view| {
+                    let validated = view
+                        .validate_for_display(None, join::CLIENT_SESSION_VIEW_WIDTH)
+                        .ok()?;
+                    Some(crate::session_rows(
+                        validated.sessions().to_vec(),
+                        Some(view),
+                    ))
+                })
+                .or_else(|| {
+                    node.sessions.map(|rows| {
+                        rows.into_iter()
+                            .map(|row| {
+                                let team = row.team.filter(|team| team.validate().is_ok());
+                                Session {
+                                    name: row.name,
+                                    instance_id: row.instance_id,
+                                    alive: row.alive,
+                                    unavailable: row.unavailable,
+                                    decoration: team
+                                        .as_ref()
+                                        .and_then(crate::session_team_decoration),
+                                    leader: team.and_then(|team| team.leader),
+                                }
+                            })
+                            .collect()
                     })
-                    .collect()
-            });
+                });
             if node.issuer {
                 let same_issuer = workspace.issuer == fingerprint;
                 workspace.issuer = fingerprint;
@@ -1357,18 +1402,10 @@ impl LocalGui {
                 });
             }
         }
-        if let Some(selection) = self.selection.clone() {
-            if !self.selection_current(&selection) {
-                // Keep the editor while a node has no fresh session list.
-                // A positive observation of another instance still fences input.
-                self.suspend_input();
-            } else if self.line_input.is_some() && self.live.is_none() {
-                self.schedule_preview();
-            }
-        }
+        self.reconcile_selected_session();
     }
 
-    pub(super) fn refresh_paired(&mut self) {
+    fn start_paired_catalog(&mut self, now: Instant) {
         let Some(workspace) = &mut self.paired else {
             return;
         };
@@ -1378,7 +1415,7 @@ impl LocalGui {
         let profile = workspace.profile.clone();
         let (sender, receiver) = mpsc::channel();
         workspace.refresh = Some(receiver);
-        workspace.next_refresh = Instant::now() + Duration::from_secs(12);
+        workspace.next_refresh = now + Duration::from_secs(12);
         std::thread::spawn(move || {
             let nodes = profile.list();
             let standby = profile.discover_standby();
@@ -1386,7 +1423,7 @@ impl LocalGui {
         });
     }
 
-    pub(super) fn tick_paired(&mut self) {
+    fn advance_paired_catalog(&mut self, now: Instant) {
         let Some(workspace) = &mut self.paired else {
             return;
         };
@@ -1408,7 +1445,7 @@ impl LocalGui {
                 result @ (Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected)) => {
                     workspace.refresh = None;
                     workspace.list_failures = workspace.list_failures.saturating_add(1);
-                    workspace.next_refresh = Instant::now() + Duration::from_secs(3);
+                    workspace.next_refresh = now + Duration::from_secs(3);
                     let denied = matches!(result, Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied);
                     if denied || workspace.list_failures >= 3 {
                         self.error = true;
@@ -1420,8 +1457,8 @@ impl LocalGui {
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
-        } else if Instant::now() >= workspace.next_refresh {
-            self.refresh_paired();
+        } else if now >= workspace.next_refresh {
+            self.start_paired_catalog(now);
         }
     }
 

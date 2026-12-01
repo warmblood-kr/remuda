@@ -4,6 +4,7 @@ use remuda_core::protocol::{Request, Response};
 use remuda_native::{
     net::browser::valid_ssh_destination,
     remote_front::{
+        WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
         WORKSPACE_IDENTITY_REQUEST,
     },
@@ -16,13 +17,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 struct Job {
     request: Vec<u8>,
     cancelled: Option<Arc<AtomicBool>>,
-    deadline: Instant,
+    queued_until: Instant,
+    started: mpsc::SyncSender<()>,
     reply: mpsc::SyncSender<io::Result<Response>>,
 }
 
@@ -48,6 +50,7 @@ pub(crate) struct SshWorkspace {
     connection: Arc<Connection>,
     destination: Arc<str>,
     source_node: Option<Arc<str>>,
+    peer_control: bool,
 }
 
 impl SshWorkspace {
@@ -101,26 +104,9 @@ impl SshWorkspace {
                 if frame(&mut stdout, WORKSPACE_HELLO.len())
                     .is_ok_and(|hello| hello == WORKSPACE_HELLO)
                 {
-                    for job in incoming {
-                        if Instant::now() >= job.deadline {
-                            let _ = job.reply.send(Err(io::Error::other("SSH request expired")));
-                            continue;
-                        }
-                        if job
-                            .cancelled
-                            .as_ref()
-                            .is_some_and(|flag| flag.load(Ordering::Acquire))
-                        {
-                            let _ = job.reply.send(Err(io::Error::other("SSH input detached")));
-                            continue;
-                        }
-                        let result = exchange(&mut stdin, &mut stdout, &job.request);
-                        let failed = result.is_err();
-                        let _ = job.reply.send(result);
-                        if failed {
-                            break;
-                        }
-                    }
+                    serve_jobs(incoming, |request| {
+                        exchange(&mut stdin, &mut stdout, request)
+                    });
                 }
                 let mut child = child.lock().unwrap();
                 let _ = child.kill();
@@ -130,6 +116,7 @@ impl SshWorkspace {
             connection,
             destination: destination.into(),
             source_node: None,
+            peer_control: false,
         };
         // Probe an existing daemon. A greeting alone only proves remote CLI support.
         match workspace.request(&Request::List)? {
@@ -138,6 +125,10 @@ impl SshWorkspace {
                     workspace.dispatch_frame(WORKSPACE_IDENTITY_REQUEST.to_vec(), None)
                 {
                     workspace.source_node = Some(node.into());
+                    workspace.peer_control = matches!(
+                        workspace.request_workspace_peer(WorkspacePeerOp::ControlSupport),
+                        Ok(Response::Ok)
+                    );
                 }
                 Ok(workspace)
             }
@@ -153,14 +144,51 @@ impl SshWorkspace {
         self.source_node.as_deref()
     }
 
+    fn peers(&self) -> Result<Vec<WorkspacePeerInfo>, String> {
+        match self.request_workspace_peer(WorkspacePeerOp::Directory) {
+            Ok(Response::Value(directory)) => {
+                serde_json::from_str(&directory).map_err(|error| error.to_string())
+            }
+            // The v1 helper predates the additive peer envelope. Its local
+            // workspace remains usable after it declines this capability.
+            Ok(Response::Error(reason)) if reason == "invalid workspace request" => Ok(Vec::new()),
+            Ok(Response::Error(reason)) => Err(reason),
+            Ok(_) => Err("unexpected SSH peer directory reply".into()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub(crate) fn sessions(&self) -> Result<Vec<crate::Session>, String> {
-        let rows = match self.request(&Request::List) {
+        Self::session_rows(self.request(&Request::List), || {
+            self.request(&Request::RenderedSessionList {
+                width: crate::SESSION_VIEW_WIDTH,
+            })
+        })
+    }
+
+    pub(crate) fn peer_sessions(&self, peer: &str) -> Result<Vec<crate::Session>, String> {
+        Self::session_rows(
+            self.request_peer(peer, WorkspacePeerSessionOp::List),
+            || {
+                self.request_peer(
+                    peer,
+                    WorkspacePeerSessionOp::RenderedList {
+                        width: crate::SESSION_VIEW_WIDTH,
+                    },
+                )
+            },
+        )
+    }
+
+    fn session_rows(
+        list: io::Result<Response>,
+        view: impl FnOnce() -> io::Result<Response>,
+    ) -> Result<Vec<crate::Session>, String> {
+        let rows = match list {
             Ok(Response::Sessions(rows)) => rows,
             _ => return Err("SSH workspace session list unavailable".into()),
         };
-        let view = match self.request(&Request::RenderedSessionList {
-            width: crate::SESSION_VIEW_WIDTH,
-        }) {
+        let view = match view() {
             Ok(Response::RenderedSessionList(view)) => Some(view),
             _ => None,
         };
@@ -173,36 +201,91 @@ impl SshWorkspace {
         resize: Option<remuda_core::agent::Size>,
         scroll: &str,
     ) -> Result<crate::Screen, String> {
-        use remuda_native::session_preview::{capture, IdentityPolicy};
-        if selection.peer.is_some() {
-            return Err("SSH workspace session is outside the gateway".into());
-        }
-        let resize_refused = resize.is_some_and(|size| {
-            !matches!(
-                self.request(&Request::ResizeSession {
-                    name: selection.name.clone(),
-                    instance_id: selection.instance.clone(),
-                    size,
-                }),
-                Ok(Response::Ok)
-            )
-        });
-        let mut screen = capture(
-            self,
-            &selection.name,
-            Some(&selection.instance),
-            scroll
-                .parse::<usize>()
-                .map_err(|_| "invalid preview scroll")?
-                .min(10_000),
-            IdentityPolicy::Strict,
-        )
-        .and_then(crate::preview::styled)?;
+        use remuda_native::session_preview::{capture, decode_capture, IdentityPolicy};
+        let scrollback = scroll
+            .parse::<usize>()
+            .map_err(|_| "invalid preview scroll")?
+            .min(10_000);
+        let expected = Some(selection.instance.as_str());
+        let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
+        let frame = match &selection.peer {
+            Some(peer) => {
+                let response = self.request_peer(
+                    peer,
+                    WorkspacePeerSessionOp::Capture {
+                        name: selection.name.clone(),
+                        instance_id: selection.instance.clone(),
+                        scrollback,
+                    },
+                );
+                decode_capture(response, expected, IdentityPolicy::Strict, true)
+            }
+            None => capture(
+                self,
+                &selection.name,
+                expected,
+                scrollback,
+                IdentityPolicy::Strict,
+            ),
+        };
+        let mut screen = frame.and_then(crate::preview::styled)?;
         if screen.text.len() > 65_536 {
             return Err("SSH workspace preview is too large".into());
         }
         screen.resize_refused = resize_refused;
         Ok(screen)
+    }
+
+    fn resize(&self, selection: &crate::Selection, size: remuda_core::agent::Size) -> bool {
+        let name = selection.name.clone();
+        let instance_id = selection.instance.clone();
+        let response = match &selection.peer {
+            Some(peer) if self.peer_control => self.request_peer(
+                peer,
+                WorkspacePeerSessionOp::Resize {
+                    name,
+                    instance_id,
+                    size,
+                },
+            ),
+            Some(_) => return false,
+            None => self.request(&Request::ResizeSession {
+                name,
+                instance_id,
+                size,
+            }),
+        };
+        matches!(response, Ok(Response::Ok))
+    }
+
+    pub(crate) fn input_transport(
+        self,
+        peer: Option<String>,
+        cancelled: Arc<AtomicBool>,
+    ) -> io::Result<SshInput> {
+        if peer.is_some() && !self.peer_control {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "SSH peer control unsupported",
+            ));
+        }
+        Ok(SshInput {
+            workspace: self,
+            peer,
+            cancelled,
+        })
+    }
+
+    fn request_peer(&self, peer: &str, operation: WorkspacePeerSessionOp) -> io::Result<Response> {
+        self.request_workspace_peer(WorkspacePeerOp::Session {
+            peer: peer.to_owned(),
+            operation,
+        })
+    }
+
+    fn request_workspace_peer(&self, operation: WorkspacePeerOp) -> io::Result<Response> {
+        let request = WorkspacePeerRequest::WorkspacePeer(operation);
+        self.dispatch_frame(serde_json::to_vec(&request)?, None)
     }
 
     pub(crate) fn request(&self, request: &Request) -> io::Result<Response> {
@@ -222,38 +305,150 @@ impl SshWorkspace {
         request: Vec<u8>,
         cancelled: Option<Arc<AtomicBool>>,
     ) -> io::Result<Response> {
-        let (reply, result) = mpsc::sync_channel(1);
-        let timeout = crate::provider::TIMEOUT;
-        self.connection
-            .jobs
-            .try_send(Job {
-                request,
-                cancelled,
-                deadline: Instant::now() + timeout,
-                reply,
-            })
-            .map_err(|_| io::Error::other("SSH workspace unavailable or busy"))?;
-        match result.recv_timeout(timeout) {
-            Ok(value) => value,
-            Err(_) => {
-                // A reply might have been lost after execution. Close the entire
-                // stream and leave any reconnection to an explicit new launch.
-                self.connection.abort();
-                Err(io::Error::other("SSH workspace did not answer"))
+        dispatch_job(
+            &self.connection.jobs,
+            request,
+            cancelled,
+            crate::provider::TIMEOUT,
+            || self.connection.abort(),
+        )
+    }
+}
+
+fn dispatch_job(
+    jobs: &mpsc::SyncSender<Job>,
+    request: Vec<u8>,
+    cancelled: Option<Arc<AtomicBool>>,
+    timeout: Duration,
+    abort: impl FnOnce(),
+) -> io::Result<Response> {
+    // Both handoffs rendezvous with the caller. A worker cannot start after
+    // the caller abandons a queued job, or start the next exchange while a
+    // timed-out caller is still aborting this one.
+    let (started, start) = mpsc::sync_channel(0);
+    let (reply, result) = mpsc::sync_channel(0);
+    let queued_until = Instant::now() + timeout;
+    jobs.try_send(Job {
+        request,
+        cancelled,
+        queued_until,
+        started,
+        reply,
+    })
+    .map_err(|_| io::Error::other("SSH workspace unavailable or busy"))?;
+    match start.recv_timeout(queued_until.saturating_duration_since(Instant::now())) {
+        Ok(()) => {}
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "SSH request expired in queue",
+            ));
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "SSH workspace ended before request",
+            ));
+        }
+    }
+    match result.recv_timeout(timeout) {
+        Ok(value) => value,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            // Delivery is unknown after an active timeout. Close the stream
+            // before dropping the reply receiver and never replay the request.
+            abort();
+            drop(result);
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "SSH workspace did not answer",
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "SSH workspace ended during request",
+        )),
+    }
+}
+
+fn serve_jobs(incoming: mpsc::Receiver<Job>, mut run: impl FnMut(&[u8]) -> io::Result<Response>) {
+    for job in incoming {
+        if job.started.send(()).is_err() {
+            continue;
+        }
+        let refusal = if Instant::now() >= job.queued_until {
+            Some(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "SSH request expired in queue",
+            ))
+        } else if job
+            .cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            Some(io::Error::other("SSH input detached"))
+        } else {
+            None
+        };
+        if let Some(error) = refusal {
+            if job.reply.send(Err(error)).is_err() {
+                break;
             }
+            continue;
+        }
+        let result = run(&job.request);
+        let failed = result.is_err();
+        if job.reply.send(result).is_err() || failed {
+            break;
         }
     }
 }
 
 pub(crate) struct SshInput {
-    pub(crate) workspace: SshWorkspace,
-    pub(crate) cancelled: Arc<AtomicBool>,
+    workspace: SshWorkspace,
+    peer: Option<String>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl InputTransport for SshInput {
     fn send(&mut self, request: &Request) -> io::Result<Response> {
+        let cancelled = Some(self.cancelled.clone());
+        let Some(peer) = &self.peer else {
+            return self.workspace.dispatch(request, cancelled);
+        };
+        let line = matches!(request, Request::RemoteInputLine { .. });
+        let (Request::Input {
+            name,
+            instance_id,
+            client_id,
+            seq,
+            bytes,
+        }
+        | Request::RemoteInputLine {
+            name,
+            instance_id,
+            client_id,
+            seq,
+            bytes,
+        }) = request
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an SSH input request",
+            ));
+        };
+        let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Session {
+            peer: peer.clone(),
+            operation: WorkspacePeerSessionOp::Input {
+                name: name.clone(),
+                instance_id: instance_id.clone(),
+                client_id: client_id.clone(),
+                seq: *seq,
+                bytes: bytes.clone(),
+                line,
+            },
+        });
         self.workspace
-            .dispatch(request, Some(self.cancelled.clone()))
+            .dispatch_frame(serde_json::to_vec(&request)?, cancelled)
     }
 }
 
@@ -307,10 +502,10 @@ mod tests {
         let size = remuda_core::agent::Size::for_viewport(93, 35);
         let screen = workspace.preview(&selection, Some(size), "0").unwrap();
         assert!(!screen.resize_refused);
-        let transport = SshInput {
-            workspace: workspace.clone(),
-            cancelled: Arc::new(AtomicBool::new(true)),
-        };
+        let transport = workspace
+            .clone()
+            .input_transport(None, Arc::new(AtomicBool::new(true)))
+            .unwrap();
         let mut detached = StrictInput::new(
             transport,
             selection.name.clone(),
@@ -318,12 +513,87 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detached.send(b"x"), InputResult::NotAcknowledged);
-        let transport = SshInput {
-            workspace,
-            cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        let transport = workspace
+            .input_transport(None, Arc::new(AtomicBool::new(false)))
+            .unwrap();
         let mut input = StrictInput::new(transport, selection.name, selection.instance).unwrap();
         assert_eq!(input.send(b"x"), InputResult::Applied);
+    }
+
+    #[test]
+    fn expired_queued_write_leaves_the_active_exchange_alive() {
+        let (jobs, incoming) = mpsc::sync_channel(3);
+        let (entered, active) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::sync_channel(1);
+        let (observed, wire) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            serve_jobs(incoming, |bytes| {
+                observed.send(bytes.to_vec()).unwrap();
+                if bytes == b"active" {
+                    entered.send(()).unwrap();
+                }
+                if matches!(bytes, b"active" | b"stalled") {
+                    wait.recv().unwrap();
+                }
+                Ok(Response::Ok)
+            });
+        });
+
+        let earlier = jobs.clone();
+        let active_call = std::thread::spawn(move || {
+            dispatch_job(
+                &earlier,
+                b"active".to_vec(),
+                None,
+                Duration::from_secs(2),
+                || panic!("the active request should finish within its service budget"),
+            )
+        });
+        active.recv_timeout(Duration::from_secs(2)).unwrap();
+        let aborted = std::cell::Cell::new(false);
+        let expired = dispatch_job(
+            &jobs,
+            b"expired-write".to_vec(),
+            None,
+            Duration::from_millis(20),
+            || aborted.set(true),
+        );
+        release.send(()).unwrap();
+        assert_eq!(expired.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            !aborted.get(),
+            "a queued write timeout aborted the active exchange"
+        );
+        assert_eq!(active_call.join().unwrap().unwrap(), Response::Ok);
+        assert_eq!(
+            dispatch_job(
+                &jobs,
+                b"next".to_vec(),
+                None,
+                Duration::from_secs(2),
+                || { panic!("the next request should succeed") }
+            )
+            .unwrap(),
+            Response::Ok
+        );
+        let stalled = dispatch_job(
+            &jobs,
+            b"stalled".to_vec(),
+            None,
+            Duration::from_millis(250),
+            || {
+                aborted.set(true);
+                release.send(()).unwrap();
+            },
+        );
+        assert_eq!(stalled.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(aborted.get(), "an active timeout must abort the stream");
+        drop(jobs);
+        worker.join().unwrap();
+        assert_eq!(
+            wire.into_iter().collect::<Vec<_>>(),
+            vec![b"active".to_vec(), b"next".to_vec(), b"stalled".to_vec()]
+        );
     }
 
     #[test]
@@ -331,6 +601,20 @@ mod tests {
         assert_eq!(frame(&mut &b"abc\nrest"[..], 4).unwrap(), b"abc\n");
         assert!(frame(&mut &b"abc"[..], 4).is_err());
         assert!(frame(&mut &b"abcd\n"[..], 4).is_err());
+    }
+}
+
+impl crate::SessionCatalogSource for SshWorkspace {
+    fn sessions(&self) -> Result<Vec<crate::Session>, String> {
+        SshWorkspace::sessions(self)
+    }
+
+    fn peers(&self) -> Result<Vec<WorkspacePeerInfo>, String> {
+        SshWorkspace::peers(self)
+    }
+
+    fn peer_sessions(&self, peer: &str) -> Result<Vec<crate::Session>, String> {
+        SshWorkspace::peer_sessions(self, peer)
     }
 }
 

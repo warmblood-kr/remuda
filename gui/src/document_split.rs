@@ -1,29 +1,40 @@
 use gpui::{div, prelude::*, px, rgb, Div, MouseButton, MouseMoveEvent, Stateful};
 
-const DIVIDER_WIDTH: f32 = if cfg!(target_os = "ios") { 20. } else { 8. };
 const MIN_PANE_WIDTH: f32 = 180.;
 
 pub(crate) struct DocumentSplit {
     terminal_fraction: f32,
     drag: Option<(f32, f32)>,
-    #[cfg(target_os = "ios")]
+    touch: bool,
     touch_drag: bool,
 }
 
 impl Default for DocumentSplit {
     fn default() -> Self {
-        Self {
-            terminal_fraction: 0.5,
-            drag: None,
-            #[cfg(target_os = "ios")]
-            touch_drag: false,
-        }
+        Self::new(crate::WorkspacePlatform::current().touch_dividers)
     }
 }
 
 impl DocumentSplit {
+    pub(crate) fn new(touch: bool) -> Self {
+        Self {
+            terminal_fraction: 0.5,
+            drag: None,
+            touch,
+            touch_drag: false,
+        }
+    }
+
+    fn divider_width(&self) -> f32 {
+        if self.touch {
+            20.
+        } else {
+            8.
+        }
+    }
+
     pub(crate) fn widths(&self, available: f32) -> (f32, f32) {
-        let content = (available - DIVIDER_WIDTH).max(0.);
+        let content = (available - self.divider_width()).max(0.);
         let min = MIN_PANE_WIDTH.min(content / 2.);
         let terminal = (content * self.terminal_fraction).clamp(min, content - min);
         (terminal, content - terminal)
@@ -44,7 +55,7 @@ impl DocumentSplit {
     }
 
     fn set_terminal_width(&mut self, terminal: f32, available: f32) -> bool {
-        let content = available - DIVIDER_WIDTH;
+        let content = available - self.divider_width();
         if content <= 0. {
             return false;
         }
@@ -55,7 +66,6 @@ impl DocumentSplit {
         changed
     }
 
-    #[cfg(target_os = "ios")]
     pub(crate) fn touch_move(
         &mut self,
         event: &gpui::ScrollEvent,
@@ -73,34 +83,22 @@ impl DocumentSplit {
     }
 
     pub(crate) fn dragging(&self) -> bool {
-        #[cfg(target_os = "ios")]
-        if self.touch_drag {
-            return true;
-        }
-        self.drag.is_some()
+        self.touch_drag || self.drag.is_some()
     }
 
     pub(crate) fn stop(&mut self) -> bool {
-        let mouse = self.drag.take().is_some();
-        #[cfg(target_os = "ios")]
-        {
-            mouse | std::mem::take(&mut self.touch_drag)
-        }
-        #[cfg(not(target_os = "ios"))]
-        {
-            mouse
-        }
+        self.drag.take().is_some() | std::mem::take(&mut self.touch_drag)
     }
 
-    pub(crate) fn divider() -> Stateful<Div> {
+    pub(crate) fn divider(&self) -> Stateful<Div> {
         div()
             .id("document-split-divider")
             .debug_selector(|| "document-split-divider".into())
-            .w(px(DIVIDER_WIDTH))
+            .w(px(self.divider_width()))
             .flex_none()
             .cursor_col_resize()
             .bg(rgb(0x354055))
-            .when(cfg!(target_os = "ios"), |divider| {
+            .when(self.touch, |divider| {
                 divider.relative().child(
                     div()
                         .absolute()
@@ -115,7 +113,6 @@ impl DocumentSplit {
     }
 }
 
-#[cfg(target_os = "ios")]
 pub(crate) enum DividerTouch {
     Ignored,
     Started,
@@ -123,7 +120,6 @@ pub(crate) enum DividerTouch {
     Finished,
 }
 
-#[cfg(target_os = "ios")]
 pub(crate) fn touch_phase(
     active: &mut bool,
     event: &gpui::ScrollEvent,
@@ -153,7 +149,6 @@ pub(crate) fn touch_phase(
     }
 }
 
-#[cfg(target_os = "ios")]
 pub(crate) fn touch_handle(
     receive: impl Fn(gpui::Bounds<gpui::Pixels>, &gpui::ScrollEvent, &mut gpui::App) + 'static,
 ) -> impl IntoElement {

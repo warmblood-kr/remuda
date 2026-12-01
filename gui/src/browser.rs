@@ -8,9 +8,10 @@ use remuda_core::agent::{AgentProcess, Size};
 use remuda_native::net::browser::{
     ssh_arguments, Client, DocumentRequest, DriveListing, Operation, Outcome, Reply,
 };
+use remuda_native::net::workspace_documents::{self, DocumentSource, Receipt};
 use remuda_native::{CommandBuilder, PtyAgent};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -122,6 +123,33 @@ pub(crate) enum FileLinkOrigin {
         instance: String,
     },
     Unavailable,
+}
+
+impl FileLinkOrigin {
+    pub(crate) fn ssh_session(
+        workspace: crate::ssh_workspace::SshWorkspace,
+        peer: Option<&str>,
+        session: &str,
+        instance: &str,
+    ) -> Self {
+        match peer {
+            None => Self::BrowserPeer {
+                workspace,
+                session: session.to_owned(),
+                instance: instance.to_owned(),
+            },
+            Some(peer) => Self::WorkspacePeer {
+                connection: DeliveryConnection::Peer {
+                    via: Arc::new(DeliveryConnection::Ssh(workspace)),
+                    fingerprint: peer.to_owned(),
+                    poll_gate: Arc::default(),
+                },
+                peer: peer.to_owned(),
+                session: session.to_owned(),
+                instance: instance.to_owned(),
+            },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -308,13 +336,11 @@ fn refresh_drive(
         let mut page = list(directory.clone(), None)?;
         while page.entries.len() < loaded_entries {
             let Some(after) = page.next.take() else { break };
-            let mut next = list(directory.clone(), Some(after.clone()))?;
+            let next = list(directory.clone(), Some(after.clone()))?;
             if next.next.as_ref() == Some(&after) || next.entries.is_empty() {
                 return Err("Drive pagination did not advance".into());
             }
-            page.entries.append(&mut next.entries);
-            page.next = next.next;
-            page.complete = next.complete;
+            page.append_page(next);
         }
         refreshed.insert(directory, page);
     }
@@ -405,10 +431,11 @@ enum BrowserMode {
 }
 
 pub(crate) struct Browser {
+    platform: crate::WorkspacePlatform,
     destination: String,
     embedded: bool,
     documents: mpsc::Receiver<Document>,
-    displayed: mpsc::Sender<DocumentRequest>,
+    displayed: mpsc::Sender<Receipt>,
     document_tabs: Vec<DocumentTab>,
     document_index: usize,
     link_error: Option<String>,
@@ -536,13 +563,12 @@ impl Browser {
                 BrowserMode::Local => DeliveryConnection::Local,
                 BrowserMode::Ssh(workspace) => DeliveryConnection::Ssh(workspace.clone()),
             };
-            std::thread::spawn(move || {
-                if poller.is_some() {
-                    serve(poller, origin, send_document, results);
-                } else {
-                    serve_workspace_bus(origin, send_document, results);
-                }
-            });
+            let source = BrowserDocumentSource {
+                connection: origin,
+                client: poller,
+                poll_gate: Arc::default(),
+            };
+            workspace_documents::subscribe(source, send_document, results);
         }
         let source = remote
             .map(DriveSource::Remote)
@@ -560,7 +586,9 @@ impl Browser {
         let assets = source.clone().map(Assets::new);
         #[cfg(any(target_os = "macos", windows))]
         let native_source = source.filter(|_| native_document::enabled());
+        let platform = crate::WorkspacePlatform::current();
         Self {
+            platform,
             destination,
             embedded: !matches!(mode, BrowserMode::Standalone),
             documents,
@@ -579,7 +607,7 @@ impl Browser {
             document_generation: 0,
             drive_scroll: Default::default(),
             last_input: None,
-            document_split: Default::default(),
+            document_split: DocumentSplit::new(platform.touch_dividers),
             terminal,
             screen,
             terminal_scroll: Default::default(),
@@ -797,10 +825,9 @@ impl Browser {
                             _ => continue,
                         };
                         if append {
-                            if let Some(previous) = drive.listings.remove(&directory) {
-                                let mut rows = previous.entries;
-                                rows.append(&mut listing.entries);
-                                listing.entries = rows;
+                            if let Some(mut previous) = drive.listings.remove(&directory) {
+                                previous.append_page(listing);
+                                listing = previous;
                             }
                         }
                         drive.listings.insert(directory, listing);
@@ -1576,7 +1603,7 @@ impl Browser {
                 })
         }) {
             if !painted.replace(true) {
-                let _ = self.displayed.send(request.clone());
+                let _ = self.displayed.send((request.clone(), Outcome::Displayed));
             }
         }
     }
@@ -2022,7 +2049,7 @@ impl DeliveryConnection {
         &self,
         op: remuda_core::protocol::WorkspaceDocumentOp,
     ) -> std::io::Result<Reply> {
-        use remuda_core::protocol::{Request, Response};
+        use remuda_core::protocol::Request;
         let response = match self {
             Self::Peer {
                 via,
@@ -2046,13 +2073,7 @@ impl DeliveryConnection {
             }
             _ => self.request(&Request::WorkspaceDocument(op)),
         }?;
-        match response {
-            Response::Value(value) => serde_json::from_str(&value).map_err(std::io::Error::other),
-            Response::Error(error) => Err(std::io::Error::other(error)),
-            _ => Err(std::io::Error::other(
-                "unexpected workspace document response",
-            )),
-        }
+        workspace_documents::decode_reply(response)
     }
 
     fn request(
@@ -2060,39 +2081,15 @@ impl DeliveryConnection {
         request: &remuda_core::protocol::Request,
     ) -> std::io::Result<remuda_core::protocol::Response> {
         match self {
-            Self::Local => remuda_native::client::request_with_timeout(
+            Self::Local => workspace_documents::daemon_request(
                 &remuda_native::daemon::socket_path("default"),
                 request,
-                Duration::from_secs(3),
             ),
             Self::Ssh(workspace) => workspace.request(request),
             #[cfg(target_os = "ios")]
             Self::Paired(drive) => drive.workspace_request(request),
             _ => Err(std::io::Error::other("workspace is not connected")),
         }
-    }
-
-    fn send(&self, client: Option<&Client>, operation: &Operation) -> std::io::Result<Reply> {
-        use remuda_core::protocol::WorkspaceDocumentOp;
-        if let Some(client) = client {
-            return client.send(operation).map_err(std::io::Error::other);
-        }
-        let op = match operation {
-            Operation::Poll { instance } => WorkspaceDocumentOp::Poll {
-                instance: instance.clone(),
-            },
-            Operation::Finish {
-                instance,
-                request,
-                outcome,
-            } => WorkspaceDocumentOp::Finish {
-                instance: instance.clone(),
-                request: request.clone(),
-                outcome: *outcome,
-            },
-            _ => return Err(std::io::Error::other("unsupported document operation")),
-        };
-        self.workspace_request(op)
     }
 
     fn read(
@@ -2182,147 +2179,58 @@ impl DeliveryConnection {
     }
 }
 
-fn serve_workspace_bus(
+#[derive(Clone)]
+struct BrowserDocumentSource {
     connection: DeliveryConnection,
-    documents: mpsc::SyncSender<Document>,
-    results: mpsc::Receiver<DocumentRequest>,
-) {
-    let (local_results, local_receiver) = mpsc::channel();
-    let base = Arc::new(connection);
-    let local = base.as_ref().clone();
-    let local_documents = documents.clone();
-    std::thread::spawn(move || serve(None, local, local_documents, local_receiver));
-
-    let mut peers = HashMap::<String, mpsc::Sender<DocumentRequest>>::new();
-    let poll_gate = Arc::new(std::sync::Mutex::new(()));
-    let mut next_discovery = Instant::now();
-    loop {
-        if Instant::now() >= next_discovery {
-            use remuda_core::protocol::WorkspaceDocumentOp;
-            if let Ok(Reply::WorkspacePeers(available)) =
-                base.workspace_request(WorkspaceDocumentOp::Peers)
-            {
-                peers.retain(|node, _| available.contains(node));
-                for fingerprint in available {
-                    peers.entry(fingerprint.clone()).or_insert_with(|| {
-                        let (sender, receiver) = mpsc::channel();
-                        let documents = documents.clone();
-                        let peer = DeliveryConnection::Peer {
-                            via: base.clone(),
-                            fingerprint,
-                            poll_gate: poll_gate.clone(),
-                        };
-                        std::thread::spawn(move || serve(None, peer, documents, receiver));
-                        sender
-                    });
-                }
-            }
-            next_discovery = Instant::now() + Duration::from_secs(3);
-        }
-        match results.recv_timeout(Duration::from_millis(150)) {
-            Ok(receipt) => {
-                let route = receipt
-                    .origin
-                    .as_ref()
-                    .and_then(|origin| peers.get(&origin.node));
-                let _ = route.unwrap_or(&local_results).send(receipt);
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
+    client: Option<Arc<Client>>,
+    poll_gate: Arc<std::sync::Mutex<()>>,
 }
 
-fn serve(
-    client: Option<Arc<Client>>,
-    connection: DeliveryConnection,
-    documents: mpsc::SyncSender<Document>,
-    results: mpsc::Receiver<DocumentRequest>,
-) {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let instance = format!("{}-{nonce}", std::process::id());
-    let (load, requests) = mpsc::sync_channel::<DocumentRequest>(1);
-    let (loaded, documents_loaded) = mpsc::sync_channel(1);
-    let reader = client.clone();
-    let reader_connection = connection.clone();
-    // Keep the active subscription alive while a document downloads or decodes.
-    std::thread::spawn(move || {
-        while let Ok(request) = requests.recv() {
-            let result = reader_connection.read(reader.as_deref(), request.clone());
+impl DocumentSource for BrowserDocumentSource {
+    type Document = Document;
 
-            if loaded.send((request, result)).is_err() {
-                break;
-            }
+    fn send(&self, operation: &Operation) -> std::io::Result<Reply> {
+        match &self.client {
+            Some(client) => client.send(operation).map_err(std::io::Error::other),
+            None => self
+                .connection
+                .workspace_request(workspace_documents::workspace_operation(operation)?),
         }
-    });
-    let mut current = None;
-    let mut outcome = None;
-    loop {
-        match results.try_recv() {
-            Ok(request) if current.as_ref() == Some(&request) => outcome = Some(Outcome::Displayed),
-            Err(mpsc::TryRecvError::Disconnected) => return,
-            _ => {}
+    }
+
+    fn read(&self, request: DocumentRequest) -> Result<Document, Outcome> {
+        let id = request.id.clone();
+        self.connection
+            .read(self.client.as_deref(), request)
+            .map_err(|error| {
+                eprintln!("remuda: Open Document {}: {}", id, error.message);
+                error.outcome
+            })
+    }
+
+    fn discover(&self) -> std::io::Result<Vec<String>> {
+        if self.client.is_some() {
+            return Ok(Vec::new());
         }
-        let poll = Operation::Poll {
-            instance: instance.clone(),
-        };
-        let result = connection.send(client.as_deref(), &poll);
-        let poll_failed = result.is_err();
-        let pending = match result {
-            Ok(Reply::Event(Some(request))) => Some(request),
-            _ => None,
-        };
-        if let Some(request) = &pending {
-            if current.as_ref() != Some(request) {
-                current = Some(request.clone());
-                outcome = load
-                    .try_send(request.clone())
-                    .err()
-                    .map(|_| Outcome::ReadFailed);
-            }
+        let operation = remuda_core::protocol::WorkspaceDocumentOp::Peers;
+        match self.connection.workspace_request(operation)? {
+            Reply::WorkspacePeers(peers) => Ok(peers),
+            _ => Err(std::io::Error::other(
+                "workspace document peers unavailable",
+            )),
         }
-        while let Ok((loaded_request, result)) = documents_loaded.try_recv() {
-            if current.as_ref() != Some(&loaded_request) {
-                continue;
-            }
-            match result {
-                Ok(document) => match documents.try_send(document) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Disconnected(_)) => return,
-                    Err(mpsc::TrySendError::Full(_)) => outcome = Some(Outcome::ReadFailed),
-                },
-                Err(error) => {
-                    eprintln!(
-                        "remuda: Open Document {}: {}",
-                        loaded_request.id, error.message
-                    );
-                    outcome = Some(error.outcome);
-                }
-            }
-        }
-        if let (Some(request), Some(outcome)) = (pending, outcome) {
-            let _ = connection.send(
-                client.as_deref(),
-                &Operation::Finish {
-                    instance: instance.clone(),
-                    request,
-                    outcome,
-                },
-            );
-        }
-        let interval = if matches!(connection, DeliveryConnection::Peer { .. }) {
-            if poll_failed {
-                2500
-            } else {
-                750
-            }
-        } else {
-            200
-        };
-        std::thread::sleep(Duration::from_millis(interval));
+    }
+
+    fn peer(&self, fingerprint: String) -> Option<Self> {
+        Some(Self {
+            connection: DeliveryConnection::Peer {
+                via: Arc::new(self.connection.clone()),
+                fingerprint,
+                poll_gate: self.poll_gate.clone(),
+            },
+            client: None,
+            poll_gate: self.poll_gate.clone(),
+        })
     }
 }
 
@@ -2726,7 +2634,7 @@ impl Render for Browser {
                             .flex_none()
                             .child(terminal),
                     )
-                    .child(DocumentSplit::divider().on_mouse_down(
+                    .child(self.document_split.divider().on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             this.document_split
@@ -2751,8 +2659,8 @@ impl Render for Browser {
         div()
             .flex()
             .size_full()
-            .when(cfg!(target_os = "ios"), |root| {
-                let visible = crate::usable_workspace_bounds(window);
+            .when(self.platform.inset_workspace, |root| {
+                let visible = self.platform.viewport(window);
                 let top = visible.origin.y;
                 let bottom = window.viewport_size().height - visible.bottom();
                 root.pt(top).pb(bottom)
@@ -2949,6 +2857,7 @@ mod tests {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             Browser {
+                platform: crate::WorkspacePlatform::current(),
                 destination: "pilot".into(),
                 embedded: false,
                 documents,
@@ -3083,7 +2992,10 @@ mod tests {
             assert_eq!(browser.document_tabs.len(), 1);
         });
         assert!(cx.debug_bounds("browser-document-body").is_some());
-        assert_eq!(receipt.try_recv().ok(), Some(request.clone()));
+        assert_eq!(
+            receipt.try_recv().ok(),
+            Some((request.clone(), Outcome::Displayed))
+        );
         let terminal = cx.debug_bounds("browser-terminal-tab").unwrap();
         cx.simulate_click(terminal.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("browser-document-body").is_none());
@@ -3351,6 +3263,6 @@ mod tests {
             assert_eq!(current.document.media.title, "Revised plan");
             cx.notify();
         });
-        assert_eq!(receipt.try_recv().ok(), Some(update));
+        assert_eq!(receipt.try_recv().ok(), Some((update, Outcome::Displayed)));
     }
 }
