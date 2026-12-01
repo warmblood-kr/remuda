@@ -3438,14 +3438,11 @@ fn refresh_list_text<P: SessionPort + ?Sized>(
                     .map(|(name, id)| (name.as_str(), id.as_str())),
                 width,
             ) {
-                let same_snapshot = checked.sessions().len() == ui.sessions.len()
-                    && checked.sessions().iter().all(|candidate| {
-                        ui.sessions.iter().any(|s| {
-                            s.name == candidate.name && s.instance_id == candidate.instance_id
-                        })
-                    });
-                if same_snapshot {
-                    *ui.sessions.presentation_rows_mut() = checked.sessions().to_vec();
+                if let Some(ordered) = remuda_core::session_view::order_matching_sessions(
+                    ui.sessions.iter(),
+                    checked.entries(),
+                ) {
+                    *ui.sessions.presentation_rows_mut() = ordered.into_iter().cloned().collect();
                     ui.session_rows = checked.height();
                     ui.sessions_text = checked
                         .entries()
@@ -5351,6 +5348,70 @@ mod peer_view_fit_acceptance {
             entries,
         )
     }
+    #[test]
+    fn rendered_peer_rows_cannot_replace_catalog_authority() {
+        struct RenderedPeer(SessionView);
+        impl SessionPort for RenderedPeer {
+            type Keys = crate::client::Hold;
+
+            fn request(&self, _: &Request) -> std::io::Result<Response> {
+                unreachable!("only the rendered view is requested")
+            }
+
+            fn hold(&self, _: &str) -> std::io::Result<Self::Keys> {
+                unreachable!("display never attaches")
+            }
+
+            fn probe(&self) -> std::io::Result<()> {
+                unreachable!("display never probes")
+            }
+
+            fn probe_verdict(&self, _: &std::io::Error) -> (bool, bool) {
+                unreachable!("display never probes")
+            }
+
+            fn label(&self) -> String {
+                "peer".into()
+            }
+
+            fn has_lua(&self) -> bool {
+                false
+            }
+
+            fn session_list_view(&self, _: u16, _: Option<(&str, &str)>) -> Option<SessionView> {
+                Some(self.0.clone())
+            }
+        }
+
+        let a = session("alpha", "a");
+        let mut b = session("beta", "b");
+        let rendered = RenderedPeer(SessionView::new(
+            vec![a.clone(), b.clone()],
+            1,
+            vec![
+                ViewEntry {
+                    name: "beta".into(),
+                    instance_id: "b".into(),
+                    lines: vec!["beta".into()],
+                },
+                ViewEntry {
+                    name: "alpha".into(),
+                    instance_id: "a".into(),
+                    lines: vec!["alpha".into()],
+                },
+            ],
+        ));
+        b.unavailable = true;
+        let mut ui = Ui::new(vec![a, b], "sh", None);
+        refresh_list_text(&rendered, &mut ui, 80, Some("beta"));
+        assert_eq!(ui.sessions[0].name, "beta");
+        assert_eq!(ui.selected, 0);
+        assert_eq!(
+            ui.session_state("beta", Some("b")),
+            SelectedSession::Unavailable(0)
+        );
+    }
+
     #[test]
     fn duplicate_names_block_ui_focus_composer_and_confirmation() {
         let mut ui = Ui::new(

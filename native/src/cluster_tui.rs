@@ -1189,25 +1189,13 @@ impl ClusterUi {
                 ended.summary.instance_id.as_deref(),
             )
         });
-        let mut expected = HashMap::with_capacity(self.sessions.len());
-        for session in self.sessions.iter() {
-            let identity = (session.name.as_str(), session.instance_id.as_deref());
-            if ended.is_some_and(|ended| ended == identity) {
-                continue;
-            }
-            let Some(instance) = session.instance_id.as_deref() else {
-                return false;
-            };
-            expected.insert(session.name.as_str(), instance);
-        }
-        if expected.len() != view.entries().len() {
-            return false;
-        }
-        let mut seen = HashSet::with_capacity(view.entries().len());
-        view.entries().iter().all(|entry| {
-            expected.get(entry.name.as_str()).copied() == Some(entry.instance_id.as_str())
-                && seen.insert(entry.name.as_str())
-        })
+        remuda_core::session_view::order_matching_sessions(
+            self.sessions.iter().filter(|session| {
+                ended != Some((session.name.as_str(), session.instance_id.as_deref()))
+            }),
+            view.entries(),
+        )
+        .is_some()
     }
 
     fn local_identity(&self, index: usize) -> Option<(&str, &str)> {
