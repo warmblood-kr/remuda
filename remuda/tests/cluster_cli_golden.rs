@@ -1152,9 +1152,8 @@ fn failed_join_restores_the_exact_saved_listener_config() {
 #[test]
 fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
     use remuda::cluster::identity::encoding;
-    use remuda::cluster::listener_config;
     use remuda::cluster::membership::invitation::JoinLine;
-    use std::process::Stdio;
+    use remuda::cluster::transport::{listener_config, listener_control};
     use zeroize::Zeroizing;
 
     struct ChildGuard(Option<std::process::Child>);
@@ -1214,10 +1213,8 @@ fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
         .recv_timeout(Duration::from_secs(5))
         .expect("join never connected to stalled issuer");
 
-    match remuda::cluster::listener_control::status(&remuda::daemon::socket_path_in(
-        &scratch.runtime,
-        &scratch.name,
-    )) {
+    let socket = remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name);
+    match listener_control::status(&socket) {
         remuda_core::protocol::ListenerStatus::On { addr, .. } => {
             assert_eq!(addr.ip(), join_bind.ip());
             assert_ne!(addr.port(), 0, "listener did not report its assigned port");
@@ -1233,9 +1230,9 @@ fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
     let changed = listener_config::read_at(&cluster_dir).unwrap();
     assert_eq!(
         changed,
-        Some(remuda::cluster::listener_config::ListenerConfig {
+        Some(listener_config::ListenerConfig {
             enabled: false,
-            bind: remuda::cluster::listener_config::ListenerBind::Explicit(join_bind),
+            bind: listener_config::ListenerBind::Explicit(join_bind),
             allow_public: false,
         })
     );
