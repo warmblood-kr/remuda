@@ -32,6 +32,7 @@ pub mod session_operations;
 pub mod session_view;
 pub mod sync;
 pub mod vfs;
+pub mod workspace_catalog;
 
 pub use agent::{AgentError, AgentProcess, Cursor, ExitInfo, ScriptedAgent, Size};
 pub use clock::{Clock, ManualClock, ManualWallClock, WallClock};

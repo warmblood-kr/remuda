@@ -1342,7 +1342,7 @@ fn a_session_that_ends_hands_the_keyboard_back() {
     ui.on_key(press(KeyCode::Enter));
     assert_eq!(ui.focus, Focus::Session);
     // What the next `List` returns once the shell has exited and closed.
-    ui.sessions.clear();
+    ui.sessions.presentation_rows_mut().clear();
     ui.clamp();
     ui.follow_focus(Some("sh"));
     assert_eq!(ui.focus, Focus::List);
@@ -1362,7 +1362,7 @@ fn focus_follows_the_session_when_the_herd_shifts_under_it() {
     ui.on_key(press(KeyCode::Enter));
     assert_eq!(ui.selected().unwrap().name, "b");
 
-    ui.sessions.remove(0);
+    ui.sessions.presentation_rows_mut().remove(0);
     ui.clamp();
     ui.follow_focus(Some("b"));
     assert_eq!(ui.focus, Focus::Session);
@@ -2297,10 +2297,10 @@ fn a_nested_entry_never_overflows_a_narrow_list() {
     let (rows, lines, order) =
         sessions_buffer_lines(&path, width, 0, None).expect("refresh sessions buffer");
     let mut ui = Ui::new(Vec::new(), "/bin/sh", None);
-    ui.sessions = vec![
+    ui.sessions.replace(vec![
         row("root", true, false),
         row("a-deeply-nested-child-with-a-long-name", true, true),
-    ];
+    ]);
     apply_session_order(&mut ui, None, &order);
     ui.session_rows = rows;
     ui.sessions_text = lines;
@@ -2496,10 +2496,12 @@ fn the_list_has_no_caret_column_at_any_depth() {
     let (rows, lines, order) =
         sessions_buffer_lines(&path, width, 0, None).expect("refresh sessions buffer");
     let mut ui = Ui::new(Vec::new(), "/bin/sh", None);
-    ui.sessions = ["alpha", "bravo", "charlie"]
-        .iter()
-        .map(|name| row(name, true, false))
-        .collect();
+    ui.sessions.replace(
+        ["alpha", "bravo", "charlie"]
+            .iter()
+            .map(|name| row(name, true, false))
+            .collect(),
+    );
     apply_session_order(&mut ui, None, &order);
     ui.session_rows = rows;
     ui.sessions_text = lines.clone();
@@ -2906,7 +2908,7 @@ fn a_session_started_here_is_sized_to_the_pane_not_the_terminal() {
 
     // And once it exists, the content-fit layout preserves that width.
     let mut herd = make_ui(vec![row("sh", true, false)]);
-    herd.sessions[0].size = first;
+    herd.sessions.presentation_rows_mut()[0].size = first;
     let next = pane_size(&herd, 160, 40);
     assert_eq!(
         next.cols(),
@@ -3024,7 +3026,7 @@ fn the_list_row_carries_no_seconds_counter() {
 #[test]
 fn a_cropped_preview_says_so_in_the_footer() {
     let mut ui = make_ui(vec![row("wide", true, false)]);
-    ui.sessions[0].size = Size::new(200, 50);
+    ui.sessions.presentation_rows_mut()[0].size = Size::new(200, 50);
     let frame = render(&ui, &"x".repeat(300), "default", 100, 10);
     assert!(
         frame.contains("showing"),

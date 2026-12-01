@@ -3,6 +3,7 @@ use crate::{cluster_status, peer_is_unique, Peer, Selection, Session, STALE_HELP
 use remuda_core::session_identity::{
     observe_selection, SelectedSession, SessionAvailability, SnapshotFreshness,
 };
+use remuda_core::workspace_catalog::CatalogSnapshot;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
@@ -167,8 +168,7 @@ pub(super) struct PeerSessions {
 }
 
 pub(super) struct CatalogState {
-    pub(super) sessions: Vec<Session>,
-    pub(super) error: bool,
+    pub(super) sessions: CatalogSnapshot<Session>,
     pub(super) loading: bool,
     pub(super) generation: u64,
     pub(super) busy: bool,
@@ -201,8 +201,7 @@ impl CatalogState {
         let (nodes_sender, nodes_results) = mpsc::channel();
         let (remote_sender, remote_results) = mpsc::channel();
         Self {
-            sessions: vec![],
-            error: false,
+            sessions: Default::default(),
             loading: false,
             generation: 0,
             busy: false,
@@ -236,11 +235,14 @@ impl CatalogState {
                 return SelectedSession::Stale;
             };
             (
-                &sessions.rows,
+                sessions.rows.as_slice(),
                 self.peer_current(fp) && !sessions.loading && !sessions.error,
             )
         } else {
-            (&self.sessions, !self.loading && !self.error)
+            (
+                self.sessions.rows(),
+                !self.loading && self.sessions.is_current(),
+            )
         };
         observe_selection(
             if fresh {
@@ -365,17 +367,12 @@ impl CatalogState {
             self.busy = false;
             if generation == self.generation {
                 self.loading = false;
-                match result {
-                    Ok(rows) => {
-                        self.sessions = rows;
-                        self.error = false;
-                    }
-                    Err(error) => {
-                        if error == STALE_HELPER {
-                            effects.push(CatalogEffect::StaleHelper);
-                        }
-                        self.error = true;
-                    }
+                if self
+                    .sessions
+                    .observe(result)
+                    .is_err_and(|error| error == STALE_HELPER)
+                {
+                    effects.push(CatalogEffect::StaleHelper);
                 }
                 if interest.selected_peer.is_none() {
                     effects.push(CatalogEffect::ReconcileSelection);

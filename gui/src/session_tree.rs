@@ -161,10 +161,10 @@ impl LocalGui {
                     (
                         self.primary_node_name(),
                         self.local_expanded,
-                        self.catalog_state.sessions.as_slice(),
+                        self.catalog_state.sessions.rows(),
                         self.catalog_state.loading,
-                        self.catalog_state.error,
-                        self.catalog_state.error,
+                        !self.catalog_state.sessions.is_current(),
+                        !self.catalog_state.sessions.is_current(),
                     )
                 };
             let node_matches = name.to_lowercase().contains(&query);
@@ -370,7 +370,7 @@ impl LocalGui {
                         .get(fp)
                         .map(|state| state.rows.as_slice())
                         .unwrap_or_default(),
-                    None => &self.catalog_state.sessions,
+                    None => self.catalog_state.sessions.rows(),
                 };
                 if let Some(row) = rows
                     .iter()
@@ -455,8 +455,8 @@ impl LocalGui {
         );
         let (rows, rows_unavailable, rows_loading) = match peer {
             None => (
-                self.catalog_state.sessions.as_slice(),
-                self.catalog_state.error,
+                self.catalog_state.sessions.rows(),
+                !self.catalog_state.sessions.is_current(),
                 self.catalog_state.loading,
             ),
             Some(fp) => self.catalog_state.remote_sessions.get(fp).map_or(
@@ -553,7 +553,7 @@ impl LocalGui {
 
     fn node_status_label(&self, peer: Option<&Peer>) -> (String, u32) {
         let Some(peer) = peer else {
-            return if self.catalog_state.error {
+            return if !self.catalog_state.sessions.is_current() {
                 ("Offline".into(), 0xffad9f)
             } else if self.catalog_state.loading {
                 ("Connecting".into(), 0xe7c279)
@@ -870,7 +870,7 @@ impl Render for LocalGui {
         let detail = self.selection.as_ref().and_then(|selection| {
             let rows = match &selection.peer {
                 Some(peer) => &self.catalog_state.remote_sessions.get(peer)?.rows,
-                None => &self.catalog_state.sessions,
+                None => self.catalog_state.sessions.rows(),
             };
             let row = rows.iter().find(|row| {
                 row.name == selection.name
@@ -899,20 +899,21 @@ impl Render for LocalGui {
         } else {
             "Select a session in the tree".into()
         };
-        let connected = usize::from(!self.catalog_state.error && !self.catalog_state.loading)
-            + self
-                .catalog_state
-                .peers
-                .iter()
-                .filter(|p| {
-                    p.admitted
-                        && self
-                            .catalog_state
-                            .peer_status
-                            .get(&p.fingerprint)
-                            .is_some_and(|s| s.state == Reachability::Reachable)
-                })
-                .count();
+        let connected =
+            usize::from(self.catalog_state.sessions.is_current() && !self.catalog_state.loading)
+                + self
+                    .catalog_state
+                    .peers
+                    .iter()
+                    .filter(|p| {
+                        p.admitted
+                            && self
+                                .catalog_state
+                                .peer_status
+                                .get(&p.fingerprint)
+                                .is_some_and(|s| s.state == Reachability::Reachable)
+                    })
+                    .count();
         let total = 1 + self
             .catalog_state
             .peers

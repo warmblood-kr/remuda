@@ -1357,15 +1357,12 @@ impl CatalogState {
                 workspace.issuer = fingerprint;
                 workspace.issuer_label = node.label;
                 match rows {
-                    Some(rows) => {
-                        self.sessions = rows;
-                        self.error = false;
-                    }
+                    Some(rows) => self.sessions.replace(rows),
                     None if !same_issuer || *misses >= 3 => {
                         if !same_issuer {
-                            self.sessions.clear();
+                            self.sessions.presentation_rows_mut().clear();
                         }
-                        self.error = true;
+                        self.sessions.mark_stale();
                     }
                     None => {}
                 }
@@ -1463,7 +1460,7 @@ impl CatalogState {
                     workspace.next_refresh = now + Duration::from_secs(3);
                     let denied = matches!(result, Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied);
                     if denied || workspace.list_failures >= 3 {
-                        self.error = true;
+                        self.sessions.mark_stale();
                         for peer in self.remote_sessions.values_mut() {
                             peer.error = true;
                         }

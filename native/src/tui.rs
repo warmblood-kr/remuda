@@ -25,6 +25,7 @@ use remuda_core::registry::SessionSummary;
 use remuda_core::session_identity::{
     observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
+use remuda_core::workspace_catalog::CatalogSnapshot;
 use remuda_core::Size;
 use std::collections::HashMap;
 use std::io::Write;
@@ -132,7 +133,7 @@ pub struct Ui {
     node_selected: bool,
     node_status: crate::node_status::Status,
     cluster_browser: bool,
-    pub sessions: Vec<SessionSummary>,
+    pub sessions: CatalogSnapshot<SessionSummary>,
     pub selected: usize,
     /// A mouse selection can move focus without making the list scroll under
     /// the pointer. Keyboard navigation resumes selection-following scroll.
@@ -218,7 +219,7 @@ impl Ui {
             node_selected: false,
             node_status: crate::node_status::Status::default(),
             cluster_browser: false,
-            sessions,
+            sessions: CatalogSnapshot::new(sessions),
             selected: 0,
             list_first_visible: None,
             pan: 0,
@@ -2030,7 +2031,7 @@ mod visual_mode_tests {
 
         let make_ui = || {
             let mut ui = ui();
-            ui.sessions[0].name = name.into();
+            ui.sessions.presentation_rows_mut()[0].name = name.into();
             ui.visual_screen = cells.clone();
             ui.visual_wrapped = wrapped.clone();
             ui
@@ -3224,13 +3225,12 @@ fn refresh<P: SessionPort + ?Sized>(
         // attached pane) onto its new neighbour.
         let selected_name = ui.selected().map(|session| session.name.clone());
         let previous_instance = ui.selected().and_then(|s| s.instance_id.clone());
-        match list(path) {
-            Ok(sessions) => {
+        match ui.sessions.observe(list(path)) {
+            Ok(()) => {
                 if ui.daemon_gone.take().is_some() {
                     ui.notice = None;
                 }
                 ui.consecutive_transport_failures = 0;
-                ui.sessions = sessions;
                 reconcile_list_selection(
                     path,
                     ui,
@@ -3261,7 +3261,7 @@ fn refresh<P: SessionPort + ?Sized>(
     ui.follow_focus(held.as_ref().map(|(name, _)| name.as_str()));
     // Dropping the hold is the detach, and this is the only place it
     // happens: focus went back to the list, or the session ended under it.
-    if ui.focus == Focus::List {
+    if ui.focus == Focus::List || !ui.catalog_writes_allowed() {
         *held = None;
     } else if held.is_none() {
         *held = take(path, ui);
@@ -3342,11 +3342,15 @@ fn refresh<P: SessionPort + ?Sized>(
 }
 
 impl Ui {
+    fn catalog_writes_allowed(&self) -> bool {
+        self.sessions.is_current() && self.node_stale.is_none() && self.daemon_gone.is_none()
+    }
+
     fn session_state(&self, name: &str, instance: Option<&str>) -> SelectedSession {
-        let freshness = if self.node_stale.is_some() || self.daemon_gone.is_some() {
-            SnapshotFreshness::Stale
-        } else {
+        let freshness = if self.catalog_writes_allowed() {
             SnapshotFreshness::Fresh
+        } else {
+            SnapshotFreshness::Stale
         };
         observe_summary_selection(freshness, &self.sessions, name, instance)
     }
@@ -3439,7 +3443,7 @@ fn refresh_list_text<P: SessionPort + ?Sized>(
                         })
                     });
                 if same_snapshot {
-                    ui.sessions = checked.sessions().to_vec();
+                    *ui.sessions.presentation_rows_mut() = checked.sessions().to_vec();
                     ui.session_rows = checked.height();
                     ui.sessions_text = checked
                         .entries()
@@ -3792,10 +3796,10 @@ fn run_node_port<P: SessionPort + ?Sized>(
         }
 
         // Only a port that takes lines queues any.
-        let due = path
-            .accepts_lines()
-            .then(|| pump_lines(path, &mut line_sender, &mut line_queue, &mut line_in_flight))
-            .flatten();
+        let due = (path.accepts_lines()
+            && (ui.catalog_writes_allowed() || line_in_flight.is_some()))
+        .then(|| pump_lines(path, &mut line_sender, &mut line_queue, &mut line_in_flight))
+        .flatten();
         ui.composer.apply_receipts(&mut line_queue);
         if let Some(event) = due {
             ui.notice = line_notice(event).or(ui.notice.take());
@@ -3890,6 +3894,16 @@ fn run_node_port<P: SessionPort + ?Sized>(
                 }
             }
         }
+        if !ui.catalog_writes_allowed()
+            && matches!(
+                action,
+                Action::Type(_) | Action::Focus(_) | Action::Kill { .. } | Action::Paste
+            )
+        {
+            ui.notice = Some("session catalog is stale; refresh before acting".into());
+            force_refresh = true;
+            continue;
+        }
         skip_list = matches!(action, Action::Type(_));
         match action {
             Action::Nothing => {}
@@ -3916,8 +3930,8 @@ fn run_node_port<P: SessionPort + ?Sized>(
             }
             Action::Start(command) => {
                 ui.notice = start(path, &command, pane_size(&ui, cols, rows)).err();
-                match list(path) {
-                    Ok(sessions) => ui.sessions = sessions,
+                match ui.sessions.observe(list(path)) {
+                    Ok(()) => {}
                     Err(e) if ui.notice.is_none() => ui.notice = Some(e),
                     Err(_) => {}
                 }
@@ -4449,7 +4463,7 @@ fn apply_session_order(ui: &mut Ui, selected_name: Option<&str>, order: &[String
     if order.is_empty() {
         return;
     }
-    let mut sessions = std::mem::take(&mut ui.sessions);
+    let mut sessions = std::mem::take(ui.sessions.presentation_rows_mut());
     let mut ordered = Vec::with_capacity(sessions.len());
     for name in order {
         if let Some(index) = sessions.iter().position(|session| session.name == *name) {
@@ -4457,7 +4471,7 @@ fn apply_session_order(ui: &mut Ui, selected_name: Option<&str>, order: &[String
         }
     }
     ordered.append(&mut sessions);
-    ui.sessions = ordered;
+    *ui.sessions.presentation_rows_mut() = ordered;
     ui.selected = selected_name
         .and_then(|name| ui.sessions.iter().position(|session| session.name == name))
         .unwrap_or(ui.selected);
@@ -4930,11 +4944,11 @@ mod composer_tests {
         press(&mut ui, KeyCode::Char('m'));
         type_text(&mut ui, "original draft");
         press(&mut ui, KeyCode::Esc);
-        ui.sessions[0].instance_id = Some("replacement".into());
+        ui.sessions.presentation_rows_mut()[0].instance_id = Some("replacement".into());
         press(&mut ui, KeyCode::Char('m'));
         assert_eq!(ui.compose_text(), "");
         press(&mut ui, KeyCode::Esc);
-        ui.sessions[0].instance_id = Some("instance-agent".into());
+        ui.sessions.presentation_rows_mut()[0].instance_id = Some("instance-agent".into());
         press(&mut ui, KeyCode::Char('m'));
         assert_eq!(ui.compose_text(), "original draft");
     }
@@ -5240,7 +5254,9 @@ mod peer_view_fit_acceptance {
             ui.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
             Action::Nothing
         );
-        ui.sessions.insert(0, session("proof", "first"));
+        ui.sessions
+            .presentation_rows_mut()
+            .insert(0, session("proof", "first"));
         assert_eq!(
             ui.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
             Action::Nothing
@@ -5295,7 +5311,9 @@ mod peer_view_fit_acceptance {
             panic!("missing close action");
         };
         // A name lookup here would pick this newly inserted first row instead.
-        ui.sessions.insert(0, session("proof", "first"));
+        ui.sessions
+            .presentation_rows_mut()
+            .insert(0, session("proof", "first"));
         kill(&port, &name, instance_id).unwrap();
         assert!(peer.0.lock().unwrap().iter().any(|request| matches!(request, Request::Close { name, instance_id: Some(id), confirm: Some(true) } if name == "proof" && id == "second")));
     }
@@ -5540,7 +5558,9 @@ mod peer_view_fit_acceptance {
         assert!(held.is_some());
         assert!(ui.focus == Focus::Session);
 
-        ui.sessions.push(session("한글", "new"));
+        ui.sessions
+            .presentation_rows_mut()
+            .push(session("한글", "new"));
         reconcile_list_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
         assert!(held.is_none());
         assert!(ui.focus == Focus::List);
@@ -5548,6 +5568,95 @@ mod peer_view_fit_acceptance {
             ui.notice.as_deref(),
             Some("duplicate session names; action refused")
         );
+    }
+
+    #[test]
+    fn a_reachable_node_with_a_failed_list_retains_rows_without_authorizing_input() {
+        struct Keys;
+
+        impl super::port::KeyStream for Keys {
+            fn keys(&self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct Port(bool);
+
+        impl SessionPort for Port {
+            type Keys = Keys;
+
+            fn request(&self, request: &Request) -> std::io::Result<Response> {
+                match request {
+                    Request::List if self.0 => {
+                        Ok(Response::Sessions(vec![session("proof", "old")]))
+                    }
+                    Request::List => Ok(Response::Error("catalog unavailable".into())),
+                    _ => Ok(Response::Error("unsupported".into())),
+                }
+            }
+
+            fn hold(&self, _: &str) -> std::io::Result<Self::Keys> {
+                Ok(Keys)
+            }
+
+            fn probe(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            fn probe_verdict(&self, _: &std::io::Error) -> (bool, bool) {
+                (false, false)
+            }
+
+            fn label(&self) -> String {
+                "node".into()
+            }
+
+            fn has_lua(&self) -> bool {
+                false
+            }
+        }
+
+        let mut ui = Ui::new(vec![session("proof", "old")], "sh", None);
+        ui.focus = Focus::Session;
+        let mut held = Some(("proof".into(), Keys));
+        let mut painted = String::new();
+        let mut shown = None;
+        refresh(
+            &Port(false),
+            "node",
+            &mut ui,
+            &mut held,
+            &mut painted,
+            &mut shown,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ui.selected().map(|row| row.name.as_str()), Some("proof"));
+        assert!(
+            ui.daemon_gone.is_none(),
+            "the endpoint itself still answers"
+        );
+        assert_eq!(
+            ui.session_state("proof", Some("old")),
+            SelectedSession::Stale
+        );
+        refresh(
+            &Port(true),
+            "node",
+            &mut ui,
+            &mut held,
+            &mut painted,
+            &mut shown,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            ui.session_state("proof", Some("old")),
+            SelectedSession::Current(0)
+        );
+        assert!(held.is_some(), "fresh evidence restores the same target");
     }
 
     #[test]
@@ -5591,7 +5700,9 @@ mod peer_view_fit_acceptance {
         assert_eq!(ui.selected, 1);
         assert!(held.is_some());
         assert!(ui.focus == Focus::Session);
-        ui.sessions.push(session("proof", "old"));
+        ui.sessions
+            .presentation_rows_mut()
+            .push(session("proof", "old"));
         ui.selected = 0;
         reconcile_list_selection(&Port(true), &mut ui, &mut held, Some("proof"), Some("old"));
         assert_eq!(
@@ -5605,7 +5716,7 @@ mod peer_view_fit_acceptance {
         );
         let mut unknown = session("proof", "old");
         unknown.instance_id = None;
-        ui.sessions = vec![session("other", "x"), unknown];
+        ui.sessions.replace(vec![session("other", "x"), unknown]);
         ui.selected = 0;
         ui.focus = Focus::Session;
         ui.notice = Some("previous notice".into());
@@ -5619,7 +5730,8 @@ mod peer_view_fit_acceptance {
         reconcile_list_selection(&Port(false), &mut ui, &mut held, Some("proof"), None);
         assert_eq!(ui.selected, 0, "local selection is unchanged");
         assert!(held.is_some());
-        ui.sessions = vec![session("other", "x"), session("proof", "old")];
+        ui.sessions
+            .replace(vec![session("other", "x"), session("proof", "old")]);
         ui.selected = 0;
         reconcile_list_selection(&Port(false), &mut ui, &mut held, Some("proof"), Some("old"));
         assert_eq!(
@@ -5627,7 +5739,7 @@ mod peer_view_fit_acceptance {
             "local selection follows the exact instance through a reorder"
         );
         assert!(held.is_some());
-        ui.sessions[1] = session("proof", "replacement");
+        ui.sessions.presentation_rows_mut()[1] = session("proof", "replacement");
         reconcile_list_selection(&Port(false), &mut ui, &mut held, Some("proof"), Some("old"));
         assert!(held.is_none(), "a replacement cannot inherit the old hold");
         assert!(ui.focus == Focus::List);
