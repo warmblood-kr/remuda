@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{
     canvas, div, font, prelude::*, px, rgb, AnyElement, Bounds, ClipboardItem, FontWeight,
     HighlightStyle, MouseButton, Pixels, Point, StyledText, TextLayout,
@@ -17,8 +18,6 @@ pub(crate) type LinkHandler = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 17.;
 const FONT: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
-const FG: u32 = 0xe8eaf0;
-const BG: u32 = 0x101216;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Screen {
@@ -125,8 +124,8 @@ impl Screen {
             .font_family(FONT)
             .text_size(px(FONT_SIZE))
             .line_height(px(line_height))
-            .text_color(rgb(FG))
-            .bg(rgb(BG))
+            .text_color(rgb(theme().fg))
+            .bg(rgb(theme().bg))
             .whitespace_nowrap()
             .min_w_full();
         if frame.rows.is_empty() {
@@ -229,9 +228,9 @@ fn push_run_fragment(row: &mut Vec<StyledRun>, run: &StyledRun, range: Range<usi
 /// toward the background, so a suggestion reads apart from typed text.
 fn run_colors(run: &StyledRun) -> (u32, u32) {
     let (fg, bg) = if run.inverse {
-        (color(run.bg, BG), color(run.fg, FG))
+        (color(run.bg, theme().bg), color(run.fg, theme().fg))
     } else {
-        (color(run.fg, FG), color(run.bg, BG))
+        (color(run.fg, theme().fg), color(run.bg, theme().bg))
     };
     if !run.dim {
         return (fg, bg);
@@ -255,8 +254,8 @@ fn render_run(
         (
             range,
             HighlightStyle {
-                background_color: Some(rgb(0x386491).into()),
-                color: Some(rgb(0xffffff).into()),
+                background_color: Some(rgb(theme().selection).into()),
+                color: Some(rgb(theme().on_primary).into()),
                 ..HighlightStyle::default()
             },
         )
@@ -295,7 +294,7 @@ fn render_run(
                 .underline()
                 .when(
                     !run.inverse && run.fg == Color::Default && run.bg == Color::Default,
-                    |d| d.text_color(rgb(0x8bc3ff)),
+                    |d| d.text_color(rgb(theme().link)),
                 )
                 .on_click(move |event, window, cx| {
                     cx.stop_propagation();
@@ -556,15 +555,11 @@ pub(crate) fn measure(viewport: Viewport) -> impl IntoElement {
 }
 
 fn color(color: Color, default: u32) -> u32 {
-    const ANSI: [u32; 16] = [
-        0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
-        0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
-    ];
     let rgb = |r: u8, g: u8, b: u8| u32::from_be_bytes([0, r, g, b]);
     match color {
         Color::Default => default,
         Color::Rgb(r, g, b) => rgb(r, g, b),
-        Color::Idx(n @ 0..=15) => ANSI[n as usize],
+        Color::Idx(n @ 0..=15) => theme().ansi[n as usize],
         Color::Idx(n @ 16..=231) => {
             let n = n - 16;
             let level = |n| if n == 0 { 0 } else { 55 + 40 * n };
@@ -610,10 +605,10 @@ mod tests {
     #[test]
     fn faint_text_is_drawn_between_its_color_and_the_background() {
         let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
-        assert_eq!(run_colors(&run), (FG, BG));
+        assert_eq!(run_colors(&run), (theme().fg, theme().bg));
         run.dim = true;
         let (faint, bg) = run_colors(&run);
-        assert_eq!(bg, BG);
+        assert_eq!(bg, theme().bg);
         assert_eq!(faint, 0x919398);
         run.fg = Color::Rgb(255, 0, 0);
         run.bg = Color::Rgb(0, 0, 0);

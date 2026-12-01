@@ -22,10 +22,16 @@ fn render_node_metric(
             .percent
             .map_or_else(|| "Unavailable".into(), |value| format!("{value}%"))
     };
-    let color = if stale { 0xe7c279 } else { 0x7bdda8 };
-    let bar = div().h(px(6.)).rounded_full().bg(rgb(0x282f38)).when_some(
-        metric.percent,
-        |el, percent| {
+    let color = if stale {
+        theme().warning
+    } else {
+        theme().success
+    };
+    let bar = div()
+        .h(px(6.))
+        .rounded_full()
+        .bg(rgb(theme().track))
+        .when_some(metric.percent, |el, percent| {
             el.child(
                 div()
                     .w(gpui::relative(f32::from(percent) / 100.))
@@ -33,13 +39,12 @@ fn render_node_metric(
                     .rounded_full()
                     .bg(rgb(color)),
             )
-        },
-    );
+        });
     let label = div().flex_none().child(metric.label);
     let value = div()
         .flex_none()
         .whitespace_nowrap()
-        .text_color(rgb(0xb5beca))
+        .text_color(rgb(theme().muted))
         .debug_selector(|| format!("node-metric-value-{}", metric.label))
         .child(value);
     let row = div().flex().py_1().text_sm();
@@ -479,10 +484,15 @@ impl LocalGui {
                 .gap_2()
                 .py_1()
                 .child(div().truncate().child(display_label(&row.name)))
-                .child(div().flex_none().text_color(rgb(0xb5beca)).child(state))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme().muted))
+                        .child(state),
+                )
                 .when(enabled, |el| {
                     el.cursor_pointer()
-                        .hover(|el| el.bg(rgb(0x2a3340)))
+                        .hover(|el| el.bg(rgb(theme().hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.focused_row = TreeRow::session(fp.clone(), &row);
                             this.select_session(fp.clone(), row.clone());
@@ -505,7 +515,7 @@ impl LocalGui {
                         .text_sm()
                         .py_2()
                         .text_color(rgb(if details.stale {
-                            0xe7c279
+                            theme().warning
                         } else {
                             reachability_color
                         }))
@@ -515,7 +525,7 @@ impl LocalGui {
                     div()
                         .border_t_1()
                         .border_b_1()
-                        .border_color(rgb(0x354454))
+                        .border_color(rgb(theme().border))
                         .py_2()
                         .children(
                             details
@@ -528,7 +538,13 @@ impl LocalGui {
                         .version_lines()
                         .into_iter()
                         .chain(details.storage_lines())
-                        .map(|line| div().text_sm().text_color(rgb(0xb5beca)).py_1().child(line)),
+                        .map(|line| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme().muted))
+                                .py_1()
+                                .child(line)
+                        }),
                 )
                 .child(div().pt_3().pb_1().child("Sessions"))
                 .when(rows_loading, |el| el.child("Loading sessions…"))
@@ -546,31 +562,31 @@ impl LocalGui {
     fn node_status_label(&self, peer: Option<&Peer>) -> (String, u32) {
         let Some(peer) = peer else {
             return if self.error {
-                ("Offline".into(), 0xffad9f)
+                ("Offline".into(), theme().danger)
             } else if self.loading {
-                ("Connecting".into(), 0xe7c279)
+                ("Connecting".into(), theme().warning)
             } else if self.ssh.is_some() {
-                ("Online".into(), 0x7bdda8)
+                ("Online".into(), theme().success)
             } else {
-                ("Local".into(), 0x9bb0c6)
+                ("Local".into(), theme().subtle)
             };
         };
         if !peer.admitted {
-            return ("Revoked".into(), 0xffad9f);
+            return ("Revoked".into(), theme().danger);
         }
         let state = self.peer_status.get(&peer.fingerprint);
         let (status, color) = match state.map(|s| s.state) {
-            Some(Reachability::Reachable) => ("Online", 0x7bdda8),
-            Some(Reachability::Connecting) => ("Connecting", 0xe7c279),
-            Some(Reachability::Offline) => ("Offline", 0xffad9f),
+            Some(Reachability::Reachable) => ("Online", theme().success),
+            Some(Reachability::Connecting) => ("Connecting", theme().warning),
+            Some(Reachability::Offline) => ("Offline", theme().danger),
             _ if self
                 .remote_sessions
                 .get(&peer.fingerprint)
                 .is_some_and(|r| r.error) =>
             {
-                ("Unavailable", 0xffad9f)
+                ("Unavailable", theme().danger)
             }
-            _ => ("Unknown", 0xb5beca),
+            _ => ("Unknown", theme().muted),
         };
         let age = state
             .and_then(|s| s.last_updated_at)
@@ -590,7 +606,7 @@ impl LocalGui {
                 .pl_8()
                 .py_1()
                 .text_xs()
-                .text_color(rgb(0xb5beca))
+                .text_color(rgb(theme().muted))
                 .child(notice)
                 .into_any_element(),
             Entry::Node(peer) => {
@@ -623,12 +639,12 @@ impl LocalGui {
                     .text_sm()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(0x2a3340)))
-                    .when(focused, |d| d.bg(rgb(0x303a49)))
+                    .hover(|d| d.bg(rgb(theme().hover)))
+                    .when(focused, |d| d.bg(rgb(theme().focus)))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(0x9bb0c6))
+                            .text_color(rgb(theme().subtle))
                             .child(if filtering {
                                 "·"
                             } else if expanded {
@@ -667,11 +683,11 @@ impl LocalGui {
                         && session.instance_id.as_deref() == Some(&s.instance)
                 });
                 let (status, dot) = if unavailable || session.unavailable {
-                    ("Unavailable", 0xd1a163)
+                    ("Unavailable", theme().unavailable)
                 } else if session.alive {
-                    ("Running", 0x65d89b)
+                    ("Running", theme().running)
                 } else {
-                    ("Exited", 0xffad9f)
+                    ("Exited", theme().danger)
                 };
                 let openable = session.alive && !session.unavailable && !unavailable;
                 let name = display_label(&session.name);
@@ -684,7 +700,7 @@ impl LocalGui {
                 let (status, dot) = match glyph.as_str() {
                     "🏇" => ("Working", dot),
                     "○" => ("Idle", dot),
-                    "!" if openable => ("Needs attention", 0xffad9f),
+                    "!" if openable => ("Needs attention", theme().danger),
                     _ => (status, dot),
                 };
                 let full_name = if detail.is_empty() {
@@ -706,8 +722,12 @@ impl LocalGui {
                     .text_sm()
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(if focused { 0x799ebe } else { 0x191d24 }))
-                    .when(selected, |d| d.bg(rgb(0x233e57)))
+                    .border_color(rgb(if focused {
+                        theme().accent
+                    } else {
+                        theme().panel
+                    }))
+                    .when(selected, |d| d.bg(rgb(theme().selected)))
                     .child(
                         div()
                             .flex_none()
@@ -725,7 +745,7 @@ impl LocalGui {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(0xb5beca))
+                                        .text_color(rgb(theme().muted))
                                         .child(detail),
                                 )
                             }),
@@ -754,7 +774,7 @@ impl LocalGui {
                 if openable {
                     item = item
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(0x2a3340)))
+                        .hover(|d| d.bg(rgb(theme().hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(focus) = &this.tree_focus {
                                 focus.focus(window, cx);
@@ -909,7 +929,7 @@ impl Render for LocalGui {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(0x191d24))
+            .bg(rgb(theme().panel))
             .p_3()
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
@@ -1063,8 +1083,8 @@ impl Render for LocalGui {
             })
             .flex()
             .when(narrow, |root| root.flex_col())
-            .bg(rgb(0x101216))
-            .text_color(rgb(0xe8eaf0))
+            .bg(rgb(theme().bg))
+            .text_color(rgb(theme().fg))
             .when(cfg!(target_os = "macos"), |root| root.font_family("Menlo"))
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -1154,7 +1174,7 @@ impl Render for LocalGui {
                                         d.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(0x9bb0c6))
+                                                .text_color(rgb(theme().subtle))
                                                 .whitespace_nowrap()
                                                 .child(format!("{connected}/{total} online")),
                                         )
@@ -1239,7 +1259,7 @@ impl Render for LocalGui {
                                 .debug_selector(|| "tree-query".into())
                                 .pb_2()
                                 .text_sm()
-                                .text_color(rgb(0xadcceb))
+                                .text_color(rgb(theme().info))
                                 .child(if query.is_empty() {
                                     "Type a node or session name…".into()
                                 } else {
@@ -1271,7 +1291,7 @@ impl Render for LocalGui {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .text_sm()
-                                .text_color(rgb(0xb5beca))
+                                .text_color(rgb(theme().muted))
                                 .children(
                                     [
                                         "↑ ↓   Move",
@@ -1324,9 +1344,9 @@ impl Render for LocalGui {
                         .w(px(sidebar_divider))
                         .flex_none()
                         .h_full()
-                        .bg(rgb(0x262e3a))
+                        .bg(rgb(theme().divider))
                         .when(cfg!(target_os = "ios"), |divider| divider.relative().child(
-                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(0x63768d))
+                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(theme().handle))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .children({
@@ -1409,7 +1429,7 @@ impl Render for LocalGui {
                                                         .when_some(detail, |d, detail| {
                                                             d.child(
                                                                 div().max_w_full().truncate().text_sm()
-                                                                    .text_color(rgb(0xb5beca))
+                                                                    .text_color(rgb(theme().muted))
                                                                     .child(detail),
                                                             )
                                                         })
@@ -1422,9 +1442,9 @@ impl Render for LocalGui {
                                                                 .text_color(rgb(if self.preview_failed
                                                                     || (!current && self.preview_received.is_some())
                                                                 {
-                                                                    0xe7c279
+                                                                    theme().warning
                                                                 } else {
-                                                                    0xb5beca
+                                                                    theme().muted
                                                                 }))
                                                                 .child(snapshot),
                                                         )
@@ -1435,7 +1455,7 @@ impl Render for LocalGui {
                                                                     .debug_selector(|| "preview-notice".into())
                                                                     .max_w_full()
                                                                     .text_xs()
-                                                                    .text_color(rgb(0xadcceb))
+                                                                    .text_color(rgb(theme().info))
                                                                     .child(notice),
                                                             )
                                                         }),
@@ -1501,9 +1521,9 @@ impl Render for LocalGui {
                                                 .flex_col()
                                                 .border_t_1()
                                                 .border_color(rgb(if live {
-                                                    0x799ebe
+                                                    theme().accent
                                                 } else {
-                                                    0x262e3a
+                                                    theme().divider
                                                 }))
                                                 .track_focus(&input_focus)
                                                 .on_key_down(cx.listener(Self::live_key))
@@ -1597,9 +1617,9 @@ impl Render for LocalGui {
                         .id("session-context-menu")
                         .debug_selector(|| "session-context-menu".into())
                         .p_1()
-                        .bg(rgb(0x252d38))
+                        .bg(rgb(theme().surface))
                         .border_1()
-                        .border_color(rgb(0x354454))
+                        .border_color(rgb(theme().border))
                         .rounded_md()
                         .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                             if event.button == MouseButton::Left {
@@ -1617,7 +1637,7 @@ impl Render for LocalGui {
             })
             .when_some(self.force_close_notice.as_ref(), |root, notice| {
                 root.child(div().absolute().bottom_2().left_2().px_2().py_1()
-                    .bg(rgb(0x252d38)).text_sm().child(notice.clone()))
+                    .bg(rgb(theme().surface)).text_sm().child(notice.clone()))
             })
     }
 }
@@ -1631,7 +1651,7 @@ fn tab(
     Tab::new(id)
         .debug_selector(move || id.into())
         .selected(active)
-        .styles(|style| style.selected(|style| style.bg(rgb(0x233e57))))
+        .styles(|style| style.selected(|style| style.bg(rgb(theme().selected))))
         .flex()
         .flex_1()
         .items_center()
@@ -1641,11 +1661,14 @@ fn tab(
         .py_1()
         .rounded_sm()
         .text_xs()
-        .bg(rgb(0x252d38))
-        .text_color(rgb(0xe8eaf0))
+        .bg(rgb(theme().surface))
+        .text_color(rgb(theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x34445a)))
-        .focus_visible(|d| d.bg(rgb(0x34445a)).text_color(rgb(0xffffff)))
+        .hover(|d| d.bg(rgb(theme().control_hover)))
+        .focus_visible(|d| {
+            d.bg(rgb(theme().control_hover))
+                .text_color(rgb(theme().on_primary))
+        })
         .child(icon)
         .child(text)
 }
@@ -1660,11 +1683,18 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
         .rounded_sm()
         .text_xs()
         .line_height(gpui::TextStyle::default().line_height)
-        .bg(rgb(if emphasized { 0x233e57 } else { 0x252d38 }))
-        .text_color(rgb(0xe8eaf0))
+        .bg(rgb(if emphasized {
+            theme().selected
+        } else {
+            theme().surface
+        }))
+        .text_color(rgb(theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x34445a)))
-        .focus_visible(|d| d.bg(rgb(0x34445a)).text_color(rgb(0xffffff)))
+        .hover(|d| d.bg(rgb(theme().control_hover)))
+        .focus_visible(|d| {
+            d.bg(rgb(theme().control_hover))
+                .text_color(rgb(theme().on_primary))
+        })
         .child(text)
 }
 
@@ -1673,18 +1703,21 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
     Toggle::new(id)
         .debug_selector(move || id.into())
         .pressed(pressed)
-        .styles(|styles| styles.pressed(|style| style.bg(rgb(0x233e57))))
+        .styles(|styles| styles.pressed(|style| style.bg(rgb(theme().selected))))
         .flex_none()
         .px_2()
         .py_1()
         .rounded_sm()
         .text_xs()
         .line_height(gpui::TextStyle::default().line_height)
-        .bg(rgb(0x252d38))
-        .text_color(rgb(0xe8eaf0))
+        .bg(rgb(theme().surface))
+        .text_color(rgb(theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x34445a)))
-        .focus_visible(|d| d.bg(rgb(0x34445a)).text_color(rgb(0xffffff)))
+        .hover(|d| d.bg(rgb(theme().control_hover)))
+        .focus_visible(|d| {
+            d.bg(rgb(theme().control_hover))
+                .text_color(rgb(theme().on_primary))
+        })
         .child(text)
 }
 
@@ -1698,10 +1731,14 @@ fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<
         .py_1()
         .rounded_sm()
         .text_xs()
-        .bg(rgb(if active { 0x233e57 } else { 0x252d38 }))
-        .text_color(rgb(0xe8eaf0))
+        .bg(rgb(if active {
+            theme().selected
+        } else {
+            theme().surface
+        }))
+        .text_color(rgb(theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x34445a)))
+        .hover(|d| d.bg(rgb(theme().control_hover)))
         .child(text)
 }
 
@@ -1715,8 +1752,8 @@ impl Render for FullName {
             .py_1()
             .rounded_sm()
             .text_sm()
-            .bg(rgb(0x303a49))
-            .text_color(rgb(0xe8eaf0))
+            .bg(rgb(theme().focus))
+            .text_color(rgb(theme().fg))
             .child(self.0.clone())
     }
 }

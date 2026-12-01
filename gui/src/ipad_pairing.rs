@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use crate::{terminal_view::Screen, LocalGui, Peer, PeerSessions, Selection, Session};
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
@@ -844,7 +845,7 @@ impl Pairing {
         div()
             .id(gpui::SharedString::from(address.to_string()))
             .rounded_md()
-            .bg(rgb(0x252d38))
+            .bg(rgb(theme().surface))
             .child(
                 div()
                     .id("cluster-row-main")
@@ -860,10 +861,15 @@ impl Pairing {
                             .min_w_0()
                             .p_1()
                             .child(div().truncate().child(label))
-                            .child(div().text_sm().text_color(rgb(0xb5beca)).child(format!(
-                                "{address} · {}",
-                                if paired { "Paired" } else { "Needs pairing" },
-                            )))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme().muted))
+                                    .child(format!(
+                                        "{address} · {}",
+                                        if paired { "Paired" } else { "Needs pairing" },
+                                    )),
+                            )
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if event.is_secondary() {
                                     this.show_row_actions(address, cx);
@@ -893,7 +899,7 @@ impl Pairing {
                             .items_center()
                             .justify_center()
                             .text_xl()
-                            .text_color(rgb(0xadcceb))
+                            .text_color(rgb(theme().info))
                             .child("⋯")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.actions == Some(address) {
@@ -968,7 +974,7 @@ impl Pairing {
                                 )))
                                 .child(
                                     control("confirm-remove", "Remove")
-                                        .text_color(rgb(0xffad9f))
+                                        .text_color(rgb(theme().danger))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.remove(address, !has_key, cx)
                                         })),
@@ -984,8 +990,8 @@ impl Render for Pairing {
         let visible = crate::usable_workspace_bounds(window);
         let root = div()
             .id("cluster-screen")
-            .bg(rgb(0x101216))
-            .text_color(rgb(0xe8eaf0))
+            .bg(rgb(theme().bg))
+            .text_color(rgb(theme().fg))
             .w_full()
             .mt(visible.origin.y)
             .h(visible.size.height)
@@ -1041,7 +1047,7 @@ impl Render for Pairing {
                         .h(px(34.))
                         .gap_2()
                         .px_2()
-                        .bg(rgb(0x191d24))
+                        .bg(rgb(theme().panel))
                         .child(
                             div()
                                 .id("back-to-clusters")
@@ -1051,7 +1057,7 @@ impl Render for Pairing {
                                 .items_center()
                                 .px_2()
                                 .text_sm()
-                                .text_color(rgb(0xadcceb))
+                                .text_color(rgb(theme().info))
                                 .child("‹ Clusters")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.workspace = None;
@@ -1142,7 +1148,7 @@ impl Render for Pairing {
                             .justify_center()
                             .text_xl()
                             .rounded_md()
-                            .bg(rgb(0x233e57))
+                            .bg(rgb(theme().selected))
                             .child("+")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
@@ -1167,7 +1173,7 @@ impl Render for Pairing {
                 div()
                     .id("paste-invitation")
                     .p_2()
-                    .text_color(rgb(0xadcceb))
+                    .text_color(rgb(theme().info))
                     .child("Paste Invitation")
                     .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
             )
@@ -1460,7 +1466,7 @@ fn input_field(id: &'static str, state: &Entity<InputState>) -> impl IntoElement
     let input = state.clone();
     div()
         .id(id)
-        .bg(rgb(0x252d38))
+        .bg(rgb(theme().surface))
         .rounded_md()
         .p_2()
         .on_click(move |_, window, cx| {
@@ -1476,7 +1482,7 @@ fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
         .rounded_md()
         .px_4()
         .py_3()
-        .bg(rgb(0x233e57))
+        .bg(rgb(theme().selected))
         .child(title)
 }
 

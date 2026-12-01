@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{div, prelude::*, rgb, App, Context, Entity, EntityInputHandler, KeyBinding, Window};
 use gpui_kit::base::input::{
     BufferPoint, Enter, Escape, MoveDown, MoveLeft, MoveRight, MoveToEnd, MoveToStart, MoveUp,
@@ -199,7 +200,7 @@ impl LineInput {
             .px_2()
             .py_1()
             .text_sm()
-            .bg(rgb(0x233145))
+            .bg(rgb(theme().input))
             .capture_key_down(cx.listener(|gui, _, _, cx| gui.mark_terminal_input(cx)))
             .capture_action(cx.listener(|gui, action: &Enter, window, cx| {
                 if cfg!(target_os = "ios") {
@@ -274,8 +275,8 @@ impl LineInput {
                             .items_center()
                             .justify_center()
                             .rounded_md()
-                            .bg(rgb(0x346a9f))
-                            .text_color(rgb(0xffffff))
+                            .bg(rgb(theme().primary))
+                            .text_color(rgb(theme().on_primary))
                             .text_xl()
                             .child("↑")
                             .on_click(cx.listener(|gui, _, window, cx| {
