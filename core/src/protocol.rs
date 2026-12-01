@@ -21,6 +21,9 @@ use crate::registry::SessionSummary;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+/// Legacy cluster refusal used when an older peer cannot decode a request.
+pub const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
+
 /// A local control operation for the daemon-owned cluster listener.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ListenerOp {

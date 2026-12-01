@@ -1077,9 +1077,9 @@ impl RemoteTransport for SshRemoteTransport {
 
 impl RemoteInputTransport for SshRemoteTransport {
     fn send_input(&self, node: &str, request: &Request) -> io::Result<Response> {
+        use crate::net::peer_link::PeerLink as _;
         use crate::remote_front::WorkspacePeerSessionOp;
         use crate::strict_input::InputTransport as _;
-        use crate::tui::PeerLink as _;
         if !matches!(
             request,
             Request::Input { .. } | Request::InputLine { .. } | Request::ResizeSession { .. }

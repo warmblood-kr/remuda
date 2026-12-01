@@ -1,5 +1,4 @@
 //! Shared, read-only session previews. A preview never grants authority to act.
-use crate::tui::SessionPort;
 use remuda_core::agent::{Cursor, Size, StyledCell};
 use remuda_core::protocol::{expand_runs, Response, StyledRun};
 use std::{fmt, io, sync::Arc};
@@ -167,27 +166,7 @@ pub struct PreviewFrame {
     pub output_version: Option<u64>,
 }
 
-/// Capture a frame from the same local or authenticated peer port as the TUI.
-/// Use a background worker: the port may wait for I/O. Identity verification
-/// describes this frame only and does not authorize later input or attachment.
-pub fn capture<P: SessionPort + ?Sized>(
-    port: &P,
-    name: &str,
-    expected: Option<&str>,
-    scrollback: usize,
-    identity: CaptureIdentity,
-    output: PreviewOutput,
-) -> Result<PreviewFrame, CaptureError> {
-    decode_capture(
-        port.capture_instance(name, expected, scrollback),
-        expected,
-        identity,
-        output,
-        port.remote_node().is_some(),
-    )
-}
-
-/// Decode and validate a capture from a remote adapter or SessionPort.
+/// Validate a captured frame; the proof applies only to that frame.
 pub fn decode_capture(
     response: std::io::Result<Response>,
     expected: Option<&str>,
@@ -345,39 +324,27 @@ pub(crate) fn expand_preview_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::KeyStream;
-    use remuda_core::protocol::{collapse_runs, Request, StyledRun};
+    use remuda_core::protocol::{collapse_runs, StyledRun};
     use std::io;
 
-    struct Keys;
-    impl KeyStream for Keys {
-        fn keys(&self, _: &[u8]) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    struct Port {
+    struct Capture {
         remote: bool,
         response: Response,
     }
-    impl SessionPort for Port {
-        type Keys = Keys;
-        fn request(&self, _: &Request) -> io::Result<Response> {
-            Ok(self.response.clone())
-        }
-        fn hold(&self, _: &str) -> io::Result<Keys> {
-            unreachable!()
-        }
-        fn probe(&self) -> io::Result<()> {
-            Ok(())
-        }
-        fn probe_verdict(&self, _: &io::Error) -> (bool, bool) {
-            (false, false)
-        }
-        fn label(&self) -> String {
-            "test".into()
-        }
-        fn remote_node(&self) -> Option<String> {
-            self.remote.then(|| "peer".into())
+    impl Capture {
+        fn decode(
+            &self,
+            expected: Option<&str>,
+            identity: CaptureIdentity,
+            output: PreviewOutput,
+        ) -> Result<PreviewFrame, CaptureError> {
+            decode_capture(
+                Ok(self.response.clone()),
+                expected,
+                identity,
+                output,
+                self.remote,
+            )
         }
     }
     fn run(text: &str, wide: bool) -> StyledRun {
@@ -396,8 +363,8 @@ mod tests {
         rows: Vec<Vec<StyledRun>>,
         wrapped: Vec<bool>,
         cursor: Cursor,
-    ) -> Port {
-        Port {
+    ) -> Capture {
+        Capture {
             remote,
             response: Response::StyledScreen {
                 rows,
@@ -410,7 +377,7 @@ mod tests {
             },
         }
     }
-    fn plain(remote: bool, instance: Option<&str>, text: &str) -> Port {
+    fn plain(remote: bool, instance: Option<&str>, text: &str) -> Capture {
         frame(
             remote,
             instance,
@@ -423,15 +390,8 @@ mod tests {
             },
         )
     }
-    fn strict(port: &Port) -> Result<PreviewFrame, CaptureError> {
-        capture(
-            port,
-            "session",
-            Some("one"),
-            0,
-            CaptureIdentity::Exact,
-            PreviewOutput::Compact,
-        )
+    fn strict(capture: &Capture) -> Result<PreviewFrame, CaptureError> {
+        capture.decode(Some("one"), CaptureIdentity::Exact, PreviewOutput::Compact)
     }
     #[test]
     fn strict_requires_nonempty_matching_instance_on_either_node() {
@@ -443,11 +403,8 @@ mod tests {
                 (None, Some("one"), false),
                 (Some(""), Some(""), false),
             ] {
-                let result = capture(
-                    &plain(remote, actual, "frame"),
-                    "session",
+                let result = plain(remote, actual, "frame").decode(
                     expected,
-                    0,
                     CaptureIdentity::Exact,
                     PreviewOutput::Compact,
                 );
@@ -469,11 +426,11 @@ mod tests {
             (Response::Busy, CaptureFailure::Busy),
             (Response::WrongInstance, CaptureFailure::Replaced),
         ] {
-            let port = Port {
+            let capture = Capture {
                 remote: true,
                 response,
             };
-            assert!(matches!(strict(&port), Err(error) if error.failure == expected));
+            assert!(matches!(strict(&capture), Err(error) if error.failure == expected));
         }
     }
 
@@ -494,15 +451,15 @@ mod tests {
 
     #[test]
     fn strict_hides_untrusted_error_text_and_tui_retains_it() {
-        let port = Port {
+        let capture = Capture {
             remote: false,
             response: Response::Error("unsafe\u{1b}[31m".into()),
         };
         assert!(
-            matches!(strict(&port), Err(error) if error.failure == CaptureFailure::Unavailable)
+            matches!(strict(&capture), Err(error) if error.failure == CaptureFailure::Unavailable)
         );
         assert!(
-            matches!(capture(&port, "session", Some("one"), 0, CaptureIdentity::TrustedLocalLegacy, PreviewOutput::Terminal), Err(error) if error.terminal_detail.as_deref() == Some("unsafe\u{1b}[31m"))
+            matches!(capture.decode(Some("one"), CaptureIdentity::TrustedLocalLegacy, PreviewOutput::Terminal), Err(error) if error.terminal_detail.as_deref() == Some("unsafe\u{1b}[31m"))
         );
     }
     #[test]
@@ -529,15 +486,13 @@ mod tests {
         ] {
             assert!(strict(&bad).is_err());
         }
-        let compat = capture(
-            &fit,
-            "session",
-            Some("one"),
-            0,
-            CaptureIdentity::TrustedLocalLegacy,
-            PreviewOutput::Terminal,
-        )
-        .unwrap();
+        let compat = fit
+            .decode(
+                Some("one"),
+                CaptureIdentity::TrustedLocalLegacy,
+                PreviewOutput::Terminal,
+            )
+            .unwrap();
         assert_eq!(
             (compat.cursor.row, compat.cursor.col, compat.cursor.visible),
             (u16::MAX, u16::MAX, true)
@@ -596,16 +551,7 @@ mod tests {
         linked.hyperlink = Some(normal_url.into());
         let normal = frame(true, Some("one"), vec![vec![linked]], vec![], cursor);
         for output in [PreviewOutput::Compact, PreviewOutput::Terminal] {
-            let check = |port| {
-                capture(
-                    port,
-                    "session",
-                    Some("one"),
-                    0,
-                    CaptureIdentity::Exact,
-                    output,
-                )
-            };
+            let check = |frame: &Capture| frame.decode(Some("one"), CaptureIdentity::Exact, output);
             assert!(
                 matches!(check(&oversized), Err(error) if error.failure == CaptureFailure::TooLarge)
             );
@@ -633,52 +579,42 @@ mod tests {
     }
     #[test]
     fn tui_legacy_local_and_remote_rules_are_preserved() {
-        assert!(capture(
-            &plain(false, Some("replacement"), "wrong session"),
-            "session",
-            Some("old"),
-            0,
-            CaptureIdentity::TrustedLocalLegacy,
-            PreviewOutput::Terminal,
-        )
-        .is_err());
-        assert!(capture(
-            &plain(false, None, "local"),
-            "session",
-            Some("old"),
-            0,
-            CaptureIdentity::TrustedLocalLegacy,
-            PreviewOutput::Terminal
-        )
-        .is_ok());
+        assert!(plain(false, Some("replacement"), "wrong session")
+            .decode(
+                Some("old"),
+                CaptureIdentity::TrustedLocalLegacy,
+                PreviewOutput::Terminal,
+            )
+            .is_err());
+        assert!(plain(false, None, "local")
+            .decode(
+                Some("old"),
+                CaptureIdentity::TrustedLocalLegacy,
+                PreviewOutput::Terminal
+            )
+            .is_ok());
         let remote = plain(true, Some("one"), "a\u{1b}b");
-        assert!(capture(
-            &remote,
-            "session",
-            None,
-            0,
-            CaptureIdentity::TrustedLocalLegacy,
-            PreviewOutput::Terminal
-        )
-        .is_err());
-        assert!(capture(
-            &remote,
-            "session",
-            Some("two"),
-            0,
-            CaptureIdentity::TrustedLocalLegacy,
-            PreviewOutput::Terminal
-        )
-        .is_err());
-        let frame = capture(
-            &remote,
-            "session",
-            Some("one"),
-            0,
-            CaptureIdentity::TrustedLocalLegacy,
-            PreviewOutput::Terminal,
-        )
-        .unwrap();
+        assert!(remote
+            .decode(
+                None,
+                CaptureIdentity::TrustedLocalLegacy,
+                PreviewOutput::Terminal
+            )
+            .is_err());
+        assert!(remote
+            .decode(
+                Some("two"),
+                CaptureIdentity::TrustedLocalLegacy,
+                PreviewOutput::Terminal
+            )
+            .is_err());
+        let frame = remote
+            .decode(
+                Some("one"),
+                CaptureIdentity::TrustedLocalLegacy,
+                PreviewOutput::Terminal,
+            )
+            .unwrap();
         assert_eq!(
             frame.cells[0]
                 .iter()

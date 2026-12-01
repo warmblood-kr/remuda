@@ -4,7 +4,7 @@
 use super::{frame, replay};
 use crate::cluster::{self, identity, join_token::JoinTokenStore, NodeState};
 use remuda_core::agent::Color;
-use remuda_core::protocol::{Request, Response};
+use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
 use remuda_core::WallClock;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
@@ -2751,7 +2751,7 @@ fn decode_cluster_request(payload: &[u8]) -> Result<Request, String> {
             "cluster request exceeds {MAX_CLUSTER_REQUEST_BYTES} bytes"
         ));
     }
-    serde_json::from_slice(payload).map_err(|_| "invalid remote request".to_owned())
+    serde_json::from_slice(payload).map_err(|_| INVALID_REMOTE_REQUEST.to_owned())
 }
 
 fn send_encrypted_response(stream: TcpStream, opened: frame::OpenedRequest, payload: &[u8]) {

@@ -1,5 +1,5 @@
 //! Headless GUI boundary proof; plain text only, no input or attachment.
-use remuda_native::session_preview::{capture, CaptureIdentity, PreviewOutput};
+use remuda_native::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
 use remuda_native::tui::SessionPort;
 
 pub fn preview<P: SessionPort + ?Sized>(
@@ -7,13 +7,12 @@ pub fn preview<P: SessionPort + ?Sized>(
     name: &str,
     instance: &str,
 ) -> Result<String, String> {
-    let frame = capture(
-        port,
-        name,
+    let frame = decode_capture(
+        port.capture_instance(name, Some(instance), 0),
         Some(instance),
-        0,
         CaptureIdentity::Exact,
         PreviewOutput::Compact,
+        port.remote_node().is_some(),
     )
     .map_err(|error| error.to_string())?;
     let mut text = String::new();

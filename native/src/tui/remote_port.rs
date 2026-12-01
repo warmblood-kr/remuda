@@ -2,8 +2,7 @@
 //! remote front over the pinned Noise channel, whose allowlist decides.
 //! Peer I/O runs on background threads so a slow peer never stalls the screen.
 use super::port::{KeyStream, SessionPort};
-use crate::cluster::ResolvedTarget;
-use crate::net::cluster_client::{ClientTimeouts, ClusterClient};
+use crate::net::peer_link::{NoiseLink, PeerLink};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
 use std::io;
@@ -20,36 +19,6 @@ const REMOTE_LINE_TIMEOUT: Duration = Duration::from_secs(8);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How long the screen waits for a first answer before showing "waiting".
 const FIRST_ANSWER_WAIT: Duration = Duration::from_millis(300);
-
-/// Sends one request to the peer. A trait so tests need no network.
-pub trait PeerLink: Send + Sync + 'static {
-    fn send(&self, request: &Request, timeout: Duration) -> io::Result<Response>;
-}
-
-struct NoiseLink {
-    local_static_private: zeroize::Zeroizing<Vec<u8>>,
-    target: ResolvedTarget,
-}
-
-impl PeerLink for NoiseLink {
-    fn send(&self, request: &Request, timeout: Duration) -> io::Result<Response> {
-        ClusterClient::with_timeouts(
-            Arc::new(crate::SystemWallClock::new()),
-            ClientTimeouts {
-                connect: REMOTE_REQUEST_TIMEOUT,
-                read: timeout,
-                total: timeout,
-            },
-        )
-        .request(
-            self.target.address,
-            &self.target.pinned_static_key,
-            &self.local_static_private,
-            request,
-        )
-        .map_err(io::Error::other)
-    }
-}
 
 type ScreenKey = (String, String, usize);
 type CachedReply = Result<Response, Arc<io::Error>>;
@@ -112,10 +81,7 @@ impl RemotePort {
         let local_static_private = crate::cluster::identity::load_static_private_key()?;
         Ok(Self::with_link(
             node,
-            Arc::new(NoiseLink {
-                local_static_private,
-                target,
-            }),
+            Arc::new(NoiseLink::new(local_static_private, target)),
         ))
     }
 
