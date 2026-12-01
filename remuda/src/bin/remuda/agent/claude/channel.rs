@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::opencode_tui::process_identity;
-use super::private_dir::{CreateError, CreatedFile, PrivateDir};
+use crate::agent::opencode::tui::process_identity;
+use crate::private_dir::{CreateError, CreatedFile, PrivateDir};
 
 /// The strict manifest protocol this slice writes.
 pub const PROTOCOL: &str = "claude-channel-v1";
@@ -75,7 +75,7 @@ pub fn run(args: &[&str]) -> std::process::ExitCode {
         binding_dir,
         nonce,
         session,
-        canonical: super::agent_notice::canonical_notice,
+        canonical: crate::agent::notice::canonical_notice,
     };
     match serve(BufReader::new(std::io::stdin()), std::io::stdout(), config) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -1208,7 +1208,7 @@ pub fn run_notice(args: &[&str]) -> std::process::ExitCode {
     if !args.is_empty() {
         return notice_outcome("definitely_not_written", "invalid_args");
     }
-    let text = match super::agent_notice::read_stdin() {
+    let text = match crate::agent::notice::read_stdin() {
         Ok(text) => text,
         Err(reason) => return notice_outcome("definitely_not_written", reason),
     };
@@ -1252,7 +1252,7 @@ fn validate_notice_request(request: &NoticeRequest) -> Result<(), &'static str> 
     if request.text.len() > MAX_TEXT
         || request.text.contains('\r')
         || request.text.contains('\n')
-        || request.text != super::agent_notice::canonical_notice(&request.message_ids)
+        || request.text != crate::agent::notice::canonical_notice(&request.message_ids)
         || request
             .message_ids
             .iter()
@@ -1280,7 +1280,7 @@ fn load_channel_manifest(binding: &str) -> Result<ChannelManifest, &'static str>
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("invalid_binding")?;
-    if super::agent_notice::binding_missing(path) {
+    if crate::agent::notice::binding_missing(path) {
         return Err("binding_missing");
     }
     let directory = PrivateDir::open(parent).map_err(|_| "invalid_binding")?;
@@ -1588,7 +1588,7 @@ mod tests {
     }
 
     fn canonical(ids: &[String]) -> String {
-        super::super::agent_notice::canonical_notice(ids)
+        crate::agent::notice::canonical_notice(ids)
     }
 
     #[test]
@@ -1661,11 +1661,11 @@ mod tests {
     #[test]
     fn canonical_notice_matches_the_contract_wording() {
         assert_eq!(
-            super::super::agent_notice::canonical_notice(&["01ABC".into()]),
+            crate::agent::notice::canonical_notice(&["01ABC".into()]),
             "Butler message 01ABC arrived. Read it: MCP butler_inbox (or remuda butler inbox)"
         );
         assert_eq!(
-            super::super::agent_notice::canonical_notice(&["A".into(), "B".into()]),
+            crate::agent::notice::canonical_notice(&["A".into(), "B".into()]),
             "2 new Butler messages arrived. Read them: MCP butler_inbox (or remuda butler inbox)"
         );
     }

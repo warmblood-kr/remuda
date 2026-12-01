@@ -4,9 +4,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use super::agent_notice::{basic, http, is_token, read_stdin};
-use super::opencode_tui::{loopback_endpoint, process_identity, ProcessIdentity};
-use super::private_dir::{CreatedFile, PrivateDir};
+use super::tui::{loopback_endpoint, process_identity, ProcessIdentity};
+use crate::agent::notice::{basic, http, is_token, read_stdin};
+use crate::private_dir::{CreatedFile, PrivateDir};
 
 pub(crate) const PROTOCOL: &str = "opencode-http-adopt-v1";
 pub(crate) const SCHEMA: u64 = 1;
@@ -70,7 +70,7 @@ pub fn run(args: &[&str]) -> ExitCode {
     if !args.is_empty() {
         return emit_unavailable("invalid_args");
     }
-    if !super::opencode_tui::platform_supported() {
+    if !super::tui::platform_supported() {
         return emit_unavailable("unsupported_platform");
     }
     let text = match read_stdin() {

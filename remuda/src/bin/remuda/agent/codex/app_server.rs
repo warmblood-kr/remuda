@@ -80,8 +80,8 @@ impl Outcome {
 /// at either name survives.
 pub(crate) struct Published {
     pub generation: String,
-    manifest: super::private_dir::CreatedFile,
-    pin: super::private_dir::CreatedFile,
+    manifest: crate::private_dir::CreatedFile,
+    pin: crate::private_dir::CreatedFile,
 }
 
 impl Published {
@@ -366,7 +366,7 @@ pub(crate) fn socket_identity(
     if uid != unsafe { libc::geteuid() } {
         return None;
     }
-    let started = super::opencode_tui::process_identity(pid)?;
+    let started = crate::agent::opencode::tui::process_identity(pid)?;
     Some(LiveIdentity {
         uid,
         pid,
@@ -439,7 +439,7 @@ pub(crate) fn validate_request(request: &Request) -> Result<(), &'static str> {
     {
         return Err("invalid_request");
     }
-    if request.text != super::agent_notice::canonical_notice(&request.message_ids) {
+    if request.text != crate::agent::notice::canonical_notice(&request.message_ids) {
         return Err("invalid_request");
     }
     Ok(())
@@ -510,7 +510,7 @@ pub(crate) fn load_pin(path: &Path) -> Result<Pin, &'static str> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("invalid_pin")?;
-    let directory = super::private_dir::PrivateDir::open(parent).map_err(|_| "invalid_pin")?;
+    let directory = crate::private_dir::PrivateDir::open(parent).map_err(|_| "invalid_pin")?;
     let data = directory
         .read_limited(name, MAX_MANIFEST)
         .map_err(|_| "invalid_pin")?;
@@ -531,7 +531,7 @@ pub(crate) fn load_pin(path: &Path) -> Result<Pin, &'static str> {
 pub(crate) fn store_pin(
     path: &Path,
     pin: &Pin,
-) -> Result<super::private_dir::CreatedFile, &'static str> {
+) -> Result<crate::private_dir::CreatedFile, &'static str> {
     let text = serde_json::to_vec(pin).map_err(|_| "invalid_pin")?;
     store_pin_with(path, |file| {
         std::io::Write::write_all(file, &text)
@@ -543,7 +543,7 @@ pub(crate) fn store_pin(
 pub(crate) fn store_pin_with<F>(
     path: &Path,
     write: F,
-) -> Result<super::private_dir::CreatedFile, &'static str>
+) -> Result<crate::private_dir::CreatedFile, &'static str>
 where
     F: FnOnce(&mut std::fs::File) -> Result<(), &'static str>,
 {
@@ -555,9 +555,9 @@ where
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("invalid_pin")?;
-    let directory = super::private_dir::PrivateDir::open(parent).map_err(|_| "invalid_pin")?;
+    let directory = crate::private_dir::PrivateDir::open(parent).map_err(|_| "invalid_pin")?;
     let (mut file, id) = directory.create_new(name).map_err(|_| "invalid_pin")?;
-    let created = super::private_dir::CreatedFile::new(directory, name.to_string(), id);
+    let created = crate::private_dir::CreatedFile::new(directory, name.to_string(), id);
     if write(&mut file).is_err() {
         drop(file);
         created.remove();
@@ -582,7 +582,7 @@ pub(crate) fn run_adopt(args: &[&str]) -> ExitCode {
     if !platform_supported() {
         return emit_status("unavailable", "unsupported_platform");
     }
-    let text = match super::agent_notice::read_stdin() {
+    let text = match crate::agent::notice::read_stdin() {
         Ok(text) => text,
         Err(reason) => return emit_status("unavailable", reason),
     };
@@ -667,7 +667,7 @@ fn preflight(
     if server_version(&reply).is_none() {
         return Err("version_unsupported");
     }
-    super::codex_tui::websocket_send_text(
+    super::tui::websocket_send_text(
         stream,
         &json!({"method": "initialized", "params": {}}).to_string(),
     )
@@ -766,7 +766,7 @@ pub(crate) fn adopt_fenced(
     let socket = Path::new(&request.socket);
     let (stream, live) = connect_endpoint(socket)?;
     let mut stream =
-        super::codex_tui::websocket_handshake(stream, None).map_err(|_| "endpoint_unverified")?;
+        super::tui::websocket_handshake(stream, None).map_err(|_| "endpoint_unverified")?;
     // The owner-declared UUID must be live and loaded on this exact peer
     // before we publish any binding.
     preflight(&mut stream, &request.thread)?;
@@ -852,7 +852,7 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
     if !platform_supported() {
         return emit(Outcome::NotWritten("unsupported_platform"));
     }
-    let text = match super::agent_notice::read_stdin() {
+    let text = match crate::agent::notice::read_stdin() {
         Ok(text) => text,
         Err(reason) => return emit(Outcome::NotWritten(reason)),
     };
@@ -871,7 +871,7 @@ fn dispatch(request: &Request) -> Outcome {
     // Publication is the manifest write (the pin is written first). No leaf
     // under a valid private parent is a proven pre-write state; whether an
     // earlier publication vanished is Butler provenance, not filesystem proof.
-    if super::agent_notice::binding_missing(path) {
+    if crate::agent::notice::binding_missing(path) {
         return Outcome::NotWritten("binding_missing");
     }
     let manifest = match load_manifest(path) {
@@ -907,7 +907,7 @@ fn load_manifest(path: &Path) -> Result<Manifest, &'static str> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("invalid_binding")?;
-    let directory = super::private_dir::PrivateDir::open(parent).map_err(|_| "invalid_binding")?;
+    let directory = crate::private_dir::PrivateDir::open(parent).map_err(|_| "invalid_binding")?;
     let data = directory
         .read_limited(name, MAX_MANIFEST)
         .map_err(|_| "invalid_binding")?;
@@ -925,14 +925,14 @@ fn exchange(
     payload: &Value,
     id: u64,
 ) -> Result<Value, &'static str> {
-    super::codex_tui::websocket_send_text(stream, &payload.to_string()).map_err(|_| "transport")?;
+    super::tui::websocket_send_text(stream, &payload.to_string()).map_err(|_| "transport")?;
     read_reply(stream, id)
 }
 
 #[cfg(unix)]
 fn read_reply(stream: &mut std::os::unix::net::UnixStream, id: u64) -> Result<Value, &'static str> {
     for _ in 0..MAX_MESSAGES {
-        let text = super::codex_tui::websocket_read_text(stream)
+        let text = super::tui::websocket_read_text(stream)
             .map_err(|_| "transport")?
             .ok_or("transport_closed")?;
         let Ok(message) = serde_json::from_str::<Value>(&text) else {
@@ -960,7 +960,7 @@ fn deliver(request: &Request, manifest: &Manifest, pin: &Pin) -> Outcome {
     if !pin_matches(pin, socket, &manifest.thread, live) {
         return Outcome::NotWritten("pin_mismatch");
     }
-    let mut stream = match super::codex_tui::websocket_handshake(stream, None) {
+    let mut stream = match super::tui::websocket_handshake(stream, None) {
         Ok(stream) => stream,
         Err(_) => return Outcome::NotWritten("endpoint_unverified"),
     };
@@ -1066,9 +1066,10 @@ mod tests {
 
     #[test]
     fn initialize_user_agent_yields_the_exact_version() {
-        let init: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/codex/initialize.json"
-        ))
+        let init: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex/initialize.json"
+        )))
         .expect("fixture");
         assert_eq!(server_version(&init), Some("0.166.0"));
         let other = json!({"result":{"userAgent":"x/0.167.0 (Linux)"}});
@@ -1137,9 +1138,10 @@ mod tests {
 
     #[test]
     fn read_requires_the_captured_root_user_thread() {
-        let ok: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/codex/thread_read_tui.json"
-        ))
+        let ok: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex/thread_read_tui.json"
+        )))
         .expect("fixture");
         let thread = ok
             .pointer("/result/thread/id")
@@ -1169,9 +1171,10 @@ mod tests {
 
     #[test]
     fn loaded_list_is_uuid_strings_with_a_cursor() {
-        let ok: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/codex/loaded_list_tui.json"
-        ))
+        let ok: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex/loaded_list_tui.json"
+        )))
         .expect("fixture");
         let thread = ok
             .pointer("/result/data/0")
@@ -1193,9 +1196,10 @@ mod tests {
 
     #[test]
     fn receipt_is_the_captured_single_text_input() {
-        let ok: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/codex/queue_add_tui.json"
-        ))
+        let ok: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex/queue_add_tui.json"
+        )))
         .expect("fixture");
         let text = ok
             .pointer("/result/queuedSubmission/input/0/text")
@@ -1284,7 +1288,7 @@ mod tests {
             session: "session-1".into(),
             instance: "instance-1".into(),
             request_id: "msg_01ABC".into(),
-            text: super::super::agent_notice::canonical_notice(&["01ABC".into()]),
+            text: crate::agent::notice::canonical_notice(&["01ABC".into()]),
             message_ids: vec!["01ABC".into()],
         }
     }
@@ -1336,7 +1340,7 @@ mod tests {
             "session": "session-1",
             "instance": "instance-1",
             "request_id": "msg_01ABC",
-            "text": super::super::agent_notice::canonical_notice(&["01ABC".into()]),
+            "text": crate::agent::notice::canonical_notice(&["01ABC".into()]),
             "message_ids": ["01ABC"],
             "socket": "/tmp/app.sock",
         });
@@ -1348,7 +1352,7 @@ mod tests {
             "session": "session-1",
             "instance": "instance-1",
             "request_id": "msg_01ABC",
-            "text": super::super::agent_notice::canonical_notice(&["01ABC".into()]),
+            "text": crate::agent::notice::canonical_notice(&["01ABC".into()]),
             "message_ids": ["01ABC"],
             "thread": THREAD,
         });
@@ -1457,9 +1461,10 @@ mod tests {
 
     #[test]
     fn post_add_errors_and_malformed_replies_stay_uncertain() {
-        let ok: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/codex/queue_add_tui.json"
-        ))
+        let ok: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex/queue_add_tui.json"
+        )))
         .expect("fixture");
         let text = ok
             .pointer("/result/queuedSubmission/input/0/text")
@@ -1627,7 +1632,7 @@ mod tests {
     fn socket_live(path: &Path) -> LiveIdentity {
         use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::metadata(path).expect("stat");
-        let started = super::super::opencode_tui::process_identity(std::process::id())
+        let started = crate::agent::opencode::tui::process_identity(std::process::id())
             .expect("process identity");
         LiveIdentity {
             uid: unsafe { libc::geteuid() },
@@ -1653,7 +1658,7 @@ mod tests {
             .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
             .expect("key")
             .trim();
-        let accept = remuda::cluster::encoding::encode_base64(&super::super::codex_tui::sha1(
+        let accept = remuda::cluster::encoding::encode_base64(&super::super::tui::sha1(
             format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
         ));
         let response = format!(

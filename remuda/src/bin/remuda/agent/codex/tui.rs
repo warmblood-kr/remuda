@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 /// One launcher-owned binding publication. Nonce/session come from the
 /// parent, never from argv; the endpoint and thread are captured by the tunnel.
 #[cfg(unix)]
-fn publish_config(
-    binding: Option<&str>,
-) -> Result<Option<super::codex_tunnel::Publish>, &'static str> {
+fn publish_config(binding: Option<&str>) -> Result<Option<super::tunnel::Publish>, &'static str> {
     let Some(path) = binding else {
         return Ok(None);
     };
@@ -34,14 +32,14 @@ fn publish_with(
     path: &str,
     nonce: String,
     session: String,
-) -> Result<super::codex_tunnel::Publish, &'static str> {
+) -> Result<super::tunnel::Publish, &'static str> {
     if !std::path::Path::new(path).is_absolute()
-        || !super::codex_native::valid_token(&nonce)
-        || !super::codex_native::valid_token(&session)
+        || !super::app_server::valid_token(&nonce)
+        || !super::app_server::valid_token(&session)
     {
         return Err("binding_env");
     }
-    Ok(super::codex_tunnel::Publish {
+    Ok(super::tunnel::Publish {
         binding: path.into(),
         nonce,
         session,
@@ -172,15 +170,15 @@ struct Launched {
     server_address: String,
     client_address: String,
     #[cfg(unix)]
-    tunnel: Option<super::codex_tunnel::Tunnel>,
+    tunnel: Option<super::tunnel::Tunnel>,
     #[cfg(unix)]
     runtime: Option<std::path::PathBuf>,
 }
 
 #[cfg(unix)]
-fn endpoint(publish: Option<super::codex_tunnel::Publish>) -> Result<Launched, ExitCode> {
+fn endpoint(publish: Option<super::tunnel::Publish>) -> Result<Launched, ExitCode> {
     let runtime = if publish.is_some() {
-        Some(super::codex_tunnel::runtime_dir().map_err(fail)?)
+        Some(super::tunnel::runtime_dir().map_err(fail)?)
     } else {
         None
     };
@@ -191,7 +189,7 @@ fn endpoint(publish: Option<super::codex_tunnel::Publish>) -> Result<Launched, E
     let server_address = format!("unix://{}", socket.display());
     let tunnel = match publish {
         Some(publish) => Some(
-            super::codex_tunnel::start(
+            super::tunnel::start(
                 &socket,
                 runtime.as_ref().expect("runtime with binding"),
                 publish,

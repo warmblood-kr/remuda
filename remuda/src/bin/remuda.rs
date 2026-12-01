@@ -49,28 +49,13 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
     JOIN_INTERRUPTED.store(true, Ordering::Release);
 }
 
-#[path = "remuda/agent_notice.rs"]
-mod agent_notice;
+#[path = "remuda/agent/mod.rs"]
+mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
-#[cfg(unix)]
-#[path = "remuda/claude_channel.rs"]
-mod claude_channel;
-#[path = "remuda/codex_native.rs"]
-mod codex_native;
-#[path = "remuda/codex_tui.rs"]
-mod codex_tui;
-#[path = "remuda/codex_tunnel.rs"]
-mod codex_tunnel;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
-#[path = "remuda/opencode_adopt.rs"]
-mod opencode_adopt;
-#[path = "remuda/opencode_tui.rs"]
-mod opencode_tui;
-#[path = "remuda/native_permissions.rs"]
-mod permissions_cli;
 #[path = "remuda/private_dir.rs"]
 mod private_dir;
 
@@ -343,19 +328,19 @@ fn launch_gui() -> ExitCode {
 /// without growing the public command match.
 fn dispatch_native_verb(verb: &str, rest: &[&str]) -> Option<ExitCode> {
     Some(match verb {
-        "_codex_tui" => codex_tui::run(rest),
+        "_codex_tui" => agent::codex::tui::run(rest),
         "_codex_watch" => run_codex_watch_cli(rest),
-        "_opencode_adopt" => opencode_adopt::run(rest),
-        "_opencode_tui" => opencode_tui::run(rest),
+        "_opencode_adopt" => agent::opencode::adopt::run(rest),
+        "_opencode_tui" => agent::opencode::tui::run(rest),
         #[cfg(unix)]
-        "_claude_channel" => claude_channel::run(rest),
+        "_claude_channel" => agent::claude::channel::run(rest),
         #[cfg(not(unix))]
         "_claude_channel" => {
             eprintln!("remuda: Claude channel requires macOS or Linux");
             ExitCode::FAILURE
         }
         #[cfg(unix)]
-        "_claude_notice" => claude_channel::run_notice(rest),
+        "_claude_notice" => agent::claude::channel::run_notice(rest),
         #[cfg(not(unix))]
         "_claude_notice" => {
             println!(
@@ -363,10 +348,10 @@ fn dispatch_native_verb(verb: &str, rest: &[&str]) -> Option<ExitCode> {
             );
             ExitCode::SUCCESS
         }
-        "_agent_notice" => agent_notice::run(rest),
-        "_native_permissions" => permissions_cli::run(rest),
-        "_codex_notice" => codex_native::run(rest),
-        "_codex_adopt" => codex_native::run_adopt(rest),
+        "_agent_notice" => agent::notice::run(rest),
+        "_native_permissions" => agent::permissions::run(rest),
+        "_codex_notice" => agent::codex::app_server::run(rest),
+        "_codex_adopt" => agent::codex::app_server::run_adopt(rest),
         "_opencode_watch" => run_opencode_watch_cli(rest),
         _ => return None,
     })
@@ -475,14 +460,18 @@ fn dispatch_cli_command(
 
 fn run_codex_watch(parent_pid: &str, process_group: &str) -> ExitCode {
     match (parent_pid.parse::<i32>(), process_group.parse::<i32>()) {
-        (Ok(parent_pid), Ok(process_group)) => codex_tui::watch_parent(parent_pid, process_group),
+        (Ok(parent_pid), Ok(process_group)) => {
+            agent::codex::tui::watch_parent(parent_pid, process_group)
+        }
         _ => fail("invalid Codex app-server watch parameters"),
     }
 }
 
 fn run_opencode_watch(parent_pid: &str, server_pid: &str) -> ExitCode {
     match (parent_pid.parse::<i32>(), server_pid.parse::<i32>()) {
-        (Ok(parent_pid), Ok(server_pid)) => opencode_tui::watch_parent(parent_pid, server_pid),
+        (Ok(parent_pid), Ok(server_pid)) => {
+            agent::opencode::tui::watch_parent(parent_pid, server_pid)
+        }
         _ => fail("invalid OpenCode server watch parameters"),
     }
 }

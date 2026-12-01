@@ -6,12 +6,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use super::opencode_adopt::{self, AdoptedManifest};
-use super::opencode_tui::{
+use super::opencode::adopt::{self, AdoptedManifest};
+use super::opencode::tui::{
     fixed_conversation, generation_for, generation_matches, loopback_endpoint, process_identity,
     ProcessIdentity,
 };
-use super::private_dir::PrivateDir;
+use crate::private_dir::PrivateDir;
 use remuda::connection::http::{perform, HttpRequest};
 
 const MAX_STDIN: u64 = 64 * 1024;
@@ -107,7 +107,7 @@ fn load_binding(path: &str) -> Result<Binding, &'static str> {
         Some("opencode-http-v1") => serde_json::from_slice(&data)
             .map(Binding::Owned)
             .map_err(|_| "invalid_binding"),
-        Some(opencode_adopt::PROTOCOL) => serde_json::from_slice(&data)
+        Some(adopt::PROTOCOL) => serde_json::from_slice(&data)
             .map(Binding::Adopted)
             .map_err(|_| "invalid_binding"),
         _ => Err("invalid_binding"),
@@ -162,12 +162,10 @@ where
     F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
     I: Fn(u32) -> Option<ProcessIdentity>,
 {
-    if let Err(reason) =
-        opencode_adopt::validate_manifest(&request.nonce, &request.session, manifest)
-    {
+    if let Err(reason) = adopt::validate_manifest(&request.nonce, &request.session, manifest) {
         return ("definitely_not_written", reason);
     }
-    if let Err(reason) = opencode_adopt::check_process(manifest, &identity) {
+    if let Err(reason) = adopt::check_process(manifest, &identity) {
         return ("definitely_not_written", reason);
     }
     match deliver_adopted_with(request, manifest, http, identity) {
@@ -385,7 +383,7 @@ where
     F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
     I: Fn(u32) -> Option<ProcessIdentity>,
 {
-    let pre_post = || opencode_adopt::check_process(manifest, &identity);
+    let pre_post = || adopt::check_process(manifest, &identity);
     deliver_target_with(request, &adopted_target(manifest), http, pre_post)
 }
 
@@ -844,16 +842,16 @@ mod tests {
 
     fn adopted_manifest() -> AdoptedManifest {
         AdoptedManifest {
-            schema: opencode_adopt::SCHEMA,
-            protocol: opencode_adopt::PROTOCOL.into(),
+            schema: adopt::SCHEMA,
+            protocol: adopt::PROTOCOL.into(),
             nonce: "n".into(),
             session: "s".into(),
             server_pid: 22,
             server_version: "2.2.5".into(),
-            generation: opencode_adopt::adopted_generation(200),
+            generation: adopt::adopted_generation(200),
             endpoint: "http://127.0.0.1:1".into(),
             conversation: CONVERSATION.into(),
-            auth: opencode_adopt::AdoptAuth {
+            auth: adopt::AdoptAuth {
                 scheme: "basic".into(),
                 user: "opencode".into(),
                 password: "p".into(),

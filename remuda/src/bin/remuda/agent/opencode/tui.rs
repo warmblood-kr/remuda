@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt;
 
 use remuda::connection::http::{perform, HttpRequest};
 
-use super::private_dir::{CreatedFile, PrivateDir};
+use crate::private_dir::{CreatedFile, PrivateDir};
 
 const SCHEMA: u64 = 1;
 const PROTOCOL: &str = "opencode-http-v1";

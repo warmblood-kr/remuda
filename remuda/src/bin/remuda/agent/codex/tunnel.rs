@@ -10,7 +10,7 @@
 
 #[cfg(unix)]
 mod imp {
-    use super::super::codex_native;
+    use super::super::app_server;
     use serde_json::Value;
     use std::io::{Read, Write};
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -32,7 +32,7 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct State {
         pub closing: bool,
-        pub published: Option<codex_native::Published>,
+        pub published: Option<app_server::Published>,
     }
 
     pub(crate) struct Tunnel {
@@ -448,7 +448,7 @@ mod imp {
             )
         };
         let (thread, binding, nonce, session, upstream, state) = thread;
-        let request = codex_native::AdoptRequest {
+        let request = app_server::AdoptRequest {
             version: 1,
             binding: binding.to_string_lossy().into_owned(),
             nonce,
@@ -470,7 +470,7 @@ mod imp {
         settle_publication(
             capture,
             &state,
-            codex_native::adopt_fenced(&request, &publication),
+            app_server::adopt_fenced(&request, &publication),
         );
     }
 
@@ -483,15 +483,15 @@ mod imp {
         pause: std::cell::RefCell<Option<Box<dyn FnOnce()>>>,
     }
 
-    impl codex_native::Fence for Publication<'_> {
+    impl app_server::Fence for Publication<'_> {
         fn allowed(&self) -> bool {
             publication_permitted(self.capture, self.state)
         }
 
         fn commit(
             &self,
-            write: &mut dyn FnMut() -> Result<codex_native::Published, &'static str>,
-        ) -> Result<codex_native::Published, &'static str> {
+            write: &mut dyn FnMut() -> Result<app_server::Published, &'static str>,
+        ) -> Result<app_server::Published, &'static str> {
             // Test hook: deterministic pause immediately before the guarded
             // commit so a failure can be latched first.
             #[cfg(test)]
@@ -523,7 +523,7 @@ mod imp {
     fn settle_publication(
         shared: &Arc<Mutex<Capture>>,
         state: &Arc<Mutex<State>>,
-        result: Result<codex_native::Published, &'static str>,
+        result: Result<app_server::Published, &'static str>,
     ) {
         let Ok(mut capture) = shared.lock() else {
             if let Ok(published) = result {
@@ -567,7 +567,7 @@ mod imp {
         response.get("result")?;
         let thread = response.pointer("/result/thread")?;
         let id = thread.get("id")?.as_str()?;
-        if !codex_native::thread_uuid(id) {
+        if !app_server::thread_uuid(id) {
             return None;
         }
         if let Some(session) = thread.get("sessionId").and_then(Value::as_str) {
@@ -678,9 +678,9 @@ mod imp {
                 }))),
             };
             let mut wrote = false;
-            let result = codex_native::Fence::commit(&publication, &mut || {
+            let result = app_server::Fence::commit(&publication, &mut || {
                 wrote = true;
-                Ok(codex_native::fake_published(&runtime))
+                Ok(app_server::fake_published(&runtime))
             });
             assert!(matches!(result, Err("authority_lost")));
             assert!(!wrote);
@@ -702,9 +702,9 @@ mod imp {
                 pause: std::cell::RefCell::new(None),
             };
             let mut writes = 0;
-            let published = codex_native::Fence::commit(&publication, &mut || {
+            let published = app_server::Fence::commit(&publication, &mut || {
                 writes += 1;
-                Ok(codex_native::fake_published(&runtime))
+                Ok(app_server::fake_published(&runtime))
             })
             .expect("commit");
             assert_eq!(writes, 1);
@@ -731,7 +731,7 @@ mod imp {
             let capture = capture();
             let state = capture.lock().expect("capture").state.clone();
             capture.lock().expect("capture").publishing = true;
-            let published = codex_native::fake_published(&runtime);
+            let published = app_server::fake_published(&runtime);
             assert!(runtime.join("manifest.json").exists());
             // The request observer latches failure while adopt is in flight.
             capture.lock().expect("capture").failed = true;
@@ -749,7 +749,7 @@ mod imp {
             let capture = capture();
             let state = capture.lock().expect("capture").state.clone();
             capture.lock().expect("capture").publishing = true;
-            let published = codex_native::fake_published(&runtime);
+            let published = app_server::fake_published(&runtime);
             settle_publication(&capture, &state, Ok(published));
             assert!(state.lock().expect("state").published.is_some());
             assert!(!capture.lock().expect("capture").publishing);
