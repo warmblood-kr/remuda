@@ -1,7 +1,7 @@
+use remuda::{daemon, image::Image, tick::Counters};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Registry;
 use remuda_core::Size;
-use remuda_native::{daemon, image::Image, tick::Counters};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ fn caller_identifies_a_client_running_inside_a_managed_session() {
     let remuda = env!("CARGO_BIN_EXE_remuda").replace('\\', "/");
     let command = format!("sleep 0.2; \"{remuda}\" -s s -e \"{lua}\"", lua = lua);
     assert_eq!(
-        remuda_native::client::request(
+        remuda::client::request(
             &socket,
             &Request::New {
                 name: Some("caller-probe".into()),
@@ -68,7 +68,7 @@ fn live_mcp_bridge_inside_a_session_receives_native_instance_snapshot() {
     std::fs::create_dir_all(&runtime).expect("create runtime");
     let socket = daemon::socket_path_in(&runtime, "s");
     let _daemon = spawn::Daemon::spawn(&runtime);
-    let response = remuda_native::client::request(
+    let response = remuda::client::request(
         &socket,
         &Request::Eval {
             code: r#"remuda.tool{ name="who_called", about="Return the daemon captured caller snapshot fields.", run=function(_, caller) return table.concat({tostring(caller.capability), tostring(caller.kind), tostring(caller.session), tostring(caller.instance_id)}, ":") end }"#.into(),
@@ -88,7 +88,7 @@ fn live_mcp_bridge_inside_a_session_receives_native_instance_snapshot() {
     let output_arg = output.to_string_lossy().replace('\\', "/");
     let command =
         format!("printf '%s\\n' '{request}' | \"{remuda}\" -s s mcp > '{output_arg}'; sleep 1");
-    let response = remuda_native::client::request(
+    let response = remuda::client::request(
         &socket,
         &Request::New {
             name: Some("mcp-caller".into()),
@@ -126,12 +126,11 @@ fn live_mcp_bridge_inside_a_session_receives_native_instance_snapshot() {
     assert_eq!(fields.next(), Some("mcp-caller"));
     let caller_instance = fields.next().expect("caller instance id");
     assert!(!caller_instance.is_empty() && caller_instance != "nil");
-    let sessions = match remuda_native::client::request(&socket, &Request::List)
-        .expect("list session instance")
-    {
-        Response::Sessions(sessions) => sessions,
-        response => panic!("unexpected list response: {response:?}"),
-    };
+    let sessions =
+        match remuda::client::request(&socket, &Request::List).expect("list session instance") {
+            Response::Sessions(sessions) => sessions,
+            response => panic!("unexpected list response: {response:?}"),
+        };
     let listed_instance = sessions
         .iter()
         .find(|session| session.name == "mcp-caller")
@@ -187,7 +186,7 @@ fn pending_cancellation_callback_has_unknown_caller() {
     let socket = daemon::socket_path_in(&runtime, "s");
     let _daemon = spawn::Daemon::spawn(&runtime);
 
-    let response = remuda_native::client::request(
+    let response = remuda::client::request(
         &socket,
         &Request::Eval {
             code: "return remuda.pending({timeout = 0.1, on_cancel = function() pending_caller_kind = remuda.caller().kind .. ':' .. tostring(remuda.caller().instance_id) end})".into(),
@@ -199,7 +198,7 @@ fn pending_cancellation_callback_has_unknown_caller() {
 
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let response = remuda_native::client::request(
+        let response = remuda::client::request(
             &socket,
             &Request::Eval {
                 code: "return pending_caller_kind or 'waiting'".into(),

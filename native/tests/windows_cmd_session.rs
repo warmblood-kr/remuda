@@ -6,8 +6,8 @@
 //! refuses; no argument ever runs a second command.
 #![cfg(windows)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

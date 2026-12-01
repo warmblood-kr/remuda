@@ -1,7 +1,7 @@
 //! Cluster virtual file store rules (#742): URIs, path validation, replica
 //! placement and the last-writer-wins merge, which keeps concurrent losers as
 //! conflicts. Pure code, so every node computes the same answers. Storage and
-//! transport live in `remuda-native`.
+//! transport live in `remuda`.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

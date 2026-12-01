@@ -5,7 +5,7 @@ use gpui::{AnyElement, MouseButton};
 use gpui_kit::base::{Button, Tab, Tabs, Toggle};
 
 fn render_node_metric(
-    metric: remuda_native::node_status::Metric,
+    metric: remuda::node_status::Metric,
     stale: bool,
     compact: bool,
 ) -> impl IntoElement {
@@ -426,7 +426,7 @@ impl LocalGui {
         });
         let details = self
             .selected_status_target()
-            .map_or_else(remuda_native::node_status::Status::unavailable, |node| {
+            .map_or_else(remuda::node_status::Status::unavailable, |node| {
                 self.selected_node_status.details_for(&node)
             });
         let (reachability, reachability_color) = self.node_status_label(peer_entry);
@@ -1780,7 +1780,7 @@ mod tests {
                 .size_full()
                 .font_family("Menlo")
                 .child(render_node_metric(
-                    remuda_native::node_status::Metric {
+                    remuda::node_status::Metric {
                         label: "CPU",
                         percent: Some(15),
                         capacity: None,
@@ -1789,7 +1789,7 @@ mod tests {
                     compact,
                 ))
                 .child(render_node_metric(
-                    remuda_native::node_status::Metric {
+                    remuda::node_status::Metric {
                         label: "System disk",
                         percent: Some(79),
                         capacity: Some(disk),

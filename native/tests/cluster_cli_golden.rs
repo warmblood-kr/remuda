@@ -99,9 +99,9 @@ fn start_daemon(scratch: &Scratch) -> TrackedChild {
         .spawn()
         .expect("start isolated daemon");
     let mut daemon = TrackedChild(child);
-    let socket = remuda_native::daemon::socket_path_in(&scratch.runtime, &scratch.name);
+    let socket = remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while remuda_native::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
+    while remuda::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
         if let Some(status) = daemon.0.try_wait().expect("check isolated daemon") {
             panic!("isolated daemon exited before ready: {status}");
         }
@@ -341,7 +341,7 @@ fn invitation_command_args(output: &Output) -> (String, String) {
 }
 
 fn add_peer_for_revoke(local: &Scratch, peer: &Scratch) -> String {
-    use remuda_native::cluster::{encoding, AuthorizedNode, NodeState, Registry};
+    use remuda::cluster::{encoding, AuthorizedNode, NodeState, Registry};
 
     let state = local.root.join("state/remuda/cluster");
     let mut registry: Registry = serde_json::from_slice(
@@ -349,19 +349,19 @@ fn add_peer_for_revoke(local: &Scratch, peer: &Scratch) -> String {
     )
     .expect("decode local registry");
     let peer_key =
-        remuda_native::cluster::identity::load_keypair_at(&peer.root.join("state/remuda/cluster"))
+        remuda::cluster::identity::load_keypair_at(&peer.root.join("state/remuda/cluster"))
             .expect("peer identity key");
     let peer_public = &peer_key[32..];
     let peer_fp = encoding::fingerprint(peer_public);
     let local_key =
-        remuda_native::cluster::identity::load_keypair_at(&local.root.join("state/remuda/cluster"))
+        remuda::cluster::identity::load_keypair_at(&local.root.join("state/remuda/cluster"))
             .expect("local identity key");
     let local_fp = encoding::fingerprint(&local_key[32..]);
     registry.authorized_nodes.push(AuthorizedNode {
         node_fp: peer_fp.clone(),
         static_pubkey: encoding::encode_base64(peer_public),
-        format_major: remuda_native::cluster::registry::REGISTRY_FORMAT_MAJOR,
-        format_minor: remuda_native::cluster::registry::REGISTRY_FORMAT_MINOR,
+        format_major: remuda::cluster::registry::REGISTRY_FORMAT_MAJOR,
+        format_minor: remuda::cluster::registry::REGISTRY_FORMAT_MINOR,
         endpoint: None,
         delivered_by: None,
         state: NodeState::Admitted,
@@ -374,7 +374,7 @@ fn add_peer_for_revoke(local: &Scratch, peer: &Scratch) -> String {
         serde_json::to_vec_pretty(&registry).expect("encode registry"),
     )
     .expect("save peer registry entry");
-    remuda_native::cluster::node_label(&peer_fp)
+    remuda::cluster::node_label(&peer_fp)
 }
 
 fn run_tty_cancel_revoke(scratch: &Scratch, node: &str) -> Output {
@@ -574,7 +574,7 @@ fn cluster_help_about_help_matches_cluster_help() {
 
 #[test]
 fn cluster_init_discloses_listener_before_it_binds() {
-    use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
+    use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
     use std::os::unix::fs::PermissionsExt;
 
     let scratch = Scratch::new();
@@ -666,7 +666,7 @@ fn already_initialized_no_listen_does_not_say_listener_is_starting() {
 
 #[test]
 fn listen_off_without_daemon_saves_config_without_starting_one() {
-    use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
+    use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
 
     let scratch = Scratch::new();
     let daemon = start_daemon(&scratch);
@@ -696,13 +696,11 @@ fn listen_off_without_daemon_saves_config_without_starting_one() {
     assert!(String::from_utf8_lossy(&output.stdout)
         .contains("Cluster listener stays off (daemon not running)."));
     assert!(String::from_utf8_lossy(&output.stdout).contains("Next:"));
-    assert!(
-        remuda_native::ipc::connect(&remuda_native::daemon::socket_path_in(
-            &scratch.runtime,
-            &scratch.name
-        ))
-        .is_err()
-    );
+    assert!(remuda::ipc::connect(&remuda::daemon::socket_path_in(
+        &scratch.runtime,
+        &scratch.name
+    ))
+    .is_err());
 }
 
 fn golden_uninitialized_cases(scratch: &Scratch) {
@@ -867,7 +865,7 @@ fn golden_remaining_verb_errors(scratch: &Scratch) {
 
 #[test]
 fn cluster_join_and_peer_call_outputs_match_goldens() {
-    use remuda_native::cluster::Registry;
+    use remuda::cluster::Registry;
 
     let inviter = Scratch::new();
     let _daemon = start_daemon(&inviter);
@@ -895,7 +893,7 @@ fn cluster_join_and_peer_call_outputs_match_goldens() {
     let joined = joiner.run(&["cluster", "join", &fingerprint, &join_line]);
     golden("join_success", &joined, &joiner.root);
 
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
     let unreachable = joiner.run(&["cluster", "call", &label, "list", "--addr", "127.0.0.1:9"]);
     golden("call_error_3", &unreachable, &joiner.root);
 
@@ -905,11 +903,10 @@ fn cluster_join_and_peer_call_outputs_match_goldens() {
     let mut registry: Registry =
         serde_json::from_slice(&fs::read(&registry_path).expect("joined registry"))
             .expect("decode joined registry");
-    let joiner_key = remuda_native::cluster::identity::load_keypair_at(
-        &joiner.root.join("state/remuda/cluster"),
-    )
-    .expect("joiner identity key");
-    let wrong_pin = remuda_native::cluster::encoding::encode_base64(&joiner_key[32..]);
+    let joiner_key =
+        remuda::cluster::identity::load_keypair_at(&joiner.root.join("state/remuda/cluster"))
+            .expect("joiner identity key");
+    let wrong_pin = remuda::cluster::encoding::encode_base64(&joiner_key[32..]);
     registry
         .authorized_nodes
         .iter_mut()
@@ -989,7 +986,7 @@ fn rerunning_a_join_line_on_a_member_says_already_a_member_without_network() {
     let stdout = String::from_utf8_lossy(&again.stdout);
     let stderr = String::from_utf8_lossy(&again.stderr);
     assert!(again.status.success(), "rerun should be a no-op: {again:?}");
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
     assert!(
         stdout.contains(&format!("Already a member of {label}'s cluster."))
             && stdout.contains("Next: remuda cluster nodes"),
@@ -1048,7 +1045,7 @@ fn rerunning_a_join_line_on_a_revoked_node_prints_the_revocation_notice() {
 
 #[test]
 fn a_revoked_issuer_entry_is_not_treated_as_membership() {
-    use remuda_native::cluster::{NodeState, Registry};
+    use remuda::cluster::{NodeState, Registry};
 
     let inviter = Scratch::new();
     let inviter_daemon = initialized_node(&inviter);
@@ -1090,7 +1087,7 @@ fn a_revoked_issuer_entry_is_not_treated_as_membership() {
 
 #[test]
 fn failed_join_restores_the_exact_saved_listener_config() {
-    use remuda_native::cluster::listener_config::{ListenerBind, ListenerConfig};
+    use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
 
     let inviter = Scratch::new();
     let inviter_daemon = start_daemon(&inviter);
@@ -1146,7 +1143,7 @@ fn failed_join_restores_the_exact_saved_listener_config() {
 
 #[test]
 fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
-    use remuda_native::cluster::{encoding, join_line::JoinLine, listener_config};
+    use remuda::cluster::{encoding, join_line::JoinLine, listener_config};
     use std::process::Stdio;
     use zeroize::Zeroizing;
 
@@ -1166,7 +1163,7 @@ fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
     let cluster_dir = scratch.root.join("state/remuda/cluster");
     let fake_issuer = TcpListener::bind("127.0.0.1:0").expect("bind stalled fake issuer");
     let issuer_addr = fake_issuer.local_addr().unwrap();
-    let key = remuda_native::cluster::identity::load_keypair_at(&cluster_dir).unwrap();
+    let key = remuda::cluster::identity::load_keypair_at(&cluster_dir).unwrap();
     let issuer_public: [u8; 32] = key[32..].try_into().unwrap();
     let fingerprint = encoding::fingerprint(&issuer_public);
     let invitation = JoinLine {
@@ -1207,7 +1204,7 @@ fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
         .recv_timeout(Duration::from_secs(5))
         .expect("join never connected to stalled issuer");
 
-    match remuda_native::cluster::listener_control::status(&remuda_native::daemon::socket_path_in(
+    match remuda::cluster::listener_control::status(&remuda::daemon::socket_path_in(
         &scratch.runtime,
         &scratch.name,
     )) {
@@ -1226,9 +1223,9 @@ fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
     let changed = listener_config::read_at(&cluster_dir).unwrap();
     assert_eq!(
         changed,
-        Some(remuda_native::cluster::listener_config::ListenerConfig {
+        Some(remuda::cluster::listener_config::ListenerConfig {
             enabled: false,
-            bind: remuda_native::cluster::listener_config::ListenerBind::Explicit(join_bind),
+            bind: remuda::cluster::listener_config::ListenerBind::Explicit(join_bind),
             allow_public: false,
         })
     );
@@ -1257,11 +1254,11 @@ fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
 fn failed_join_with_listener_config(
     fingerprint: &str,
     join_line: &str,
-    initial: Option<remuda_native::cluster::listener_config::ListenerConfig>,
+    initial: Option<remuda::cluster::listener_config::ListenerConfig>,
     enable_initial: bool,
     expect_failed_initial: bool,
-) -> Option<remuda_native::cluster::listener_config::ListenerConfig> {
-    use remuda_native::cluster::listener_config;
+) -> Option<remuda::cluster::listener_config::ListenerConfig> {
+    use remuda::cluster::listener_config;
 
     let joiner = Scratch::new();
     let _joiner_daemon = start_daemon(&joiner);
@@ -1276,8 +1273,8 @@ fn failed_join_with_listener_config(
         None => fs::remove_file(&config_path).unwrap(),
     }
     if enable_initial {
-        let daemon_path = remuda_native::daemon::socket_path_in(&joiner.runtime, &joiner.name);
-        let response = remuda_native::client::request(
+        let daemon_path = remuda::daemon::socket_path_in(&joiner.runtime, &joiner.name);
+        let response = remuda::client::request(
             &daemon_path,
             &remuda_core::protocol::Request::ClusterListener(
                 remuda_core::protocol::ListenerOp::Reload,
@@ -1332,8 +1329,8 @@ fn configure_listener(
     enabled: bool,
     address: SocketAddr,
 ) -> remuda_core::protocol::ListenerStatus {
+    use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
     use remuda_core::protocol::{ListenerOp, Request, Response};
-    use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
 
     listener_config::write_at(
         &scratch.root.join("state/remuda/cluster"),
@@ -1344,8 +1341,8 @@ fn configure_listener(
         },
     )
     .expect("write isolated listener configuration");
-    match remuda_native::client::request(
-        &remuda_native::daemon::socket_path_in(&scratch.runtime, &scratch.name),
+    match remuda::client::request(
+        &remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name),
         &Request::ClusterListener(ListenerOp::Reload),
     )
     .expect("reload isolated listener")
@@ -1366,7 +1363,7 @@ fn explicit_listener_address(scratch: &Scratch) -> SocketAddr {
 
 #[test]
 fn d4_invite_without_flags_uses_the_daemon_bound_address() {
-    use remuda_native::cluster::join_line::JoinLine;
+    use remuda::cluster::join_line::JoinLine;
 
     let scratch = Scratch::new();
     let _daemon = initialized_node(&scratch);
@@ -1383,7 +1380,7 @@ fn d4_invite_without_flags_uses_the_daemon_bound_address() {
 
 #[test]
 fn d4_invite_addr_overrides_only_the_advertised_address() {
-    use remuda_native::cluster::join_line::JoinLine;
+    use remuda::cluster::join_line::JoinLine;
 
     let scratch = Scratch::new();
     let _daemon = initialized_node(&scratch);
@@ -1399,7 +1396,7 @@ fn d4_invite_addr_overrides_only_the_advertised_address() {
     let line = JoinLine::decode(&invitation_join_line(&invite)).expect("decode invite line");
     assert_eq!(line.issuer_addr, advertised);
     assert_eq!(
-        remuda_native::cluster::listener_control::status(&remuda_native::daemon::socket_path_in(
+        remuda::cluster::listener_control::status(&remuda::daemon::socket_path_in(
             &scratch.runtime,
             &scratch.name
         )),
@@ -1445,7 +1442,7 @@ fn d4_invite_refuses_a_failed_listener_without_printing_a_join_line() {
 
 #[test]
 fn explicit_join_sends_the_joiners_advertised_address_to_the_issuer_registry() {
-    use remuda_native::cluster::{encoding, Registry};
+    use remuda::cluster::{encoding, Registry};
 
     let inviter = Scratch::new();
     let _inviter_daemon = initialized_node(&inviter);
@@ -1470,18 +1467,17 @@ fn explicit_join_sends_the_joiners_advertised_address_to_the_issuer_registry() {
         "join failed: {}",
         String::from_utf8_lossy(&joined.stderr)
     );
-    let (joiner_bind_addr, joiner_advertise_addr) =
-        match remuda_native::cluster::listener_control::status(
-            &remuda_native::daemon::socket_path_in(&joiner.runtime, &joiner.name),
-        ) {
-            remuda_core::protocol::ListenerStatus::On {
-                addr,
-                advertise_addr: Some(advertise_addr),
-                auto: false,
-                ..
-            } => (addr, advertise_addr),
-            status => panic!("join did not enable B's listener: {status:?}"),
-        };
+    let (joiner_bind_addr, joiner_advertise_addr) = match remuda::cluster::listener_control::status(
+        &remuda::daemon::socket_path_in(&joiner.runtime, &joiner.name),
+    ) {
+        remuda_core::protocol::ListenerStatus::On {
+            addr,
+            advertise_addr: Some(advertise_addr),
+            auto: false,
+            ..
+        } => (addr, advertise_addr),
+        status => panic!("join did not enable B's listener: {status:?}"),
+    };
     assert_eq!(
         joiner_bind_addr.ip(),
         std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
@@ -1492,10 +1488,9 @@ fn explicit_join_sends_the_joiners_advertised_address_to_the_issuer_registry() {
         .root
         .join("state/remuda/cluster/authorized_nodes.json");
     let registry: Registry = serde_json::from_slice(&fs::read(registry_path).unwrap()).unwrap();
-    let joiner_key = remuda_native::cluster::identity::load_keypair_at(
-        &joiner.root.join("state/remuda/cluster"),
-    )
-    .unwrap();
+    let joiner_key =
+        remuda::cluster::identity::load_keypair_at(&joiner.root.join("state/remuda/cluster"))
+            .unwrap();
     let joiner_fingerprint = encoding::fingerprint(&joiner_key[32..]);
     let entry = registry
         .authorized_nodes
@@ -1510,7 +1505,7 @@ fn explicit_join_sends_the_joiners_advertised_address_to_the_issuer_registry() {
 
 #[test]
 fn d4_join_sends_the_joiners_bound_address_to_the_issuer_registry() {
-    use remuda_native::cluster::{encoding, Registry};
+    use remuda::cluster::{encoding, Registry};
 
     let inviter = Scratch::new();
     let _inviter_daemon = initialized_node(&inviter);
@@ -1535,8 +1530,8 @@ fn d4_join_sends_the_joiners_bound_address_to_the_issuer_registry() {
         "join failed: {}",
         String::from_utf8_lossy(&joined.stderr)
     );
-    let joiner_addr = match remuda_native::cluster::listener_control::status(
-        &remuda_native::daemon::socket_path_in(&joiner.runtime, &joiner.name),
+    let joiner_addr = match remuda::cluster::listener_control::status(
+        &remuda::daemon::socket_path_in(&joiner.runtime, &joiner.name),
     ) {
         remuda_core::protocol::ListenerStatus::On {
             addr,
@@ -1557,10 +1552,9 @@ fn d4_join_sends_the_joiners_bound_address_to_the_issuer_registry() {
         .root
         .join("state/remuda/cluster/authorized_nodes.json");
     let registry: Registry = serde_json::from_slice(&fs::read(registry_path).unwrap()).unwrap();
-    let joiner_key = remuda_native::cluster::identity::load_keypair_at(
-        &joiner.root.join("state/remuda/cluster"),
-    )
-    .unwrap();
+    let joiner_key =
+        remuda::cluster::identity::load_keypair_at(&joiner.root.join("state/remuda/cluster"))
+            .unwrap();
     let joiner_fingerprint = encoding::fingerprint(&joiner_key[32..]);
     let entry = registry
         .authorized_nodes
@@ -1597,7 +1591,7 @@ fn d4_init_no_listen_leaves_the_listener_off() {
     assert!(initialized.status.success(), "init failed: {stdout}");
     assert!(stdout.contains("Listener off (--no-listen)"), "{stdout}");
     assert_eq!(
-        remuda_native::cluster::listener_control::status(&remuda_native::daemon::socket_path_in(
+        remuda::cluster::listener_control::status(&remuda::daemon::socket_path_in(
             &scratch.runtime,
             &scratch.name
         )),
@@ -1607,8 +1601,8 @@ fn d4_init_no_listen_leaves_the_listener_off() {
 
 #[test]
 fn cluster_listen_bind_configures_the_daemon_and_returns() {
+    use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
     use remuda_core::protocol::ListenerStatus;
-    use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
     use std::process::Stdio;
 
     let scratch = Scratch::new();
@@ -1639,8 +1633,8 @@ fn cluster_listen_bind_configures_the_daemon_and_returns() {
         "cluster listen --bind should return after daemon reload, got {output:?}"
     );
     assert!(output.status.success(), "listen failed: {output:?}");
-    let bound_addr = match remuda_native::cluster::listener_control::status(
-        &remuda_native::daemon::socket_path_in(&scratch.runtime, &scratch.name),
+    let bound_addr = match remuda::cluster::listener_control::status(
+        &remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name),
     ) {
         ListenerStatus::On {
             addr,
@@ -1735,8 +1729,8 @@ fn assert_foreground_listener_binds_and_stays_running(scratch: &Scratch) {
 
 #[test]
 fn listen_public_opt_in_persists_but_off_and_plain_bind_clear_it() {
+    use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
     use remuda_core::protocol::ListenerStatus;
-    use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
 
     let scratch = Scratch::new();
     let daemon = start_daemon(&scratch);
@@ -1749,8 +1743,8 @@ fn listen_public_opt_in_persists_but_off_and_plain_bind_clear_it() {
     let first_text = first_bind.to_string();
     let public = scratch.run(&["cluster", "listen", "--bind", &first_text, "--allow-public"]);
     assert!(public.status.success(), "public opt-in failed: {public:?}");
-    let first_addr = match remuda_native::cluster::listener_control::status(
-        &remuda_native::daemon::socket_path_in(&scratch.runtime, &scratch.name),
+    let first_addr = match remuda::cluster::listener_control::status(
+        &remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name),
     ) {
         ListenerStatus::On { addr, .. } => addr,
         status => panic!("public listener did not start: {status:?}"),
@@ -1768,8 +1762,8 @@ fn listen_public_opt_in_persists_but_off_and_plain_bind_clear_it() {
 
     drop(daemon);
     let _restarted_daemon = start_daemon(&scratch);
-    let daemon_path = remuda_native::daemon::socket_path_in(&scratch.runtime, &scratch.name);
-    match remuda_native::cluster::listener_control::status(&daemon_path) {
+    let daemon_path = remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name);
+    match remuda::cluster::listener_control::status(&daemon_path) {
         ListenerStatus::On {
             addr,
             auto: false,
@@ -1800,7 +1794,7 @@ fn listen_public_opt_in_persists_but_off_and_plain_bind_clear_it() {
         private_bind.status.success(),
         "plain bind failed: {private_bind:?}"
     );
-    let second_addr = match remuda_native::cluster::listener_control::status(&daemon_path) {
+    let second_addr = match remuda::cluster::listener_control::status(&daemon_path) {
         ListenerStatus::On { addr, .. } => addr,
         status => panic!("plain listener did not start: {status:?}"),
     };
@@ -1829,15 +1823,15 @@ fn listen_public_opt_in_persists_but_off_and_plain_bind_clear_it() {
     assert!(!saved_after_off.enabled);
     assert!(!saved_after_off.allow_public);
     assert_eq!(
-        remuda_native::cluster::listener_control::status(&daemon_path),
+        remuda::cluster::listener_control::status(&daemon_path),
         ListenerStatus::Off
     );
 }
 
 #[test]
 fn d4_failed_join_turns_off_a_listener_enabled_by_the_join_command() {
+    use remuda::cluster::{encoding, join_line::JoinLine};
     use remuda_core::protocol::ListenerStatus;
-    use remuda_native::cluster::{encoding, join_line::JoinLine};
     use std::net::TcpListener;
     use std::process::Stdio;
     use zeroize::Zeroizing;
@@ -1855,10 +1849,9 @@ fn d4_failed_join_turns_off_a_listener_enabled_by_the_join_command() {
     );
     let fake_issuer = TcpListener::bind("127.0.0.1:0").expect("bind delayed fake issuer");
     let issuer_addr = fake_issuer.local_addr().unwrap();
-    let joiner_key = remuda_native::cluster::identity::load_keypair_at(
-        &scratch.root.join("state/remuda/cluster"),
-    )
-    .unwrap();
+    let joiner_key =
+        remuda::cluster::identity::load_keypair_at(&scratch.root.join("state/remuda/cluster"))
+            .unwrap();
     let issuer_public: [u8; 32] = joiner_key[32..].try_into().unwrap();
     let fingerprint = encoding::fingerprint(&issuer_public);
     let invitation = JoinLine {
@@ -1889,13 +1882,11 @@ fn d4_failed_join_turns_off_a_listener_enabled_by_the_join_command() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start isolated join command");
-    let daemon_path = remuda_native::daemon::socket_path_in(&scratch.runtime, &scratch.name);
+    let daemon_path = remuda::daemon::socket_path_in(&scratch.runtime, &scratch.name);
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut saw_listener_on = false;
     while Instant::now() < deadline {
-        if let ListenerStatus::On { .. } =
-            remuda_native::cluster::listener_control::status(&daemon_path)
-        {
+        if let ListenerStatus::On { .. } = remuda::cluster::listener_control::status(&daemon_path) {
             saw_listener_on = true;
             break;
         }
@@ -1915,7 +1906,7 @@ fn d4_failed_join_turns_off_a_listener_enabled_by_the_join_command() {
         "fake issuer unexpectedly accepted join"
     );
     assert_eq!(
-        remuda_native::cluster::listener_control::status(&daemon_path),
+        remuda::cluster::listener_control::status(&daemon_path),
         ListenerStatus::Off,
         "failed join left its newly enabled listener running"
     );
@@ -1937,8 +1928,8 @@ fn d4_sighup_during_join_restores_listener_config_and_exits_129() {
 }
 
 fn assert_join_signal_restores_listener_config(signal: libc::c_int, expected_exit: i32) {
+    use remuda::cluster::{encoding, join_line::JoinLine, listener_config};
     use remuda_core::protocol::ListenerStatus;
-    use remuda_native::cluster::{encoding, join_line::JoinLine, listener_config};
     use std::process::Stdio;
     use zeroize::Zeroizing;
 
@@ -1962,7 +1953,7 @@ fn assert_join_signal_restores_listener_config(signal: libc::c_int, expected_exi
     let fake_issuer = TcpListener::bind("127.0.0.1:0").expect("bind fake issuer");
     fake_issuer.set_nonblocking(true).unwrap();
     let issuer_addr = fake_issuer.local_addr().unwrap();
-    let key = remuda_native::cluster::identity::load_keypair_at(&cluster_dir).unwrap();
+    let key = remuda::cluster::identity::load_keypair_at(&cluster_dir).unwrap();
     let issuer_public: [u8; 32] = key[32..].try_into().unwrap();
     let fingerprint = encoding::fingerprint(&issuer_public);
     let invitation = JoinLine {
@@ -2033,7 +2024,7 @@ fn assert_join_signal_restores_listener_config(signal: libc::c_int, expected_exi
     assert!(stderr.contains("Join cancelled."), "{stderr}");
     assert!(stderr.contains("Next:"), "{stderr}");
     assert_eq!(
-        remuda_native::cluster::listener_control::status(&remuda_native::daemon::socket_path_in(
+        remuda::cluster::listener_control::status(&remuda::daemon::socket_path_in(
             &scratch.runtime,
             &scratch.name
         )),
@@ -2043,8 +2034,8 @@ fn assert_join_signal_restores_listener_config(signal: libc::c_int, expected_exi
 
 #[test]
 fn d4_failed_join_keeps_a_preexisting_listener_on() {
+    use remuda::cluster::{encoding, join_line::JoinLine};
     use remuda_core::protocol::ListenerStatus;
-    use remuda_native::cluster::{encoding, join_line::JoinLine};
     use zeroize::Zeroizing;
 
     let scratch = Scratch::new();
@@ -2073,7 +2064,7 @@ fn d4_failed_join_keeps_a_preexisting_listener_on() {
         "wrong fingerprint unexpectedly joined"
     );
     assert_eq!(
-        remuda_native::cluster::listener_control::status(&remuda_native::daemon::socket_path_in(
+        remuda::cluster::listener_control::status(&remuda::daemon::socket_path_in(
             &scratch.runtime,
             &scratch.name
         )),

@@ -6,7 +6,7 @@ use crate::provider::{
 };
 use crate::workspace_catalog::{peer_is_unique, CatalogDirectory, SessionCatalogSource};
 use crate::workspace_session::{session_rows, Session, SESSION_VIEW_WIDTH};
-use remuda_native::remote_front::WorkspacePeerInfo as Peer;
+use remuda::remote_front::WorkspacePeerInfo as Peer;
 use std::time::Duration;
 
 const DIRECTORY_ABI: &str = "--remuda-gui-directory-abi-2";
@@ -59,12 +59,12 @@ impl SessionCatalogSource for WorkerCatalog {
 pub(super) fn list_worker(abi: Option<&str>) -> i32 {
     let tagged = abi == Some(WORKER_ABI);
     worker_deadline();
-    let path = remuda_native::daemon::socket_path("default");
-    let rows = match remuda_native::client::request(&path, &remuda_core::protocol::Request::List) {
+    let path = remuda::daemon::socket_path("default");
+    let rows = match remuda::client::request(&path, &remuda_core::protocol::Request::List) {
         Ok(remuda_core::protocol::Response::Sessions(rows)) => rows,
         _ => return 1,
     };
-    let view = match remuda_native::client::request_with_timeout(
+    let view = match remuda::client::request_with_timeout(
         &path,
         &remuda_core::protocol::Request::RenderedSessionList {
             width: SESSION_VIEW_WIDTH,
@@ -83,12 +83,12 @@ pub(super) fn peer_worker(fingerprint: Option<&str>, abi: Option<&str>) -> i32 {
         return 1;
     };
     let tagged = abi == Some(WORKER_ABI);
-    use remuda_core::protocol::{Request, Response};
-    use remuda_native::{
+    use remuda::{
         cluster,
         cluster_api::{resolve_call, ResolvedCall},
         net::cluster_client::ClusterClient,
     };
+    use remuda_core::protocol::{Request, Response};
     worker_deadline();
     let list = || -> Result<Vec<Session>, ()> {
         if !peer_is_unique(&discover_peers().map_err(|_| ())?, fingerprint) {
@@ -140,12 +140,10 @@ pub(super) fn discover_peers() -> std::io::Result<Vec<Peer>> {
 }
 
 fn discover_directory() -> std::io::Result<CatalogDirectory> {
-    remuda_native::cluster::snapshot().map(directory_from_snapshot)
+    remuda::cluster::snapshot().map(directory_from_snapshot)
 }
 
-fn directory_from_snapshot(
-    snapshot: Option<remuda_native::cluster::ClusterSnapshot>,
-) -> CatalogDirectory {
+fn directory_from_snapshot(snapshot: Option<remuda::cluster::ClusterSnapshot>) -> CatalogDirectory {
     snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
         primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
         peers: Peer::from_snapshot(snapshot),
@@ -167,7 +165,7 @@ mod tests {
 
     #[test]
     fn node_snapshot_keeps_membership_states_and_local_only_is_empty() {
-        use remuda_native::cluster::{ClusterSnapshot, NodeIdentity, Registry};
+        use remuda::cluster::{ClusterSnapshot, NodeIdentity, Registry};
         assert!(directory_from_snapshot(None).peers.is_empty());
         let entries = serde_json::json!([
             {"node_fp":"self","static_pubkey":"x","state":"admitted","version":1,"by":"self"},

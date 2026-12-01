@@ -6,7 +6,7 @@ use objc2_app_kit::{NSScreen, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 #[cfg(not(test))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use remuda_native::fs_lock::{self, Outcome};
+use remuda::fs_lock::{self, Outcome};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -31,7 +31,7 @@ impl PrimaryWindow {
     /// A second launch raises the first GUI, including launches from a tray
     /// or an executable belonging to a different installed nightly.
     pub(crate) fn acquire() -> io::Result<Option<Self>> {
-        Self::acquire_in(&remuda_native::daemon::runtime_dir())
+        Self::acquire_in(&remuda::daemon::runtime_dir())
     }
 
     fn acquire_in(runtime: &Path) -> io::Result<Option<Self>> {

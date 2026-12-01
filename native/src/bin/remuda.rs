@@ -17,12 +17,12 @@
 //! state-creating commands start the daemon on first use; read-only commands
 //! require it to be running already. `-s` names one. See `USAGE`.
 
+use remuda::client::Left;
+use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
+use remuda::net::advertise_addr::CLUSTER_DEFAULT_PORT;
+use remuda::{daemon, dist, terminal_size, BUSY_RETRY_MESSAGE};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::SessionSummary;
-use remuda_native::client::Left;
-use remuda_native::cluster::listener_config::{ListenerBind, ListenerConfig};
-use remuda_native::net::advertise_addr::CLUSTER_DEFAULT_PORT;
-use remuda_native::{daemon, dist, terminal_size, BUSY_RETRY_MESSAGE};
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -78,9 +78,9 @@ fn main() -> ExitCode {
     // A reload candidate that re-executed itself to look like the daemon.
     // Cleared first, while one thread runs, so no session inherits it.
     #[cfg(unix)]
-    if let Some(socket) = std::env::var_os(remuda_native::reload::CANDIDATE_ENV) {
-        std::env::remove_var(remuda_native::reload::CANDIDATE_ENV);
-        if remuda_native::reload::handoff_fd_is_socket() {
+    if let Some(socket) = std::env::var_os(remuda::reload::CANDIDATE_ENV) {
+        std::env::remove_var(remuda::reload::CANDIDATE_ENV);
+        if remuda::reload::handoff_fd_is_socket() {
             return reload_candidate(Path::new(&socket));
         }
     }
@@ -114,7 +114,7 @@ fn starts_interactive_client(args: &[String]) -> bool {
     let mut words = vec!["__dispatch".to_owned()];
     words.extend(args.iter().cloned());
     let argv = words.iter().map(String::as_str).collect::<Vec<_>>();
-    let report = remuda_native::cli_parse::parse_passthrough(&dispatch_cli_spec(), &argv);
+    let report = remuda::cli_parse::parse_passthrough(&dispatch_cli_spec(), &argv);
     if !report.ok {
         return false;
     }
@@ -186,7 +186,7 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         if stdin_enabled || argv.len() != 1 {
             return fail("invalid browser workspace arguments");
         }
-        return match remuda_native::remote_front::serve_workspace(&daemon::socket_path(server)) {
+        return match remuda::remote_front::serve_workspace(&daemon::socket_path(server)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("browser workspace: {error}")),
         };
@@ -201,9 +201,9 @@ fn run_cli(args: Vec<String>) -> ExitCode {
     // GUI is a client of an existing daemon; launching it must not probe,
     // start, reload, or initialize the daemon or cluster.
     if argv.first() == Some(&"gui") {
-        match remuda_native::packages::subcommand_checked("gui") {
+        match remuda::packages::subcommand_checked("gui") {
             Ok(Some(_)) => (), // Preserve an installed mod's existing command.
-            Ok(None) if remuda_native::packages::half_installed("gui").is_some() => (),
+            Ok(None) if remuda::packages::half_installed("gui").is_some() => (),
             Ok(None) => {
                 if stdin_enabled {
                     return fail("--stdin is not supported for remuda gui");
@@ -423,9 +423,9 @@ fn dispatch_cli_command(
         "lua" => lua_command(server, path, rest),
         "exec" => exec_cli_command(server, path, rest),
         "cluster" => cluster_command(server, path, rest),
-        "drive" => remuda_native::vfs_cli::run(server, path, rest, "drive"),
-        "vfs" => remuda_native::vfs_cli::run(server, path, rest, "vfs"),
-        "db" => remuda_native::db_cli::run(server, path, rest),
+        "drive" => remuda::vfs_cli::run(server, path, rest, "drive"),
+        "vfs" => remuda::vfs_cli::run(server, path, rest, "vfs"),
+        "db" => remuda::db_cli::run(server, path, rest),
         "mod" => match rest.first().copied() {
             Some("install") => mod_install_command(server, path, &rest[1..]),
             Some("list") => mod_list_command(&rest[1..]),
@@ -446,7 +446,7 @@ fn dispatch_cli_command(
                 let capability = std::env::var("REMUDA_SESSION_CAPABILITY")
                     .ok()
                     .filter(|token| !token.is_empty());
-                match remuda_native::mcp::serve_with_capability(path, capability.as_deref()) {
+                match remuda::mcp::serve_with_capability(path, capability.as_deref()) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => fail(format!("mcp: {e}")),
                 }
@@ -454,17 +454,17 @@ fn dispatch_cli_command(
         },
         "_print_lines" => run_print_lines_cli(rest),
         command
-            if remuda_native::packages::valid_component(command)
-                && remuda_native::packages::has_subcommand(command) =>
+            if remuda::packages::valid_component(command)
+                && remuda::packages::has_subcommand(command) =>
         {
             extension_command(server, path, command, rest, stdin_enabled)
         }
         _ => {
             let word = command;
-            if !remuda_native::packages::valid_component(word) {
+            if !remuda::packages::valid_component(word) {
                 unknown_command(word)
             } else {
-                match remuda_native::packages::half_installed(word) {
+                match remuda::packages::half_installed(word) {
                     Some(message) => fail(message),
                     None => unknown_command(word),
                 }
@@ -509,12 +509,12 @@ fn ensure_no_args(verb: &str, args: &[&str]) -> Result<(), ExitCode> {
     .map(|_| ())
 }
 
-fn ls_cli_spec() -> remuda_native::cli_parse::Spec {
+fn ls_cli_spec() -> remuda::cli_parse::Spec {
     simple_cli_spec(
         "ls",
         "List sessions for the selected server. Example: remuda ls",
         vec![],
-        vec![remuda_native::cli_parse::OptionSpec {
+        vec![remuda::cli_parse::OptionSpec {
             long: "json".into(),
             short: None,
             value: None,
@@ -536,12 +536,12 @@ fn ls_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     with_existing_daemon(server, path, |path| list_sessions(path, json))
 }
 
-fn version_cli_spec() -> remuda_native::cli_parse::Spec {
+fn version_cli_spec() -> remuda::cli_parse::Spec {
     simple_cli_spec(
         "version",
         "Print the version of this CLI binary. Example: remuda version",
         vec![],
-        vec![remuda_native::cli_parse::OptionSpec {
+        vec![remuda::cli_parse::OptionSpec {
             long: "hosts".into(),
             short: None,
             value: None,
@@ -566,12 +566,12 @@ fn version_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     with_existing_daemon(server, path, |path| {
-        let daemon = match remuda_native::client::request(path, &Request::Version) {
+        let daemon = match remuda::client::request(path, &Request::Version) {
             Ok(Response::Value(build)) => build,
             Ok(other) => return fail(format!("daemon version: unexpected reply {other:?}")),
             Err(error) => return fail(error),
         };
-        let hosts = match remuda_native::client::request(path, &Request::SessionHostBuilds) {
+        let hosts = match remuda::client::request(path, &Request::SessionHostBuilds) {
             Ok(Response::SessionHostBuilds(hosts)) => Some(hosts),
             Ok(Response::Error(_)) => None,
             Ok(other) => return fail(format!("session host builds: unexpected reply {other:?}")),
@@ -592,15 +592,11 @@ fn doctor_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     println!("CLI (this invocation): {}", dist::BUILD_VERSION);
     println!("Daemon endpoint: {}", path.display());
     let request = |request| {
-        remuda_native::client::request_with_timeout(
-            path,
-            request,
-            std::time::Duration::from_secs(2),
-        )
+        remuda::client::request_with_timeout(path, request, std::time::Duration::from_secs(2))
     };
     match request(&Request::Version) {
         Ok(Response::Value(build)) => println!("Daemon (running): {build}"),
-        Err(error) if remuda_native::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
             println!("Daemon (running): not running");
             return ExitCode::SUCCESS;
         }
@@ -632,7 +628,7 @@ fn doctor_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
 }
 
 fn force_close_command(path: &Path, args: &[&str]) -> ExitCode {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec};
+    use remuda::cli_parse::{ArgSpec, OptionSpec};
     let spec = simple_cli_spec(
         "force-close",
         "Force-close a local macOS session or release its stale reservation",
@@ -667,11 +663,7 @@ fn force_close_command(path: &Path, args: &[&str]) -> ExitCode {
         return fail("force close requires --yes");
     }
     let request = |request| {
-        remuda_native::client::request_with_timeout(
-            path,
-            request,
-            std::time::Duration::from_secs(8),
-        )
+        remuda::client::request_with_timeout(path, request, std::time::Duration::from_secs(8))
     };
     let sessions = match request(&Request::List) {
         Ok(Response::Sessions(sessions)) => sessions,
@@ -722,8 +714,8 @@ fn host_build_lines(
     lines
 }
 
-fn reload_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::OptionSpec;
+fn reload_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::OptionSpec;
     let option = |long: &str, value: Option<&str>, help: &str| OptionSpec {
         long: long.into(),
         short: None,
@@ -786,10 +778,10 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         // Reload is Unix-only; a Windows daemon refuses it and never says
         // `reloaded:`, so nothing here is checked there.
         #[cfg(unix)]
-        let before = remuda_native::reload::post_check::config_error_before(path);
+        let before = remuda::reload::post_check::config_error_before(path);
         #[cfg(windows)]
         let before: Option<String> = None;
-        match remuda_native::client::request(path, &request) {
+        match remuda::client::request(path, &request) {
             Ok(Response::Value(report)) => {
                 println!("{report}");
                 if report.starts_with("reloaded:") {
@@ -823,7 +815,7 @@ fn reload_post_check(_path: &Path, _report: &str, _before: Option<&str>) -> Exit
 /// host the reload moved, and loaded its `init.lua`.
 #[cfg(unix)]
 fn reload_post_check(path: &Path, report: &str, before: Option<&str>) -> ExitCode {
-    use remuda_native::reload::post_check::{post_check, CONFIG_DEADLINE};
+    use remuda::reload::post_check::{post_check, CONFIG_DEADLINE};
     let checked = post_check(path, report, before, CONFIG_DEADLINE);
     for line in &checked.lines {
         println!("{line}");
@@ -835,8 +827,8 @@ fn reload_post_check(path: &Path, report: &str, before: Option<&str>) -> ExitCod
     }
 }
 
-fn lua_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::ArgSpec;
+fn lua_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::ArgSpec;
     simple_cli_spec(
         "lua",
         "Run a Lua script in the daemon's living image. Example: remuda lua task.lua",
@@ -861,7 +853,7 @@ fn lua_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     with_daemon(server, path, |path| {
-        match remuda_native::script::run(path, Path::new(script)) {
+        match remuda::script::run(path, Path::new(script)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(error),
         }
@@ -869,7 +861,7 @@ fn lua_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
 }
 
 fn exec_cli_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
-    use remuda_native::cli_parse::ArgSpec;
+    use remuda::cli_parse::ArgSpec;
     let spec = simple_cli_spec(
         "exec",
         "Run an installed Lua mod. Example: remuda exec butler",
@@ -894,7 +886,7 @@ fn exec_cli_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
 }
 
 fn run_codex_watch_cli(args: &[&str]) -> ExitCode {
-    use remuda_native::cli_parse::ArgSpec;
+    use remuda::cli_parse::ArgSpec;
     let spec = simple_cli_spec(
         "_codex_watch",
         "Internal process-group watcher",
@@ -932,7 +924,7 @@ fn run_codex_watch_cli(args: &[&str]) -> ExitCode {
 }
 
 fn run_opencode_watch_cli(args: &[&str]) -> ExitCode {
-    use remuda_native::cli_parse::ArgSpec;
+    use remuda::cli_parse::ArgSpec;
     let spec = simple_cli_spec(
         "_opencode_watch",
         "Internal OpenCode server watcher",
@@ -970,7 +962,7 @@ fn run_opencode_watch_cli(args: &[&str]) -> ExitCode {
 }
 
 fn run_print_lines_cli(args: &[&str]) -> ExitCode {
-    use remuda_native::cli_parse::ArgSpec;
+    use remuda::cli_parse::ArgSpec;
     let spec = simple_cli_spec(
         "_print_lines",
         "Internal process test helper",
@@ -1189,7 +1181,7 @@ Next: run `remuda upgrade` to install the latest version from your channel.
 
 fn help_command() -> ExitCode {
     print!("{USAGE}");
-    match remuda_native::packages::manifests() {
+    match remuda::packages::manifests() {
         Ok(mods) => {
             let commands: Vec<_> = mods
                 .into_iter()
@@ -1227,7 +1219,7 @@ fn unknown_command(word: &str) -> ExitCode {
         };
         let suggestion = command_suggestion.clone().or_else(|| {
             if command_word {
-                let installed_mod_names = remuda_native::packages::manifests()
+                let installed_mod_names = remuda::packages::manifests()
                     .unwrap_or_default()
                     .into_iter()
                     .map(|manifest| manifest.name)
@@ -1330,7 +1322,7 @@ enum ClusterCommand {
     },
     Join {
         fingerprint: Option<String>,
-        invitation: remuda_native::cluster::join_line::JoinLine,
+        invitation: remuda::cluster::join_line::JoinLine,
         bind_addr: Option<std::net::SocketAddr>,
     },
     Nodes,
@@ -1374,8 +1366,8 @@ enum CallAction {
     Support,
 }
 
-fn cluster_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
+fn cluster_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
     let option = |long: &str, value: Option<&str>, help: &str, required: bool| OptionSpec {
         long: long.into(),
         short: None,
@@ -1498,7 +1490,7 @@ fn parse_cluster_command(args: &[&str]) -> ClusterCommand {
     if !cluster_verb_known(verb) {
         return ClusterCommand::UnknownVerb(verb.to_owned());
     }
-    let report = remuda_native::cli_parse::parse(&cluster_cli_spec(), args);
+    let report = remuda::cli_parse::parse(&cluster_cli_spec(), args);
     if verb == "help" {
         if report.kind.as_deref() == Some("help") || !report.ok {
             return ClusterCommand::Help(None);
@@ -1567,7 +1559,7 @@ fn parse_cluster_values(
             bind_addr: cluster_option_addr(values, "bind")?,
             advertised_addr: cluster_option_addr(values, "addr")?
                 .map(|address| {
-                    remuda_native::cluster::join_line::validate_endpoint(address).map(|_| address)
+                    remuda::cluster::join_line::validate_endpoint(address).map(|_| address)
                 })
                 .transpose()
                 .map_err(|_| "invalid advertised address".to_string())?,
@@ -1641,8 +1633,8 @@ fn parse_cluster_join(
         (Some(fingerprint), Some(line)) => (Some(fingerprint.to_owned()), line),
         _ => return Err(join_syntax_hint().into()),
     };
-    let invitation = remuda_native::cluster::join_line::JoinLine::decode(line)
-        .map_err(|_| join_syntax_hint())?;
+    let invitation =
+        remuda::cluster::join_line::JoinLine::decode(line).map_err(|_| join_syntax_hint())?;
     let bind_addr = cluster_value(values, "bind")
         .map(parse_join_bind)
         .transpose()?;
@@ -1684,10 +1676,10 @@ fn parse_cluster_call(
 fn parse_join_bind(value: &str) -> Result<std::net::SocketAddr, String> {
     let address = parse_addr_default_port(value)?;
     if address.port() == 0 {
-        remuda_native::net::listener::validate_bind_address(address, false)
+        remuda::net::listener::validate_bind_address(address, false)
             .map_err(|_| "invalid client bind address")?;
     } else {
-        remuda_native::cluster::join_line::validate_endpoint(address)
+        remuda::cluster::join_line::validate_endpoint(address)
             .map_err(|_| "invalid client bind address")?;
     }
     Ok(address)
@@ -1722,13 +1714,13 @@ pub fn cluster_usage(verb: &str) -> String {
         }
         return output;
     }
-    remuda_native::cli_parse::parse(&spec, &[verb, "--help"]).text
+    remuda::cli_parse::parse(&spec, &[verb, "--help"]).text
 }
 
 fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match parse_cluster_command(args) {
         ClusterCommand::Status => cluster_status(server, path),
-        ClusterCommand::Advertise => match remuda_native::cluster::endpoint::refresh(path) {
+        ClusterCommand::Advertise => match remuda::cluster::endpoint::refresh(path) {
             Ok((address, changed)) => {
                 println!(
                     "Cluster endpoint {address} {}.",
@@ -1770,17 +1762,15 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Revoke { target, yes } => cluster_revoke(&target, yes),
         ClusterCommand::Leave { yes } => cluster_leave(path, yes),
         ClusterCommand::Alias { target, alias } => cluster_alias(&target, alias.as_deref()),
-        ClusterCommand::Control(enabled) => {
-            match remuda_native::cluster::control::set_enabled(enabled) {
-                Ok(()) => {
-                    println!("Remote resize and close {}.", remote_control_label(enabled));
-                    ExitCode::SUCCESS
-                }
-                Err(error) => fail(format!("cluster control: {error}")),
+        ClusterCommand::Control(enabled) => match remuda::cluster::control::set_enabled(enabled) {
+            Ok(()) => {
+                println!("Remote resize and close {}.", remote_control_label(enabled));
+                ExitCode::SUCCESS
             }
-        }
+            Err(error) => fail(format!("cluster control: {error}")),
+        },
         ClusterCommand::Remote(target) => {
-            let node = remote_node_label(remuda_native::hostname::hostname);
+            let node = remote_node_label(remuda::hostname::hostname);
             cluster_remote(server, path, &node, target.as_deref())
         }
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
@@ -1833,7 +1823,7 @@ fn cluster_init_new_identity(yes: bool) -> ExitCode {
         Ok(prompt) => prompt,
         Err(error) => return fail(format!("cluster init --new-identity: {error}")),
     };
-    let left = match remuda_native::cluster::leave::left_dir() {
+    let left = match remuda::cluster::leave::left_dir() {
         Ok(left) => left,
         Err(error) => return fail(format!("cluster init --new-identity: {error}")),
     };
@@ -1852,7 +1842,7 @@ fn cluster_init_new_identity(yes: bool) -> ExitCode {
             Err(error) => return fail(format!("cluster init --new-identity: {error}")),
         }
     }
-    match remuda_native::cluster::init_new_identity(&left) {
+    match remuda::cluster::init_new_identity(&left) {
         Ok((identity, moved)) => {
             println!("Cluster identity rotated");
             println!("Node: {}", identity.node_name);
@@ -1891,7 +1881,7 @@ fn cluster_listen(
             bind,
             allow_public: bind_addr.is_some() && allow_public,
         };
-        match remuda_native::cluster::listener_control::start(daemon_path, Some(config)) {
+        match remuda::cluster::listener_control::start(daemon_path, Some(config)) {
             Ok(remuda_core::protocol::ListenerStatus::On { addr, .. }) => {
                 println!("Cluster listener on {addr}.");
                 println!(
@@ -1929,11 +1919,11 @@ fn cluster_listen_foreground(
             Ok(lock) => lock,
             Err(reason) => return fail(reason),
         };
-        let config = remuda_native::net::listener::ListenerConfig {
+        let config = remuda::net::listener::ListenerConfig {
             bind_addr,
             allow_unspecified: allow_public,
         };
-        match remuda_native::net::listener::bind(config, daemon_path) {
+        match remuda::net::listener::bind(config, daemon_path) {
             Ok(listener) => {
                 let address = listener.local_addr().unwrap_or(bind_addr);
                 for line in render_listener_addresses(address, false, Some(address), &[address]) {
@@ -1959,9 +1949,9 @@ fn cluster_listen_foreground(
 }
 
 fn cluster_listen_off(server: &str, path: &Path) -> ExitCode {
-    match remuda_native::ipc::connect(path) {
+    match remuda::ipc::connect(path) {
         Ok(_) => with_existing_daemon(server, path, |daemon_path| {
-            match remuda_native::cluster::listener_control::stop(daemon_path) {
+            match remuda::cluster::listener_control::stop(daemon_path) {
                 Ok(remuda_core::protocol::ListenerStatus::Off) => {
                     println!("Cluster listener off.");
                     println!("Next: run `remuda cluster invite` when you are ready to admit a peer.");
@@ -1982,8 +1972,8 @@ fn cluster_listen_off(server: &str, path: &Path) -> ExitCode {
                 )),
             }
         }),
-        Err(error) if remuda_native::ipc::may_start_daemon(path, &error) => {
-            let config = match remuda_native::cluster::listener_control::config() {
+        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
+            let config = match remuda::cluster::listener_control::config() {
                 Ok(config) => config.unwrap_or(ListenerConfig {
                     enabled: false,
                     bind: ListenerBind::Auto,
@@ -1998,7 +1988,7 @@ fn cluster_listen_off(server: &str, path: &Path) -> ExitCode {
             let mut config = config;
             config.enabled = false;
             config.allow_public = false;
-            if let Err(error) = remuda_native::cluster::listener_config::write(&config) {
+            if let Err(error) = remuda::cluster::listener_config::write(&config) {
                 return fail(format!(
                     "cluster listen --off: cannot save disabled listener config: {error}\nNext: start the remuda daemon and retry `remuda cluster listen --off`."
                 ));
@@ -2016,7 +2006,7 @@ fn cluster_listen_off(server: &str, path: &Path) -> ExitCode {
 }
 
 fn cluster_status(server: &str, path: &Path) -> ExitCode {
-    match remuda_native::cluster::status() {
+    match remuda::cluster::status() {
         Ok(None) => {
             println!("This node is not in a cluster; run `remuda cluster init`.");
             print_cluster_listener_status(server, path)
@@ -2026,7 +2016,7 @@ fn cluster_status(server: &str, path: &Path) -> ExitCode {
             println!("Fingerprint: {}", identity.node_fp);
             println!("Members: {members}");
             println!("Authority: Any admitted member can admit new keys and revoke any member cluster-wide (see #282).");
-            match remuda_native::cluster::control::revoked_notice() {
+            match remuda::cluster::control::revoked_notice() {
                 Ok(Some(notice)) => {
                     let mut stdout = std::io::stdout().lock();
                     if let Err(error) = write_revocation_notice(&mut stdout, &notice) {
@@ -2039,7 +2029,7 @@ fn cluster_status(server: &str, path: &Path) -> ExitCode {
                 Ok(None) => {}
                 Err(error) => return fail(format!("cluster status: {error}")),
             }
-            match remuda_native::cluster::control::enabled() {
+            match remuda::cluster::control::enabled() {
                 Ok(enabled) => {
                     let (setting, trust) = remote_control_status_lines(enabled);
                     println!("{setting}");
@@ -2058,18 +2048,18 @@ fn cluster_status(server: &str, path: &Path) -> ExitCode {
 }
 
 fn print_cluster_listener_status(server: &str, path: &Path) -> ExitCode {
-    match remuda_native::ipc::connect(path) {
+    match remuda::ipc::connect(path) {
         Ok(stream) => {
             drop(stream);
             with_existing_daemon(server, path, |daemon_path| {
-                let status = remuda_native::cluster::listener_control::status(daemon_path);
+                let status = remuda::cluster::listener_control::status(daemon_path);
                 for line in cluster_listener_status_lines(Some(status)) {
                     println!("{line}");
                 }
                 ExitCode::SUCCESS
             })
         }
-        Err(error) if remuda_native::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
             for line in cluster_listener_status_lines(None) {
                 println!("{line}");
             }
@@ -2097,26 +2087,25 @@ fn cluster_init_listener_config(existing: Option<ListenerConfig>, enabled: bool)
 
 fn cluster_init(server: &str, path: &Path, no_listen: bool) -> ExitCode {
     with_daemon(server, path, |daemon_path| {
-        let (identity, created, previous_fingerprint) =
-            match remuda_native::cluster::init_with_notice() {
-                Ok(initialized) => initialized,
-                Err(error) => return fail(render_cluster_init_error(&error)),
-            };
-        let existing_config = match remuda_native::cluster::listener_control::config() {
+        let (identity, created, previous_fingerprint) = match remuda::cluster::init_with_notice() {
+            Ok(initialized) => initialized,
+            Err(error) => return fail(render_cluster_init_error(&error)),
+        };
+        let existing_config = match remuda::cluster::listener_control::config() {
             Ok(config) => config,
             Err(error) => return fail(render_init_listener_error(&error)),
         };
         let config = cluster_init_listener_config(existing_config, !no_listen);
         let listener_status = if no_listen {
-            if let Err(error) = remuda_native::cluster::listener_config::write(&config) {
+            if let Err(error) = remuda::cluster::listener_config::write(&config) {
                 return fail(render_init_listener_error(&error));
             }
-            remuda_native::cluster::listener_control::stop(daemon_path)
+            remuda::cluster::listener_control::stop(daemon_path)
         } else {
             if let Err(error) = write_cluster_init_listener_starting_notice() {
                 return fail(render_init_listener_error(&error));
             }
-            remuda_native::cluster::listener_control::start(daemon_path, Some(config))
+            remuda::cluster::listener_control::start(daemon_path, Some(config))
         };
         match listener_status {
             Ok(status) => {
@@ -2239,7 +2228,7 @@ fn listener_address_reachability(address: std::net::IpAddr) -> &'static str {
         "loopback only"
     } else if address.is_unspecified() {
         "all interfaces"
-    } else if remuda_native::net::advertise_addr::is_private_lan(address) {
+    } else if remuda::net::advertise_addr::is_private_lan(address) {
         "reachable from your LAN"
     } else if is_public_listener_address(address) {
         "public address"
@@ -2309,7 +2298,7 @@ fn is_public_listener_address(address: std::net::IpAddr) -> bool {
     if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
         return false;
     }
-    if remuda_native::net::advertise_addr::is_private_lan(address) {
+    if remuda::net::advertise_addr::is_private_lan(address) {
         return false;
     }
     match address {
@@ -2378,7 +2367,7 @@ fn cluster_listener_status_lines(
 }
 
 fn cluster_nodes() -> ExitCode {
-    match remuda_native::cluster::nodes() {
+    match remuda::cluster::nodes() {
         Ok(Some((identity, registry))) => {
             let mut stdout = std::io::stdout().lock();
             match write_nodes_table(&mut stdout, &identity, &registry) {
@@ -2392,14 +2381,14 @@ fn cluster_nodes() -> ExitCode {
 }
 
 fn cluster_revoke_operator(key: &str) -> ExitCode {
-    let client: [u8; 32] = match remuda_native::cluster::encoding::decode_base64(key)
+    let client: [u8; 32] = match remuda::cluster::encoding::decode_base64(key)
         .ok()
         .and_then(|key| key.try_into().ok())
     {
         Some(key) => key,
         None => return fail("invalid operator device public key"),
     };
-    match remuda_native::net::listener::revoke_operator_client(client) {
+    match remuda::net::listener::revoke_operator_client(client) {
         Ok(()) => {
             println!("Operator revoked on the issuer and standby.");
             ExitCode::SUCCESS
@@ -2423,13 +2412,13 @@ fn cluster_invite(
     operator: Option<OperatorInvite<'_>>,
 ) -> ExitCode {
     with_daemon(server, path, |daemon_path| {
-        match remuda_native::cluster::status() {
+        match remuda::cluster::status() {
             Ok(Some(_)) => {}
             Ok(None) => return fail(render_invite_not_initialized()),
             Err(error) => return fail(render_invite_state_error(&error)),
         }
         let listener_status = match bind_addr {
-            Some(address) => remuda_native::cluster::listener_control::start(
+            Some(address) => remuda::cluster::listener_control::start(
                 daemon_path,
                 Some(ListenerConfig {
                     enabled: true,
@@ -2437,9 +2426,9 @@ fn cluster_invite(
                     allow_public: false,
                 }),
             ),
-            None => match remuda_native::cluster::listener_control::status(daemon_path) {
+            None => match remuda::cluster::listener_control::status(daemon_path) {
                 remuda_core::protocol::ListenerStatus::Off => {
-                    remuda_native::cluster::listener_control::start(daemon_path, None)
+                    remuda::cluster::listener_control::start(daemon_path, None)
                 }
                 status => Ok(status),
             },
@@ -2463,19 +2452,13 @@ fn cluster_invite(
             documents,
         }) = operator
         {
-            remuda_native::cluster::mint_operator_join_line(
-                advertised_addr,
-                standby,
-                terminal,
-                documents,
-            )
-            .and_then(|line| line.encode())
+            remuda::cluster::mint_operator_join_line(advertised_addr, standby, terminal, documents)
+                .and_then(|line| line.encode())
         } else if client {
-            remuda_native::cluster::mint_client_join_line(advertised_addr)
+            remuda::cluster::mint_client_join_line(advertised_addr)
                 .and_then(|line| line.encode_client())
         } else {
-            remuda_native::cluster::mint_join_line(advertised_addr)
-                .and_then(|line| invite_message(&line))
+            remuda::cluster::mint_join_line(advertised_addr).and_then(|line| invite_message(&line))
         };
         match message {
             Ok(message) => {
@@ -2529,7 +2512,7 @@ fn cluster_join_command(
     server: &str,
     path: &Path,
     fingerprint: Option<&str>,
-    invitation: &remuda_native::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::join_line::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
 ) -> ExitCode {
     let fingerprint = match fingerprint {
@@ -2567,20 +2550,20 @@ fn cluster_join_command(
     }
     // A pasted-twice join line: the issuer is already in our registry, so
     // there is nothing to send (its member reply is not a join response).
-    if let Ok(Some((identity, registry))) = remuda_native::cluster::nodes() {
+    if let Ok(Some((identity, registry))) = remuda::cluster::nodes() {
         if registry.authorized_nodes.iter().any(|entry| {
             entry.node_fp == invitation.issuer_fingerprint
                 && entry.node_fp != identity.node_fp
-                && entry.state == remuda_native::cluster::NodeState::Admitted
+                && entry.state == remuda::cluster::NodeState::Admitted
         }) {
             // A revoked node keeps no tombstone of itself: the notice is the
             // only local sign (none yet if revoked while offline). An
             // unreadable notice falls through to the network path.
-            match remuda_native::cluster::control::revoked_notice() {
+            match remuda::cluster::control::revoked_notice() {
                 Ok(None) => {
                     println!(
                         "Already a member of {}'s cluster.\nNext: remuda cluster nodes",
-                        remuda_native::cluster::node_label(&invitation.issuer_fingerprint)
+                        remuda::cluster::node_label(&invitation.issuer_fingerprint)
                     );
                     return ExitCode::SUCCESS;
                 }
@@ -2594,7 +2577,7 @@ fn cluster_join_command(
         if registry.authorized_nodes.iter().any(|entry| {
             entry.node_fp != identity.node_fp
                 && entry.node_fp != invitation.issuer_fingerprint
-                && entry.state == remuda_native::cluster::NodeState::Admitted
+                && entry.state == remuda::cluster::NodeState::Admitted
         }) {
             return fail(
                 "cluster join: this identity already belongs to a different cluster\nNext: run `remuda cluster init --new-identity`, then join with a new invite",
@@ -2621,17 +2604,17 @@ fn render_join_identity_prepare_error(error: &std::io::Error) -> String {
 }
 
 fn with_prepared_join_identity<T>(operation: impl FnOnce() -> T) -> std::io::Result<T> {
-    remuda_native::cluster::ensure_join_identity()?;
+    remuda::cluster::ensure_join_identity()?;
     Ok(operation())
 }
 
 fn cluster_join_with_listener(
     daemon_path: &Path,
     fingerprint: &str,
-    invitation: &remuda_native::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::join_line::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
 ) -> ExitCode {
-    let listener_snapshot = match remuda_native::cluster::listener_config::read() {
+    let listener_snapshot = match remuda::cluster::listener_config::read() {
         Ok(snapshot) => snapshot,
         Err(error) => {
             return fail(format!(
@@ -2767,11 +2750,9 @@ impl JoinListenerRestoreGuard {
         self.expected = expected;
     }
 
-    fn restore(
-        &mut self,
-    ) -> std::io::Result<remuda_native::cluster::listener_control::RestoreOutcome> {
+    fn restore(&mut self) -> std::io::Result<remuda::cluster::listener_control::RestoreOutcome> {
         self.armed = false;
-        remuda_native::cluster::listener_control::restore(
+        remuda::cluster::listener_control::restore(
             &self.daemon_path,
             self.expected.as_ref(),
             self.snapshot.take(),
@@ -2792,7 +2773,7 @@ impl Drop for JoinListenerRestoreGuard {
 }
 
 fn restore_join_listener(guard: &mut JoinListenerRestoreGuard) -> Option<String> {
-    use remuda_native::cluster::listener_control::RestoreOutcome;
+    use remuda::cluster::listener_control::RestoreOutcome;
 
     match guard.restore() {
         Ok(RestoreOutcome::Restored(remuda_core::protocol::ListenerStatus::On {
@@ -2832,10 +2813,9 @@ fn start_join_listener(
             },
         ),
         None => finish_join_listener_start(restore_guard, |restore_guard| {
-            remuda_native::cluster::listener_control::start_for_join(
-                daemon_path,
-                |snapshot, expected| restore_guard.set_join_configs(snapshot, expected),
-            )
+            remuda::cluster::listener_control::start_for_join(daemon_path, |snapshot, expected| {
+                restore_guard.set_join_configs(snapshot, expected)
+            })
         }),
     }
 }
@@ -2846,7 +2826,7 @@ fn start_join_listener_with_config(
     config: ListenerConfig,
 ) -> JoinListenerStartOutcome {
     finish_join_listener_start(restore_guard, |restore_guard| {
-        remuda_native::cluster::listener_control::start_with_config_written(
+        remuda::cluster::listener_control::start_with_config_written(
             daemon_path,
             Some(config.clone()),
             || restore_guard.set_expected(Some(config)),
@@ -3086,7 +3066,7 @@ fn render_join_listener_changed_during_join() -> String {
 #[derive(Clone, Copy)]
 enum ClusterErrorContext<'a> {
     Address(std::net::SocketAddr),
-    Join(&'a remuda_native::cluster::join_line::JoinLine),
+    Join(&'a remuda::cluster::join_line::JoinLine),
 }
 
 impl ClusterErrorContext<'_> {
@@ -3177,7 +3157,7 @@ fn describe_cluster_error(
 
 fn describe_fingerprint_mismatch(
     detail: &str,
-    invitation: &remuda_native::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::join_line::JoinLine,
 ) -> String {
     let expected = detail
         .strip_prefix("issuer fingerprint mismatch: expected ")
@@ -3186,7 +3166,7 @@ fn describe_fingerprint_mismatch(
     let token = invitation.token.as_str();
     let expected = safe_fingerprint_field(expected, token);
     let received = safe_fingerprint_field(
-        &remuda_native::cluster::encoding::fingerprint(&invitation.issuer_static_pubkey),
+        &remuda::cluster::encoding::fingerprint(&invitation.issuer_static_pubkey),
         token,
     );
     let declared = safe_fingerprint_field(&invitation.issuer_fingerprint, token);
@@ -3212,7 +3192,7 @@ fn safe_fingerprint_field(value: &str, token: &str) -> String {
 
 fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) -> ExitCode {
     loop {
-        let clustered = match remuda_native::cluster::snapshot() {
+        let clustered = match remuda::cluster::snapshot() {
             Ok(snapshot) => snapshot.is_some(),
             Err(error) => {
                 if notice.is_none() {
@@ -3221,10 +3201,10 @@ fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) ->
                 false
             }
         };
-        match remuda_native::tui::run_local_browser(path, server, notice.take(), clustered) {
+        match remuda::tui::run_local_browser(path, server, notice.take(), clustered) {
             Ok(false) => return ExitCode::SUCCESS,
             Ok(true) => {
-                let node = remote_node_label(remuda_native::hostname::hostname);
+                let node = remote_node_label(remuda::hostname::hostname);
                 let result = cluster_remote(server, path, &node, None);
                 if result != ExitCode::SUCCESS {
                     return result;
@@ -3236,16 +3216,14 @@ fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) ->
 }
 
 fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -> ExitCode {
-    let snapshot = match remuda_native::cluster::snapshot() {
+    let snapshot = match remuda::cluster::snapshot() {
         Ok(snapshot) => snapshot,
         Err(error) => return fail(format!("cluster remote: {error}")),
     };
     // Canonicalize user text once, before any UI, peer choice or action.
     let canonical = match (target, snapshot.as_ref()) {
         (Some(target), Some(snapshot)) => {
-            match remuda_native::cluster::addressing::canonicalize_remote_target(
-                target, snapshot, node,
-            ) {
+            match remuda::cluster::addressing::canonicalize_remote_target(target, snapshot, node) {
                 Ok(address) => Some(address),
                 Err(error) => return fail(format!("cluster remote: {error}")),
             }
@@ -3254,7 +3232,7 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
     };
     if let Some(address) = canonical.as_ref().filter(|address| address.peer) {
         // Transport policy before the tree waits: admitted, endpoint, pinned key.
-        if let Err(error) = remuda_native::cluster::resolve_target(&address.node_fp, None) {
+        if let Err(error) = remuda::cluster::resolve_target(&address.node_fp, None) {
             let missing_endpoint = error.kind() == std::io::ErrorKind::InvalidInput
                 && snapshot.as_ref().is_some_and(|snapshot| {
                     snapshot
@@ -3283,7 +3261,7 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
         .map_or_else(|| target.map(str::to_owned), |address| Some(address.text()));
     match snapshot {
         Some(snapshot) => {
-            let poller = match remuda_native::cluster_remote::RemotePoller::from_registry(
+            let poller = match remuda::cluster_remote::RemotePoller::from_registry(
                 &snapshot.registry,
                 &snapshot.identity.node_fp,
             ) {
@@ -3295,8 +3273,10 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
             }
             let source = poller.source();
             let selection = poller.selection();
-            with_daemon(server, path, |path| {
-                match remuda_native::cluster_tui::run_with_remote_selection(
+            with_daemon(
+                server,
+                path,
+                |path| match remuda::cluster_tui::run_with_remote_selection(
                     path,
                     node,
                     target.as_deref(),
@@ -3305,11 +3285,11 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => fail(format!("cluster remote: {error}")),
-                }
-            })
+                },
+            )
         }
         None => with_daemon(server, path, |path| {
-            match remuda_native::cluster_tui::run(path, node, target.as_deref()) {
+            match remuda::cluster_tui::run(path, node, target.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(format!("cluster remote: {error}")),
             }
@@ -3322,23 +3302,23 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
 fn cluster_remote_node_screen(
     server: &str,
     path: &Path,
-    target: &remuda_native::cluster::addressing::RemoteTargetAddress,
+    target: &remuda::cluster::addressing::RemoteTargetAddress,
 ) -> ExitCode {
     if !target.peer {
         return with_daemon(server, path, |path| {
-            match remuda_native::tui::run(path, server, None) {
+            match remuda::tui::run(path, server, None) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(format!("cluster remote: {error}")),
             }
         });
     }
-    let port = match remuda_native::session_port::RemotePort::system(&target.node_fp) {
+    let port = match remuda::session_port::RemotePort::system(&target.node_fp) {
         Ok(port) => port,
         Err(error) => return fail(format!("cluster remote: {}: {error}", target.node_fp)),
     };
     let label = format!("{} (remote)", target.node_fp);
     with_daemon(server, path, |path| {
-        match remuda_native::tui::run_port(path, &port, &label, None) {
+        match remuda::tui::run_port(path, &port, &label, None) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("cluster remote: {error}")),
         }
@@ -3375,8 +3355,8 @@ fn cluster_call(
     action: CallAction,
     json: bool,
 ) -> ExitCode {
-    use remuda_native::cluster_api::{resolve_call, ResolvedCall};
-    use remuda_native::net::cluster_client::ClusterClient;
+    use remuda::cluster_api::{resolve_call, ResolvedCall};
+    use remuda::net::cluster_client::ClusterClient;
     let (address, pinned_static_key) = match resolve_call(target, address) {
         Ok(ResolvedCall::Local) => return cluster_call_local_target(target),
         Ok(ResolvedCall::Remote {
@@ -3396,7 +3376,7 @@ fn cluster_call(
             return cluster_call_failure(error);
         }
     };
-    let private_key = match remuda_native::cluster::identity::load_static_private_key() {
+    let private_key = match remuda::cluster::identity::load_static_private_key() {
         Ok(key) => key,
         Err(error) => return fail(format!("cluster call: {error}")),
     };
@@ -3422,10 +3402,8 @@ fn cluster_call(
 }
 
 /// Stable list/capture failure words, so scripts do not depend on Display text.
-fn cluster_call_error_word(
-    error: &remuda_native::net::cluster_client::ClientError,
-) -> (&'static str, u8) {
-    use remuda_native::net::cluster_client::ClientError;
+fn cluster_call_error_word(error: &remuda::net::cluster_client::ClientError) -> (&'static str, u8) {
+    use remuda::net::cluster_client::ClientError;
     match error {
         ClientError::Timeout => ("timeout", 3),
         ClientError::Unreachable
@@ -3502,8 +3480,8 @@ fn cluster_call_support(
     private_key: &[u8],
     json: bool,
 ) -> ExitCode {
+    use remuda::net::cluster_client::{ClientError, ClusterClient};
     use remuda_core::protocol::{Request, Response};
-    use remuda_native::net::cluster_client::{ClientError, ClusterClient};
     match ClusterClient::system().request(
         address,
         pinned_static_key,
@@ -3572,13 +3550,13 @@ fn support_refused(reason: &str, json: bool) -> ExitCode {
     if json {
         return support_json("refused", 4);
     }
-    let reason = remuda_native::text::strip_terminal_controls(reason);
+    let reason = remuda::text::strip_terminal_controls(reason);
     eprintln!("cluster call: refused: {reason}");
     ExitCode::from(4)
 }
 
 fn support_protocol(reason: &str, json: bool) -> ExitCode {
-    let reason = remuda_native::text::strip_terminal_controls(reason);
+    let reason = remuda::text::strip_terminal_controls(reason);
     eprintln!("cluster call: support protocol failure: {reason}");
     if json {
         return support_json("protocol", 5);
@@ -3603,7 +3581,7 @@ fn sanitize_peer_response(
     use remuda_core::protocol::Response;
 
     fn strip(text: &mut String) {
-        *text = remuda_native::text::strip_terminal_controls(text).into_owned();
+        *text = remuda::text::strip_terminal_controls(text).into_owned();
     }
 
     match &mut response {
@@ -3636,8 +3614,7 @@ fn sanitize_peer_response(
                             || [&remote.leader.name, &remote.leader.instance_id]
                                 .into_iter()
                                 .any(|text| {
-                                    remuda_native::text::strip_terminal_controls(text)
-                                        != text.as_str()
+                                    remuda::text::strip_terminal_controls(text) != text.as_str()
                                 })
                     }) {
                         team.remote_leader = None;
@@ -3672,19 +3649,18 @@ fn sanitize_peer_response(
 /// `remuda cluster leave`: drain, have a peer revoke this node, then move the
 /// cluster folder aside. Exits 75 with nothing changed while a peer refuses.
 fn cluster_leave(path: &Path, yes: bool) -> ExitCode {
-    use remuda_native::cluster::leave::{self, Asked};
-    let (identity, registry) = match remuda_native::cluster::nodes() {
+    use remuda::cluster::leave::{self, Asked};
+    let (identity, registry) = match remuda::cluster::nodes() {
         Ok(Some(nodes)) => nodes,
         Ok(None) => return fail("cluster is not initialized; nothing to leave"),
         Err(error) => return fail(format!("cluster leave: {error}")),
     };
-    let label = remuda_native::cluster::node_label(&identity.node_fp);
+    let label = remuda::cluster::node_label(&identity.node_fp);
     let peers = registry
         .authorized_nodes
         .iter()
         .filter(|node| {
-            node.node_fp != identity.node_fp
-                && node.state == remuda_native::cluster::NodeState::Admitted
+            node.node_fp != identity.node_fp && node.state == remuda::cluster::NodeState::Admitted
         })
         .count();
     let left = match leave::left_dir() {
@@ -3717,11 +3693,11 @@ fn cluster_leave(path: &Path, yes: bool) -> ExitCode {
         }
         Err(error) => return fail(format!("cluster leave: {error}")),
     }
-    let daemon_up = remuda_native::ipc::connect(path).is_ok();
+    let daemon_up = remuda::ipc::connect(path).is_ok();
     if peers > 0 {
         let mut asked = leave::ask_peers();
         if matches!(asked, Ok(Asked::Refused(_))) && daemon_up {
-            match remuda_native::vfs_cli::drain_in_daemon(path) {
+            match remuda::vfs_cli::drain_in_daemon(path) {
                 Ok(_) => asked = leave::ask_peers(),
                 Err(error) => return fail(format!("cluster leave: drain: {error}")),
             }
@@ -3742,7 +3718,7 @@ fn cluster_leave(path: &Path, yes: bool) -> ExitCode {
         }
     }
     if daemon_up {
-        if let Err(error) = remuda_native::cluster::listener_control::stop(path) {
+        if let Err(error) = remuda::cluster::listener_control::stop(path) {
             return fail(format!("cluster leave: stopping the listener: {error}"));
         }
     }
@@ -3772,7 +3748,7 @@ fn confirm_leave(prompt: bool) -> std::io::Result<bool> {
 }
 
 fn cluster_alias(target: &str, alias: Option<&str>) -> ExitCode {
-    let fingerprint = match remuda_native::cluster::snapshot() {
+    let fingerprint = match remuda::cluster::snapshot() {
         Ok(Some(snapshot)) => match snapshot.resolve_user_target(target) {
             Ok(entry) => entry.node_fp.clone(),
             Err(error) => return fail(format!("cluster alias: {error}")),
@@ -3780,7 +3756,7 @@ fn cluster_alias(target: &str, alias: Option<&str>) -> ExitCode {
         Ok(None) => target.to_owned(),
         Err(error) => return fail(format!("cluster alias: {error}")),
     };
-    match remuda_native::cluster::control::set_node_alias(&fingerprint, alias) {
+    match remuda::cluster::control::set_node_alias(&fingerprint, alias) {
         Ok(pushes) => {
             println!("Node alias updated and shared with the cluster.");
             report_cluster_push_results(pushes);
@@ -3791,7 +3767,7 @@ fn cluster_alias(target: &str, alias: Option<&str>) -> ExitCode {
 }
 
 fn cluster_revoke(target: &str, yes: bool) -> ExitCode {
-    let snapshot = match remuda_native::cluster::snapshot() {
+    let snapshot = match remuda::cluster::snapshot() {
         Ok(Some(snapshot)) => snapshot,
         Ok(None) => return fail("cluster is not initialized; run `remuda cluster init`"),
         Err(error) => return fail(format!("cluster revoke: {error}")),
@@ -3803,15 +3779,15 @@ fn cluster_revoke(target: &str, yes: bool) -> ExitCode {
     if entry.node_fp == snapshot.identity.node_fp {
         return fail("cluster revoke: cannot revoke self");
     }
-    if entry.state == remuda_native::cluster::NodeState::Revoked {
+    if entry.state == remuda::cluster::NodeState::Revoked {
         println!(
             "Node {} is already revoked.",
-            remuda_native::cluster::node_label(&entry.node_fp)
+            remuda::cluster::node_label(&entry.node_fp)
         );
         return ExitCode::SUCCESS;
     }
     let fingerprint = entry.node_fp.clone();
-    let label = remuda_native::cluster::node_label(&entry.node_fp);
+    let label = remuda::cluster::node_label(&entry.node_fp);
     let prompt = match revoke_confirmation(
         yes,
         std::io::stdin().is_terminal(),
@@ -3828,13 +3804,13 @@ fn cluster_revoke(target: &str, yes: bool) -> ExitCode {
         Ok(true) => {}
         Err(error) => return fail(format!("cluster revoke: {error}")),
     }
-    match remuda_native::cluster::revoke_local(&fingerprint) {
-        Ok(remuda_native::cluster::RevokeOutcome::Revoked) => {
+    match remuda::cluster::revoke_local(&fingerprint) {
+        Ok(remuda::cluster::RevokeOutcome::Revoked) => {
             println!("Node {label} revoked locally.");
             report_revocation_pushes(&fingerprint);
             ExitCode::SUCCESS
         }
-        Ok(remuda_native::cluster::RevokeOutcome::AlreadyRevoked) => {
+        Ok(remuda::cluster::RevokeOutcome::AlreadyRevoked) => {
             println!("Node {label} is already revoked.");
             ExitCode::SUCCESS
         }
@@ -3843,16 +3819,14 @@ fn cluster_revoke(target: &str, yes: bool) -> ExitCode {
 }
 
 fn report_cluster_pushes() {
-    report_cluster_push_results(remuda_native::cluster::push_now());
+    report_cluster_push_results(remuda::cluster::push_now());
 }
 
 fn report_revocation_pushes(revoked_peer: &str) {
-    report_cluster_push_results(remuda_native::cluster::push_now_with_revoked_target(
-        revoked_peer,
-    ));
+    report_cluster_push_results(remuda::cluster::push_now_with_revoked_target(revoked_peer));
 }
 
-fn report_cluster_push_results(peers: Vec<remuda_native::cluster::PeerPushResult>) {
+fn report_cluster_push_results(peers: Vec<remuda::cluster::PeerPushResult>) {
     if peers.is_empty() {
         println!("Registry push: no configured peers.");
         return;
@@ -3870,23 +3844,23 @@ fn report_cluster_push_results(peers: Vec<remuda_native::cluster::PeerPushResult
     }
     if needs_retry {
         // Requeue failed synchronous pushes so anti-entropy can retry sooner.
-        remuda_native::cluster::registry_changed();
+        remuda::cluster::registry_changed();
     }
 }
 
 fn cluster_join(
     shown_fingerprint: &str,
-    invitation: &remuda_native::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::join_line::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
 ) -> std::io::Result<()> {
     cluster_join_with_private_loader(shown_fingerprint, invitation, bind_addr, || {
-        remuda_native::cluster::identity::load_static_private_key()
+        remuda::cluster::identity::load_static_private_key()
     })
 }
 
 fn cluster_join_with_private_loader(
     shown_fingerprint: &str,
-    invitation: &remuda_native::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::join_line::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
     load_private: impl FnOnce() -> std::io::Result<zeroize::Zeroizing<Vec<u8>>>,
 ) -> std::io::Result<()> {
@@ -3896,7 +3870,7 @@ fn cluster_join_with_private_loader(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(std::io::Error::other)?
         .as_secs() as i64;
-    remuda_native::net::join::join(invitation, &private, now, bind_addr)
+    remuda::net::join::join(invitation, &private, now, bind_addr)
 }
 
 fn revoke_confirmation(yes: bool, stdin_tty: bool, stderr_tty: bool) -> Result<bool, &'static str> {
@@ -3941,8 +3915,8 @@ pub fn join_confirmation(stdin_tty: bool, stderr_tty: bool) -> Result<bool, &'st
     }
 }
 
-pub fn join_prompt(invitation: &remuda_native::cluster::join_line::JoinLine) -> String {
-    let node = remuda_native::cluster::node_label(&invitation.issuer_fingerprint);
+pub fn join_prompt(invitation: &remuda::cluster::join_line::JoinLine) -> String {
+    let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
     format!(
         "Joining {node} at {}\nFingerprint: {}\nCheck the inviting machine shows this fingerprint (run remuda cluster there). Continue? [y/N]",
         invitation.issuer_addr, invitation.issuer_fingerprint
@@ -3950,14 +3924,14 @@ pub fn join_prompt(invitation: &remuda_native::cluster::join_line::JoinLine) -> 
 }
 
 pub fn join_success_message(
-    invitation: &remuda_native::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::join_line::JoinLine,
     pinned_fingerprint: &str,
 ) -> String {
-    let node = remuda_native::cluster::node_label(&invitation.issuer_fingerprint);
+    let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
     format!("Joined {node} (fingerprint {pinned_fingerprint}).")
 }
 
-fn confirm_join(invitation: &remuda_native::cluster::join_line::JoinLine) -> std::io::Result<bool> {
+fn confirm_join(invitation: &remuda::cluster::join_line::JoinLine) -> std::io::Result<bool> {
     use std::io::{self, Write};
     let mut stderr = io::stderr().lock();
     write!(stderr, "{} ", join_prompt(invitation))?;
@@ -3986,16 +3960,15 @@ fn confirmation_answer_is_yes(answer: &str) -> bool {
 
 fn write_nodes_table<W: Write>(
     writer: &mut W,
-    identity: &remuda_native::cluster::NodeIdentity,
-    registry: &remuda_native::cluster::Registry,
+    identity: &remuda::cluster::NodeIdentity,
+    registry: &remuda::cluster::Registry,
 ) -> std::io::Result<()> {
-    let aliases = remuda_native::cluster::control::node_aliases()?;
-    let table =
-        remuda_native::cluster::format_nodes_table_with_aliases(identity, registry, &aliases);
+    let aliases = remuda::cluster::control::node_aliases()?;
+    let table = remuda::cluster::format_nodes_table_with_aliases(identity, registry, &aliases);
     match writer.write_all(table.as_bytes()) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(error) => Err(error),
-        Ok(()) => match remuda_native::cluster::control::revoked_notice()? {
+        Ok(()) => match remuda::cluster::control::revoked_notice()? {
             Some(notice) => write_revocation_notice(writer, &notice),
             None => Ok(()),
         },
@@ -4004,11 +3977,11 @@ fn write_nodes_table<W: Write>(
 
 fn write_revocation_notice<W: Write>(
     writer: &mut W,
-    notice: &remuda_native::cluster::control::RevokedNotice,
+    notice: &remuda::cluster::control::RevokedNotice,
 ) -> std::io::Result<()> {
     let text = format!(
         "This node was revoked by {} at {}.\nNext: run `remuda cluster init --new-identity`, then ask an admitted machine for a new invite.\n",
-        remuda_native::cluster::node_label(&notice.by_fp),
+        remuda::cluster::node_label(&notice.by_fp),
         format_revocation_time(&notice.at)
     );
     match writer.write_all(text.as_bytes()) {
@@ -4094,7 +4067,7 @@ fn cluster_init_message(created: bool) -> &'static str {
     }
 }
 
-fn invite_message(line: &remuda_native::cluster::join_line::JoinLine) -> std::io::Result<String> {
+fn invite_message(line: &remuda::cluster::join_line::JoinLine) -> std::io::Result<String> {
     let encoded = line.encode()?;
     Ok(format!(
         "Invitation for one machine, valid 10 minutes. Run this on the other machine:\n\n  remuda cluster join '{}' '{}'\n\nFingerprint of this machine: {} (the other machine must show the same one)\n\nNext: after it joins, run `remuda cluster nodes` here to see it.",
@@ -4121,7 +4094,7 @@ fn next_step_listen() -> &'static str {
 }
 
 fn acquire_foreground_listener_host_lock() -> Result<std::fs::File, String> {
-    match remuda_native::cluster::try_acquire_listener_host_lock() {
+    match remuda::cluster::try_acquire_listener_host_lock() {
         Ok(lock) => Ok(lock),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             Err(foreground_listener_host_error().into())
@@ -4160,9 +4133,9 @@ mod cluster_cli_tests {
         JoinListenerStartOutcome, JoinRun, JOIN_INTERRUPTED, JOIN_INTERRUPT_SIGNAL,
     };
     #[cfg(unix)]
-    use remuda_native::cluster::join_line::JoinLine;
+    use remuda::cluster::join_line::JoinLine;
     #[cfg(unix)]
-    use remuda_native::cluster::listener_config::{ListenerBind, ListenerConfig};
+    use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
     #[cfg(unix)]
     use std::io::{Read, Write};
     #[cfg(unix)]
@@ -4221,7 +4194,7 @@ mod cluster_cli_tests {
             };
             std::env::set_var("HOME", &home);
             std::env::set_var("XDG_STATE_HOME", &state);
-            remuda_native::cluster::init().unwrap();
+            remuda::cluster::init().unwrap();
             environment
         }
     }
@@ -4433,7 +4406,7 @@ mod cluster_cli_tests {
             panic!("expected init --no-listen");
         };
         let off = super::cluster_init_listener_config(None, !no_listen);
-        remuda_native::cluster::listener_config::write(&off).unwrap();
+        remuda::cluster::listener_config::write(&off).unwrap();
         let daemon_path = environment.root.join("missing-daemon.sock");
         let mut restore_guard = JoinListenerRestoreGuard::new(&daemon_path, Some(off.clone()));
 
@@ -4443,10 +4416,7 @@ mod cluster_cli_tests {
             outcome,
             JoinListenerStartOutcome::Started(Ok(remuda_core::protocol::ListenerStatus::Off))
         ));
-        assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
-            Some(off)
-        );
+        assert_eq!(remuda::cluster::listener_config::read().unwrap(), Some(off));
         assert!(!daemon_path.exists(), "join unexpectedly started a daemon");
     }
 
@@ -4463,12 +4433,12 @@ mod cluster_cli_tests {
             enabled: false,
             ..snapshot.clone()
         };
-        remuda_native::cluster::listener_config::write(&snapshot).unwrap();
+        remuda::cluster::listener_config::write(&snapshot).unwrap();
         let daemon_path = _environment.root.join("missing-daemon.sock");
         let mut restore_guard = JoinListenerRestoreGuard::new(&daemon_path, Some(snapshot.clone()));
 
         // A completed `cluster listen --off` after join's initial snapshot.
-        remuda_native::cluster::listener_config::write(&disabled).unwrap();
+        remuda::cluster::listener_config::write(&disabled).unwrap();
         let outcome = start_join_listener(&daemon_path, &mut restore_guard, Some(&snapshot), None);
 
         assert!(matches!(
@@ -4476,14 +4446,14 @@ mod cluster_cli_tests {
             JoinListenerStartOutcome::Started(Ok(remuda_core::protocol::ListenerStatus::Off))
         ));
         assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
+            remuda::cluster::listener_config::read().unwrap(),
             Some(disabled.clone())
         );
 
         // Rollback after the interleaving must retain the newer disabled setting.
         restore_join_listener(&mut restore_guard);
         assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
+            remuda::cluster::listener_config::read().unwrap(),
             Some(ListenerConfig {
                 enabled: false,
                 bind: ListenerBind::Auto,
@@ -4491,10 +4461,10 @@ mod cluster_cli_tests {
             })
         );
 
-        remuda_native::cluster::listener_config::remove().unwrap();
+        remuda::cluster::listener_config::remove().unwrap();
         let empty_snapshot = None;
         let mut restore_guard = JoinListenerRestoreGuard::new(&daemon_path, empty_snapshot);
-        remuda_native::cluster::listener_config::write(&disabled).unwrap();
+        remuda::cluster::listener_config::write(&disabled).unwrap();
         let outcome = start_join_listener(&daemon_path, &mut restore_guard, None, None);
         assert!(matches!(
             outcome,
@@ -4502,7 +4472,7 @@ mod cluster_cli_tests {
         ));
         restore_join_listener(&mut restore_guard);
         assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
+            remuda::cluster::listener_config::read().unwrap(),
             Some(disabled)
         );
     }
@@ -4520,7 +4490,7 @@ mod cluster_cli_tests {
         let outcome = start_join_listener(&daemon_path, &mut restore_guard, None, None);
 
         assert!(matches!(outcome, JoinListenerStartOutcome::Started(Err(_))));
-        assert!(remuda_native::cluster::listener_config::read()
+        assert!(remuda::cluster::listener_config::read()
             .unwrap()
             .is_some_and(|config| config.enabled));
         assert!(!daemon_path.exists(), "test unexpectedly started a daemon");
@@ -4535,7 +4505,7 @@ mod cluster_cli_tests {
             bind: ListenerBind::Auto,
             allow_public: false,
         };
-        remuda_native::cluster::listener_config::write(&join_config).unwrap();
+        remuda::cluster::listener_config::write(&join_config).unwrap();
         let daemon_path = environment.root.join("missing-daemon.sock");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut guard = JoinListenerRestoreGuard::new(&daemon_path, None);
@@ -4543,10 +4513,7 @@ mod cluster_cli_tests {
             panic!("simulate join panic");
         }));
         assert!(result.is_err());
-        assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
-            None
-        );
+        assert_eq!(remuda::cluster::listener_config::read().unwrap(), None);
     }
 
     #[cfg(unix)]
@@ -4578,7 +4545,7 @@ mod cluster_cli_tests {
             bind: ListenerBind::Explicit("127.0.0.2:7441".parse().unwrap()),
             allow_public: false,
         };
-        remuda_native::cluster::listener_config::write(&snapshot).unwrap();
+        remuda::cluster::listener_config::write(&snapshot).unwrap();
         let daemon_path = std::path::Path::new("missing.sock");
         let mut restore_guard = JoinListenerRestoreGuard::new(daemon_path, Some(snapshot.clone()));
 
@@ -4589,13 +4556,13 @@ mod cluster_cli_tests {
 
         assert!(matches!(start, JoinListenerStartOutcome::Started(Err(_))));
         assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
+            remuda::cluster::listener_config::read().unwrap(),
             Some(snapshot.clone())
         );
         let rollback_message = restore_join_listener(&mut restore_guard).unwrap_or_default();
         assert!(!rollback_message.contains("listener config changed during join"));
         assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
+            remuda::cluster::listener_config::read().unwrap(),
             Some(snapshot)
         );
     }
@@ -4622,10 +4589,7 @@ mod cluster_cli_tests {
         let rendered = render_join_listener_start_error(&error);
         assert!(rendered.contains("identity.key"), "{rendered}");
         assert!(rendered.contains("Next: remuda cluster init"), "{rendered}");
-        assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
-            None
-        );
+        assert_eq!(remuda::cluster::listener_config::read().unwrap(), None);
     }
 
     #[cfg(unix)]
@@ -4685,7 +4649,7 @@ mod cluster_cli_tests {
         let _handler = JoinInterruptHandler::install().unwrap();
 
         let outcome = finish_join_listener_start(&mut restore_guard, |_| {
-            remuda_native::cluster::listener_config::write(&join_config).unwrap();
+            remuda::cluster::listener_config::write(&join_config).unwrap();
             assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
             Ok(ListenerStatus::On {
                 addr: "127.0.0.1:7441".parse().unwrap(),
@@ -4696,7 +4660,7 @@ mod cluster_cli_tests {
         });
 
         assert_eq!(
-            remuda_native::cluster::listener_config::read().unwrap(),
+            remuda::cluster::listener_config::read().unwrap(),
             None,
             "listener config was not restored after cancellation during start"
         );
@@ -4978,7 +4942,7 @@ mod cluster_cli_tests {
         let address = parse_addr_default_port("192.168.1.20").unwrap();
         assert_eq!(
             address.port(),
-            remuda_native::net::advertise_addr::CLUSTER_DEFAULT_PORT
+            remuda::net::advertise_addr::CLUSTER_DEFAULT_PORT
         );
     }
 
@@ -4986,7 +4950,7 @@ mod cluster_cli_tests {
     #[test]
     fn foreground_listener_conflict_has_an_actionable_next_step() {
         let _environment = ForegroundListenerLockEnvironment::new();
-        let _daemon_host_lock = remuda_native::cluster::try_acquire_listener_host_lock().unwrap();
+        let _daemon_host_lock = remuda::cluster::try_acquire_listener_host_lock().unwrap();
         assert_eq!(
             acquire_foreground_listener_host_lock().unwrap_err(),
             "the cluster listener already runs in the remuda daemon (Next: remuda cluster to see it)"
@@ -5011,14 +4975,12 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_join_address_without_port_uses_default() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let line = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let line = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         }
         .encode()
         .unwrap();
@@ -5043,7 +5005,7 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_unquoted_join_line_has_quote_hint() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
         let bearer = "BEARER_TOKEN_MUST_NOT_APPEAR_71d9";
         let actual = invalid_reason(&[
             "join",
@@ -5239,14 +5201,12 @@ mod cluster_cli_tests {
             }
         );
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let line = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let line = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         }
         .encode()
         .unwrap();
@@ -5263,14 +5223,12 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_join_accepts_optional_client_endpoint() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let line = invitation.encode().unwrap();
         assert!(matches!(
@@ -5306,14 +5264,12 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_join_accepts_line_without_fingerprint() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let line = invitation.encode().unwrap();
         assert!(matches!(
@@ -5329,14 +5285,12 @@ mod cluster_cli_tests {
     #[test]
     fn invite_message_prints_a_shell_parseable_join_command_and_next_step() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let output = invite_message(&invitation).unwrap();
         let command = output
@@ -5368,16 +5322,14 @@ mod cluster_cli_tests {
     #[test]
     fn join_prompt_shows_fingerprint_and_address_without_token() {
         let key = [7; 32];
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
-            issuer_fingerprint: remuda_native::cluster::encoding::fingerprint(&key),
+            issuer_fingerprint: remuda::cluster::encoding::fingerprint(&key),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let prompt = join_prompt(&invitation);
-        let node = remuda_native::cluster::node_label(&invitation.issuer_fingerprint);
+        let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
         assert!(prompt.contains(&format!("Joining {node} at 192.0.2.4:9443")));
         assert!(prompt.contains(&invitation.issuer_fingerprint));
         assert!(prompt.contains(
@@ -5389,15 +5341,13 @@ mod cluster_cli_tests {
     #[test]
     fn join_success_message_identifies_the_pinned_issuer_without_the_token() {
         let key = [7; 32];
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
-            issuer_fingerprint: remuda_native::cluster::encoding::fingerprint(&key),
+            issuer_fingerprint: remuda::cluster::encoding::fingerprint(&key),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
-        let node = remuda_native::cluster::node_label(&invitation.issuer_fingerprint);
+        let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
         let message = join_success_message(&invitation, &invitation.issuer_fingerprint);
         assert_eq!(
             message,
@@ -5473,7 +5423,7 @@ mod cluster_cli_tests {
 
     #[test]
     fn revoked_notice_keeps_local_time_and_recovery_next_step() {
-        let notice = remuda_native::cluster::control::RevokedNotice {
+        let notice = remuda::cluster::control::RevokedNotice {
             by_fp: "SHA256:issuer".into(),
             at: "1790743860".into(),
         };
@@ -5518,16 +5468,15 @@ mod cluster_cli_tests {
     #[test]
     #[allow(clippy::disallowed_types)]
     fn mismatched_join_pin_fails_before_connecting() {
-        let keypair =
-            remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-                .generate_keypair()
-                .unwrap();
-        let expected = remuda_native::cluster::encoding::fingerprint(&keypair.public);
+        let keypair = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
+        let expected = remuda::cluster::encoding::fingerprint(&keypair.public);
         let invitation = JoinLine {
             issuer_addr: "127.0.0.1:9".parse().unwrap(),
             issuer_fingerprint: expected.clone(),
             issuer_static_pubkey: keypair.public.as_slice().try_into().unwrap(),
-            token: Zeroizing::new(remuda_native::cluster::encoding::encode_base64(&[9; 32])),
+            token: Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -5942,7 +5891,7 @@ mod cluster_cli_tests {
                 Ok(())
             }
         }
-        let identity = remuda_native::cluster::NodeIdentity {
+        let identity = remuda::cluster::NodeIdentity {
             node_name: "node-local".into(),
             node_fp: "SHA256:local".into(),
             static_pubkey: vec![],
@@ -5950,7 +5899,7 @@ mod cluster_cli_tests {
         assert!(write_nodes_table(
             &mut BrokenPipe,
             &identity,
-            &remuda_native::cluster::Registry::default()
+            &remuda::cluster::Registry::default()
         )
         .is_ok());
     }
@@ -5981,15 +5930,15 @@ fn run_session(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             cwd: None,
             env: None,
         };
-        match remuda_native::client::request(path, &request) {
+        match remuda::client::request(path, &request) {
             Ok(Response::Value(made)) => ride(path, &made),
             other => fail(describe(other)),
         }
     })
 }
 
-fn run_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
+fn run_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(), options: vec![],
         verbs: vec![VerbSpec {
@@ -6006,14 +5955,14 @@ fn run_cli_spec() -> remuda_native::cli_parse::Spec {
 fn simple_cli_spec(
     verb: &str,
     about: &str,
-    args: Vec<remuda_native::cli_parse::ArgSpec>,
-    options: Vec<remuda_native::cli_parse::OptionSpec>,
+    args: Vec<remuda::cli_parse::ArgSpec>,
+    options: Vec<remuda::cli_parse::OptionSpec>,
     next: &str,
-) -> remuda_native::cli_parse::Spec {
-    remuda_native::cli_parse::Spec {
+) -> remuda::cli_parse::Spec {
+    remuda::cli_parse::Spec {
         name: "remuda".into(),
         options: vec![],
-        verbs: vec![remuda_native::cli_parse::VerbSpec {
+        verbs: vec![remuda::cli_parse::VerbSpec {
             name: verb.into(),
             about: about.into(),
             usage: None,
@@ -6038,8 +5987,8 @@ fn cli_positional_words<'a>(
     }
 }
 
-fn attach_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec};
+fn attach_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, OptionSpec};
     simple_cli_spec(
         "attach",
         "Attach to a session. Mouse reporting defaults to on. Example: remuda attach editor",
@@ -6098,7 +6047,7 @@ fn ride(path: &Path, name: &str) -> ExitCode {
 }
 
 fn ride_with_mouse(path: &Path, name: &str, mouse: bool) -> ExitCode {
-    match remuda_native::client::attach_with_mouse(path, name, mouse) {
+    match remuda::client::attach_with_mouse(path, name, mouse) {
         Ok(Left::Detached) => {
             eprintln!(
                 "remuda: detached from {name} — still running, `remuda attach {name}` to go back"
@@ -6106,7 +6055,7 @@ fn ride_with_mouse(path: &Path, name: &str, mouse: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Left::Exited) => {
-            use remuda_native::client::{aftermath, Aftermath};
+            use remuda::client::{aftermath, Aftermath};
             match aftermath(path, name) {
                 Aftermath::Running => eprintln!(
                     "remuda: the attach ended (a reload, a restart or an input failure); {name} is still running, `remuda attach {name}` to go back"
@@ -6128,7 +6077,7 @@ fn ride_with_mouse(path: &Path, name: &str, mouse: bool) -> ExitCode {
 /// daemon knows whether it was started with REMUDA_KEEP_EXITED, and `List` is
 /// where an exited session is dropped, so this reads the answer it just made.
 fn fate(path: &Path, name: &str) -> String {
-    match remuda_native::client::request(path, &Request::List) {
+    match remuda::client::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) if sessions.iter().any(|s| s.name == name) => {
             "kept as dead, its last screen is in `remuda ls`".into()
         }
@@ -6145,7 +6094,7 @@ fn stop(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         Err(code) => return code,
     };
     let force = cli_flag(&values, "force");
-    match remuda_native::ipc::connect(path) {
+    match remuda::ipc::connect(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => return fail(error),
         Err(error)
@@ -6199,8 +6148,8 @@ fn stop(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     }
 }
 
-fn stop_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{OptionSpec, Spec, VerbSpec};
+fn stop_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{OptionSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -6230,14 +6179,14 @@ fn stop_cli_preflight(argv: &[&str]) -> Option<ExitCode> {
 }
 
 fn parse_top_level_cli(
-    spec: &remuda_native::cli_parse::Spec,
+    spec: &remuda::cli_parse::Spec,
     verb: &str,
     args: &[&str],
 ) -> Result<serde_json::Map<String, serde_json::Value>, ExitCode> {
     let words = std::iter::once(verb)
         .chain(args.iter().copied())
         .collect::<Vec<_>>();
-    let report = remuda_native::cli_parse::parse(spec, &words);
+    let report = remuda::cli_parse::parse(spec, &words);
     if report.ok {
         return Ok(report.values);
     }
@@ -6260,7 +6209,7 @@ fn cli_flag(values: &serde_json::Map<String, serde_json::Value>, name: &str) -> 
 }
 
 fn session_count(path: &Path) -> usize {
-    match remuda_native::client::request(path, &Request::List) {
+    match remuda::client::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) => sessions.len(),
         _ => 0,
     }
@@ -6275,7 +6224,7 @@ fn stop_notice(sessions: usize) -> String {
 /// process and scrollback and the whole Lua image with it, so an empty herd is
 /// the only case that goes without asking.
 fn confirm_losses(path: &Path) -> Result<(), String> {
-    let live = match remuda_native::client::request(path, &Request::List) {
+    let live = match remuda::client::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) => sessions,
         // It cannot even list. That is itself the reason someone typed this.
         _ => return Ok(()),
@@ -6309,7 +6258,7 @@ fn confirm_losses(path: &Path) -> Result<(), String> {
 }
 
 fn stop_daemon(path: &Path, shutdown: Request) -> Result<(), String> {
-    let asked = remuda_native::client::request(path, &shutdown);
+    let asked = remuda::client::request(path, &shutdown);
     if !matches!(&asked, Ok(Response::Ok)) {
         return Err(match asked {
             Ok(Response::Error(reason)) => reason,
@@ -6321,7 +6270,7 @@ fn stop_daemon(path: &Path, shutdown: Request) -> Result<(), String> {
     // The daemon closes host-backed sessions (up to 5 s) before it lets go.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
-        if remuda_native::ipc::connect(path).is_err() {
+        if remuda::ipc::connect(path).is_err() {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -6357,10 +6306,10 @@ fn version_skew(argv: &[&str], path: &Path) -> Result<Option<String>, String> {
     {
         return Ok(None);
     }
-    if remuda_native::ipc::connect(path).is_err() {
+    if remuda::ipc::connect(path).is_err() {
         return Ok(None);
     }
-    match remuda_native::client::request(path, &Request::Version) {
+    match remuda::client::request(path, &Request::Version) {
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Err(error.to_string()),
         response => Ok(skew_notice(response)),
     }
@@ -6483,7 +6432,7 @@ const UPGRADE_NEXT: &str = "Next: run `remuda --version` to check the installed 
 /// Move the running daemon onto the build just installed (#713).
 #[cfg(unix)]
 fn after_upgrade(path: &Path, no_reload: bool) -> ExitCode {
-    use remuda_native::reload::upgrade::{self, AfterUpgrade};
+    use remuda::reload::upgrade::{self, AfterUpgrade};
     if no_reload {
         eprintln!(
             "The running daemon keeps the old version.\nNext: run `remuda reload` to move it and its sessions onto the new one; `remuda reload --check` says first whether it can."
@@ -6542,8 +6491,8 @@ fn after_upgrade(_path: &Path, _no_reload: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn upgrade_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{OptionSpec, Spec, VerbSpec};
+fn upgrade_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{OptionSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -6581,7 +6530,7 @@ fn upgrade_cli_parse(args: &[&str]) -> Result<(Option<String>, bool), ExitCode> 
     let words = std::iter::once("upgrade")
         .chain(args.iter().copied())
         .collect::<Vec<_>>();
-    let report = remuda_native::cli_parse::parse(&upgrade_cli_spec(), &words);
+    let report = remuda::cli_parse::parse(&upgrade_cli_spec(), &words);
     if !report.ok {
         if report.kind.as_deref() == Some("help") {
             print!("{UPGRADE_HELP}");
@@ -6620,8 +6569,8 @@ fn upgrade_cli_preflight(argv: &[&str]) -> Option<ExitCode> {
         .flatten()
 }
 
-fn send_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::ArgSpec;
+fn send_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::ArgSpec;
     simple_cli_spec("send", "Send one instruction to a session, followed by Enter. Example: remuda send agent Read the README", vec![
         ArgSpec { name: "NAME".into(), help: "Target session".into(), multiple: false, required: true },
         ArgSpec { name: "TEXT".into(), help: "Instruction text (joined with spaces)".into(), multiple: true, required: false },
@@ -6652,7 +6601,7 @@ fn run_internal_command(argv: &[&str]) -> Option<ExitCode> {
     match argv.first().copied() {
         Some("_latest-index") => Some(run_latest_index(&argv[1..])),
         #[cfg(unix)]
-        Some(remuda_native::reload::CANDIDATE_VERB) => Some(run_reload_candidate(&argv[1..])),
+        Some(remuda::reload::CANDIDATE_VERB) => Some(run_reload_candidate(&argv[1..])),
         _ => None,
     }
 }
@@ -6664,17 +6613,17 @@ fn run_reload_candidate(args: &[&str]) -> ExitCode {
     let [socket] = args else {
         return fail(format!(
             "usage: remuda {} SOCKET (started by the daemon)",
-            remuda_native::reload::CANDIDATE_VERB
+            remuda::reload::CANDIDATE_VERB
         ));
     };
-    let error = remuda_native::reload::reexec_as_daemon(Path::new(socket));
+    let error = remuda::reload::reexec_as_daemon(Path::new(socket));
     eprintln!("remuda: reload candidate keeps its verb name: {error}");
     reload_candidate(Path::new(socket))
 }
 
 #[cfg(unix)]
 fn reload_candidate(socket: &Path) -> ExitCode {
-    match remuda_native::reload::candidate(socket) {
+    match remuda::reload::candidate(socket) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(format!("reload candidate: {error}")),
     }
@@ -6697,7 +6646,7 @@ fn doc_cli_preflight(argv: &[&str]) -> Option<ExitCode> {
 /// Internal release-workflow command. Reuse dist::is_newer so publication and
 /// update notices order channel versions identically.
 fn run_latest_index(args: &[&str]) -> ExitCode {
-    use remuda_native::cli_parse::ArgSpec;
+    use remuda::cli_parse::ArgSpec;
     let spec = simple_cli_spec(
         "_latest-index",
         "Internal release index updater",
@@ -6799,8 +6748,8 @@ struct CheckedCliFlags {
     args: Vec<String>,
 }
 
-fn dispatch_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
+fn dispatch_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
     let option = |long: &str, short: Option<char>, value: Option<&str>, help: &str| OptionSpec {
         long: long.into(),
         short,
@@ -6855,7 +6804,7 @@ fn checked_cli_flags(args: &[String]) -> Result<CheckedCliFlags, ExitCode> {
     let mut words = vec!["__dispatch".to_owned()];
     words.extend(args.iter().cloned());
     let argv = words.iter().map(String::as_str).collect::<Vec<_>>();
-    let report = remuda_native::cli_parse::parse_passthrough_with_opaque_values(
+    let report = remuda::cli_parse::parse_passthrough_with_opaque_values(
         &dispatch_cli_spec(),
         &argv,
         &["eval"],
@@ -6919,8 +6868,7 @@ fn checked_cli_flags(args: &[String]) -> Result<CheckedCliFlags, ExitCode> {
         args = vec!["--version".into()];
     }
     if let Err(message) = validate_stdin_placement(&args, stdin_enabled, |name| {
-        remuda_native::packages::valid_component(name)
-            && remuda_native::packages::has_subcommand(name)
+        remuda::packages::valid_component(name) && remuda::packages::has_subcommand(name)
     }) {
         return Err(fail(message));
     }
@@ -6939,7 +6887,7 @@ fn validate_stdin_placement(
     has_subcommand: impl Fn(&str) -> bool,
 ) -> Result<(), &'static str> {
     let first_is_mod = args.first().is_some_and(|command| {
-        remuda_native::packages::valid_component(command) && has_subcommand(command)
+        remuda::packages::valid_component(command) && has_subcommand(command)
     });
     if stdin_enabled && !first_is_mod {
         return Err("--stdin is only valid before an installed mod command");
@@ -6973,12 +6921,12 @@ fn with_extension_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCod
 
 /// Run a read-only command only against a daemon that already exists.
 fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode) -> ExitCode {
-    match remuda_native::ipc::connect(path) {
+    match remuda::ipc::connect(path) {
         Ok(_) => f(path),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
             fail(error)
         }
-        Err(error) if remuda_native::ipc::may_start_daemon(path, &error) => fail(format!(
+        Err(error) if remuda::ipc::may_start_daemon(path, &error) => fail(format!(
             "no daemon running for {server:?} (socket {}); start one with remuda run ... or remuda -e ...",
             path.display(),
         )),
@@ -6992,9 +6940,9 @@ fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode
 /// Connect, or start the daemon when nothing proves one is running. The one
 /// place a connect error is worded, so no caller blames a daemon that isn't.
 fn ensure_daemon(server: &str, path: &Path) -> Result<(), String> {
-    match remuda_native::ipc::connect(path) {
+    match remuda::ipc::connect(path) {
         Ok(_) => Ok(()),
-        Err(error) if remuda_native::ipc::may_start_daemon(path, &error) => {
+        Err(error) if remuda::ipc::may_start_daemon(path, &error) => {
             if server == "default"
                 && (std::env::var_os("REMUDA_SESSION_ID").is_some()
                     || std::env::var_os("REMUDA_SESSION_CAPABILITY").is_some())
@@ -7018,15 +6966,15 @@ fn ensure_daemon(server: &str, path: &Path) -> Result<(), String> {
 /// Run an installed mod's entry file in the daemon's image. Resolves through
 /// the same resolver as the `remuda.exec()` Lua binding, so there is one list.
 fn exec_command(path: &Path, name: &str) -> ExitCode {
-    match remuda_native::packages::resolve(name) {
+    match remuda::packages::resolve(name) {
         Err(error) => fail(error),
         Ok(None) => fail(format!("no such package: {name}")),
         // Through the image's loader, not the entry as a plain chunk: that
         // discarded a lifecycle mod's declaration, so it never activated (#98).
         // The wrapper gets its own chunk name; the mod's frames keep theirs.
         Ok(Some(_)) => {
-            let code = format!("remuda.exec({})", remuda_native::mcp::lua_string(name));
-            if let Err(error) = remuda_native::script::run_source(path, "=remuda exec", &code) {
+            let code = format!("remuda.exec({})", remuda::mcp::lua_string(name));
+            if let Err(error) = remuda::script::run_source(path, "=remuda exec", &code) {
                 return fail_exec(error);
             }
             wait_for_module_ready(path, name)
@@ -7055,16 +7003,15 @@ fn fail_exec(error: String) -> ExitCode {
 fn wait_for_module_ready(path: &Path, name: &str) -> ExitCode {
     let source = format!(
         "return remuda.json.encode(remuda._module_readiness({}))",
-        remuda_native::mcp::lua_string(name)
+        remuda::mcp::lua_string(name)
     );
     let mut deadline = None;
     loop {
         let checked_at = Instant::now();
-        let output =
-            match remuda_native::script::eval_source(path, "=remuda exec readiness", &source) {
-                Ok(output) => output,
-                Err(error) => return fail(error),
-            };
+        let output = match remuda::script::eval_source(path, "=remuda exec readiness", &source) {
+            Ok(output) => output,
+            Err(error) => return fail(error),
+        };
         let json = output
             .trim_end_matches('\n')
             .rsplit('\n')
@@ -7120,7 +7067,7 @@ fn extension_command(
     args: &[&str],
     stdin_enabled: bool,
 ) -> ExitCode {
-    let package = match remuda_native::packages::subcommand(command) {
+    let package = match remuda::packages::subcommand(command) {
         Ok(Some(package)) => package,
         Ok(None) => return fail(format!("no installed mod provides command {command}")),
         Err(error) => return fail(error),
@@ -7129,7 +7076,7 @@ fn extension_command(
     let words = std::iter::once(command)
         .chain(args.iter().copied())
         .collect::<Vec<_>>();
-    let report = remuda_native::cli_parse::parse_passthrough(&spec, &words);
+    let report = remuda::cli_parse::parse_passthrough(&spec, &words);
     if !report.ok {
         eprintln!("{}", report.text);
         return ExitCode::from(report.code as u8);
@@ -7167,7 +7114,7 @@ fn extension_command(
             {
                 return started;
             }
-            match remuda_native::tui::run(path, server, None) {
+            match remuda::tui::run(path, server, None) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(format!("tui: {error}")),
             }
@@ -7215,8 +7162,8 @@ fn extension_command(
     })
 }
 
-fn extension_cli_spec(command: &str) -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
+fn extension_cli_spec(command: &str) -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -7267,7 +7214,7 @@ fn extension_cli_spec(command: &str) -> remuda_native::cli_parse::Spec {
 /// Load the mod behind a command on its first use, and say so: loading runs
 /// the mod's `start` (#394). The policy is Lua's `_load_extension_command`.
 fn load_extension_command(path: &Path, command: &str, package: &str) -> Result<(), ExitCode> {
-    use remuda_native::text::strip_terminal_controls;
+    use remuda::text::strip_terminal_controls;
     // ponytail: one extra local round trip per mod subcommand, so the notice
     // can reach the caller's stderr; fold it into the dispatch reply if that
     // ever shows up in timings.
@@ -7277,7 +7224,7 @@ fn load_extension_command(path: &Path, command: &str, package: &str) -> Result<(
         serde_json::to_string(package).expect("mod name serializes"),
         std::env::var("REMUDA_RELOAD_SOURCE").as_deref() == Ok("1")
     );
-    match remuda_native::script::eval_source(path, "=remuda mod command", &load) {
+    match remuda::script::eval_source(path, "=remuda mod command", &load) {
         Ok(loaded) => {
             if loaded.trim_end() == "true" {
                 eprintln!("remuda: started mod {}", strip_terminal_controls(package));
@@ -7285,7 +7232,7 @@ fn load_extension_command(path: &Path, command: &str, package: &str) -> Result<(
             Ok(())
         }
         // The failure names the mod and quotes its own error text.
-        Err(error) => Err(match remuda_native::image::typed_failure_message(&error) {
+        Err(error) => Err(match remuda::image::typed_failure_message(&error) {
             Some((code, text)) => {
                 for line in text.lines() {
                     eprintln!("{}", strip_terminal_controls(line));
@@ -7378,8 +7325,7 @@ fn daemon_start_error(path: &Path, stderr_path: &Path, offset: u64, separator: &
 /// Report live sessions separately from registrations whose host could not
 /// be reached. An unavailable session stays visible for inspection.
 fn report_started_daemon(server: &str, path: &Path) {
-    let Ok(Response::Sessions(sessions)) = remuda_native::client::request(path, &Request::List)
-    else {
+    let Ok(Response::Sessions(sessions)) = remuda::client::request(path, &Request::List) else {
         eprintln!("remuda: started a daemon for {server:?}; could not verify session state");
         return;
     };
@@ -7392,7 +7338,7 @@ fn report_started_daemon(server: &str, path: &Path) {
             running.push(session.name);
         }
     }
-    let inventory = remuda_native::client::request(path, &Request::SessionHostReservations);
+    let inventory = remuda::client::request(path, &Request::SessionHostReservations);
     match inventory {
         Ok(Response::Value(names)) => {
             if let Ok(names) = serde_json::from_str::<Vec<String>>(&names) {
@@ -7530,7 +7476,7 @@ fn start_daemon(server: &str, path: &Path) -> Result<(), String> {
             &mut observed_log_bytes,
             &mut announced_lock_wait,
         );
-        if remuda_native::ipc::connect(path).is_ok() {
+        if remuda::ipc::connect(path).is_ok() {
             // "remuda should always come up in daemon mode" — it already did.
             // What was missing was the line saying so.
             report_started_daemon(server, path);
@@ -7573,7 +7519,7 @@ fn open_unix_daemon_log(path: &Path) -> std::io::Result<fs::File> {
 /// The three-line list a person reads; also what `remuda ls` was inlining
 /// before `main` grew past clippy's line budget with `close` added.
 fn list_sessions(path: &Path, json: bool) -> ExitCode {
-    match remuda_native::client::request(path, &Request::List) {
+    match remuda::client::request(path, &Request::List) {
         Ok(Response::Sessions(sessions)) if json => match sessions_json(&sessions) {
             Ok(text) => {
                 println!("{text}");
@@ -7648,7 +7594,7 @@ fn resize_session(path: &Path, name: &str, cols: &str, rows: &str) -> ExitCode {
         name: name.to_string(),
         size,
     };
-    match remuda_native::client::request(path, &request) {
+    match remuda::client::request(path, &request) {
         Ok(Response::Ok) => ExitCode::SUCCESS,
         Ok(Response::Error(error)) => fail(error),
         other => fail(format!("resize failed: {}", describe(other))),
@@ -7675,8 +7621,8 @@ fn resize_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     with_existing_daemon(server, path, |path| resize_session(path, name, cols, rows))
 }
 
-fn resize_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, Spec, VerbSpec};
+fn resize_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -7747,7 +7693,7 @@ fn eval_mod_command_once(path: &Path, code: &str) -> ExitCode {
 }
 
 fn eval_request(path: &Path, code: &str, name: Option<&str>, mod_command: bool) -> ExitCode {
-    match remuda_native::client::request_with_secret_prompts(
+    match remuda::client::request_with_secret_prompts(
         path,
         &Request::Eval {
             code: code.to_string(),
@@ -7767,8 +7713,8 @@ fn eval_request(path: &Path, code: &str, name: Option<&str>, mod_command: bool) 
         }) => {
             use std::io::Write;
             let (Ok(stdout), Ok(stderr)) = (
-                remuda_native::cluster::encoding::decode_base64(&stdout_base64),
-                remuda_native::cluster::encoding::decode_base64(&stderr_base64),
+                remuda::cluster::encoding::decode_base64(&stdout_base64),
+                remuda::cluster::encoding::decode_base64(&stderr_base64),
             ) else {
                 return fail("invalid deferred command output encoding");
             };
@@ -7791,7 +7737,7 @@ fn eval_request(path: &Path, code: &str, name: Option<&str>, mod_command: bool) 
 }
 
 fn fail_mod_command(message: &str) -> ExitCode {
-    use remuda_native::text::strip_terminal_controls;
+    use remuda::text::strip_terminal_controls;
 
     let clean_lines = |text: &str| {
         text.lines()
@@ -7799,7 +7745,7 @@ fn fail_mod_command(message: &str) -> ExitCode {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    if let Some((code, text)) = remuda_native::image::typed_failure_message(message) {
+    if let Some((code, text)) = remuda::image::typed_failure_message(message) {
         eprintln!("{}", clean_lines(text));
         return ExitCode::from(code);
     }
@@ -7834,7 +7780,7 @@ fn doc_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         .unwrap_or("rst");
     let encoded = serde_json::to_string(format).expect("format names are valid strings");
     with_existing_daemon(server, path, |path| {
-        match remuda_native::client::request(
+        match remuda::client::request(
             path,
             &Request::Eval {
                 code: format!("return remuda._registry_dump({encoded})"),
@@ -7850,8 +7796,8 @@ fn doc_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     })
 }
 
-fn doc_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{OptionSpec, Spec, VerbSpec};
+fn doc_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{OptionSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -7903,13 +7849,10 @@ fn cli_usage_error(
 
 fn reload_mod_in_daemon(server: &str, path: &Path, name: &str) -> Result<(), String> {
     ensure_daemon(server, path)?;
-    match remuda_native::client::request(
+    match remuda::client::request(
         path,
         &Request::Eval {
-            code: format!(
-                "return remuda.reload({})",
-                remuda_native::mcp::lua_string(name)
-            ),
+            code: format!("return remuda.reload({})", remuda::mcp::lua_string(name)),
             name: None,
         },
     )
@@ -7921,8 +7864,8 @@ fn reload_mod_in_daemon(server: &str, path: &Path, name: &str) -> Result<(), Str
     }
 }
 
-fn mod_cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
+fn mod_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
 
     let option = |long: &str, value: Option<&str>, help: &str| OptionSpec {
         long: long.into(),
@@ -8023,7 +7966,7 @@ fn mod_cli_parse(
     let mut words = Vec::with_capacity(args.len() + 1);
     words.push(verb);
     words.extend_from_slice(args);
-    let report = remuda_native::cli_parse::parse(&mod_cli_spec(), &words);
+    let report = remuda::cli_parse::parse(&mod_cli_spec(), &words);
     if !report.ok {
         if report.kind.as_deref() == Some("help") {
             println!("{}", report.text);
@@ -8103,7 +8046,7 @@ where
 }
 
 fn install_reload_lines<R>(
-    report: &remuda_native::packages::InstallReport,
+    report: &remuda::packages::InstallReport,
     reload: R,
 ) -> Result<Vec<String>, String>
 where
@@ -8130,7 +8073,7 @@ where
 }
 
 fn update_reload_lines<R>(
-    report: &remuda_native::packages::InstallReport,
+    report: &remuda::packages::InstallReport,
     reload: R,
 ) -> Result<Vec<String>, String>
 where
@@ -8165,7 +8108,7 @@ fn mod_install_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let reference = values.get("ref").and_then(serde_json::Value::as_str);
     let force = mod_cli_flag(&values, "force");
     let reload = mod_cli_flag(&values, "reload");
-    match remuda_native::packages::install(repository, reference, force) {
+    match remuda::packages::install(repository, reference, force) {
         Ok(report) => {
             if reload {
                 match install_reload_lines(&report, || {
@@ -8210,7 +8153,7 @@ fn mod_list_command(args: &[&str]) -> ExitCode {
         .get("format")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("rst");
-    let manifests = match remuda_native::packages::manifests() {
+    let manifests = match remuda::packages::manifests() {
         Ok(manifests) => manifests,
         Err(error) => return fail(error),
     };
@@ -8274,7 +8217,7 @@ fn mod_info_command(args: &[&str]) -> ExitCode {
         .get("format")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("rst");
-    let manifest = match remuda_native::packages::manifest(name) {
+    let manifest = match remuda::packages::manifest(name) {
         Ok(Some(manifest)) => manifest,
         Ok(None) => return fail(format!("no such mod: {name}")),
         Err(error) => return fail(error),
@@ -8315,7 +8258,7 @@ fn mod_info_command(args: &[&str]) -> ExitCode {
 }
 
 fn mod_update_all() -> ExitCode {
-    match remuda_native::packages::update_all() {
+    match remuda::packages::update_all() {
         Ok(batch) => {
             for report in &batch.updated {
                 println!(
@@ -8362,7 +8305,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let name = values.get("NAME").and_then(serde_json::Value::as_str);
     let reload = mod_cli_flag(&values, "reload");
     if all && reload {
-        let manifests = match remuda_native::packages::manifests() {
+        let manifests = match remuda::packages::manifests() {
             Ok(manifests) => manifests,
             Err(error) => return fail(error),
         };
@@ -8380,9 +8323,9 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     }
     let name = name.expect("validated single mod name");
     let result = if reload {
-        match remuda_native::packages::manifest(name) {
+        match remuda::packages::manifest(name) {
             Ok(Some(manifest)) if manifest.lifecycle.is_some() => {
-                remuda_native::packages::update_lifecycle(name)
+                remuda::packages::update_lifecycle(name)
             }
             Ok(Some(_)) => {
                 return fail(format!(
@@ -8394,7 +8337,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) => return fail(error),
         }
     } else {
-        remuda_native::packages::update(name)
+        remuda::packages::update(name)
     };
     match result {
         Ok(report) => {
@@ -8431,7 +8374,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     }
 }
 
-fn all_reload_not_attempted_names(manifests: &[remuda_native::packages::Manifest]) -> Vec<String> {
+fn all_reload_not_attempted_names(manifests: &[remuda::packages::Manifest]) -> Vec<String> {
     manifests
         .iter()
         .map(|manifest| manifest.name.clone())
@@ -8452,7 +8395,7 @@ fn mod_remove_command(args: &[&str]) -> ExitCode {
         Err(code) => return code,
     };
     let name = mod_cli_string(&values, "NAME");
-    match remuda_native::packages::remove(name) {
+    match remuda::packages::remove(name) {
         Ok(report) => {
             println!(
                 "removed mod {} from {}",
@@ -8471,7 +8414,7 @@ fn mod_remove_command(args: &[&str]) -> ExitCode {
 #[cfg(test)]
 mod mod_update_tests {
     use super::all_reload_not_attempted_names;
-    use remuda_native::packages::Manifest;
+    use remuda::packages::Manifest;
 
     #[test]
     fn batch_reload_policy_leaves_mixed_lifecycle_and_legacy_mods_unattempted() {
@@ -8783,7 +8726,7 @@ mod declared_cli_tests {
             let words = std::iter::once("__dispatch")
                 .chain(args.iter().copied())
                 .collect::<Vec<_>>();
-            remuda_native::cli_parse::parse_passthrough(&dispatch_cli_spec(), &words)
+            remuda::cli_parse::parse_passthrough(&dispatch_cli_spec(), &words)
         };
         let valid = parse(&["--stdin", "butler", "inbox"]);
         assert!(valid.ok);
@@ -8869,7 +8812,7 @@ mod declared_cli_tests {
             cli_positional_words(&values, "TEXT").join(" "),
             "read the README"
         );
-        let report = remuda_native::cli_parse::parse(&send_cli_spec(), &["send", "--help"]);
+        let report = remuda::cli_parse::parse(&send_cli_spec(), &["send", "--help"]);
         assert_eq!(report.kind.as_deref(), Some("help"));
         assert!(report.text.contains("remuda send NAME TEXT"));
         assert!(report
@@ -8887,13 +8830,13 @@ fn mod_test_command(args: &[&str]) -> ExitCode {
         Err(code) => return code,
     };
     let path = mod_cli_string(&values, "PATH");
-    match remuda_native::packages::test_path(Path::new(path)) {
+    match remuda::packages::test_path(Path::new(path)) {
         Ok(spec) => {
             println!(
                 "valid mod {} {} ({})",
                 spec.name,
                 spec.version,
-                remuda_native::packages::LUA_API_VERSION
+                remuda::packages::LUA_API_VERSION
             );
             ExitCode::SUCCESS
         }
@@ -8904,7 +8847,7 @@ fn mod_test_command(args: &[&str]) -> ExitCode {
 #[cfg(test)]
 mod mod_cli_tests {
     use super::mod_cli_spec;
-    use remuda_native::cli_parse::{parse, Report};
+    use remuda::cli_parse::{parse, Report};
 
     fn parse_mod(words: &[&str]) -> Report {
         parse(&mod_cli_spec(), words)
@@ -8937,8 +8880,8 @@ mod mod_cli_tests {
 
     #[test]
     fn install_reload_failure_names_commit_and_update_failure_wording_is_unchanged() {
-        let report = remuda_native::packages::InstallReport {
-            manifest: remuda_native::packages::Manifest {
+        let report = remuda::packages::InstallReport {
+            manifest: remuda::packages::Manifest {
                 name: "sample".into(),
                 version: "1.2.3".into(),
                 api: "remuda-lua-v1".into(),
@@ -9109,7 +9052,7 @@ fn repl(path: &Path) -> ExitCode {
 /// One REPL line. An error prints and the loop continues — a typo must not
 /// discard accumulated state.
 fn eval_line(path: &Path, code: &str) {
-    match remuda_native::client::request(
+    match remuda::client::request(
         path,
         &Request::Eval {
             code: code.to_string(),
@@ -9128,14 +9071,14 @@ fn eval_line(path: &Path, code: &str) {
 /// Where REPL history lives by the XDG state convention. `None` when no
 /// platform storage directory is available; that is not a reason to refuse to start.
 fn history_path() -> Option<std::path::PathBuf> {
-    remuda_native::repl_history_path()
+    remuda::repl_history_path()
 }
 
 /// The shape every request that answers with a bare `Ok` shares: `new`,
 /// `send`, and `close`. Only `capture` (returns a screen) and `attach`
 /// (takes the connection over) need their own arm.
 fn simple_request(path: &Path, request: Request) -> ExitCode {
-    match remuda_native::client::request(path, &request) {
+    match remuda::client::request(path, &request) {
         Ok(Response::Ok) => ExitCode::SUCCESS,
         Ok(response @ (Response::Busy | Response::WriteTimeout)) => {
             let (code, message) = input_write_failure(&response).expect("matched write failure");
@@ -9175,7 +9118,7 @@ fn fail_with_code(message: impl std::fmt::Display, code: u8) -> ExitCode {
 
 fn fail(message: impl std::fmt::Display) -> ExitCode {
     let message = message.to_string();
-    if let Some((code, text)) = remuda_native::image::typed_failure_message(&message) {
+    if let Some((code, text)) = remuda::image::typed_failure_message(&message) {
         eprintln!("{text}");
         return ExitCode::from(code);
     }
@@ -9254,7 +9197,7 @@ mod tests {
 
     #[test]
     fn ls_json_flag_is_optional_and_unambiguous() {
-        use remuda_native::cli_parse::parse;
+        use remuda::cli_parse::parse;
         let allowed = parse(&ls_cli_spec(), &["ls", "--json"]);
         assert!(allowed.ok);
         assert_eq!(allowed.values.get("json"), Some(&serde_json::json!(true)));
@@ -9443,13 +9386,11 @@ mod tests {
     #[test]
     fn join_permission_denied_explains_network_permission_without_leaking_invite() {
         let key = [7; 32];
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.8:7441".parse().unwrap(),
-            issuer_fingerprint: remuda_native::cluster::encoding::fingerprint(&key),
+            issuer_fingerprint: remuda::cluster::encoding::fingerprint(&key),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let line = invitation.encode().unwrap();
         let error = std::io::Error::from_raw_os_error(1);
@@ -9480,14 +9421,12 @@ mod tests {
     #[test]
     fn fingerprint_mismatch_explains_how_to_check_the_pin() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.8:7441".parse().unwrap(),
             issuer_fingerprint: fingerprint,
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let error = invitation.verify_pin("SHA256:wrong").unwrap_err();
         let message =
@@ -9501,14 +9440,12 @@ mod tests {
     #[test]
     fn join_error_messages_never_include_invitation_line_or_token() {
         let key = [7; 32];
-        let fingerprint = remuda_native::cluster::encoding::fingerprint(&key);
-        let invitation = remuda_native::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::join_line::JoinLine {
             issuer_addr: "192.0.2.8:7441".parse().unwrap(),
             issuer_fingerprint: fingerprint,
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda_native::cluster::encoding::encode_base64(
-                &[9; 32],
-            )),
+            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
         };
         let line = invitation.encode().unwrap();
         let error = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");

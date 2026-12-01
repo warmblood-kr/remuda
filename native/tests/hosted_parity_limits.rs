@@ -2,8 +2,8 @@
 //! capped at 8 KiB so an older build can still read the host inventory.
 #![cfg(unix)]
 
+use remuda::script;
 use remuda_core::protocol::{Request, Response};
-use remuda_native::script;
 
 #[path = "daemon_support/parity.rs"]
 mod parity;

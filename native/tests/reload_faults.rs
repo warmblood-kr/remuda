@@ -3,9 +3,9 @@
 //! one daemon serves, or none and the next one recovers the hosts.
 #![cfg(unix)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -99,7 +99,7 @@ impl Daemon {
             .stderr(Stdio::null());
         let daemon = Self(command.spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&root.socket()).is_err() {
+        while remuda::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }

@@ -14,7 +14,7 @@ enum Connection {
     Ssh(SshWorkspace),
     Disconnected(String),
     #[cfg(target_os = "ios")]
-    Paired(remuda_native::net::paired_workspace::PairedConnection),
+    Paired(remuda::net::paired_workspace::PairedConnection),
 }
 
 pub(super) struct WorkspaceTerminal {
@@ -57,9 +57,7 @@ impl WorkspaceTerminal {
     }
 
     #[cfg(target_os = "ios")]
-    pub(super) fn paired(
-        connection: remuda_native::net::paired_workspace::PairedConnection,
-    ) -> Self {
+    pub(super) fn paired(connection: remuda::net::paired_workspace::PairedConnection) -> Self {
         Self::new(
             Connection::Paired(connection),
             ViewportPolicy::Reflow,
@@ -166,7 +164,7 @@ impl WorkspaceTerminal {
         received: Option<Instant>,
         now: Instant,
     ) -> PreviewFailure {
-        use remuda_native::session_preview::CaptureFailure;
+        use remuda::session_preview::CaptureFailure;
 
         let Some(retry) = &self.preview.retry else {
             return PreviewFailure::Unavailable;

@@ -24,7 +24,7 @@ build catches that instead of a future reader.
 
 The policy layer (`remuda-core`) may not reach the operating system. This is not
 a convention: the crate lists no host dependency, so it *cannot* name one, and
-the arrow from `remuda-native` back to `remuda-core` is rejected as a cycle.
+a dependency from `remuda-core` back to `remuda` forms a Cargo cycle.
 
 **Why.** The first cut used a Cargo feature (`native`). A feature is a wall you
 can forget to raise. Measured 2026-09-09: with four deliberate leaks planted in
@@ -345,7 +345,7 @@ somewhere, and the useful move is to stop it at a file nobody edits.
 
 ## 14. A terminal that only reads is half a terminal
 
-`remuda-native` is the terminal emulator for every session it holds. An emulator
+`remuda` is the terminal emulator for every session it holds. An emulator
 that parses output and never answers the terminal protocol's queries is not a
 smaller emulator — on some hosts it is a hung one.
 

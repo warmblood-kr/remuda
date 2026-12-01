@@ -2,8 +2,8 @@
 //! real sockets, short directories so the staged name fits `sun_path`.
 #![cfg(unix)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

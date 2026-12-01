@@ -1,6 +1,6 @@
 //! Headless GUI boundary proof; plain text only, no input or attachment.
-use remuda_native::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
-use remuda_native::tui::SessionPort;
+use remuda::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
+use remuda::tui::SessionPort;
 
 pub fn preview<P: SessionPort + ?Sized>(
     port: &P,

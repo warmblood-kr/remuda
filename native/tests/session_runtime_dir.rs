@@ -6,9 +6,9 @@ mod hosts;
 
 #[cfg(unix)]
 mod unix {
+    use remuda::{client, daemon, ipc};
     use remuda_core::protocol::{Request, Response};
     use remuda_core::Size;
-    use remuda_native::{client, daemon, ipc};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};

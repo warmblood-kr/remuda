@@ -252,7 +252,7 @@ mod tests {
         let dir = tempdir();
         let deps = dir.path().join("deps");
         std::fs::create_dir_all(&deps).unwrap();
-        let test_binary = deps.join("remuda_native-1");
+        let test_binary = deps.join("remuda-1");
         assert_eq!(profile_daemon(&test_binary), None);
         script(&dir.path().join("remuda"), "exit 0");
         assert_eq!(
@@ -269,9 +269,9 @@ mod tests {
     #[test]
     fn a_test_binary_built_beside_a_build_script_finds_the_profile_daemon() {
         let dir = tempdir();
-        let out = dir.path().join("build/remuda-native/e5d5e483/out");
+        let out = dir.path().join("build/remuda/e5d5e483/out");
         std::fs::create_dir_all(&out).unwrap();
-        let test_binary = out.join("remuda_native-e5d5e483");
+        let test_binary = out.join("remuda-e5d5e483");
         assert_eq!(profile_daemon(&test_binary), None);
         script(&dir.path().join("remuda"), "exit 0");
         assert_eq!(

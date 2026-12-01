@@ -3,7 +3,7 @@
 //! ```text
 //!   remuda-core     policy / orchestration.  no host deps. builds for wasm32.
 //!   ------------------------ AgentProcess ---------------------------------
-//!   remuda-native   pty, processes, terminal emulation.  depends on core.
+//!   remuda   pty, processes, terminal emulation.  depends on core.
 //! ```
 //!
 //! Two mechanisms hold that line, not one: the **crate boundary** (no host

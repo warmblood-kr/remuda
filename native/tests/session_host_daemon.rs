@@ -3,9 +3,9 @@
 //! private inventory. The host is a separate `remuda-session-host` process.
 #![cfg(unix)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -76,7 +76,7 @@ impl Daemon {
         }
         let daemon = Self(command.spawn().expect("spawn daemon"));
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&root.socket()).is_err() {
+        while remuda::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -538,7 +538,7 @@ fn an_agent_hosted_by_an_earlier_daemon_cannot_stop_its_replacement() {
     let screen = run_in(&path, "agent", &stripped, "B");
     assert!(screen.contains("cannot stop this daemon"), "{screen}");
     assert!(
-        remuda_native::ipc::connect(&path).is_ok(),
+        remuda::ipc::connect(&path).is_ok(),
         "the daemon was stopped"
     );
 
@@ -715,7 +715,7 @@ fn a_rediscovered_hosted_session_still_wakes_output_hooks() {
 /// installed build, and the session lives on. Only a handoff version bump
 /// may keep the old daemon.
 fn upgrade_across_builds(daemon_exe: &Path, installed: &Path) {
-    use remuda_native::reload::upgrade::{after_upgrade, AfterUpgrade};
+    use remuda::reload::upgrade::{after_upgrade, AfterUpgrade};
     let root = Root::new();
     let path = root.socket();
     let daemon = Daemon::spawn_exe(&root, daemon_exe, true);

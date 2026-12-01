@@ -3,7 +3,7 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda_native::cluster::{encoding, AuthorizedNode, NodeState, Registry};
+use remuda::cluster::{encoding, AuthorizedNode, NodeState, Registry};
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -66,8 +66,7 @@ impl Node {
             .unwrap();
         assert!(init.status.success(), "cluster init failed: {init:?}");
         let key =
-            remuda_native::cluster::identity::load_keypair_at(&node.state.join("remuda/cluster"))
-                .unwrap();
+            remuda::cluster::identity::load_keypair_at(&node.state.join("remuda/cluster")).unwrap();
         node.public = key[32..].to_vec();
         node.private = key[..32].to_vec();
         node
@@ -88,10 +87,9 @@ impl Node {
     }
 
     fn wait_ready(&mut self) {
-        let path = remuda_native::daemon::socket_path_in(&self.runtime, &self.name);
+        let path = remuda::daemon::socket_path_in(&self.runtime, &self.name);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::client::request(&path, &remuda_core::protocol::Request::List).is_err()
-        {
+        while remuda::client::request(&path, &remuda_core::protocol::Request::List).is_err() {
             if let Some(status) = self.daemon.try_wait().unwrap() {
                 panic!("daemon exited before ready: {status}");
             }
@@ -141,8 +139,8 @@ fn admit_pair(left: &Node, right: &Node) {
                 .map(|member| AuthorizedNode {
                     node_fp: member.fingerprint(),
                     static_pubkey: encoding::encode_base64(&member.public),
-                    format_major: remuda_native::cluster::registry::REGISTRY_FORMAT_MAJOR,
-                    format_minor: remuda_native::cluster::registry::REGISTRY_FORMAT_MINOR,
+                    format_major: remuda::cluster::registry::REGISTRY_FORMAT_MAJOR,
+                    format_minor: remuda::cluster::registry::REGISTRY_FORMAT_MINOR,
                     endpoint: None,
                     delivered_by: None,
                     state: NodeState::Admitted,
@@ -247,30 +245,28 @@ fn fake_peer(
 ) -> FakePeer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder =
-        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        .generate_keypair()
+        .unwrap();
     let public = responder.public.clone();
     let private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let body = read_http_body(&stream);
-        let opened =
-            remuda_native::net::frame::open_request(&private, &body).expect("open request");
+        let opened = remuda::net::frame::open_request(&private, &body).expect("open request");
         let request: remuda_core::protocol::Request =
             serde_json::from_slice(&opened.payload).expect("request JSON");
         match answer(&request) {
             FakeAnswer::Reply(response) => {
                 let payload = serde_json::to_vec(&response).unwrap();
-                let sealed = remuda_native::net::frame::seal_response_chunked(opened, &payload)
-                    .expect("seal");
+                let sealed =
+                    remuda::net::frame::seal_response_chunked(opened, &payload).expect("seal");
                 write_http_body(&mut stream, &sealed);
             }
             FakeAnswer::Raw(body) => write_http_body(&mut stream, &body),
             FakeAnswer::Payload(payload) => {
-                let sealed = remuda_native::net::frame::seal_response_chunked(opened, &payload)
-                    .expect("seal");
+                let sealed =
+                    remuda::net::frame::seal_response_chunked(opened, &payload).expect("seal");
                 write_http_body(&mut stream, &sealed);
             }
             FakeAnswer::Http(status) => {
@@ -304,8 +300,8 @@ fn admit_peer(client: &Node, public: &[u8], address: Option<SocketAddr>) -> Stri
     registry.authorized_nodes.push(AuthorizedNode {
         node_fp: fingerprint.clone(),
         static_pubkey: encoding::encode_base64(public),
-        format_major: remuda_native::cluster::registry::REGISTRY_FORMAT_MAJOR,
-        format_minor: remuda_native::cluster::registry::REGISTRY_FORMAT_MINOR,
+        format_major: remuda::cluster::registry::REGISTRY_FORMAT_MAJOR,
+        format_minor: remuda::cluster::registry::REGISTRY_FORMAT_MINOR,
         endpoint: address.map(|address| address.to_string()),
         delivered_by: None,
         state: NodeState::Admitted,
@@ -401,7 +397,7 @@ fn remote_request(
         .unwrap()
         .as_secs() as i64;
     let sealed =
-        remuda_native::net::frame::seal_request(&peer.private, &server.public, timestamp, &payload)
+        remuda::net::frame::seal_request(&peer.private, &server.public, timestamp, &payload)
             .unwrap();
     let mut stream = TcpStream::connect(addr).unwrap();
     write!(
@@ -432,7 +428,7 @@ fn remote_request(
     }
     let mut ciphertext = vec![0; content_length.expect("response content length")];
     response.read_exact(&mut ciphertext).unwrap();
-    let plaintext = remuda_native::net::frame::open_response(sealed, &ciphertext).unwrap();
+    let plaintext = remuda::net::frame::open_response(sealed, &ciphertext).unwrap();
     serde_json::from_slice(&plaintext).unwrap()
 }
 
@@ -445,8 +441,8 @@ fn start_proof_session(server: &Node) -> String {
         .output()
         .unwrap();
     assert!(start.status.success(), "session start failed: {start:?}");
-    let daemon = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
-    match remuda_native::client::request(&daemon, &Request::List).unwrap() {
+    let daemon = remuda::daemon::socket_path_in(&server.runtime, &server.name);
+    match remuda::client::request(&daemon, &Request::List).unwrap() {
         Response::Sessions(sessions) => sessions
             .into_iter()
             .find(|session| session.name == "proof")
@@ -458,14 +454,14 @@ fn start_proof_session(server: &Node) -> String {
 
 #[test]
 fn node_status_samples_through_local_ipc_and_authenticated_peer() {
+    use remuda::net::cluster_client::ClusterClient;
     use remuda_core::protocol::{NodeMetrics, Request, Response};
-    use remuda_native::net::cluster_client::ClusterClient;
 
     let client = Node::start("client");
     let server = Node::start("server");
     admit_pair(&client, &server);
     let (_listener, address) = listener(&server);
-    let path = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
+    let path = remuda::daemon::socket_path_in(&server.runtime, &server.name);
 
     fn wait_for_sample(mut request: impl FnMut() -> Response) -> NodeMetrics {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -494,11 +490,10 @@ fn node_status_samples_through_local_ipc_and_authenticated_peer() {
             )
             .unwrap()
     });
-    let local =
-        wait_for_sample(|| remuda_native::client::request(&path, &Request::NodeStatus).unwrap());
+    let local = wait_for_sample(|| remuda::client::request(&path, &Request::NodeStatus).unwrap());
     assert!(remote.age_ms < 15_000);
     assert!(local.age_ms < 15_000);
-    let build = Some(remuda_native::dist::BUILD_VERSION.to_owned());
+    let build = Some(remuda::dist::BUILD_VERSION.to_owned());
     assert_eq!(local.daemon_version, build);
     assert_eq!(local.cli_version, build);
     assert_eq!(remote.daemon_version, local.daemon_version);
@@ -627,7 +622,7 @@ fn cluster_call_lists_and_captures_through_the_black_box_cli() {
         .unwrap();
     assert!(start.status.success(), "session start failed: {start:?}");
 
-    let label = remuda_native::cluster::node_label(&server.fingerprint());
+    let label = remuda::cluster::node_label(&server.fingerprint());
     let address = addr.to_string();
     let list = client
         .command()
@@ -695,7 +690,7 @@ fn cluster_alias_addressing_survives_rename_clear_and_revoke() {
     admit_pair(&client, &server);
     let (_listener, addr) = listener(&server);
     let fingerprint = server.fingerprint();
-    let node_id = remuda_native::cluster::node_label(&fingerprint);
+    let node_id = remuda::cluster::node_label(&fingerprint);
     let address = addr.to_string();
     let run = |args: &[&str]| client.command().args(args).output().unwrap();
     let call = |target: &str| run(&["cluster", "call", target, "list", "--addr", &address]);
@@ -779,7 +774,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
     let (_listener, addr) = listener(&server);
 
     let instance_id = start_proof_session(&server);
-    let daemon = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
+    let daemon = remuda::daemon::socket_path_in(&server.runtime, &server.name);
 
     let off = server
         .command()
@@ -817,7 +812,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
     );
     assert_eq!(legacy, Response::error("remote front refuses Close"));
 
-    let closed_previous = remuda_native::client::request(
+    let closed_previous = remuda::client::request(
         &daemon,
         &Request::Close {
             name: "proof".into(),
@@ -845,7 +840,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
         "stale Close: {stale:?}"
     );
     assert!(matches!(
-        remuda_native::client::request(&daemon, &Request::List),
+        remuda::client::request(&daemon, &Request::List),
         Ok(Response::Sessions(sessions)) if sessions.iter().any(|session| session.name == "proof")
     ));
 
@@ -861,7 +856,7 @@ fn remote_close_uses_the_local_control_gate_and_daemon_instance_check() {
     );
     assert_eq!(closed, Response::Ok);
     assert!(matches!(
-        remuda_native::client::request(&daemon, &Request::List),
+        remuda::client::request(&daemon, &Request::List),
         Ok(Response::Sessions(sessions)) if sessions.iter().all(|session| session.name != "proof")
     ));
 }
@@ -897,7 +892,7 @@ fn cluster_call_maps_revoked_members_and_unreachable_peers_to_their_exit_codes()
     let client = Node::start("client");
     let server = Node::start("server");
     admit_pair(&client, &server);
-    let label = remuda_native::cluster::node_label(&server.fingerprint());
+    let label = remuda::cluster::node_label(&server.fingerprint());
     let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap().to_string();
     drop(reservation);
@@ -939,7 +934,7 @@ fn cluster_call_uses_the_registry_endpoint_without_addr() {
     let (_listener, address) = listener(&server);
     set_endpoint(&client, &server.fingerprint(), address);
     start_proof_session(&server);
-    let label = remuda_native::cluster::node_label(&server.fingerprint());
+    let label = remuda::cluster::node_label(&server.fingerprint());
 
     let call = client
         .command()
@@ -962,7 +957,7 @@ fn cluster_call_without_addr_reports_missing_endpoint() {
     let client = Node::start("no-endpoint-client");
     let server = Node::start("no-endpoint-server");
     admit_pair(&client, &server);
-    let label = remuda_native::cluster::node_label(&server.fingerprint());
+    let label = remuda::cluster::node_label(&server.fingerprint());
 
     let call = client
         .command()
@@ -982,7 +977,7 @@ fn cluster_call_without_addr_keeps_typed_failures() {
     let client = Node::start("typed-client");
     let server = Node::start("typed-server");
     admit_pair(&client, &server);
-    let label = remuda_native::cluster::node_label(&server.fingerprint());
+    let label = remuda::cluster::node_label(&server.fingerprint());
     let run = |target: &str| {
         client
             .command()
@@ -1035,7 +1030,7 @@ fn cluster_call_without_addr_keeps_typed_failures() {
         ))
     });
     let refused_fp = admit_peer(&client, &refused_peer.public, Some(refused_peer.address));
-    let refused_label = remuda_native::cluster::node_label(&refused_fp);
+    let refused_label = remuda::cluster::node_label(&refused_fp);
     let refused = client
         .command()
         .args(["cluster", "call", &refused_label, "list"])
@@ -1049,7 +1044,7 @@ fn cluster_call_without_addr_keeps_typed_failures() {
 
     let protocol_peer = fake_peer(|_| FakeAnswer::Payload(b"not json".to_vec()));
     let protocol_fp = admit_peer(&client, &protocol_peer.public, Some(protocol_peer.address));
-    let protocol_label = remuda_native::cluster::node_label(&protocol_fp);
+    let protocol_label = remuda::cluster::node_label(&protocol_fp);
     let protocol = client
         .command()
         .args(["cluster", "call", &protocol_label, "list"])
@@ -1083,7 +1078,7 @@ fn cluster_call_refuses_a_local_target_without_listing_it() {
     let client = Node::start("local-target-client");
     start_proof_session(&client);
     let fingerprint = client.fingerprint();
-    let node_id = remuda_native::cluster::node_label(&fingerprint);
+    let node_id = remuda::cluster::node_label(&fingerprint);
     let assigned = client
         .command()
         .args(["cluster", "alias", &fingerprint, "local-twin"])
@@ -1118,7 +1113,7 @@ fn support_probe_reports_supported_without_touching_settings() {
         other => panic!("support must not send {other:?}"),
     });
     let fingerprint = admit_peer(&client, &peer.public, Some(peer.address));
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
     let settings = client.state.join("remuda/cluster/settings.json");
     let before = fs::read(&settings).ok();
 
@@ -1146,7 +1141,7 @@ fn support_probe_reports_supported_without_touching_settings() {
 
     let json_peer = fake_peer(|_| FakeAnswer::Reply(remuda_core::protocol::Response::Ok));
     let json_fp = admit_peer(&client, &json_peer.public, Some(json_peer.address));
-    let json_label = remuda_native::cluster::node_label(&json_fp);
+    let json_label = remuda::cluster::node_label(&json_fp);
     let call = client
         .command()
         .args(["cluster", "call", &json_label, "support", "--json"])
@@ -1166,7 +1161,7 @@ fn support_probe_classifies_an_old_peer_without_retry() {
         ))
     });
     let fingerprint = admit_peer(&client, &peer.public, Some(peer.address));
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
 
     let call = client
         .command()
@@ -1192,7 +1187,7 @@ fn support_probe_classifies_an_old_peer_without_retry() {
         ))
     });
     let json_fp = admit_peer(&client, &json_peer.public, Some(json_peer.address));
-    let json_label = remuda_native::cluster::node_label(&json_fp);
+    let json_label = remuda::cluster::node_label(&json_fp);
     let call = client
         .command()
         .args(["cluster", "call", &json_label, "support", "--json"])
@@ -1209,7 +1204,7 @@ fn support_probe_classifies_refusal_and_transport() {
     let refused =
         fake_peer(|_| FakeAnswer::Reply(remuda_core::protocol::Response::RemoteControlDisabled));
     let refused_fp = admit_peer(&client, &refused.public, Some(refused.address));
-    let refused_label = remuda_native::cluster::node_label(&refused_fp);
+    let refused_label = remuda::cluster::node_label(&refused_fp);
     let call = client
         .command()
         .args(["cluster", "call", &refused_label, "support"])
@@ -1225,7 +1220,7 @@ fn support_probe_classifies_refusal_and_transport() {
     let refused_json =
         fake_peer(|_| FakeAnswer::Reply(remuda_core::protocol::Response::RemoteControlDisabled));
     let refused_json_fp = admit_peer(&client, &refused_json.public, Some(refused_json.address));
-    let refused_json_label = remuda_native::cluster::node_label(&refused_json_fp);
+    let refused_json_label = remuda::cluster::node_label(&refused_json_fp);
     let call = client
         .command()
         .args(["cluster", "call", &refused_json_label, "support", "--json"])
@@ -1237,7 +1232,7 @@ fn support_probe_classifies_refusal_and_transport() {
 
     let closed = fake_peer(|_| FakeAnswer::Close);
     let closed_fp = admit_peer(&client, &closed.public, Some(closed.address));
-    let closed_label = remuda_native::cluster::node_label(&closed_fp);
+    let closed_label = remuda::cluster::node_label(&closed_fp);
     let call = client
         .command()
         .args(["cluster", "call", &closed_label, "support"])
@@ -1255,7 +1250,7 @@ fn support_probe_classifies_refusal_and_transport() {
     // a closed-only implementation.
     let stalled = fake_peer(|_| FakeAnswer::Stall(std::time::Duration::from_secs(7)));
     let stalled_fp = admit_peer(&client, &stalled.public, Some(stalled.address));
-    let stalled_label = remuda_native::cluster::node_label(&stalled_fp);
+    let stalled_label = remuda::cluster::node_label(&stalled_fp);
     let call = client
         .command()
         .args(["cluster", "call", &stalled_label, "support", "--json"])
@@ -1290,12 +1285,11 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
         drop(listener);
         address
     };
-    let keypair =
-        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+    let keypair = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        .generate_keypair()
+        .unwrap();
     let refused_fp = admit_peer(&client, &keypair.public, Some(refused_address));
-    let refused_label = remuda_native::cluster::node_label(&refused_fp);
+    let refused_label = remuda::cluster::node_label(&refused_fp);
     let refused = call(&refused_label);
     assert_eq!(refused.status.code(), Some(3), "{refused:?}");
     assert!(
@@ -1305,7 +1299,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
 
     let stalled = fake_peer(|_| FakeAnswer::Stall(Duration::from_secs(7)));
     let stalled_fp = admit_peer(&client, &stalled.public, Some(stalled.address));
-    let stalled_label = remuda_native::cluster::node_label(&stalled_fp);
+    let stalled_label = remuda::cluster::node_label(&stalled_fp);
     let stalled_call = call(&stalled_label);
     assert_eq!(stalled_call.status.code(), Some(3), "{stalled_call:?}");
     let stderr = String::from_utf8_lossy(&stalled_call.stderr);
@@ -1313,7 +1307,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
 
     let closed = fake_peer(|_| FakeAnswer::Close);
     let closed_fp = admit_peer(&client, &closed.public, Some(closed.address));
-    let closed_label = remuda_native::cluster::node_label(&closed_fp);
+    let closed_label = remuda::cluster::node_label(&closed_fp);
     let closed_call = call(&closed_label);
     assert_eq!(closed_call.status.code(), Some(3), "{closed_call:?}");
     assert!(
@@ -1324,7 +1318,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
 
     let http_refused = fake_peer(|_| FakeAnswer::Http(429));
     let http_refused_fp = admit_peer(&client, &http_refused.public, Some(http_refused.address));
-    let http_refused_label = remuda_native::cluster::node_label(&http_refused_fp);
+    let http_refused_label = remuda::cluster::node_label(&http_refused_fp);
     let http_refused_call = call(&http_refused_label);
     assert_eq!(
         http_refused_call.status.code(),
@@ -1340,7 +1334,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
     // Noise authentication failure is a crypto/protocol failure.
     let crypto = fake_peer(|_| FakeAnswer::Raw(vec![0xde, 0xad, 0xbe, 0xef]));
     let crypto_fp = admit_peer(&client, &crypto.public, Some(crypto.address));
-    let crypto_label = remuda_native::cluster::node_label(&crypto_fp);
+    let crypto_label = remuda::cluster::node_label(&crypto_fp);
     let crypto_call = call(&crypto_label);
     assert_eq!(crypto_call.status.code(), Some(5), "{crypto_call:?}");
     assert!(
@@ -1352,7 +1346,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
     // A well-framed response whose payload is not JSON is a bad response.
     let bad = fake_peer(|_| FakeAnswer::Payload(b"not json".to_vec()));
     let bad_fp = admit_peer(&client, &bad.public, Some(bad.address));
-    let bad_label = remuda_native::cluster::node_label(&bad_fp);
+    let bad_label = remuda::cluster::node_label(&bad_fp);
     let bad_call = call(&bad_label);
     assert_eq!(bad_call.status.code(), Some(5), "{bad_call:?}");
     assert!(
@@ -1364,7 +1358,7 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
     // A fingerprint/pinned-key mismatch is typed before any connection.
     let path = client.state.join("remuda/cluster/authorized_nodes.json");
     let mut registry: Registry = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let wrong = remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+    let wrong = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
         .generate_keypair()
         .unwrap()
         .public;
@@ -1386,12 +1380,11 @@ fn cluster_call_reports_stable_words_for_transport_and_protocol_failures() {
 #[test]
 fn support_json_reports_no_endpoint_and_protocol_failures() {
     let client = Node::start("support-json-client");
-    let keypair =
-        remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+    let keypair = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+        .generate_keypair()
+        .unwrap();
     let no_endpoint_fp = admit_peer(&client, &keypair.public, None);
-    let no_endpoint_label = remuda_native::cluster::node_label(&no_endpoint_fp);
+    let no_endpoint_label = remuda::cluster::node_label(&no_endpoint_fp);
     let call = client
         .command()
         .args(["cluster", "call", &no_endpoint_label, "support", "--json"])
@@ -1407,7 +1400,7 @@ fn support_json_reports_no_endpoint_and_protocol_failures() {
 
     let protocol = fake_peer(|_| FakeAnswer::Payload(b"not json".to_vec()));
     let protocol_fp = admit_peer(&client, &protocol.public, Some(protocol.address));
-    let protocol_label = remuda_native::cluster::node_label(&protocol_fp);
+    let protocol_label = remuda::cluster::node_label(&protocol_fp);
     let call = client
         .command()
         .args(["cluster", "call", &protocol_label, "support", "--json"])
@@ -1555,7 +1548,7 @@ fn remote_send_attempts_peer_even_when_legacy_setting_is_off() {
         other => panic!("first request must probe support: {other:?}"),
     });
     let fingerprint = admit_peer(&client, &peer.public, Some(peer.address));
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
     let reply = mcp_call(
         &client,
         "send",
@@ -1583,7 +1576,7 @@ fn mcp_send_reaches_a_real_peer_with_receiver_control_off() {
     let (_listener, addr) = listener(&server);
     let fingerprint = server.fingerprint();
     set_endpoint(&client, &fingerprint, addr);
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
 
     // Both legacy gates are explicitly off: the sender's old remote-send
     // setting and the receiver's resize/close control. Input must still pass.
@@ -1654,7 +1647,7 @@ fn mcp_send_reaches_a_real_peer_with_the_legacy_setting_off() {
     let (_listener, addr) = listener(&server);
     let fingerprint = server.fingerprint();
     set_endpoint(&client, &fingerprint, addr);
-    let label = remuda_native::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::node_label(&fingerprint);
 
     // The old rollout gate was stored here and defaulted to off. It must be
     // inert now: the guarded peer write is the authorization.

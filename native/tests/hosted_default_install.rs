@@ -2,9 +2,9 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon};
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -165,7 +165,7 @@ fn isolated_installer_upgrade_keeps_old_host_instance_pid_and_input() {
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(15);
-    while remuda_native::ipc::connect(&f.socket()).is_err() {
+    while remuda::ipc::connect(&f.socket()).is_err() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }

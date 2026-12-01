@@ -203,7 +203,7 @@ fn adopt_with<F, I>(
     identity: I,
 ) -> Result<String, &'static str>
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda_native::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
     I: Fn(u32) -> Option<ProcessIdentity>,
 {
     binding_absent(&request.binding)?;
@@ -228,7 +228,7 @@ fn binding_absent(binding: &str) -> Result<(), &'static str> {
 
 fn fetch_info<F>(http: &mut F, request: &AdoptRequest) -> Result<ServerInfo, &'static str>
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda_native::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
 {
     let url = request.endpoint.clone() + "/api/info";
     let response = http("GET", url, &basic(&request.auth.password), String::new())
@@ -237,7 +237,7 @@ where
 }
 
 fn verify_info(
-    response: &remuda_native::net::HttpResponse,
+    response: &remuda::net::HttpResponse,
     endpoint: &str,
 ) -> Result<ServerInfo, &'static str> {
     match response.status {
@@ -254,7 +254,7 @@ fn verify_info(
 
 fn fetch_target<F>(http: &mut F, request: &AdoptRequest) -> Result<(), &'static str>
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda_native::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
 {
     let url = format!("{}/api/session/{}", request.endpoint, request.conversation);
     let response = http("GET", url, &basic(&request.auth.password), String::new())
@@ -263,7 +263,7 @@ where
 }
 
 fn verify_target(
-    response: &remuda_native::net::HttpResponse,
+    response: &remuda::net::HttpResponse,
     conversation: &str,
 ) -> Result<(), &'static str> {
     match response.status {
@@ -333,7 +333,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_native::net::HttpResponse;
+    use remuda::net::HttpResponse;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]

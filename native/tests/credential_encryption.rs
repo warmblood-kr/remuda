@@ -5,8 +5,8 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda_native::cluster::encoding;
-use remuda_native::cluster::identity::load_keypair_at;
+use remuda::cluster::encoding;
+use remuda::cluster::identity::load_keypair_at;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -77,11 +77,9 @@ impl Node {
                 .spawn()
                 .unwrap(),
         );
-        let socket = remuda_native::daemon::socket_path_in(&self.runtime, &self.name);
+        let socket = remuda::daemon::socket_path_in(&self.runtime, &self.name);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::client::request(&socket, &remuda_core::protocol::Request::List)
-            .is_err()
-        {
+        while remuda::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
             if let Some(status) = daemon.0.try_wait().unwrap() {
                 panic!("isolated daemon exited before binding: {status}");
             }

@@ -61,7 +61,7 @@ mod macos {
         scratch
             .0
             .join(".remuda-gui/builds")
-            .join(format!("build-{}", remuda_native::dist::BUILD_VERSION))
+            .join(format!("build-{}", remuda::dist::BUILD_VERSION))
             .join("remuda-gui")
     }
 
@@ -418,7 +418,7 @@ mod macos {
                 .spawn()
                 .unwrap(),
         );
-        let socket = remuda_native::daemon::socket_path_in(&scratch.0.join("runtime"), "other");
+        let socket = remuda::daemon::socket_path_in(&scratch.0.join("runtime"), "other");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !socket.exists() {
             assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");

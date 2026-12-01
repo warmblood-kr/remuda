@@ -1653,10 +1653,9 @@ mod tests {
             .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
             .expect("key")
             .trim();
-        let accept =
-            remuda_native::cluster::encoding::encode_base64(&super::super::codex_tui::sha1(
-                format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
-            ));
+        let accept = remuda::cluster::encoding::encode_base64(&super::super::codex_tui::sha1(
+            format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+        ));
         let response = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
         );

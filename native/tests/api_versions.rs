@@ -1,8 +1,8 @@
 //! Frozen API fixtures remain executable as the live surface grows.
 
+use remuda::{client, daemon, script};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon, script};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -384,7 +384,7 @@ fn frozen_api_fixtures_and_new_v13_v16_surface_run() {
             exercise_expect_wakes_on_session_output(&path);
         }
         assert_eq!(
-            remuda_native::client::request(
+            remuda::client::request(
                 &path,
                 &remuda_core::protocol::Request::Shutdown {
                     requester_daemon_id: None,

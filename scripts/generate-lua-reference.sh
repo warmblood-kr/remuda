@@ -30,7 +30,7 @@ command -v pandoc >/dev/null 2>&1 || {
   exit 1
 }
 
-cargo build -p remuda-native --bin remuda
+cargo build -p remuda --bin remuda
 REMUDA_RUNTIME_DIR="$runtime_dir" REMUDA_NO_UPDATE_CHECK=1 \
   target/debug/remuda -e 'return true' >/dev/null
 REMUDA_RUNTIME_DIR="$runtime_dir" REMUDA_NO_UPDATE_CHECK=1 \

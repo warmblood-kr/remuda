@@ -1,7 +1,7 @@
 //! Native synthetic ConPTY/Job tests. No daemon, real agent or live session.
 #![cfg(windows)]
 use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
-use remuda_native::session_host::windows_process::Process;
+use remuda::session_host::windows_process::Process;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;

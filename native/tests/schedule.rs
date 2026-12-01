@@ -1,5 +1,5 @@
+use remuda::{image::Image, tick::Counters};
 use remuda_core::Registry;
-use remuda_native::{image::Image, tick::Counters};
 use std::path::Path;
 use std::sync::Arc;
 

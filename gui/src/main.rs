@@ -2,10 +2,10 @@ use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
     WindowOptions,
 };
+use remuda::node_status::Status as NodeMetricsStatus;
+use remuda::remote_front::WorkspacePeerInfo as Peer;
 use remuda_core::session_identity::SelectedSession;
 use remuda_core::workspace_refresh::{RefreshTicket, SelectedRefresh};
-use remuda_native::node_status::Status as NodeMetricsStatus;
-use remuda_native::remote_front::WorkspacePeerInfo as Peer;
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc},
@@ -1116,8 +1116,8 @@ fn main() {
     #[cfg(any(target_os = "macos", windows))]
     if std::env::args().nth(1).as_deref() == Some("--browser-auto") {
         use remuda_core::protocol::{Request, Response};
-        let local = remuda_native::client::request_with_timeout(
-            &remuda_native::daemon::socket_path("default"),
+        let local = remuda::client::request_with_timeout(
+            &remuda::daemon::socket_path("default"),
             &Request::Version,
             std::time::Duration::from_secs(1),
         );
@@ -1145,11 +1145,7 @@ fn main() {
         if std::env::args().len() != 2 {
             std::process::exit(2);
         }
-        let status = writeln!(
-            std::io::stdout().lock(),
-            "{}",
-            remuda_native::dist::BUILD_VERSION
-        );
+        let status = writeln!(std::io::stdout().lock(), "{}", remuda::dist::BUILD_VERSION);
         std::process::exit(i32::from(status.is_err()));
     }
     let mut worker_args = std::env::args().skip(1);
@@ -1177,7 +1173,7 @@ fn main() {
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
-            Some(host) if remuda_native::net::browser::valid_ssh_destination(&host) => Some(host),
+            Some(host) if remuda::net::browser::valid_ssh_destination(&host) => Some(host),
             _ => {
                 eprintln!("Expected a Browser SSH hostname, IP address or config alias");
                 std::process::exit(2);
@@ -1188,7 +1184,7 @@ fn open_app() {
     };
     let browser = match destination
         .as_ref()
-        .map(|_| remuda_native::net::browser::Client::from_env())
+        .map(|_| remuda::net::browser::Client::from_env())
         .transpose()
     {
         Ok(client) => client,
@@ -1360,7 +1356,7 @@ fn open_local_window(cx: &mut App, bounds: Bounds<gpui::Pixels>) -> gpui::AnyWin
 enum WorkspaceEntry {
     #[cfg(not(target_os = "ios"))]
     Local,
-    Connected(SshWorkspace, Option<remuda_native::net::browser::Client>),
+    Connected(SshWorkspace, Option<remuda::net::browser::Client>),
     Failed(String, BootstrapFailure),
 }
 
@@ -1418,7 +1414,7 @@ fn open_workspace(
                         WorkspaceEntry::Failed(..) => {}
                         #[cfg(not(target_os = "ios"))]
                         WorkspaceEntry::Local => {
-                            let client = match remuda_native::net::browser::Client::from_env() {
+                            let client = match remuda::net::browser::Client::from_env() {
                                 Ok(client) => client,
                                 Err(error) => {
                                     eprintln!("Remuda Drive credentials: {error}");
@@ -2959,7 +2955,7 @@ mod tests {
                 .replace_at(
                     vec![row("one")],
                     Instant::now(),
-                    SystemTime::now() - remuda_native::catalog_observation::REMOTE_RETENTION,
+                    SystemTime::now() - remuda::catalog_observation::REMOTE_RETENTION,
                 );
             assert_eq!(gui.selection_state(&selected), SelectedSession::Stale);
             assert_eq!(
@@ -3142,7 +3138,7 @@ mod tests {
             response: Option<Response>,
             sent: std::sync::mpsc::Sender<Request>,
         }
-        impl remuda_native::strict_input::InputTransport for Reply {
+        impl remuda::strict_input::InputTransport for Reply {
             fn send(&mut self, request: &Request) -> std::io::Result<Response> {
                 self.sent.send(request.clone()).unwrap();
                 Ok(self.response.take().expect("a composed line is sent once"))

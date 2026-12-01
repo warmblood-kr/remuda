@@ -3,12 +3,12 @@ use crate::provider::{self, worker_deadline, STALE_HELPER, WORKER_ABI};
 use crate::terminal_view::Screen;
 use crate::workspace_catalog::peer_is_unique;
 use crate::workspace_session::Selection;
-use remuda_core::agent::Size;
-use remuda_core::protocol::Request;
-use remuda_native::session_port::{RemotePort, SessionPort};
-use remuda_native::session_preview::{
+use remuda::session_port::{RemotePort, SessionPort};
+use remuda::session_preview::{
     decode_capture, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
 };
+use remuda_core::agent::Size;
+use remuda_core::protocol::Request;
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -81,7 +81,7 @@ pub(crate) enum Source {
     Worker,
     Ssh(crate::ssh_workspace::SshWorkspace),
     #[cfg(target_os = "ios")]
-    Paired(remuda_native::net::paired_workspace::BoundPairedSession),
+    Paired(remuda::net::paired_workspace::BoundPairedSession),
     Unavailable,
 }
 
@@ -164,8 +164,8 @@ pub(crate) fn styled(frame: PreviewFrame) -> Result<Screen, CaptureFailure> {
 fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => decode_capture(
-            remuda_native::client::request(
-                remuda_native::daemon::socket_path("default").as_path(),
+            remuda::client::request(
+                remuda::daemon::socket_path("default").as_path(),
                 &Request::CaptureStyled {
                     name: s.name.clone(),
                     scrollback: scroll,
@@ -192,10 +192,10 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
             ) {
                 return Err(CaptureFailure::Unavailable);
             }
-            match remuda_native::cluster_api::resolve_call(fp, None)
+            match remuda::cluster_api::resolve_call(fp, None)
                 .map_err(|error| CaptureFailure::from_io(&error))?
             {
-                remuda_native::cluster_api::ResolvedCall::Remote { fingerprint, .. }
+                remuda::cluster_api::ResolvedCall::Remote { fingerprint, .. }
                     if fingerprint == *fp => {}
                 _ => return Err(CaptureFailure::Unavailable),
             }
@@ -287,11 +287,11 @@ fn worker(args: &[String], abi: Option<&str>) -> i32 {
 }
 
 fn resize(selection: &Selection, dimensions: &str) -> bool {
+    use remuda::strict_input::{InputTransport, LocalInput, PeerInput};
     use remuda_core::{
         agent::Size,
         protocol::{Request, Response},
     };
-    use remuda_native::strict_input::{InputTransport, LocalInput, PeerInput};
 
     let Some(size) = dimensions
         .split_once('x')
@@ -306,7 +306,7 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
     };
     let response = match &selection.peer {
         Some(peer) => PeerInput::new(peer.clone()).and_then(|mut peer| peer.send(&request)),
-        None => LocalInput(remuda_native::daemon::socket_path("default")).send(&request),
+        None => LocalInput(remuda::daemon::socket_path("default")).send(&request),
     };
     matches!(response, Ok(Response::Ok))
 }

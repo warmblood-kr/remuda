@@ -1,9 +1,9 @@
 //! Bounded, single-flight subprocess bridge for instance-bound input.
 //! Selection/focus currentness is the caller's responsibility.
-use remuda_core::line_submission::LineRejection;
-use remuda_native::strict_input::{
+use remuda::strict_input::{
     InputResult, InputTransport, LocalInput, PeerInput, StrictInput, MAX_BATCH,
 };
+use remuda_core::line_submission::LineRejection;
 use std::{
     io::{Read, Write},
     sync::{
@@ -131,7 +131,7 @@ fn serve<T: InputTransport>(
 
 pub(crate) fn mouse_state(name: &str) -> Option<remuda_core::agent::MouseState> {
     use remuda_core::protocol::{Request, Response};
-    match LocalInput(remuda_native::daemon::socket_path("default"))
+    match LocalInput(remuda::daemon::socket_path("default"))
         .send(&Request::MouseState { name: name.into() })
     {
         Ok(Response::MouseState(state)) => Some(state),
@@ -158,7 +158,7 @@ fn wheel_frame(up: bool, count: usize, column: u16, row: u16) -> [u8; WHEEL_FRAM
 /// Encode a wheel frame for the child's current mouse mode. A child that
 /// stopped asking for mouse reports gets nothing.
 fn wheel_bytes(frame: &[u8], state: remuda_core::agent::MouseState) -> Option<Vec<u8>> {
-    use remuda_native::mouse::{encode_for_child, SgrMouse};
+    use remuda::mouse::{encode_for_child, SgrMouse};
     let &[button @ (64 | 65), count @ 1..=MAX_WHEEL_REPORTS, x0, x1, y0, y1] = frame else {
         return None;
     };
@@ -197,7 +197,7 @@ pub fn worker(args: &[String]) -> i32 {
     let instance = args[3].clone();
     match args[0].as_str() {
         "local" | "line-local" if args[1].is_empty() => StrictInput::new(
-            LocalInput(remuda_native::daemon::socket_path("default")),
+            LocalInput(remuda::daemon::socket_path("default")),
             name.clone(),
             instance,
         )

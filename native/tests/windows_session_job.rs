@@ -3,9 +3,9 @@
 //! They end with the session or daemon.
 #![cfg(windows)]
 
+use remuda::{client, daemon, CommandBuilder, PtyAgent, SystemClock};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::{Registry, Session, Size};
-use remuda_native::{client, daemon, CommandBuilder, PtyAgent, SystemClock};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};

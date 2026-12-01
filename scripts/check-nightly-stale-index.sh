@@ -18,7 +18,7 @@ expected_nightly=$(sed -n 's/.*"nightly"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\
 [ -n "$expected_nightly" ] || { echo "check-nightly-stale-index: no nightly version in latest.json" >&2; exit 1; }
 remuda_bin=${REMUDA_BIN:-$ROOT/target/debug/remuda}
 if [ ! -x "$remuda_bin" ]; then
-	CARGO_TARGET_DIR="$ROOT/target" cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p remuda-native --bin remuda
+	CARGO_TARGET_DIR="$ROOT/target" cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p remuda --bin remuda
 fi
 [ -x "$remuda_bin" ] || { echo "check-nightly-stale-index: remuda binary is missing: $remuda_bin" >&2; exit 1; }
 

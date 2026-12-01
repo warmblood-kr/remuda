@@ -2,7 +2,7 @@
 //! currentness and the corresponding strict preview generation.
 use crate::{input_helper::InputHelper, workspace_session::Selection};
 use gpui::Keystroke;
-use remuda_native::strict_input::MAX_BATCH;
+use remuda::strict_input::MAX_BATCH;
 use std::{
     cell::RefCell,
     io,
@@ -71,7 +71,7 @@ impl LiveSession {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn paired(
-        transport: remuda_native::net::paired_workspace::BoundPairedSession,
+        transport: remuda::net::paired_workspace::BoundPairedSession,
         selection: &Selection,
         compose: bool,
     ) -> io::Result<Self> {

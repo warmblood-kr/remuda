@@ -2,9 +2,9 @@
 
 //! Regression coverage for text entry that a terminal UI recognizes as paste.
 
+use remuda::{client, daemon, script};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon, script};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

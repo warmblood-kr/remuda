@@ -1,7 +1,7 @@
 //! Child environment handling for both public process APIs.
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

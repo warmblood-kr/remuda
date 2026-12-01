@@ -4,9 +4,9 @@
 //! private bin directory, then plays the installer's part by hand.
 #![cfg(unix)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -105,7 +105,7 @@ impl Daemon {
                 .expect("spawn daemon"),
         );
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&root.socket()).is_err() {
+        while remuda::ipc::connect(&root.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }

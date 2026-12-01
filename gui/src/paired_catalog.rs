@@ -7,14 +7,14 @@ use crate::workspace_catalog::{
 use crate::workspace_session::{
     session_rows, session_team_decoration, Session, SESSION_VIEW_WIDTH,
 };
-use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
-use remuda_native::{
+use remuda::{
     net::{
         join::ClientNodeSessions,
         paired_workspace::{PairedCatalogRefresh, PairedConnection},
     },
     remote_front::WorkspacePeerInfo as Peer,
 };
+use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
 use std::{
     collections::HashMap,
     io,

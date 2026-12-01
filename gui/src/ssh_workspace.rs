@@ -3,16 +3,16 @@
 use crate::terminal_view::Screen;
 use crate::workspace_catalog::{CatalogDirectory, SessionCatalogSource};
 use crate::workspace_session::{session_rows, Selection, Session, SESSION_VIEW_WIDTH};
+use remuda::{remote_front::WorkspacePeerSessionOp, session_preview::CaptureFailure};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{remote_front::WorkspacePeerSessionOp, session_preview::CaptureFailure};
 use std::{
     io,
     ops::Deref,
     sync::{atomic::AtomicBool, Arc},
 };
 
-pub(crate) use remuda_native::ssh_workspace::{BootstrapFailure, AUTHENTICATED_SSH_OPTIONS};
-use remuda_native::ssh_workspace::{SshInput, SshWorkspace as Workspace};
+pub(crate) use remuda::ssh_workspace::{BootstrapFailure, AUTHENTICATED_SSH_OPTIONS};
+use remuda::ssh_workspace::{SshInput, SshWorkspace as Workspace};
 
 #[derive(Clone)]
 pub(crate) struct SshWorkspace(Workspace);
@@ -81,7 +81,7 @@ impl SshWorkspace {
         resize: Option<remuda_core::agent::Size>,
         scrollback: usize,
     ) -> Result<Screen, CaptureFailure> {
-        use remuda_native::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
+        use remuda::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
         let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
         let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated OpenSSH fixture with a pinned host key and one running session"]
     fn isolated_ssh_workspace_reads_previews_and_sends_instance_bound_input() {
-        use remuda_native::strict_input::{InputResult, StrictInput};
+        use remuda::strict_input::{InputResult, StrictInput};
         let destination = std::env::var("REMUDA_SSH_WORKSPACE_FIXTURE").unwrap();
         let workspace = SshWorkspace::connect(&destination).unwrap();
         let rows = workspace.sessions().unwrap();

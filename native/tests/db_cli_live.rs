@@ -54,7 +54,7 @@ impl Home {
     }
 
     fn socket(&self) -> PathBuf {
-        remuda_native::daemon::socket_path_in(&self.root.join("runtime"), &self.name)
+        remuda::daemon::socket_path_in(&self.root.join("runtime"), &self.name)
     }
 
     fn start(&mut self) {
@@ -67,7 +67,7 @@ impl Home {
             .unwrap();
         self.daemon = Some(child);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::client::request(&self.socket(), &Request::List).is_err() {
+        while remuda::client::request(&self.socket(), &Request::List).is_err() {
             assert!(Instant::now() < deadline, "daemon did not start");
             thread::sleep(Duration::from_millis(20));
         }

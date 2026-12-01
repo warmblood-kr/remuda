@@ -3,9 +3,9 @@
 //! difference between the two fails a test instead of a user.
 #![allow(dead_code)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -92,7 +92,7 @@ impl Parity {
 
     fn wait_bound(&self) {
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&self.socket()).is_err() {
+        while remuda::ipc::connect(&self.socket()).is_err() {
             assert!(
                 Instant::now() < deadline,
                 "{:?}: daemon never bound",

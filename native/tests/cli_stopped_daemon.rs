@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use remuda_native::daemon;
+use remuda::daemon;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

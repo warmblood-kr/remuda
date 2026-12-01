@@ -16,9 +16,9 @@
 //! permanently-parked worker thread does not stop the process from
 //! finishing normally once every `#[test]` fn has returned.
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,7 +63,7 @@ fn daemon_at(path: &Path) -> impl Drop {
         let _ = daemon::serve(&serving);
     });
     let deadline = Instant::now() + PATIENCE;
-    while remuda_native::ipc::connect(path).is_err() {
+    while remuda::ipc::connect(path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound {path:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -91,7 +91,7 @@ impl Daemon {
         let daemon = Self(child, hosts::HostSweep::new(dir));
         let path = daemon::socket_path_in(dir, "s");
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&path).is_err() {
+        while remuda::ipc::connect(&path).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound {path:?}");
             std::thread::sleep(Duration::from_millis(10));
         }

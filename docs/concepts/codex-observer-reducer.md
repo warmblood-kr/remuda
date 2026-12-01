@@ -48,8 +48,8 @@ raw errors and warning bodies are omitted. Unknown notifications preserve
 unrelated known fields. Auto-review status parsing is pinned to 0.162.1; future
 versions retain method receipt evidence without interpreting unknown payloads.
 
-Run `cargo test -p remuda-native --test codex_observer` and
-`cargo clippy -p remuda-native --lib --test codex_observer -- -D warnings`.
+Run `cargo test -p remuda --test codex_observer` and
+`cargo clippy -p remuda --lib --test codex_observer -- -D warnings`.
 Tests cover identity/selection, stale heartbeat, clock reversal, reconnect,
 pagination, snapshot races, waiting flags, child exclusion, multiple roots,
 overlapping reviews, redaction, unknown methods, unsupported methods and

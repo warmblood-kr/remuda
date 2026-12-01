@@ -1,5 +1,5 @@
+use remuda::{CommandBuilder, PtyAgent};
 use remuda_core::{AgentProcess, Size};
-use remuda_native::{CommandBuilder, PtyAgent};
 use std::time::{Duration, Instant};
 
 #[test]

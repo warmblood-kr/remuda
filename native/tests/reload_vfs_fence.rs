@@ -8,7 +8,7 @@
 #[path = "daemon_support/reap.rs"]
 mod reap;
 
-use remuda_native::daemon;
+use remuda::daemon;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -77,7 +77,7 @@ impl Root {
             .unwrap();
         let socket = daemon::socket_path_in(&self.0, "s");
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&socket).is_err() {
+        while remuda::ipc::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -245,7 +245,7 @@ fn the_cluster_listener_follows_whichever_daemon_serves() {
 /// Turn on the cluster listener at a free loopback port; returns it once
 /// it accepts.
 fn listen(root: &Root) -> std::net::SocketAddr {
-    use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
+    use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = probe.local_addr().unwrap();
     drop(probe);
@@ -258,7 +258,7 @@ fn listen(root: &Root) -> std::net::SocketAddr {
         },
     )
     .unwrap();
-    remuda_native::client::request(
+    remuda::client::request(
         &daemon::socket_path_in(&root.0, "s"),
         &remuda_core::protocol::Request::ClusterListener(remuda_core::protocol::ListenerOp::Reload),
     )

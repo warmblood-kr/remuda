@@ -112,4 +112,4 @@ pub(super) fn session_rows(
         .collect()
 }
 
-pub(super) const SESSION_VIEW_WIDTH: u16 = remuda_native::net::join::CLIENT_SESSION_VIEW_WIDTH;
+pub(super) const SESSION_VIEW_WIDTH: u16 = remuda::net::join::CLIENT_SESSION_VIEW_WIDTH;

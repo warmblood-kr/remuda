@@ -31,7 +31,7 @@ fn extension_opt_out_reports_missing_daemon_without_starting_one() {
     let dir = scratch("no-start");
     let data_home = dir.join("data");
     install_test_extension(&data_home);
-    let socket = remuda_native::daemon::socket_path_in(&dir, "s");
+    let socket = remuda::daemon::socket_path_in(&dir, "s");
     let mut child = Command::new(env!("CARGO_BIN_EXE_remuda"))
         .args(["-s", "s", "--stdin", "probe", "statusline"])
         .env("REMUDA_RUNTIME_DIR", &dir)
@@ -71,7 +71,7 @@ fn extension_dispatch_reply_honors_client_timeout() {
     let dir = scratch("timeout");
     let data_home = dir.join("data");
     install_test_extension(&data_home);
-    let socket = remuda_native::daemon::socket_path_in(&dir, "s");
+    let socket = remuda::daemon::socket_path_in(&dir, "s");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     std::thread::spawn(move || {

@@ -8,7 +8,7 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda_native::daemon;
+use remuda::daemon;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -62,7 +62,7 @@ impl Daemon {
             _hosts: hosts::HostSweep::new(&dir),
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::ipc::connect(&daemon.socket).is_err() {
+        while remuda::ipc::connect(&daemon.socket).is_err() {
             assert!(
                 Instant::now() < deadline,
                 "daemon never bound {:?}",
@@ -145,7 +145,7 @@ fn sighup_is_logged_and_ignored_by_a_detached_daemon() {
         "SIGHUP killed the daemon"
     );
     assert!(
-        remuda_native::ipc::connect(&daemon.socket).is_ok(),
+        remuda::ipc::connect(&daemon.socket).is_ok(),
         "stopped answering"
     );
     let log = daemon.log();
@@ -177,7 +177,7 @@ fn children_of_a_detached_daemon_keep_the_default_sighup() {
         probe(&pty_file),
         probe(&process_file)
     );
-    let answer = remuda_native::client::request(
+    let answer = remuda::client::request(
         &daemon.socket,
         &remuda_core::protocol::Request::Eval { code, name: None },
     )

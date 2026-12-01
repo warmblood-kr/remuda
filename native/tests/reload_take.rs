@@ -8,9 +8,9 @@
 #[path = "daemon_support/reap.rs"]
 mod reap;
 
+use remuda::{client, daemon, reload};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon, reload};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -108,7 +108,7 @@ fn leave_a_hosted_session(root: &Root) {
     let path = root.socket();
     let mut first = Reaped(root.command(&["daemon"]).spawn().unwrap());
     let deadline = Instant::now() + PATIENCE;
-    while remuda_native::ipc::connect(&path).is_err() {
+    while remuda::ipc::connect(&path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -302,7 +302,7 @@ fn a_take_without_both_fds_fails_before_claiming_anything() {
     std::fs::remove_file(&path).unwrap();
     let _next = Reaped(root.command(&["daemon"]).spawn().unwrap());
     let deadline = Instant::now() + PATIENCE;
-    while remuda_native::ipc::connect(&path).is_err() {
+    while remuda::ipc::connect(&path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound");
         std::thread::sleep(Duration::from_millis(10));
     }

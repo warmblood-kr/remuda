@@ -1,5 +1,5 @@
+use remuda::{image::Image, tick::Counters};
 use remuda_core::Registry;
-use remuda_native::{image::Image, tick::Counters};
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

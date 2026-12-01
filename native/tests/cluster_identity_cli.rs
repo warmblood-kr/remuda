@@ -45,9 +45,9 @@ fn init_and_status_never_print_private_key_material() {
             .spawn()
             .unwrap(),
     );
-    let socket = remuda_native::daemon::socket_path_in(&runtime, name);
+    let socket = remuda::daemon::socket_path_in(&runtime, name);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while remuda_native::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
+    while remuda::client::request(&socket, &remuda_core::protocol::Request::List).is_err() {
         if let Some(status) = daemon.0.try_wait().unwrap() {
             panic!("isolated daemon exited before binding: {status}");
         }
@@ -69,8 +69,7 @@ fn init_and_status_never_print_private_key_material() {
         initialized.status.success(),
         "cluster init failed: {initialized:?}"
     );
-    let key =
-        remuda_native::cluster::identity::load_keypair_at(&state.join("remuda/cluster")).unwrap();
+    let key = remuda::cluster::identity::load_keypair_at(&state.join("remuda/cluster")).unwrap();
     let repeated = run(&["cluster", "init", "--no-listen"]);
     assert!(repeated.status.success());
     assert!(String::from_utf8_lossy(&repeated.stdout).contains("Already initialized"));
@@ -116,7 +115,7 @@ fn init_and_status_never_print_private_key_material() {
         .collect::<String>();
     assert!(!String::from_utf8_lossy(&transcript).contains(&hex));
     assert!(!String::from_utf8_lossy(&transcript)
-        .contains(&remuda_native::cluster::encoding::encode_base64(&key[..32])));
+        .contains(&remuda::cluster::encoding::encode_base64(&key[..32])));
     drop(daemon);
     let _ = fs::remove_dir_all(root);
 }

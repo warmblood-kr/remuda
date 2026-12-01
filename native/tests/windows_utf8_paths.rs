@@ -4,8 +4,8 @@
 //! so the same path must read as UTF-8 on both sides, in both directions.
 #![cfg(windows)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 use std::path::{Path, PathBuf};
 
 #[path = "daemon_support/spawn.rs"]

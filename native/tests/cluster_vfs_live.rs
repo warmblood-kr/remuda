@@ -97,18 +97,18 @@ impl Node {
             .stderr(Stdio::inherit());
         self.child = Some(command.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::client::request(&self.daemon_path(), &Request::List).is_err() {
+        while remuda::client::request(&self.daemon_path(), &Request::List).is_err() {
             assert!(Instant::now() < deadline, "private daemon did not start");
             thread::sleep(Duration::from_millis(20));
         }
     }
 
     fn daemon_path(&self) -> PathBuf {
-        remuda_native::daemon::socket_path_in(&self.runtime, &self.name)
+        remuda::daemon::socket_path_in(&self.runtime, &self.name)
     }
 
     fn enable_listener(&self) {
-        use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
+        use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
         listener_config::write_at(
             &self.root.join("state/remuda/cluster"),
             &ListenerConfig {
@@ -118,7 +118,7 @@ impl Node {
             },
         )
         .unwrap();
-        remuda_native::client::request(
+        remuda::client::request(
             &self.daemon_path(),
             &Request::ClusterListener(remuda_core::protocol::ListenerOp::Reload),
         )
@@ -133,7 +133,7 @@ impl Node {
     /// Kill the daemon but keep the node's files (`kill` is also `Drop`'s).
     fn kill_daemon_only(&self) {
         let path = self.daemon_path();
-        let _ = remuda_native::client::request(
+        let _ = remuda::client::request(
             &path,
             &Request::Shutdown {
                 requester_daemon_id: None,
@@ -144,7 +144,7 @@ impl Node {
             },
         );
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::ipc::connect(&path).is_ok() {
+        while remuda::ipc::connect(&path).is_ok() {
             assert!(Instant::now() < deadline, "daemon did not stop");
             thread::sleep(Duration::from_millis(20));
         }
@@ -186,11 +186,10 @@ impl Node {
     }
 
     fn fingerprint(&self) -> String {
-        let key = remuda_native::cluster::identity::load_keypair_at(
-            &self.root.join("state/remuda/cluster"),
-        )
-        .unwrap();
-        remuda_native::cluster::encoding::fingerprint(&key[32..])
+        let key =
+            remuda::cluster::identity::load_keypair_at(&self.root.join("state/remuda/cluster"))
+                .unwrap();
+        remuda::cluster::encoding::fingerprint(&key[32..])
     }
 
     fn has_blob(&self, sha256: &str) -> bool {
@@ -262,7 +261,7 @@ fn join(issuer: &Node, joiner: &Node) {
 }
 
 fn registry_endpoints(node: &Node) -> usize {
-    let registry: remuda_native::cluster::Registry = serde_json::from_slice(
+    let registry: remuda::cluster::Registry = serde_json::from_slice(
         &std::fs::read(node.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
     .unwrap();
@@ -303,7 +302,7 @@ fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    remuda_native::cluster::vfs::hex(&sha2::Sha256::digest(bytes))
+    remuda::cluster::vfs::hex(&sha2::Sha256::digest(bytes))
 }
 
 #[test]
@@ -848,7 +847,7 @@ fn status_reports_files_peers_and_copies() {
     assert!(said.contains("Files: 1 live of 10000"), "{said}");
     assert!(said.contains("Conflicts: none"), "{said}");
     for node in [&b, &c] {
-        let name = remuda_native::cluster::node_label(&node.fingerprint());
+        let name = remuda::cluster::node_label(&node.fingerprint());
         assert!(
             said.lines()
                 .any(|line| line.contains(&name) && line.contains(" up")),
@@ -1025,12 +1024,12 @@ fn a_new_identity_rejoins_with_an_empty_store() {
 
 /// Whether `node`'s registry lists `fingerprint` as revoked.
 fn revoked(node: &Node, fingerprint: &str) -> bool {
-    let registry: remuda_native::cluster::Registry = serde_json::from_slice(
+    let registry: remuda::cluster::Registry = serde_json::from_slice(
         &std::fs::read(node.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
     .unwrap();
     registry.authorized_nodes.iter().any(|entry| {
-        entry.node_fp == fingerprint && entry.state == remuda_native::cluster::NodeState::Revoked
+        entry.node_fp == fingerprint && entry.state == remuda::cluster::NodeState::Revoked
     })
 }
 
@@ -1385,7 +1384,7 @@ fn vfs_writes_survive_a_reload_to_the_older_build_and_back() {
         wait_for_body(&b, uri, body);
     }
     // The daemon serving now may not be `a`'s child: stop it by request.
-    let _ = remuda_native::client::request(
+    let _ = remuda::client::request(
         &a.daemon_path(),
         &Request::Shutdown {
             requester_daemon_id: None,
@@ -1827,7 +1826,7 @@ fn a_reader_can_release_copies_it_fetched_and_keeps_what_matters() {
         .lines()
         .find(|line| line.starts_with("placed on "))
         .unwrap_or_else(|| panic!("no placement line in {stat}"));
-    let label = |node: &Node| remuda_native::cluster::node_label(&node.fingerprint());
+    let label = |node: &Node| remuda::cluster::node_label(&node.fingerprint());
     let viewer = [&b, &c]
         .into_iter()
         .find(|node| !placed.contains(&label(node)))
@@ -1920,7 +1919,7 @@ fn a_resolved_copy_is_kept_until_release_asks_for_it() {
         .lines()
         .find(|line| line.starts_with("placed on "))
         .unwrap_or_else(|| panic!("no placement line in {stat}"));
-    let label = |node: &Node| remuda_native::cluster::node_label(&node.fingerprint());
+    let label = |node: &Node| remuda::cluster::node_label(&node.fingerprint());
     let viewer = [&b, &c]
         .into_iter()
         .find(|node| !placed.contains(&label(node)))

@@ -3,10 +3,10 @@
 //! runs this one, so a real reload happens without a second build.
 #![cfg(unix)]
 
+use remuda::reload::upgrade::{after_upgrade, AfterUpgrade};
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::reload::upgrade::{after_upgrade, AfterUpgrade};
-use remuda_native::{client, daemon};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -65,7 +65,7 @@ impl Root {
         }
         let child = Reaped(command.spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&self.socket()).is_err() {
+        while remuda::ipc::connect(&self.socket()).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -190,7 +190,7 @@ fn a_daemon_already_on_the_installed_build_is_left_alone() {
     let root = Root::new("same");
     let _daemon = root.daemon(true);
     let before = lock_pid(&root);
-    let build = remuda_native::dist::BUILD_VERSION;
+    let build = remuda::dist::BUILD_VERSION;
     let installed = root.installed(build, &format!("exec '{THIS}' \"$@\""));
     assert_eq!(
         after_upgrade(&root.socket(), &installed),
@@ -349,7 +349,7 @@ fn the_upgrade_command_checks_the_selected_daemon_after_installing() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    let build = remuda_native::dist::BUILD_VERSION;
+    let build = remuda::dist::BUILD_VERSION;
     assert!(
         stderr.contains(&format!("The daemon already runs {build}")),
         "{stderr}"

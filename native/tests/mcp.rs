@@ -9,9 +9,9 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
+use remuda::{client, daemon, mcp};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon, mcp};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -38,7 +38,7 @@ fn daemon_at(path: &Path) -> impl Drop {
         let _ = daemon::serve(&serving);
     });
     let deadline = Instant::now() + PATIENCE;
-    while remuda_native::ipc::connect(path).is_err() {
+    while remuda::ipc::connect(path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound {path:?}");
         std::thread::sleep(Duration::from_millis(10));
     }

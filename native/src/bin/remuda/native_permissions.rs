@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use remuda_native::native_permissions;
+use remuda::native_permissions;
 
 fn help() -> ExitCode {
     println!(

@@ -130,7 +130,7 @@ pub(super) fn run() -> io::Result<super::Action> {
 }
 
 fn show_client_invite(mtm: MainThreadMarker) -> io::Result<()> {
-    use remuda_native::cluster::join_line::JoinLine;
+    use remuda::cluster::join_line::JoinLine;
     let cli = super::installed_cli()?;
     let result = super::cli_command(&cli, &["cluster", "invite", "--client"]).output()?;
     if !result.status.success() {

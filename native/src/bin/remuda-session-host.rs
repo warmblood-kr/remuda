@@ -1,5 +1,5 @@
 //! Experimental isolated host; no automatic/default production adoption.
-use remuda_native::session_host;
+use remuda::session_host;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -7,7 +7,7 @@ fn main() {
     let path = args.next().map(std::path::PathBuf::from);
     // The daemon reads this to pick a host of its own build (#713).
     if operation.as_deref() == Some("version") && path.is_none() {
-        println!("{}", remuda_native::dist::BUILD_VERSION);
+        println!("{}", remuda::dist::BUILD_VERSION);
         return;
     }
     if let Some(refusal) =

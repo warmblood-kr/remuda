@@ -5,8 +5,8 @@
 //! crate. That split is the point: `remuda-core`'s invariants stay provable on
 //! a machine with no pty at all.
 
+use remuda::{CommandBuilder, PtyAgent, SystemClock};
 use remuda_core::{Session, Size};
-use remuda_native::{CommandBuilder, PtyAgent, SystemClock};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

@@ -1,8 +1,8 @@
 //! `remuda.fs.lock` between real daemon processes: who owns a path, and what
 //! happens to the lock when the owner dies.
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 use std::path::{Path, PathBuf};
 
 #[path = "daemon_support/spawn.rs"]

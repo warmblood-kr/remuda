@@ -431,14 +431,14 @@ mod tests {
                     targets: vec![library("remuda_core", "core/src/lib.rs")],
                 },
                 Package {
-                    name: "remuda-native".into(),
+                    name: "remuda".into(),
                     manifest_path: "native/Cargo.toml".into(),
                     dependencies: vec![
                         dependency("remuda-core", "domain", Some("core")),
                         dependency("serde", "codec", None),
                         dependency("unused", "unused", None),
                     ],
-                    targets: vec![library("remuda_native", "native/src/lib.rs")],
+                    targets: vec![library("remuda", "native/src/lib.rs")],
                 },
             ],
             sources: [

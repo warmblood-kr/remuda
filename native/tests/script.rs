@@ -1,7 +1,7 @@
 //! The Lua runtime: what it can reach, and what it does when refused.
 
+use remuda::{client, daemon, script};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon, script};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -183,7 +183,7 @@ fn new_registers_the_launch_when_its_reply_cannot_be_delivered() {
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
     {
-        let mut stream = remuda_native::ipc::connect(&path).expect("connect");
+        let mut stream = remuda::ipc::connect(&path).expect("connect");
         let mut line = serde_json::to_string(&Request::NewWithInstance {
             name: Some("orphan".into()),
             command: Vec::new(),

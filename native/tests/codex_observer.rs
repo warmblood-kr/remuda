@@ -1,4 +1,4 @@
-use remuda_native::codex_observer::{Identity, Observer, SelectionEvidence, ThreadState};
+use remuda::codex_observer::{Identity, Observer, SelectionEvidence, ThreadState};
 use serde_json::{json, Value};
 fn identity() -> Identity {
     Identity {

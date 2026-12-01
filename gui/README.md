@@ -165,7 +165,7 @@ positions and sizes separately. **Cmd+Q** quits the foreground GUI.
 continue running in either case.
 
 The internal `remuda-gui --internal-build-id` probe prints the build identifier
-embedded by `remuda-native` and exits before opening a window or reading state.
+embedded by `remuda` and exits before opening a window or reading state.
 It identifies a build but does not authenticate the executable. Older GUI
 versions do not support this probe and may open a window for an unknown option;
 callers must establish compatibility and apply a timeout before invoking it.
@@ -202,7 +202,7 @@ To run the macOS launcher rollback test, build `remuda` twice from the same
 checkout with distinct `REMUDA_BUILD` values, save both binaries, and run:
 
 ```sh
-REMUDA_GUI_CLI_A=/absolute/path/to/first/remuda REMUDA_GUI_CLI_B=/absolute/path/to/second/remuda cargo test --locked -p remuda-native --test gui_launcher macos::actual_distinct_builds_preserve_running_gui_and_rollback -- --ignored --exact
+REMUDA_GUI_CLI_A=/absolute/path/to/first/remuda REMUDA_GUI_CLI_B=/absolute/path/to/second/remuda cargo test --locked -p remuda --test gui_launcher macos::actual_distinct_builds_preserve_running_gui_and_rollback -- --ignored --exact
 ```
 
 The test starts executable probes at both managed paths and swaps only files
@@ -223,7 +223,7 @@ On macOS, to run the explicitly ignored real-daemon GPUI acceptance test, build
 from the same checkout (adjust paths for `CARGO_TARGET_DIR`):
 
 ```sh
-cargo build -p remuda-native --bin remuda
+cargo build -p remuda --bin remuda
 cargo build --manifest-path gui/Cargo.toml --bin remuda-gui
 cargo build --manifest-path gui/Cargo.toml --example real_local_view
 REMUDA_GUI_ACCEPTANCE_REMUDA="$PWD/target/debug/remuda" REMUDA_GUI_ACCEPTANCE_WORKER="$PWD/gui/target/debug/remuda-gui" "$PWD/gui/target/debug/examples/real_local_view"

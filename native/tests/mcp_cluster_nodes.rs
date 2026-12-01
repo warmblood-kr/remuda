@@ -7,8 +7,8 @@
 
 #![cfg(unix)]
 
-use remuda_native::cluster::NodeIdentity;
-use remuda_native::mcp;
+use remuda::cluster::NodeIdentity;
+use remuda::mcp;
 use serde_json::{json, Value};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ impl Fixture {
     /// Create the identity and self registry entry in-process. The CLI
     /// `cluster init` would auto-start a daemon, so it is deliberately unused.
     fn init(&self) -> NodeIdentity {
-        let (identity, _, _) = remuda_native::cluster::init_with_notice().expect("cluster init");
+        let (identity, _, _) = remuda::cluster::init_with_notice().expect("cluster init");
         identity
     }
 
@@ -254,19 +254,19 @@ impl Node {
         let params: snow::params::NoiseParams = "Noise_NN_25519_ChaChaPoly_SHA256"
             .parse()
             .expect("static Noise pattern");
-        let keypair = remuda_native::noise::builder(params)
+        let keypair = remuda::noise::builder(params)
             .generate_keypair()
             .expect("generate a node keypair");
         Self {
-            fingerprint: remuda_native::cluster::encoding::fingerprint(&keypair.public),
-            public_key: remuda_native::cluster::encoding::encode_base64(&keypair.public),
+            fingerprint: remuda::cluster::encoding::fingerprint(&keypair.public),
+            public_key: remuda::cluster::encoding::encode_base64(&keypair.public),
         }
     }
 
     fn from_identity(identity: &NodeIdentity) -> Self {
         Self {
             fingerprint: identity.node_fp.clone(),
-            public_key: remuda_native::cluster::encoding::encode_base64(&identity.static_pubkey),
+            public_key: remuda::cluster::encoding::encode_base64(&identity.static_pubkey),
         }
     }
 }
@@ -425,7 +425,7 @@ fn self_alias_endpoint_and_order_are_reported() {
         .iter()
         .find(|line| field(line, "self=") == "true")
         .expect("self row");
-    let self_id = remuda_native::cluster::node_label(&identity.node_fp);
+    let self_id = remuda::cluster::node_label(&identity.node_fp);
     assert!(
         self_row.starts_with(&format!("id={self_id}\t")),
         "{self_row}"
@@ -508,7 +508,7 @@ fn generated_fixtures_pass_the_strict_registry_loader() {
         ),
         entry(&revoked, &by, Some("revoked"), None, Some("10.1.2.3:7441")),
     ]);
-    let snapshot = remuda_native::cluster::snapshot()
+    let snapshot = remuda::cluster::snapshot()
         .expect("the strict loader reads the fixture")
         .expect("the cluster directory exists");
     assert_eq!(snapshot.registry.authorized_nodes.len(), 3);
@@ -517,13 +517,13 @@ fn generated_fixtures_pass_the_strict_registry_loader() {
         .authorized_nodes
         .iter()
         .any(|entry| entry.node_fp == admitted.fingerprint
-            && entry.state == remuda_native::cluster::NodeState::Admitted));
+            && entry.state == remuda::cluster::NodeState::Admitted));
     assert!(snapshot
         .registry
         .authorized_nodes
         .iter()
         .any(|entry| entry.node_fp == revoked.fingerprint
-            && entry.state == remuda_native::cluster::NodeState::Revoked));
+            && entry.state == remuda::cluster::NodeState::Revoked));
     fixture.assert_no_socket();
 }
 

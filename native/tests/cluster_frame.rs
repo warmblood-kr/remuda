@@ -5,7 +5,7 @@ mod noise;
 mod frame;
 
 fn keypair() -> snow::Keypair {
-    remuda_native::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
+    remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
         .generate_keypair()
         .unwrap()
 }

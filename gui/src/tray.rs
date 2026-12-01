@@ -1,4 +1,4 @@
-use remuda_native::fs_lock::{self, Outcome};
+use remuda::fs_lock::{self, Outcome};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -75,7 +75,7 @@ fn run() -> io::Result<()> {
 }
 
 fn installed_cli() -> io::Result<PathBuf> {
-    std::env::var_os(remuda_native::dist::TRAY_CLI_ENV)
+    std::env::var_os(remuda::dist::TRAY_CLI_ENV)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| io::Error::other("Start the installed tray with remuda tray, then retry."))
@@ -134,8 +134,8 @@ fn restart_tray(cli: &Path) -> Result<(), String> {
 }
 
 fn about() {
+    use remuda::{client, daemon, dist};
     use remuda_core::protocol::{Request, Response};
-    use remuda_native::{client, daemon, dist};
 
     let cli = installed_cli().ok().and_then(|path| {
         let output = cli_command(&path, &["--version"]).output().ok()?;
@@ -186,7 +186,7 @@ fn show_dialog(title: &str, message: &str, warning: bool) {
 
 #[cfg(target_os = "macos")]
 fn lock_directory() -> io::Result<std::path::PathBuf> {
-    Ok(remuda_native::daemon::runtime_dir())
+    Ok(remuda::daemon::runtime_dir())
 }
 
 #[cfg(windows)]

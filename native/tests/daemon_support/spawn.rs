@@ -5,7 +5,7 @@
 // Each including binary uses a different subset.
 #![allow(dead_code)]
 
-use remuda_native::daemon;
+use remuda::daemon;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -68,7 +68,7 @@ pub fn wait_until_served(child: &mut std::process::Child, path: &Path, patience:
     // Served, not just connectable: the socket accepts before the daemon records
     // its inode, so a test that swaps the path in that gap misleads it (#603).
     let list = remuda_core::protocol::Request::List;
-    while remuda_native::client::request_with_timeout(path, &list, PROBE_TIMEOUT).is_err() {
+    while remuda::client::request_with_timeout(path, &list, PROBE_TIMEOUT).is_err() {
         if let Ok(Some(status)) = child.try_wait() {
             panic!("daemon exited before binding {path:?}: {status}");
         }

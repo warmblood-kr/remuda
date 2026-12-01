@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use remuda_native::net::http_client::{perform, HttpRequest};
+use remuda::net::http_client::{perform, HttpRequest};
 
 use super::private_dir::{CreatedFile, PrivateDir};
 
@@ -30,8 +30,8 @@ fn configure_auth(command: &mut Command, password: &str) {
     }
 }
 
-fn cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{OptionSpec, Spec, VerbSpec};
+fn cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{OptionSpec, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -88,7 +88,7 @@ fn cli_spec() -> remuda_native::cli_parse::Spec {
 fn parse_args(args: &[&str]) -> Result<(PathBuf, PathBuf, Option<PathBuf>), ExitCode> {
     let mut words = vec!["_opencode_tui"];
     words.extend(args.iter().copied());
-    let report = remuda_native::cli_parse::parse(&cli_spec(), &words);
+    let report = remuda::cli_parse::parse(&cli_spec(), &words);
     if report.kind.as_deref() == Some("help") {
         println!("{}", report.text);
         return Err(ExitCode::SUCCESS);
@@ -96,7 +96,7 @@ fn parse_args(args: &[&str]) -> Result<(PathBuf, PathBuf, Option<PathBuf>), Exit
     if !report.ok {
         eprintln!(
             "{}",
-            remuda_native::cli_parse::parse(&cli_spec(), &["_opencode_tui", "--help"]).text
+            remuda::cli_parse::parse(&cli_spec(), &["_opencode_tui", "--help"]).text
         );
         return Err(ExitCode::FAILURE);
     }
@@ -331,23 +331,20 @@ fn opencode_file_name() -> &'static str {
 /// Resolve `opencode` once: PATH first, then the installer's per-user location.
 fn opencode_program() -> Result<PathBuf, String> {
     resolve_opencode(
-        remuda_native::find_command::find_on_path("opencode"),
+        remuda::find_command::find_on_path("opencode"),
         home_dir(),
         &executable_file,
     )
 }
 
 fn resolve_opencode(
-    found: Result<String, remuda_native::find_command::Refusal>,
+    found: Result<String, remuda::find_command::Refusal>,
     home: Option<PathBuf>,
     is_executable: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, String> {
     match found {
         Ok(path) => Ok(PathBuf::from(path)),
-        Err(
-            remuda_native::find_command::Refusal::NotFound(_)
-            | remuda_native::find_command::Refusal::NoPath,
-        ) => {
+        Err(remuda::find_command::Refusal::NotFound(_) | remuda::find_command::Refusal::NoPath) => {
             let fallback = home
                 .filter(|home| home.is_absolute())
                 .map(|home| {
@@ -374,7 +371,7 @@ fn server_command(opencode: &Path, password: &str) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     configure_auth(&mut command, password);
-    remuda_native::child_guard::harden(&mut command);
+    remuda::child_guard::harden(&mut command);
     command
 }
 
@@ -519,7 +516,7 @@ fn request(
     method: &str,
     password: &str,
     body: String,
-) -> Result<remuda_native::net::HttpResponse, String> {
+) -> Result<remuda::net::HttpResponse, String> {
     let auth = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
     perform(
         HttpRequest {
@@ -832,7 +829,7 @@ fn random_hex(bytes: usize) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_native::find_command::Refusal;
+    use remuda::find_command::Refusal;
 
     #[test]
     fn reads_only_the_fixed_sessions_current_model() {

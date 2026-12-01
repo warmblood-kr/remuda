@@ -7262,52 +7262,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
-name = "remuda-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "serde",
- "unicode-width 0.2.2",
- "zeroize",
-]
-
-[[package]]
-name = "remuda-gui"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "clipboard-win",
- "embed-resource",
- "gpui-kit",
- "gpui-pre",
- "gpui-pre-platform",
- "gpui-webview",
- "image",
- "lb-wry",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-image 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-ui-kit",
- "percent-encoding",
- "png 0.18.1",
- "raw-window-handle",
- "remuda-core",
- "remuda-native",
- "security-framework",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "unicode-segmentation",
- "url",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "remuda-native"
+name = "remuda"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -7340,6 +7295,51 @@ dependencies = [
  "url",
  "vt100",
  "vte",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "remuda-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "unicode-width 0.2.2",
+ "zeroize",
+]
+
+[[package]]
+name = "remuda-gui"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "clipboard-win",
+ "embed-resource",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "gpui-webview",
+ "image",
+ "lb-wry",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-image 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "percent-encoding",
+ "png 0.18.1",
+ "raw-window-handle",
+ "remuda",
+ "remuda-core",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "unicode-segmentation",
+ "url",
  "windows-sys 0.61.2",
  "zeroize",
 ]

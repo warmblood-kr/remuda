@@ -171,12 +171,12 @@ fn check_gui_inputs(
     wait_for(
         "GUI input markers",
         Duration::from_secs(10),
-        || matches!(remuda_native::client::request(socket, &Request::Capture { name: "proof".into() }), Ok(Response::Screen(text)) if text.contains("INPUT:local-one") && text.contains("INPUT:local-two") && text.contains("INPUT:peer-one") && text.contains("INPUT:peer-two") && text.contains("INPUT:bridge-local-one") && text.contains("INPUT:bridge-local-two") && text.contains("INPUT:bridge-peer-one") && text.contains("INPUT:bridge-peer-two") && !text.contains("bridge-wrong") && !text.contains("bridge-retry")),
+        || matches!(remuda::client::request(socket, &Request::Capture { name: "proof".into() }), Ok(Response::Screen(text)) if text.contains("INPUT:local-one") && text.contains("INPUT:local-two") && text.contains("INPUT:peer-one") && text.contains("INPUT:peer-two") && text.contains("INPUT:bridge-local-one") && text.contains("INPUT:bridge-local-two") && text.contains("INPUT:bridge-peer-one") && text.contains("INPUT:bridge-peer-two") && !text.contains("bridge-wrong") && !text.contains("bridge-retry")),
     );
     exercise_gui_bridge(server, "line-local", "", instance);
     exercise_gui_bridge(client, "line-peer", &server.fingerprint(), instance);
     wait_for("GUI composed lines", Duration::from_secs(10), || {
-        let Ok(Response::Screen(text)) = remuda_native::client::request(
+        let Ok(Response::Screen(text)) = remuda::client::request(
             socket,
             &Request::Capture {
                 name: "proof".into(),
@@ -220,7 +220,7 @@ fn gui_peer_list_worker_reads_pinned_peer_and_reports_offline() {
         .endpoint = Some(listener.address.to_string());
     fs::write(&path, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
     server.start_session("stty -echo; printf PREVIEW_MARKER; while IFS= read -r line; do printf ' INPUT:%s' \"$line\"; done");
-    let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
+    let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
     let deadline = Instant::now() + Duration::from_secs(10);
     let instance = loop {
         let found = local_rows(&socket)
@@ -295,13 +295,13 @@ fn gui_peer_list_worker_reads_pinned_peer_and_reports_offline() {
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda_core::protocol::{Request, Response};
-use remuda_native::cluster::{encoding, AuthorizedNode, NodeState, Registry, ResolvedTarget};
-use remuda_native::cluster_remote::{
+use remuda::cluster::{encoding, AuthorizedNode, NodeState, Registry, ResolvedTarget};
+use remuda::cluster_remote::{
     ClusterRemoteTransport, RemotePoller, RemoteSource, RemoteState, RemoteTarget,
 };
-use remuda_native::net::cluster_client::{ClientTimeouts, ClusterClient};
-use remuda_native::SystemWallClock;
+use remuda::net::cluster_client::{ClientTimeouts, ClusterClient};
+use remuda::SystemWallClock;
+use remuda_core::protocol::{Request, Response};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -393,8 +393,7 @@ impl Node {
             .unwrap();
         assert!(init.status.success(), "cluster init failed: {init:?}");
         let key =
-            remuda_native::cluster::identity::load_keypair_at(&node.state.join("remuda/cluster"))
-                .unwrap();
+            remuda::cluster::identity::load_keypair_at(&node.state.join("remuda/cluster")).unwrap();
         node.public = key[32..].to_vec();
         node.private = key[..32].to_vec();
         node
@@ -417,9 +416,9 @@ impl Node {
     }
 
     fn wait_ready(&mut self) {
-        let path = remuda_native::daemon::socket_path_in(&self.runtime, &self.name);
+        let path = remuda::daemon::socket_path_in(&self.runtime, &self.name);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while remuda_native::client::request(&path, &Request::List).is_err() {
+        while remuda::client::request(&path, &Request::List).is_err() {
             if let Some(status) = self.daemon.try_wait().unwrap() {
                 panic!("daemon exited before ready: {status}");
             }
@@ -548,7 +547,7 @@ impl Listener {
         let address = reservation.local_addr().unwrap();
         drop(reservation);
         let listener = Self { address };
-        use remuda_native::cluster::listener_config::{self, ListenerBind, ListenerConfig};
+        use remuda::cluster::listener_config::{self, ListenerBind, ListenerConfig};
         listener_config::write_at(
             &node.state.join("remuda/cluster"),
             &ListenerConfig {
@@ -558,8 +557,8 @@ impl Listener {
             },
         )
         .unwrap();
-        let response = remuda_native::client::request(
-            &remuda_native::daemon::socket_path_in(&node.runtime, &node.name),
+        let response = remuda::client::request(
+            &remuda::daemon::socket_path_in(&node.runtime, &node.name),
             &Request::ClusterListener(remuda_core::protocol::ListenerOp::Reload),
         )
         .unwrap();
@@ -721,13 +720,11 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     if args.first() == Some(&"--browser") {
         assert_eq!(fs::read_to_string(ssh_mode).unwrap().trim(), "workspace");
     }
-    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+    assert!(!remuda::daemon::socket_path_in(&runtime, "default").exists());
     assert!(!state.join("remuda/cluster").exists());
 }
 
-use remuda_native::net::browser::{
-    Client as BrowserClient, DocumentRequest, Operation, Outcome, Reply,
-};
+use remuda::net::browser::{Client as BrowserClient, DocumentRequest, Operation, Outcome, Reply};
 
 const LIVE_SOURCE_URI: &str = "remuda:///source/live.md";
 const RELAY_DOCUMENT: &str = "remuda:///pilot/design.md";
@@ -736,9 +733,7 @@ const RELAY_SOURCE: &str = "# Isolated design
 
 fn browser_test_key() -> snow::Keypair {
     let params = "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    remuda_native::noise::builder(params)
-        .generate_keypair()
-        .unwrap()
+    remuda::noise::builder(params).generate_keypair().unwrap()
 }
 
 fn set_browser_policy(node: &mut Node, policy: serde_json::Value) {
@@ -989,7 +984,7 @@ impl BrowserRelayFixture {
         assert!(matches!(
             self.sink
                 .read_source(&self.ingress.fingerprint(), linked.as_str()),
-            Err(remuda_native::net::browser::DriveReadError::Denied)
+            Err(remuda::net::browser::DriveReadError::Denied)
         ));
         fs::write(self.egress.root.join("live.md"), "updated source bytes").unwrap();
         assert_eq!(
@@ -998,7 +993,7 @@ impl BrowserRelayFixture {
         );
         assert!(matches!(
             self.direct.read_file(LIVE_SOURCE_URI),
-            Err(remuda_native::net::browser::DriveReadError::Denied)
+            Err(remuda::net::browser::DriveReadError::Denied)
         ));
         assert!(self.unauthorized.read_file(LIVE_SOURCE_URI).is_err());
     }
@@ -1118,7 +1113,7 @@ impl BrowserRelayFixture {
 #[test]
 #[ignore = "run by the isolated two-node file-link fixture"]
 fn linked_source_fixture_client() {
-    use remuda_native::net::browser::{read_cluster_source, DriveReadError};
+    use remuda::net::browser::{read_cluster_source, DriveReadError};
     let node = std::env::var("REMUDA_LINK_FIXTURE_NODE").unwrap();
     let file = PathBuf::from(std::env::var_os("REMUDA_LINK_FIXTURE_FILE").unwrap());
     let uri = url::Url::from_file_path(&file).unwrap();
@@ -1170,9 +1165,9 @@ fn assert_document_origin_is_live(
     ingress: &Node,
     origin: &remuda_core::protocol::BrowserDocumentOrigin,
 ) {
-    let ingress_socket = remuda_native::daemon::socket_path_in(&ingress.runtime, &ingress.name);
+    let ingress_socket = remuda::daemon::socket_path_in(&ingress.runtime, &ingress.name);
     let Response::Sessions(sessions) =
-        remuda_native::client::request(&ingress_socket, &Request::List).unwrap()
+        remuda::client::request(&ingress_socket, &Request::List).unwrap()
     else {
         panic!("expected source session list");
     };
@@ -1378,7 +1373,7 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
         }
         remote.request(address, &source.public, &fixture.egress.private, &operation)
     };
-    let bytes = remuda_native::net::browser::read_session_file_using(
+    let bytes = remuda::net::browser::read_session_file_using(
         &origin.session,
         &origin.instance_id,
         &request.uri,
@@ -1445,7 +1440,7 @@ fn daemonless_gui_opens_workdir_document_with_one_tab_and_returns_receipt() {
     );
     let launch = source.command().args(["-e", &lua]).output().unwrap();
     assert!(launch.status.success(), "{launch:?}");
-    let socket = remuda_native::daemon::socket_path_in(&source.runtime, &source.name);
+    let socket = remuda::daemon::socket_path_in(&source.runtime, &source.name);
     let receipt = workdir.join("receipt.json");
     prove_native_browser_receipt(
         &gui,
@@ -1462,7 +1457,7 @@ fn daemonless_gui_opens_workdir_document_with_one_tab_and_returns_receipt() {
         |_, _| {
             let _ = fs::remove_file(&receipt);
             assert!(matches!(
-                remuda_native::client::request(
+                remuda::client::request(
                     &socket,
                     &Request::SendLine {
                         name: "gui-author".into(),
@@ -1489,7 +1484,7 @@ fn daemonless_gui_opens_workdir_document_with_one_tab_and_returns_receipt() {
 
 fn proof_session(
     source: &dyn RemoteSource,
-) -> Option<remuda_native::cluster_remote::RemoteSessionSnapshot> {
+) -> Option<remuda::cluster_remote::RemoteSessionSnapshot> {
     source
         .snapshot()
         .nodes
@@ -1500,7 +1495,7 @@ fn proof_session(
         .cloned()
 }
 
-fn session_text(session: &remuda_native::cluster_remote::RemoteSessionSnapshot) -> String {
+fn session_text(session: &remuda::cluster_remote::RemoteSessionSnapshot) -> String {
     session
         .screen
         .as_ref()
@@ -1551,7 +1546,7 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     let herd_subscriber = ssh_document_subscriber(&requests, 0);
     tui.writer.write_all(b"\x1b[17~").unwrap();
     tui.wait_for(
-        &remuda_native::cluster::node_label(&peer.fingerprint()),
+        &remuda::cluster::node_label(&peer.fingerprint()),
         Duration::from_secs(6),
     );
     let cluster_subscriber =
@@ -1588,7 +1583,7 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
         exit.is_some()
     });
     assert!(exit.unwrap().success());
-    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+    assert!(!remuda::daemon::socket_path_in(&runtime, "default").exists());
 }
 
 fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri: &str) {
@@ -1610,8 +1605,8 @@ fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri
         ),
         "document was not rendered; receipt: {:?}; discovery: {:?}; screen: {}",
         fs::read_to_string(&receipt),
-        remuda_native::client::request(
-            &remuda_native::daemon::socket_path_in(&gateway.runtime, &gateway.name),
+        remuda::client::request(
+            &remuda::daemon::socket_path_in(&gateway.runtime, &gateway.name),
             &Request::WorkspaceDocument(remuda_core::protocol::WorkspaceDocumentOp::Peers)
         ),
         tui.screen_text()
@@ -2088,10 +2083,8 @@ fn remote_tui_click_opens_new_session_workdir_file_then_honors_opt_out() {
         .unwrap();
     assert!(start.status.success(), "{start:?}");
     use std::io::{BufRead as _, BufReader};
-    let socket =
-        remuda_native::daemon::socket_path_in(&fixture.egress.runtime, &fixture.egress.name);
-    let Response::Sessions(rows) = remuda_native::client::request(&socket, &Request::List).unwrap()
-    else {
+    let socket = remuda::daemon::socket_path_in(&fixture.egress.runtime, &fixture.egress.name);
+    let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap() else {
         panic!("session list unavailable");
     };
     let instance = rows
@@ -2114,10 +2107,7 @@ fn remote_tui_click_opens_new_session_workdir_file_then_honors_opt_out() {
     let mut output = BufReader::new(workspace.stdout.take().unwrap());
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
-    assert_eq!(
-        line.as_bytes(),
-        remuda_native::remote_front::WORKSPACE_HELLO
-    );
+    assert_eq!(line.as_bytes(), remuda::remote_front::WORKSPACE_HELLO);
     let mut fetch = |request: Request| {
         serde_json::to_writer(&mut input, &request).unwrap();
         writeln!(&mut input).unwrap();
@@ -2126,7 +2116,7 @@ fn remote_tui_click_opens_new_session_workdir_file_then_honors_opt_out() {
         output.read_line(&mut line).unwrap();
         serde_json::from_str::<Response>(&line)
     };
-    use remuda_native::net::browser::{read_session_file_using, DriveReadError};
+    use remuda::net::browser::{read_session_file_using, DriveReadError};
     let uri = file.as_str();
     let outside = fixture.egress.root.join("outside.md");
     fs::write(&outside, b"private").unwrap();
@@ -2209,7 +2199,7 @@ fn real_remote_tui_paints_the_selected_remote_session_screen() {
     )
     .unwrap();
 
-    let server_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2350,7 +2340,7 @@ fn real_remote_tui_frames_start_each_row_at_column_zero_at_wide_and_narrow_sizes
     )
     .unwrap();
 
-    let server_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
     for cols in [80, 40] {
         let mut tui = RemoteTui::start_at_size(&client_node, None, cols, 24);
         tui.wait_for(&server_label, Duration::from_secs(10));
@@ -2390,7 +2380,7 @@ fn real_ctrl_backslash_byte_returns_from_remote_composer_to_tree() {
     )
     .unwrap();
 
-    let server_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2445,7 +2435,7 @@ fn real_remote_keys_mode_forwards_character_escape_and_ctrl_c() {
     )
     .unwrap();
 
-    let server_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2512,7 +2502,7 @@ fn real_remote_keys_mode_holds_multiline_paste_until_its_end() {
     )
     .unwrap();
 
-    let server_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2600,7 +2590,7 @@ fn real_remote_keys_mode_allows_input_when_cluster_control_off() {
     )
     .unwrap();
 
-    let server_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2674,8 +2664,8 @@ fn driver_hosted_remote_tui_capture_shows_live_output_with_trailing_blanks() {
     );
     driver_node.start_named_session("screen", &remote);
     driver_node.start_named_session("tree", &remote);
-    let capture = || match remuda_native::client::request(
-        &remuda_native::daemon::socket_path_in(&driver_node.runtime, &driver_node.name),
+    let capture = || match remuda::client::request(
+        &remuda::daemon::socket_path_in(&driver_node.runtime, &driver_node.name),
         &Request::Capture {
             name: "screen".into(),
         },
@@ -2793,7 +2783,7 @@ fn selected_remote_sync_keeps_last_screen_offline_and_resumes_after_listener_res
             })
         },
     ));
-    let label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let label = remuda::cluster::node_label(&server_node.fingerprint());
     let target = RemoteTarget {
         name: label.clone(),
         registry_key: server_node.fingerprint(),
@@ -2901,9 +2891,9 @@ fn hosted_remote_reconnect_preserves_instance_and_rejects_stale_close() {
         marker.display(),
     ));
     server_node.start_named_session("unselected", "printf OTHER_SCREEN; sleep 60");
-    let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
+    let socket = remuda::daemon::socket_path_in(&server_node.runtime, &server_node.name);
     wait_for("host registration", Duration::from_secs(10), || {
-        matches!(remuda_native::client::request(&socket, &Request::SessionHostBuilds),
+        matches!(remuda::client::request(&socket, &Request::SessionHostBuilds),
             Ok(Response::SessionHostBuilds(builds)) if builds.iter().any(|b| b.name == "proof"))
     });
     let address = listener.address;
@@ -2920,7 +2910,7 @@ fn hosted_remote_reconnect_preserves_instance_and_rejects_stale_close() {
     ));
     let fingerprint = server_node.fingerprint();
     let target = RemoteTarget {
-        name: remuda_native::cluster::node_label(&fingerprint),
+        name: remuda::cluster::node_label(&fingerprint),
         registry_key: fingerprint.clone(),
         addr_override: Some(address),
     };
@@ -2968,8 +2958,7 @@ fn hosted_remote_reconnect_preserves_instance_and_rejects_stale_close() {
             tui.child.try_wait().unwrap().is_some()
         });
     }
-    let Response::Sessions(rows) = remuda_native::client::request(&socket, &Request::List).unwrap()
-    else {
+    let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap() else {
         panic!("local list failed")
     };
     assert!(rows
@@ -3014,7 +3003,7 @@ fn hosted_remote_reconnect_preserves_instance_and_rejects_stale_close() {
         confirm: Some(true),
     };
     assert_eq!(
-        remuda_native::client::request(&socket, &close).unwrap(),
+        remuda::client::request(&socket, &close).unwrap(),
         Response::Ok
     );
     wait_for(
@@ -3038,8 +3027,7 @@ fn hosted_remote_reconnect_preserves_instance_and_rejects_stale_close() {
         matches!(&stale, Response::Error(reason) if reason.contains("session restarted")),
         "stale close must be refused due to replacement: {stale:?}"
     );
-    let Response::Sessions(rows) = remuda_native::client::request(&socket, &Request::List).unwrap()
-    else {
+    let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap() else {
         panic!("local list failed")
     };
     assert!(
@@ -3075,10 +3063,9 @@ fn live_remote_tui_recovers_same_hosted_session_after_peer_restart() {
         "stty -echo; printf 'BEFORE_LIVE\\n'; while [ ! -e '{}' ]; do sleep 0.05; done; printf 'AFTER_LIVE\\n'; while IFS= read -r line; do printf 'ECHO_LIVE:%s\\n' \"$line\"; done",
         marker.display()
     ));
-    let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
+    let socket = remuda::daemon::socket_path_in(&server_node.runtime, &server_node.name);
     let instance = || {
-        let Response::Sessions(rows) =
-            remuda_native::client::request(&socket, &Request::List).unwrap()
+        let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap()
         else {
             panic!("local list failed")
         };
@@ -3184,7 +3171,7 @@ fn selected_remote_session_with_hangul_text_syncs_within_the_frame_limit() {
         },
     ));
     let target = RemoteTarget {
-        name: remuda_native::cluster::node_label(&server_node.fingerprint()),
+        name: remuda::cluster::node_label(&server_node.fingerprint()),
         registry_key: server_node.fingerprint(),
         addr_override: Some(address),
     };
@@ -3246,7 +3233,7 @@ fn selected_remote_session_shows_a_change_soon_after_the_previous_one() {
         },
     ));
     let target = RemoteTarget {
-        name: remuda_native::cluster::node_label(&server_node.fingerprint()),
+        name: remuda::cluster::node_label(&server_node.fingerprint()),
         registry_key: server_node.fingerprint(),
         addr_override: Some(address),
     };
@@ -3308,7 +3295,7 @@ fn switching_away_from_a_quiet_selected_session_does_not_wait_out_its_sync() {
         },
     ));
     let target = RemoteTarget {
-        name: remuda_native::cluster::node_label(&server_node.fingerprint()),
+        name: remuda::cluster::node_label(&server_node.fingerprint()),
         registry_key: server_node.fingerprint(),
         addr_override: Some(address),
     };
@@ -3507,11 +3494,11 @@ fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
 // Keep issuance, outage, the selected operation and the final revocation in one fixture.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 fn ipad_operator_standby_case(terminal: bool, documents: bool) {
+    use remuda::cluster::join_line::OperatorJoinLine;
+    use remuda::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
+    use remuda::net::join::{self, ClientTerminalTarget};
+    use remuda::net::paired_workspace::{PairedConnection, PairedProfile};
     use remuda_core::WallClock;
-    use remuda_native::cluster::join_line::OperatorJoinLine;
-    use remuda_native::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
-    use remuda_native::net::join::{self, ClientTerminalTarget};
-    use remuda_native::net::paired_workspace::{PairedConnection, PairedProfile};
 
     let mut primary = Node::start("ipad-primary");
     let standby = Node::start("ipad-standby");
@@ -3872,8 +3859,8 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         .unwrap()
     };
     let expected_history = terminal.then(|| {
-        let path = remuda_native::daemon::socket_path_in(&session_node.runtime, &session_node.name);
-        let history = remuda_native::client::request(
+        let path = remuda::daemon::socket_path_in(&session_node.runtime, &session_node.name);
+        let history = remuda::client::request(
             &path,
             &Request::CaptureStyled {
                 name: target.name.clone(),
@@ -3897,7 +3884,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         history
     });
     let large_snapshot = terminal.then(|| {
-        let path = remuda_native::daemon::socket_path_in(&session_node.runtime, &session_node.name);
+        let path = remuda::daemon::socket_path_in(&session_node.runtime, &session_node.name);
         let request = Request::Sync {
             name: target.name.clone(),
             instance_id: Some(target.instance_id.clone()),
@@ -3906,7 +3893,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         };
         wait_for("large snapshot ready", Duration::from_secs(3), || {
             matches!(
-                remuda_native::client::request(&path, &request),
+                remuda::client::request(&path, &request),
                 Ok(reply @ Response::Sync { .. }) if {
                     let encoded = serde_json::to_string(&reply).unwrap();
                     encoded.len() > 65_535 && encoded.contains("accepted:before-outage")
@@ -3938,7 +3925,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     )
     .is_err());
     if let Some((connection, bound, uri, body)) = &paired_file {
-        use remuda_native::net::browser::DriveReadError;
+        use remuda::net::browser::DriveReadError;
 
         assert_eq!(
             bound.read_session_file(uri.as_str()).unwrap(),
@@ -4038,7 +4025,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert!(matches!(submit(&input), Response::Error(_)));
     }
     {
-        use remuda_native::net::browser::{DriveReadError, Operation, Reply};
+        use remuda::net::browser::{DriveReadError, Operation, Reply};
         use std::os::unix::fs::OpenOptionsExt;
         let file = standby.root.join("drive.md");
         let drive_body = b"# Standby document\n".repeat(2048);
@@ -4101,7 +4088,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             outcome: Outcome::Displayed,
         };
         assert_eq!(
-            remuda_native::net::browser::read_workspace_open_document(open_uri, |operation| {
+            remuda::net::browser::read_workspace_open_document(open_uri, |operation| {
                 open_request(primary_invite.issuer_addr, &operation)
             })
             .unwrap(),
@@ -4158,10 +4145,10 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 #[test]
 #[allow(clippy::too_many_lines)] // Legacy connection, terminal and document share the fixture.
 fn ipad_pairing_can_open_peer_terminal_and_document() {
+    use remuda::cluster::join_line::JoinLine;
+    use remuda::net::join;
+    use remuda::net::paired_workspace::{PairedConnection, PairedProfile};
     use remuda_core::WallClock;
-    use remuda_native::cluster::join_line::JoinLine;
-    use remuda_native::net::join;
-    use remuda_native::net::paired_workspace::{PairedConnection, PairedProfile};
 
     let gateway = Node::start("ipad-gateway");
     let peer = Node::start_with_env(
@@ -4250,7 +4237,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
-    use remuda_native::net::browser::Reply;
+    use remuda::net::browser::Reply;
     let listing = |directory| connection.list_drive(directory, None).unwrap();
     assert!(matches!(listing(None), Reply::Denied));
     let file_path = gateway.root.join("drive.md");
@@ -4306,12 +4293,12 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
 }
 
 fn check_paired_session(
-    connection: &remuda_native::net::paired_workspace::PairedConnection,
+    connection: &remuda::net::paired_workspace::PairedConnection,
     fingerprint: &str,
-    session: &remuda_native::net::join::ClientSession,
+    session: &remuda::net::join::ClientSession,
     url: &url::Url,
 ) {
-    use remuda_native::strict_input::InputTransport;
+    use remuda::strict_input::InputTransport;
 
     let instance = session.instance_id.as_ref().unwrap();
     let mut terminal = connection
@@ -4405,13 +4392,13 @@ fn selected_session_input_case(client_node: &Node, server_node: &Node, hosted: b
         "stty raw -echo; printf 'READY\\r\\n'; while :; do byte=$(dd bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d ' '); case \"$byte\" in 121) printf '\\r\\ngot=y\\r\\n' ;; esac; done",
     );
     if hosted {
-        let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
+        let socket = remuda::daemon::socket_path_in(&server_node.runtime, &server_node.name);
         wait_for(
             "hosted session registration",
             Duration::from_secs(10),
             || {
                 matches!(
-                    remuda_native::client::request(&socket, &Request::SessionHostBuilds),
+                    remuda::client::request(&socket, &Request::SessionHostBuilds),
                     Ok(Response::SessionHostBuilds(builds)) if !builds.is_empty()
                 )
             },
@@ -4550,10 +4537,9 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
     server_node.start_named_session("proof", "sleep 30");
     client_node.start_named_session("remote-lead", "sleep 30");
     client_node.start_named_session("local-member", "sleep 30");
-    let client_socket =
-        remuda_native::daemon::socket_path_in(&client_node.runtime, &client_node.name);
+    let client_socket = remuda::daemon::socket_path_in(&client_node.runtime, &client_node.name);
     let Response::Sessions(client_sessions) =
-        remuda_native::client::request(&client_socket, &Request::List).unwrap()
+        remuda::client::request(&client_socket, &Request::List).unwrap()
     else {
         panic!("client list failed");
     };
@@ -4578,9 +4564,8 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
         .endpoint = Some(listener.address.to_string());
     fs::write(&path, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
 
-    let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
-    let Response::Sessions(listed) =
-        remuda_native::client::request(&socket, &Request::List).unwrap()
+    let socket = remuda::daemon::socket_path_in(&server_node.runtime, &server_node.name);
+    let Response::Sessions(listed) = remuda::client::request(&socket, &Request::List).unwrap()
     else {
         panic!("local list failed");
     };
@@ -4603,7 +4588,7 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
         depth: 1,
     };
     assert_eq!(
-        remuda_native::client::request(
+        remuda::client::request(
             &socket,
             &Request::SetSessionTeam {
                 name: "proof".into(),
@@ -4648,7 +4633,7 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
         ..Default::default()
     };
     assert_eq!(
-        remuda_native::client::request(
+        remuda::client::request(
             &client_socket,
             &Request::SetSessionTeam {
                 name: "local-member".into(),
@@ -4661,8 +4646,8 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
     );
     let target = format!("{}/proof", server_node.fingerprint());
     let tui = RemoteTui::start_at_size(&client_node, Some(&target), 58, 34);
-    let client_node_label = remuda_native::cluster::node_label(&client_node.fingerprint());
-    let server_node_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    let client_node_label = remuda::cluster::node_label(&client_node.fingerprint());
+    let server_node_label = remuda::cluster::node_label(&server_node.fingerprint());
     tui.wait_for(
         &format!("Led by {client_node_label} / remote-lead"),
         Duration::from_secs(8),
@@ -4674,7 +4659,7 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
 
     // Unknown/stale instances and malformed bounds never enter the list.
     assert!(matches!(
-        remuda_native::client::request(
+        remuda::client::request(
             &socket,
             &Request::SetSessionTeam {
                 name: "proof".into(),
@@ -4686,7 +4671,7 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
         Response::Error(_)
     ));
     assert!(matches!(
-        remuda_native::client::request(
+        remuda::client::request(
             &socket,
             &Request::SetSessionTeam {
                 name: "proof".into(),
@@ -4700,8 +4685,7 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
         .unwrap(),
         Response::Error(_)
     ));
-    let Response::Sessions(rows) = remuda_native::client::request(&socket, &Request::List).unwrap()
-    else {
+    let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap() else {
         panic!("local list failed");
     };
     assert_eq!(
@@ -4733,7 +4717,7 @@ fn real_butler_launch_publishes_team_metadata_to_a_remote_list() {
     let listener = Listener::start(&server_node);
     point_client_at(&client_node, &server_node, &listener);
 
-    let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
+    let socket = remuda::daemon::socket_path_in(&server_node.runtime, &server_node.name);
     let rows = local_rows(&socket);
     let root_instance = rows
         .iter()
@@ -4860,7 +4844,7 @@ fn real_butler_team_link_is_visible_to_a_remote_list() {
         &member,
         "return remuda._butler_launch('codex', 'local-member', 'gpt-6.1', 'butler')",
     );
-    let socket = remuda_native::daemon::socket_path_in(&member.runtime, &member.name);
+    let socket = remuda::daemon::socket_path_in(&member.runtime, &member.name);
     wait_for("managed member", Duration::from_secs(15), || {
         local_rows(&socket)
             .iter()
@@ -4974,7 +4958,7 @@ fn eval_node(node: &Node, code: &str) -> String {
 }
 
 fn local_rows(socket: &Path) -> Vec<remuda_core::registry::SessionSummary> {
-    match remuda_native::client::request(socket, &Request::List).unwrap() {
+    match remuda::client::request(socket, &Request::List).unwrap() {
         Response::Sessions(rows) => rows,
         other => panic!("unexpected local list: {other:?}"),
     }
@@ -5124,8 +5108,8 @@ fn pane_pair(label: &str) -> (Node, Node) {
 }
 
 fn local_session(server: &Node, name: &str) -> Response {
-    remuda_native::client::request(
-        &remuda_native::daemon::socket_path_in(&server.runtime, &server.name),
+    remuda::client::request(
+        &remuda::daemon::socket_path_in(&server.runtime, &server.name),
         &Request::New {
             name: Some(name.into()),
             command: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
@@ -5148,8 +5132,8 @@ fn node_pane_confirmation_does_not_kill_a_recreated_session() {
     tui.wait_for("proof", Duration::from_secs(10));
     tui.writer.write_all(b"x").unwrap();
     tui.wait_for("kill proof?", Duration::from_secs(5));
-    let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
-    let response = remuda_native::client::request(
+    let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
+    let response = remuda::client::request(
         &socket,
         &Request::Close {
             name: "proof".into(),
@@ -5166,8 +5150,7 @@ fn node_pane_confirmation_does_not_kill_a_recreated_session() {
     std::thread::sleep(Duration::from_millis(700));
     tui.writer.write_all(b"y").unwrap();
     std::thread::sleep(Duration::from_millis(700));
-    let Response::Sessions(rows) = remuda_native::client::request(&socket, &Request::List).unwrap()
-    else {
+    let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap() else {
         panic!("list failed");
     };
     assert!(
@@ -5230,11 +5213,11 @@ fn node_pane_fallback_keeps_spaced_and_combining_names_actionable() {
         tui.writer.write_all(b"x").unwrap();
         tui.wait_for(&format!("kill {label}?"), Duration::from_secs(5));
         tui.writer.write_all(b"y").unwrap();
-        let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
+        let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
         wait_for(
             "closed exact instance",
             Duration::from_secs(5),
-            || matches!(remuda_native::client::request(&socket, &Request::List), Ok(Response::Sessions(rows)) if !rows.iter().any(|row| row.name == name && row.alive)),
+            || matches!(remuda::client::request(&socket, &Request::List), Ok(Response::Sessions(rows)) if !rows.iter().any(|row| row.name == name && row.alive)),
         );
     }
 }
@@ -5258,9 +5241,8 @@ fn node_pane_refuses_actions_when_distinct_names_have_the_same_fallback_label() 
     tui.wait_for("kill", Duration::from_secs(3));
     tui.writer.write_all(b"y").unwrap();
     std::thread::sleep(Duration::from_millis(700));
-    let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
-    let Response::Sessions(rows) = remuda_native::client::request(&socket, &Request::List).unwrap()
-    else {
+    let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
+    let Response::Sessions(rows) = remuda::client::request(&socket, &Request::List).unwrap() else {
         panic!("list failed");
     };
     assert!(rows.iter().any(|row| row.name == name_control && row.alive));
@@ -5330,7 +5312,7 @@ fn malicious_duplicate_names_never_close_or_focus_an_ambiguous_instance() {
             if reader.read_exact(&mut body).is_err() {
                 continue;
             }
-            let Ok(opened) = remuda_native::net::frame::open_request(&peer_private, &body) else {
+            let Ok(opened) = remuda::net::frame::open_request(&peer_private, &body) else {
                 continue;
             };
             let Ok(request) = serde_json::from_slice::<Request>(&opened.payload) else {
@@ -5374,11 +5356,9 @@ fn malicious_duplicate_names_never_close_or_focus_an_ambiguous_instance() {
                 Request::RenderedSessionList { .. } => Response::Error("unsupported".into()),
                 _ => Response::Ok,
             };
-            let body = remuda_native::net::frame::seal_response(
-                opened,
-                &serde_json::to_vec(&response).unwrap(),
-            )
-            .unwrap();
+            let body =
+                remuda::net::frame::seal_response(opened, &serde_json::to_vec(&response).unwrap())
+                    .unwrap();
             let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
             let _ = stream.write_all(header.as_bytes());
             let _ = stream.write_all(&body);
@@ -5442,8 +5422,8 @@ fn node_pane_live_keys_reach_the_displayed_exact_instance() {
 fn node_pane_default_hosted_remote_keys_survive_reload() {
     let (client, server) = pane_pair("hc");
     server.start_named_session("proof", "stty -echo; printf 'HOST_PID:%s\\nHOST_READY' \"$$\"; while IFS= read -r line; do printf 'HOST_RECEIVED:%s\\n' \"$line\"; done");
-    let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
-    let instance = match remuda_native::client::request(&socket, &Request::List).unwrap() {
+    let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
+    let instance = match remuda::client::request(&socket, &Request::List).unwrap() {
         Response::Sessions(rows) => rows
             .into_iter()
             .find(|row| row.name == "proof")
@@ -5461,7 +5441,7 @@ fn node_pane_default_hosted_remote_keys_survive_reload() {
         tui.wait_for("HOST_RECEIVED:before-reload", Duration::from_secs(10));
     }
     let pid = || {
-        let Response::Screen(text) = remuda_native::client::request(
+        let Response::Screen(text) = remuda::client::request(
             &socket,
             &Request::Capture {
                 name: "proof".into(),
@@ -5485,7 +5465,7 @@ fn node_pane_default_hosted_remote_keys_survive_reload() {
         String::from_utf8_lossy(&reload.stdout),
         String::from_utf8_lossy(&reload.stderr)
     );
-    let after = match remuda_native::client::request(&socket, &Request::List).unwrap() {
+    let after = match remuda::client::request(&socket, &Request::List).unwrap() {
         Response::Sessions(rows) => rows
             .into_iter()
             .find(|row| row.name == "proof")
@@ -5511,8 +5491,8 @@ fn node_pane_default_hosted_remote_keys_survive_reload() {
 #[test]
 fn default_hosted_launch_remote_opt_out_is_advisory_across_reload() {
     let (client, server) = pane_pair("ho");
-    let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
-    let response = remuda_native::client::request(
+    let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
+    let response = remuda::client::request(
         &socket,
         &Request::NewWithInstance {
             name: Some("proof".into()),
@@ -5575,7 +5555,7 @@ fn default_hosted_launch_remote_opt_out_is_advisory_across_reload() {
     let delivered = wait_for_marker(
         || {
             matches!(
-                remuda_native::client::request(
+                remuda::client::request(
                     &socket,
                     &Request::Capture {
                         name: "proof".into(),
@@ -5619,8 +5599,8 @@ struct PreviewPeer<'a> {
     server_key: &'a [u8],
     client_key: &'a [u8],
 }
-impl remuda_native::tui::SessionPort for PreviewPeer<'_> {
-    type Keys = remuda_native::client::Hold;
+impl remuda::tui::SessionPort for PreviewPeer<'_> {
+    type Keys = remuda::client::Hold;
     fn request(&self, request: &Request) -> std::io::Result<Response> {
         ClusterClient::system()
             .request(self.address, self.server_key, self.client_key, request)
@@ -5650,7 +5630,7 @@ fn gui_preview_adapter_real_local_and_pinned_peer() {
     admit_pair(&client_node, &server_node);
     let listener = Listener::start(&server_node);
     server_node.start_session("printf PREVIEW_REAL_MARKER; sleep 60");
-    let socket = remuda_native::daemon::socket_path_in(&server_node.runtime, &server_node.name);
+    let socket = remuda::daemon::socket_path_in(&server_node.runtime, &server_node.name);
     let deadline = Instant::now() + Duration::from_secs(10);
     let instance = loop {
         assert!(Instant::now() < deadline, "session instance missing");
@@ -5685,15 +5665,15 @@ fn gui_preview_adapter_real_local_and_pinned_peer() {
 #[test]
 #[ignore = "invoked by strict input loopback fixture"]
 fn strict_input_peer_process() {
-    use remuda_native::strict_input::{InputResult, PeerInput, StrictInput};
+    use remuda::strict_input::{InputResult, PeerInput, StrictInput};
     let fp = std::env::var("STRICT_TEST_FP").unwrap();
     let instance = std::env::var("STRICT_TEST_INSTANCE").unwrap();
     let expected = std::env::var("STRICT_TEST_EXPECT").unwrap();
     if expected == "revoked" {
-        assert!(remuda_native::cluster_api::resolve_call(&fp, None).is_err());
+        assert!(remuda::cluster_api::resolve_call(&fp, None).is_err());
     } else {
         assert!(
-            matches!(remuda_native::cluster_api::resolve_call(&fp, None), Ok(remuda_native::cluster_api::ResolvedCall::Remote { fingerprint, .. }) if fingerprint == fp)
+            matches!(remuda::cluster_api::resolve_call(&fp, None), Ok(remuda::cluster_api::ResolvedCall::Remote { fingerprint, .. }) if fingerprint == fp)
         );
     }
     let mut input =
@@ -5745,7 +5725,7 @@ struct StrictTestPeer<'a> {
     server_key: &'a [u8],
     client_key: &'a [u8],
 }
-impl remuda_native::strict_input::InputTransport for StrictTestPeer<'_> {
+impl remuda::strict_input::InputTransport for StrictTestPeer<'_> {
     fn send(&mut self, request: &Request) -> std::io::Result<Response> {
         ClusterClient::system()
             .request(self.address, self.server_key, self.client_key, request)
@@ -5774,7 +5754,7 @@ fn verify_rejected_peers(
     // Keep fingerprint/key consistent, but point this valid different pin at
     // the real server endpoint: authenticated Noise must reject the mismatch.
     let params = "Noise_KK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    let wrong_key = remuda_native::noise::builder(params)
+    let wrong_key = remuda::noise::builder(params)
         .generate_keypair()
         .unwrap()
         .public;
@@ -5793,7 +5773,7 @@ fn verify_rejected_peers(
     )
     .unwrap();
     run_strict_peer_process(client, &wrong_fp, instance, "wrong-pin");
-    let screen = remuda_native::client::request(
+    let screen = remuda::client::request(
         socket,
         &Request::Capture {
             name: "proof".into(),
@@ -5808,7 +5788,7 @@ fn verify_rejected_peers(
 
 #[test]
 fn strict_input_real_local_and_peer_reject_replaced_session() {
-    use remuda_native::strict_input::{InputResult, LocalInput, StrictInput};
+    use remuda::strict_input::{InputResult, LocalInput, StrictInput};
     let env = vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())];
     let mut client = Node::start_with_env("strict-client", env.clone());
     client.bounded_inprocess_cleanup = true;
@@ -5830,9 +5810,9 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
         serde_json::to_vec_pretty(&registry).unwrap(),
     )
     .unwrap();
-    let socket = remuda_native::daemon::socket_path_in(&server.runtime, &server.name);
+    let socket = remuda::daemon::socket_path_in(&server.runtime, &server.name);
     let start = || {
-        let response = remuda_native::client::request(&socket, &Request::NewWithInstance {
+        let response = remuda::client::request(&socket, &Request::NewWithInstance {
             name: Some("proof".into()),
             command: vec!["/bin/sh".into(), "-c".into(),
                 "stty -echo; printf 'READY\\n'; while IFS= read -r x; do printf 'RECV:%s\\n' \"$x\"; done".into()],
@@ -5844,7 +5824,7 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
         wait_for(
             "ready",
             Duration::from_secs(10),
-            || matches!(remuda_native::client::request(&socket, &Request::Capture { name: "proof".into() }), Ok(Response::Screen(text)) if text.contains("READY")),
+            || matches!(remuda::client::request(&socket, &Request::Capture { name: "proof".into() }), Ok(Response::Screen(text)) if text.contains("READY")),
         );
         instance_id
     };
@@ -5864,9 +5844,9 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
     wait_for(
         "both inputs",
         Duration::from_secs(10),
-        || matches!(remuda_native::client::request(&socket, &Request::Capture { name: "proof".into() }), Ok(Response::Screen(text)) if text.contains("RECV:local-word") && text.contains("RECV:peer-word") && text.contains("RECV:applied-peer")),
+        || matches!(remuda::client::request(&socket, &Request::Capture { name: "proof".into() }), Ok(Response::Screen(text)) if text.contains("RECV:local-word") && text.contains("RECV:peer-word") && text.contains("RECV:applied-peer")),
     );
-    let screen = remuda_native::client::request(
+    let screen = remuda::client::request(
         &socket,
         &Request::Capture {
             name: "proof".into(),
@@ -5877,7 +5857,7 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
         matches!(screen, Response::Screen(text) if !text.contains("revoked-peer") && !text.contains("wrong-pin-peer") && !text.contains("retry"))
     );
     assert!(matches!(
-        remuda_native::client::request(
+        remuda::client::request(
             &socket,
             &Request::Close {
                 name: "proof".into(),
@@ -5894,7 +5874,7 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
     assert_eq!(remote.send(b"stale-peer\r"), InputResult::NotAcknowledged);
     assert_eq!(local.send(b"retry\r"), InputResult::Stopped);
     assert_eq!(remote.send(b"retry\r"), InputResult::Stopped);
-    let screen = remuda_native::client::request(
+    let screen = remuda::client::request(
         &socket,
         &Request::Capture {
             name: "proof".into(),
@@ -5930,10 +5910,7 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
     let mut output = BufReader::new(workspace.stdout.take().unwrap());
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
-    assert_eq!(
-        line.as_bytes(),
-        remuda_native::remote_front::WORKSPACE_HELLO
-    );
+    assert_eq!(line.as_bytes(), remuda::remote_front::WORKSPACE_HELLO);
     let mut request = |value: serde_json::Value| -> Response {
         serde_json::to_writer(&mut input, &value).unwrap();
         writeln!(&mut input).unwrap();
@@ -6229,7 +6206,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         });
         let node_fp = node.fingerprint();
         let connected = viewer.as_ref().unwrap_or(&node);
-        let socket = remuda_native::daemon::socket_path_in(&connected.runtime, &connected.name);
+        let socket = remuda::daemon::socket_path_in(&connected.runtime, &connected.name);
         let source = node.root.join("note.md");
         let mut body = b"<!doctype html><p>Workspace receipt</p>".to_vec();
         if ssh && cross_node {
@@ -6256,10 +6233,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
             let mut output = BufReader::new(child.stdout.take().unwrap());
             let mut hello = String::new();
             output.read_line(&mut hello).unwrap();
-            assert_eq!(
-                hello.as_bytes(),
-                remuda_native::remote_front::WORKSPACE_HELLO
-            );
+            assert_eq!(hello.as_bytes(), remuda::remote_front::WORKSPACE_HELLO);
             (child, input, output)
         });
         let mut send = |op| {
@@ -6279,7 +6253,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
                 output.read_line(&mut line).unwrap();
                 serde_json::from_str(&line).unwrap()
             } else {
-                remuda_native::client::request(&socket, &request).unwrap()
+                remuda::client::request(&socket, &request).unwrap()
             };
             match response {
                 Response::Value(reply) => serde_json::from_str::<Reply>(&reply).unwrap(),
@@ -6315,7 +6289,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         assert_eq!(request.origin.as_ref().unwrap().session, "writer");
         assert_eq!(request.uri, uri);
         let mut renewed = Instant::now();
-        let bytes = remuda_native::net::browser::read_workspace_open_document(uri, |op| {
+        let bytes = remuda::net::browser::read_workspace_open_document(uri, |op| {
             if renewed.elapsed() >= Duration::from_secs(1) {
                 assert!(matches!(send(poll()), Reply::Event(Some(event)) if event == request));
                 renewed = Instant::now();
@@ -6325,13 +6299,13 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         .unwrap();
         assert_eq!(bytes, body);
         if cross_node {
-            let origin_socket = remuda_native::daemon::socket_path_in(&node.runtime, "default");
+            let origin_socket = remuda::daemon::socket_path_in(&node.runtime, "default");
             let spoof = Request::WorkspaceDocument(WorkspaceDocumentOp::Finish {
                 instance: "fixture-window".into(),
                 request: request.clone(),
                 outcome: Outcome::Displayed,
             });
-            let response = remuda_native::client::request(&origin_socket, &spoof).unwrap();
+            let response = remuda::client::request(&origin_socket, &spoof).unwrap();
             let Response::Value(reply) = response else {
                 panic!("{response:?}")
             };
@@ -6503,11 +6477,10 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
         Vec::new(),
         Some("default"),
     );
-    let socket = remuda_native::daemon::socket_path_in(&node.runtime, "default");
+    let socket = remuda::daemon::socket_path_in(&node.runtime, "default");
     let send = |operation| {
         let response =
-            remuda_native::client::request(&socket, &Request::WorkspaceDocument(operation))
-                .unwrap();
+            remuda::client::request(&socket, &Request::WorkspaceDocument(operation)).unwrap();
         let Response::Value(reply) = response else {
             panic!("{response:?}");
         };
@@ -6575,7 +6548,7 @@ fn lua_resolves_only_a_live_session_at_the_admitted_peer() {
     peer.start_session("sleep 60");
 
     let instance = |node: &Node| {
-        let socket = remuda_native::daemon::socket_path_in(&node.runtime, &node.name);
+        let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
         local_rows(&socket)
             .into_iter()
             .find(|row| row.name == "proof")
@@ -6686,13 +6659,11 @@ fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     assert!(
         matches!(reply, Response::Value(value) if value == format!("{}:{body}", sender.fingerprint()))
     );
-    assert!(
-        remuda_native::remote_front::authorize(&Request::LocalButlerMail {
-            source: sender.fingerprint(),
-            envelope: body.into(),
-        })
-        .is_err()
-    );
+    assert!(remuda::remote_front::authorize(&Request::LocalButlerMail {
+        source: sender.fingerprint(),
+        envelope: body.into(),
+    })
+    .is_err());
 }
 
 fn assert_cluster_butler_help(node: &Node) {
@@ -6729,7 +6700,7 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
             .unwrap()
             .success());
         let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
-        let receiver_label = remuda_native::cluster::node_label(&receiver.fingerprint());
+        let receiver_label = remuda::cluster::node_label(&receiver.fingerprint());
         let script = format!(
             "while read -r action; do case \"$action\" in send) {command} send 'butler@{receiver_label}' '안녕하세요 from fixture' > '{}'/result 2>&1;; inbox) {command} inbox >> '{}'/inbox 2>&1;; esac; done",
             node.root.display(), node.root.display()
@@ -6745,9 +6716,9 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
     let execute = |node: &Node, action: &str| {
         assert!(wait_for_marker(
             || {
-                let socket = remuda_native::daemon::socket_path_in(&node.runtime, &node.name);
+                let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
                 matches!(
-                    remuda_native::client::request(
+                    remuda::client::request(
                         &socket,
                         &Request::SendLine {
                             name: "butler".into(),

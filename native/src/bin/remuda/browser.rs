@@ -1,5 +1,5 @@
-use remuda_native::net::browser::{ssh_arguments, valid_ssh_destination as valid_destination};
-use remuda_native::ssh_workspace::{BootstrapFailure, SshWorkspace};
+use remuda::net::browser::{ssh_arguments, valid_ssh_destination as valid_destination};
+use remuda::ssh_workspace::{BootstrapFailure, SshWorkspace};
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode};
 
@@ -67,7 +67,7 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
     }
 
     match SshWorkspace::connect(destination) {
-        Ok(workspace) => match remuda_native::tui_workspace::run_ssh_browser(workspace) {
+        Ok(workspace) => match remuda::tui_workspace::run_ssh_browser(workspace) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(error) => return super::fail(format!("remuda browser: {error}")),
         },
@@ -95,7 +95,7 @@ fn launch_gui(args: &[&str]) -> ExitCode {
         Ok(path) => path,
         Err(error) => return super::fail(format!("cannot locate Remuda Browser: {error}")),
     };
-    let executable = match super::gui_managed::choose(&cli, remuda_native::dist::BUILD_VERSION) {
+    let executable = match super::gui_managed::choose(&cli, remuda::dist::BUILD_VERSION) {
         Ok(Some(path)) => path,
         Ok(None) => return super::fail("Remuda Browser GUI is missing from this installation. Install a nightly that includes the GUI."),
         Err(error) => return super::fail(format!("cannot locate Remuda Browser: {error}")),
@@ -115,10 +115,10 @@ fn launch_gui(_: &[&str]) -> ExitCode {
 }
 
 fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
-    use remuda_core::protocol::{Request, Response};
-    use remuda_native::net::browser::{
+    use remuda::net::browser::{
         Client, DocumentRequest, DriveReadError, Operation, Outcome, Reply, DELIVERY_TTL,
     };
+    use remuda_core::protocol::{Request, Response};
     use std::time::{Duration, Instant};
 
     let client = if session_only {
@@ -142,7 +142,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
     };
     let mut origin = None;
     let mut reason = None;
-    let socket = remuda_native::daemon::socket_path("default");
+    let socket = remuda::daemon::socket_path("default");
     let deadline = Instant::now() + DELIVERY_TTL + Duration::from_secs(2);
     let result = loop {
         let outcome = match &client {
@@ -151,7 +151,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
                 Ok(_) => None,
                 Err(_) => Some(Outcome::Unknown),
             },
-            None => match remuda_native::client::request_with_deadline(
+            None => match remuda::client::request_with_deadline(
                 &socket,
                 &request,
                 Duration::from_secs(4),
@@ -237,7 +237,7 @@ fn terminal_link(uri: &str, label: &str, interactive: bool) -> Result<String, &'
     if label.is_empty() || label.len() > 2048 || label.chars().any(char::is_control) {
         return Err("Invalid terminal link label");
     }
-    use remuda_native::terminal_link::Target;
+    use remuda::terminal_link::Target;
     if !matches!(Target::parse(uri), Some(Target::Drive(_) | Target::Web(_))) {
         return Err("Terminal links require a Remuda Drive URI or an HTTP(S) URL");
     }

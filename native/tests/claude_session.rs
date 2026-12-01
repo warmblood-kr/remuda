@@ -30,9 +30,9 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
+use remuda::{client, daemon, mcp};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::Size;
-use remuda_native::{client, daemon, mcp};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,7 @@ fn daemon_at(path: &Path) -> impl Drop {
         let _ = daemon::serve(&serving);
     });
     let deadline = Instant::now() + LOCAL_PATIENCE;
-    while remuda_native::ipc::connect(path).is_err() {
+    while remuda::ipc::connect(path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound {path:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -175,7 +175,7 @@ fn send_and_submit(socket: &Path, name: &str, text: &str) {
 #[ignore = "needs a real, authenticated `claude` CLI on PATH — CI runners have \
             neither the binary nor Anthropic credentials, and installing \
             either into public CI is out of scope. Run locally with \
-            `cargo test -p remuda-native --test claude_session -- --ignored`."]
+            `cargo test -p remuda --test claude_session -- --ignored`."]
 fn typing_into_a_real_claude_session_survives_the_trust_dialog() {
     let dir = scratch("claude");
     let socket = daemon::socket_path_in(&dir, "s");
@@ -272,7 +272,7 @@ fn typing_into_a_real_claude_session_survives_the_trust_dialog() {
 #[ignore = "needs a real, authenticated `claude` CLI on PATH — CI runners have \
             neither the binary nor Anthropic credentials, and installing \
             either into public CI is out of scope. Run locally with \
-            `cargo test -p remuda-native --test claude_session -- --ignored`. \
+            `cargo test -p remuda --test claude_session -- --ignored`. \
             ~15-20s: trust dialog + one real MCP tool-call round trip."]
 fn a_real_claude_session_calls_a_lua_defined_tool_over_mcp() {
     let dir = scratch("mcp");

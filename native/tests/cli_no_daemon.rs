@@ -80,7 +80,7 @@ impl SessionAutoStartScratch {
     }
 
     fn socket(&self, server: &str) -> PathBuf {
-        remuda_native::daemon::socket_path_in(&self.root, server)
+        remuda::daemon::socket_path_in(&self.root, server)
     }
 }
 
@@ -252,7 +252,7 @@ fn empty_or_whitespace_server_names_are_refused_before_daemon_access() {
 /// records connections, hanging up at once so a connecting CLI fails fast.
 fn touches_daemon(tag: &str, args: &[&str]) -> (Output, bool) {
     let dir = scratch(tag);
-    let socket = remuda_native::daemon::socket_path_in(&dir, "s");
+    let socket = remuda::daemon::socket_path_in(&dir, "s");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(&socket).expect("bind stand-in");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -408,7 +408,7 @@ fn mod_verb_help_does_not_start_a_daemon_or_install_a_mod() {
         );
         assert!(out.stderr.is_empty(), "{verb}: {out:?}");
         assert!(
-            !remuda_native::daemon::socket_path_in(&dir, "s").exists(),
+            !remuda::daemon::socket_path_in(&dir, "s").exists(),
             "{verb} --help started a daemon"
         );
     }
@@ -449,7 +449,7 @@ fn assert_invalid_mod_command_has_no_side_effects(tag: &str, args: &[&str]) {
         "{args:?} created the mods directory: {out:?}"
     );
     assert!(
-        !remuda_native::daemon::socket_path_in(&dir, "s").exists(),
+        !remuda::daemon::socket_path_in(&dir, "s").exists(),
         "{args:?} created a daemon socket: {out:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -494,7 +494,7 @@ fn stop_parser_handles_valid_flags_help_and_errors_before_connecting() {
         let out = remuda(&dir, args);
         assert!(out.status.success(), "{args:?}: {out:?}");
         assert!(
-            !remuda_native::daemon::socket_path_in(&dir, "s").exists(),
+            !remuda::daemon::socket_path_in(&dir, "s").exists(),
             "{args:?} created a daemon socket"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -812,7 +812,7 @@ fn stop_reports_a_blocked_socket_connect_error() {
     }
 
     let dir = scratch("stop-blocked-socket");
-    let socket = remuda_native::daemon::socket_path_in(&dir, "s");
+    let socket = remuda::daemon::socket_path_in(&dir, "s");
     std::fs::create_dir_all(socket.parent().unwrap()).expect("create socket parent");
     let _listener = UnixListener::bind(&socket).expect("bind a live socket");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
@@ -857,7 +857,7 @@ fn long_socket_path_errors_are_clear_for_each_cli_entry_point() {
     ];
 
     for (label, args, server) in cases {
-        let socket = remuda_native::daemon::socket_path_in(&dir, server);
+        let socket = remuda::daemon::socket_path_in(&dir, server);
         let out = remuda_command(&dir, args.iter().copied());
         let expected = format!(
             "remuda: socket path too long ({} bytes, limit {limit})\nNext: set a shorter REMUDA_RUNTIME_DIR\n",

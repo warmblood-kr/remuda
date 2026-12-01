@@ -28,7 +28,7 @@ fn read_only_verbs_without_a_daemon_fail_without_starting_one() {
         ("doc", &["doc", "--format", "markdown"]),
     ] {
         let dir = scratch(tag);
-        let socket = remuda_native::daemon::socket_path_in(&dir, "s");
+        let socket = remuda::daemon::socket_path_in(&dir, "s");
         let output = run(&dir, args);
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let message = format!(
@@ -36,7 +36,7 @@ fn read_only_verbs_without_a_daemon_fail_without_starting_one() {
             socket.display()
         );
         let started = stderr.contains("started a daemon");
-        let daemon_alive = remuda_native::ipc::connect(&socket).is_ok();
+        let daemon_alive = remuda::ipc::connect(&socket).is_ok();
 
         // Clean any unexpected auto-start before assertions can fail.
         if daemon_alive {

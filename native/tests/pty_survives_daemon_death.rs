@@ -20,11 +20,11 @@
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
 #[cfg(target_os = "linux")]
+use remuda::{client, daemon};
+#[cfg(target_os = "linux")]
 use remuda_core::protocol::{Request, Response};
 #[cfg(target_os = "linux")]
 use remuda_core::Size;
-#[cfg(target_os = "linux")]
-use remuda_native::{client, daemon};
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
@@ -63,7 +63,7 @@ impl Daemon {
         let daemon = Self(child, hosts::HostSweep::new(dir));
         let path = daemon::socket_path_in(dir, "s");
         let deadline = Instant::now() + PATIENCE;
-        while remuda_native::ipc::connect(&path).is_err() {
+        while remuda::ipc::connect(&path).is_err() {
             assert!(Instant::now() < deadline, "daemon never bound {path:?}");
             std::thread::sleep(Duration::from_millis(10));
         }

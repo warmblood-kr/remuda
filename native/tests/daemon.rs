@@ -11,12 +11,12 @@
 //! remuda, and that is not circular — the pty under the test is this crate's,
 //! the terminal under test is the binary's.
 
+use remuda::ipc::TryClone;
+use remuda::{client, daemon, ipc, CommandBuilder, PtyAgent, SystemClock};
 #[cfg(not(windows))]
 use remuda_core::protocol::{ListenerOp, ListenerStatus};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::{Session, Size};
-use remuda_native::ipc::TryClone;
-use remuda_native::{client, daemon, ipc, CommandBuilder, PtyAgent, SystemClock};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -155,7 +155,7 @@ fn daemon_at(path: &Path) -> impl Drop {
     });
 
     let deadline = Instant::now() + PATIENCE;
-    while remuda_native::ipc::connect(path).is_err() {
+    while remuda::ipc::connect(path).is_err() {
         assert!(Instant::now() < deadline, "daemon never bound {path:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -165,7 +165,7 @@ fn daemon_at(path: &Path) -> impl Drop {
 #[test]
 #[allow(clippy::disallowed_types)]
 fn daemon_keeps_answering_ls_when_cluster_listener_bind_fails() {
-    use remuda_native::cluster::listener_config::{ListenerBind, ListenerConfig};
+    use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
     use std::process::Command;
 
     let runtime =
@@ -177,12 +177,12 @@ fn daemon_keeps_answering_ls_when_cluster_listener_bind_fails() {
     std::fs::create_dir_all(&state).expect("create isolated state home");
 
     let environment = IsolatedClusterStateEnvironment::set(&home, &state);
-    remuda_native::cluster::init().expect("initialize isolated cluster state");
+    remuda::cluster::init().expect("initialize isolated cluster state");
     drop(environment);
     let blocker = std::net::TcpListener::bind("127.0.0.1:0")
         .expect("reserve a loopback address for the failed bind test");
     let cluster_dir = state.join("remuda/cluster");
-    remuda_native::cluster::listener_config::write_at(
+    remuda::cluster::listener_config::write_at(
         &cluster_dir,
         &ListenerConfig {
             enabled: true,
@@ -326,7 +326,7 @@ impl Drop for IsolatedClusterStateEnvironment {
 #[cfg(not(windows))]
 fn cluster_listener_test_daemon(
     tag: &str,
-    config: Option<remuda_native::cluster::listener_config::ListenerConfig>,
+    config: Option<remuda::cluster::listener_config::ListenerConfig>,
 ) -> ClusterListenerTestDaemon {
     static NEXT_LISTENER_TEST: AtomicU64 = AtomicU64::new(1);
     let temp_root = if cfg!(target_os = "macos") {
@@ -350,10 +350,10 @@ fn cluster_listener_test_daemon(
     std::fs::create_dir(&state).expect("create isolated listener state home");
 
     let environment = IsolatedClusterStateEnvironment::set(&home, &state);
-    remuda_native::cluster::init().expect("initialize isolated cluster state");
+    remuda::cluster::init().expect("initialize isolated cluster state");
     drop(environment);
     if let Some(config) = config {
-        remuda_native::cluster::listener_config::write_at(&state.join("remuda/cluster"), &config)
+        remuda::cluster::listener_config::write_at(&state.join("remuda/cluster"), &config)
             .expect("write isolated listener configuration");
     }
 
@@ -377,8 +377,8 @@ fn cluster_listener_test_daemon(
 #[cfg(not(windows))]
 fn explicit_listener_config(
     bind: std::net::SocketAddr,
-) -> remuda_native::cluster::listener_config::ListenerConfig {
-    use remuda_native::cluster::listener_config::{ListenerBind, ListenerConfig};
+) -> remuda::cluster::listener_config::ListenerConfig {
+    use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
     ListenerConfig {
         enabled: true,
         bind: ListenerBind::Explicit(bind),
@@ -455,7 +455,7 @@ fn cluster_listener_control_starts_stops_and_switches_ports_child() {
 #[cfg(not(windows))]
 #[allow(clippy::disallowed_types)]
 fn cluster_listener_control_round_trip() {
-    use remuda_native::cluster::listener_control;
+    use remuda::cluster::listener_control;
 
     let daemon = cluster_listener_test_daemon("listener-start-stop", None);
     let _environment = IsolatedClusterStateEnvironment::set(&daemon.home, &daemon.state);
@@ -1811,7 +1811,7 @@ fn session_identity_survives_as_a_new_value_after_daemon_restart_and_output_vers
     })
     .expect("encode front request");
     let front_capture: Response = serde_json::from_slice(
-        &remuda_native::remote_front::forward_frame(&socket, &front_request)
+        &remuda::remote_front::forward_frame(&socket, &front_request)
             .expect("front forwards capture"),
     )
     .expect("decode front response");
@@ -6119,7 +6119,7 @@ fn the_daemon_names_the_build_it_was_started_from() {
     let _daemon = daemon_at(&path);
 
     match client::request(&path, &Request::Version).expect("version") {
-        Response::Value(said) => assert_eq!(said, remuda_native::dist::BUILD_VERSION),
+        Response::Value(said) => assert_eq!(said, remuda::dist::BUILD_VERSION),
         other => panic!("unexpected: {other:?}"),
     }
 }
@@ -6148,7 +6148,7 @@ fn doctor_reports_daemon_resolved_host_storage_without_starting_a_daemon() {
     let report = String::from_utf8_lossy(&online.stdout);
     assert!(report.contains(&format!(
         "Daemon (running): {}",
-        remuda_native::dist::BUILD_VERSION
+        remuda::dist::BUILD_VERSION
     )));
     assert!(
         report.lines().any(|line| {
@@ -6200,7 +6200,7 @@ fn idle_daemon_version_requests_do_not_wait_for_a_poll_interval() {
     for _ in 0..50 {
         let started = Instant::now();
         match client::request(&path, &Request::Version).expect("version") {
-            Response::Value(said) => assert_eq!(said, remuda_native::dist::BUILD_VERSION),
+            Response::Value(said) => assert_eq!(said, remuda::dist::BUILD_VERSION),
             other => panic!("unexpected: {other:?}"),
         }
         samples.push(started.elapsed());
@@ -6356,7 +6356,7 @@ fn stop_stops_a_daemon_and_leaves_the_next_command_free_to_start_one() {
     assert!(out.status.success(), "restart failed: {said}");
     assert!(said.contains("stopped the daemon"), "{said}");
     assert!(
-        remuda_native::ipc::connect(&path).is_err(),
+        remuda::ipc::connect(&path).is_err(),
         "the daemon is still answering after restart"
     );
     assert!(daemon.left_on_its_own(), "it did not exit 0 on its own");
@@ -6433,7 +6433,7 @@ fn stop_refuses_to_kill_a_live_session_without_being_told_twice() {
         "it did not name what it would lose: {said}"
     );
     assert!(
-        remuda_native::ipc::connect(&path).is_ok(),
+        remuda::ipc::connect(&path).is_ok(),
         "the daemon died despite refusing"
     );
 
@@ -6498,10 +6498,7 @@ fn force_stop_requires_a_caller_outside_the_target_daemon_sessions() {
         screen.contains("terminal outside"),
         "missing outside-terminal guidance: {screen}"
     );
-    assert!(
-        remuda_native::ipc::connect(&path).is_ok(),
-        "the daemon died"
-    );
+    assert!(remuda::ipc::connect(&path).is_ok(), "the daemon died");
     let stopped = remuda(&dir, &["-s", "s", "stop", "--force"]);
     assert!(stopped.status.success(), "{stopped:?}");
     assert!(daemon.left_on_its_own(), "daemon did not exit");
@@ -6619,10 +6616,7 @@ fn shutdown_uses_peer_ancestry_when_session_environment_is_stripped() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(raw_screen.contains("ok"), "raw helper failed: {raw_screen}");
-    assert!(
-        remuda_native::ipc::connect(&path).is_ok(),
-        "daemon was stopped"
-    );
+    assert!(remuda::ipc::connect(&path).is_ok(), "daemon was stopped");
 
     let stopped = client::request(
         &path,
@@ -6756,7 +6750,7 @@ fn a_session_can_stop_a_different_private_daemon() {
         "different daemon was not stopped"
     );
     assert!(
-        remuda_native::ipc::connect(&path_a).is_ok(),
+        remuda::ipc::connect(&path_a).is_ok(),
         "the session's own daemon was stopped"
     );
     let stopped_a = client::request(

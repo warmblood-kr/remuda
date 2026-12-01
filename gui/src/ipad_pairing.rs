@@ -7,7 +7,7 @@ use gpui::{
     TextInputAction, TouchPhase, Window, WindowBounds, WindowOptions,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
-use remuda_native::{
+use remuda::{
     cluster::join_line::validate_endpoint,
     net::{
         join::{ClientNodeSessions, OperatorGateway},
@@ -1012,7 +1012,7 @@ fn client_key(issuer: &str) -> io::Result<Zeroizing<Vec<u8>>> {
         Err(err) if err.code() == ITEM_NOT_FOUND => {}
         Err(err) => return Err(io::Error::other(err)),
     }
-    let key = remuda_native::net::join::generate_client_key()?;
+    let key = remuda::net::join::generate_client_key()?;
     store_entry(issuer, &key)?;
     Ok(key)
 }

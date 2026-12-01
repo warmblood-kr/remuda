@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use remuda_native::cluster::encoding::encode_base64 as base64;
+use remuda::cluster::encoding::encode_base64 as base64;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::collections::{HashMap, HashSet};
@@ -55,8 +55,8 @@ fn publish_config(_binding: Option<&str>) -> Result<Option<()>, &'static str> {
 
 /// Butler probes `--help` for `-c KEY=VALUE` to learn whether this core can
 /// pass config overrides through, so that substring is a contract.
-fn cli_spec() -> remuda_native::cli_parse::Spec {
-    use remuda_native::cli_parse::{OptionSpec, RepeatPolicy, Spec, VerbSpec};
+fn cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{OptionSpec, RepeatPolicy, Spec, VerbSpec};
     Spec {
         name: "remuda".into(),
         options: vec![],
@@ -77,10 +77,10 @@ fn cli_spec() -> remuda_native::cli_parse::Spec {
 }
 
 /// Status path, model and app-server config overrides; `None` is a usage error.
-fn parse_report(args: &[&str]) -> remuda_native::cli_parse::Report {
+fn parse_report(args: &[&str]) -> remuda::cli_parse::Report {
     let mut words = vec!["_codex_tui"];
     words.extend(args.iter().copied());
-    remuda_native::cli_parse::parse(&cli_spec(), &words)
+    remuda::cli_parse::parse(&cli_spec(), &words)
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,7 +96,7 @@ fn parse_args(args: &[&str]) -> Option<TuiArgs> {
     parse_report_args(parse_report(args))
 }
 
-fn parse_report_args(report: remuda_native::cli_parse::Report) -> Option<TuiArgs> {
+fn parse_report_args(report: remuda::cli_parse::Report) -> Option<TuiArgs> {
     if !report.ok {
         return None;
     }
@@ -138,7 +138,7 @@ pub fn run(args: &[&str]) -> ExitCode {
     if !report.ok {
         eprintln!(
             "{}",
-            remuda_native::cli_parse::parse(&cli_spec(), &["_codex_tui", "--help"]).text
+            remuda::cli_parse::parse(&cli_spec(), &["_codex_tui", "--help"]).text
         );
         return ExitCode::FAILURE;
     }
@@ -277,7 +277,7 @@ fn serve_tui(
     // Keep the app-server and any descendants in a group the session CLI can
     // reap together. Linux also gets the kernel parent-death signal; on other
     // Unix hosts the watcher below notices when this CLI is orphaned.
-    remuda_native::child_guard::harden(&mut server_command);
+    remuda::child_guard::harden(&mut server_command);
     let mut server = match server_command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn help_succeeds_without_spawning_codex_and_names_the_config_flag() {
         // Butler probes this output for `-c KEY=VALUE` to detect support.
-        let help = remuda_native::cli_parse::parse(&cli_spec(), &["_codex_tui", "--help"]);
+        let help = remuda::cli_parse::parse(&cli_spec(), &["_codex_tui", "--help"]);
         assert!(help.text.contains("-c KEY=VALUE"));
         assert_eq!(
             format!("{:?}", run(&["--help"])),

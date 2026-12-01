@@ -67,7 +67,7 @@ jobs:
           -- provider::windows_tests line_input::tests
           composer_keys_edit_lines_and_restore_draft_after_recalling_history
           session_sidebar_scrolls_without_scrolling_the_terminal
-      - run: cargo build --locked -p remuda-native --bin remuda
+      - run: cargo build --locked -p remuda --bin remuda
       - name: Read sessions through the Windows local node
         if: runner.os == 'Windows'
         shell: pwsh

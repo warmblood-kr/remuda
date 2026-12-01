@@ -184,7 +184,7 @@ fn dot(graph: &Graph, kind: &Kind, focus: Option<&str>) -> String {
         let file = known_files[name];
         let color = match file.package.as_str() {
             "remuda-core" => "#ddedfd",
-            "remuda-native" => "#e4f2e8",
+            "remuda" => "#e4f2e8",
             "remuda-gui" => "#f1e6fa",
             _ => "#e9edf2",
         };

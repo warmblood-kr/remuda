@@ -122,9 +122,9 @@ jobs:
       # The full workspace suite is main-only. Keep the Windows session-host
       # endpoint tests visible on every pull request that can change them.
       - name: Windows session-host endpoint
-        run: cargo test -p remuda-native --lib session_host::windows -- --nocapture
+        run: cargo test -p remuda --lib session_host::windows -- --nocapture
       - name: Windows local GUI launcher
-        run: cargo test --locked -p remuda-native --test gui_launcher
+        run: cargo test --locked -p remuda --test gui_launcher
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: cargo test --workspace --all-targets --no-fail-fast
       - run: pwsh -NoProfile -File scripts/check-install-pair.ps1
@@ -207,11 +207,11 @@ jobs:
           mkdir "$RUNNER_TEMP/n"
           cp "$RUNNER_TEMP/base-target/debug/remuda" "$RUNNER_TEMP/base-target/debug/remuda-session-host" "$RUNNER_TEMP/n/"
       - name: N/N+1 in both directions
-        run: REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda-native --test session_host_daemon -- --ignored n_plus_one
+        run: REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda --test session_host_daemon -- --ignored n_plus_one
       - name: N/N+1 VFS sync across three daemons; N refuses a newer index.db
-        run: REMUDA_COMPAT_NO_SKIP=1 REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda-native --test cluster_vfs_live -- --ignored n_plus_one older_build
+        run: REMUDA_COMPAT_NO_SKIP=1 REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda --test cluster_vfs_live -- --ignored n_plus_one older_build
       - name: N refuses a mod database created from a squashed base
-        run: REMUDA_COMPAT_NO_SKIP=1 REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda-native --test db_cli_live -- --ignored older_build
+        run: REMUDA_COMPAT_NO_SKIP=1 REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda --test db_cli_live -- --ignored older_build
 
   compat-week-old-main:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -243,7 +243,7 @@ jobs:
           host="$RUNNER_TEMP/old-target/debug/remuda-session-host"
           if [ -f "$host" ]; then cp "$host" "$RUNNER_TEMP/n/"; fi
       - name: VFS and db N/N+1 against a week-old N
-        run: REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda-native --test cluster_vfs_live --test db_cli_live -- --ignored
+        run: REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda --test cluster_vfs_live --test db_cli_live -- --ignored
       - name: Session host N/N+1 against a week-old N
         run: |
           if [ ! -f "$RUNNER_TEMP/n/remuda-session-host" ]; then
@@ -256,7 +256,7 @@ jobs:
             echo "skipped reload tests: N predates remuda reload (3c140ca1)"
             filter=adopts
           fi
-          REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda-native --test session_host_daemon -- --ignored "$filter"
+          REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda --test session_host_daemon -- --ignored "$filter"
 
   vfs-compat-pre-sqlite:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -277,7 +277,7 @@ jobs:
           mkdir "$RUNNER_TEMP/n"
           cp "$RUNNER_TEMP/pre-target/debug/remuda" "$RUNNER_TEMP/n/"
       - name: Mixed cluster, downgrade and upgrade again
-        run: REMUDA_COMPAT_NO_SKIP=1 REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda-native --test cluster_vfs_live -- --ignored n_plus_one pre_sqlite
+        run: REMUDA_COMPAT_NO_SKIP=1 REMUDA_COMPAT_PREVIOUS="$RUNNER_TEMP/n" cargo test -p remuda --test cluster_vfs_live -- --ignored n_plus_one pre_sqlite
 
   principles-are-documented:
     # PRINCIPLES.md §2: a gate nobody has watched go red is a claim, not a
@@ -585,7 +585,7 @@ jobs:
         # above, which is why both jobs exist.
         run: |
           cp core/Cargo.toml /tmp/Cargo.toml.bak
-          sed -i 's|^\[dependencies\]$|[dependencies]\nremuda-native = { path = "../native" }|' core/Cargo.toml
+          sed -i 's|^\[dependencies\]$|[dependencies]\nremuda = { path = "../native" }|' core/Cargo.toml
           cargo check -p remuda-core 2>&1 | tee /tmp/out || true
           cp /tmp/Cargo.toml.bak core/Cargo.toml
           grep -q "cyclic package dependency" /tmp/out \
@@ -601,7 +601,7 @@ jobs:
           cp native/src/script.rs /tmp/script.rs.bak
           sed -i 's/"insert"/"insert_bytes"/g' native/src/script.rs
           CARGO_TARGET_DIR="${RUNNER_TEMP}/frozen-api-mutation-target" \
-            cargo test -p remuda-native --test script 2>&1 | tee /tmp/out || true
+            cargo test -p remuda --test script 2>&1 | tee /tmp/out || true
           cp /tmp/script.rs.bak native/src/script.rs
           grep -q "the_bound_surface_is_exactly_the_protocols ... ok" /tmp/out \
             || { echo "::error::the surface test was supposed to STAY GREEN under a clean rename"; exit 1; }

@@ -1,8 +1,8 @@
 //! `cwd` on `remuda.process.run` and `remuda.process`: the child starts in
 //! the directory the caller names, and a bad `cwd` is refused in one line.
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

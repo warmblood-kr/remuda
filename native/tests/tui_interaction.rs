@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use remuda::tui::{pane_size, render, Action, Ui};
 use remuda_core::{SessionSummary, Size};
-use remuda_native::tui::{pane_size, render, Action, Ui};
 use std::time::Duration;
 
 fn ui_with_mouse_tracking(mouse_tracking: bool) -> Ui {
@@ -27,7 +27,7 @@ fn ui_with_mouse_tracking(mouse_tracking: bool) -> Ui {
         "sh",
         None,
     );
-    ui.set_keymap(remuda_native::keybindings::Snapshot::from_json(r#"{"generation":1,"ready":true,"rows":[{"context":"session.list.browse","key":"l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
+    ui.set_keymap(remuda::keybindings::Snapshot::from_json(r#"{"generation":1,"ready":true,"rows":[{"context":"session.list.browse","key":"l","action":"session.toggle_list","help":"list"}]}"#).unwrap());
     ui
 }
 

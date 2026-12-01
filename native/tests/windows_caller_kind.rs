@@ -3,8 +3,8 @@
 //! the daemon has to walk is printed beside each answer, as this test sees it.
 #![cfg(windows)]
 
+use remuda::{client, daemon};
 use remuda_core::protocol::{Request, Response};
-use remuda_native::{client, daemon};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
