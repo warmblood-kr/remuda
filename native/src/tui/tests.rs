@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::session_port::daemon_is_definitively_gone;
 use remuda_core::Size;
 use std::sync::{Arc, Mutex};
 
@@ -3166,39 +3168,6 @@ fn daemon_gone_requires_three_transport_failures_unless_the_endpoint_is_definiti
     assert!(!daemon_failure_marks_gone(2, false));
     assert!(daemon_failure_marks_gone(3, false));
     assert!(daemon_failure_marks_gone(1, true));
-}
-
-#[cfg(unix)]
-#[test]
-fn refused_socket_is_definitive_only_when_its_lifetime_lock_is_free() {
-    use std::os::fd::AsRawFd;
-
-    let dir = std::env::temp_dir().join(format!("remuda-tui-lock-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("make private lock probe directory");
-    let socket = dir.join("s.sock");
-    std::fs::write(&socket, b"stale endpoint").expect("make endpoint exist");
-    let lock_path = dir.join("s.sock.lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .expect("open lock file");
-    let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
-
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
-    assert!(
-        !daemon_is_definitively_gone(&socket, &refused),
-        "a held daemon lock means a refused connection is not proof"
-    );
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
-    assert!(daemon_is_definitively_gone(&socket, &refused));
-    std::fs::remove_dir_all(dir).expect("remove private lock probe directory");
 }
 
 #[cfg(unix)]

@@ -3332,7 +3332,7 @@ fn cluster_remote_node_screen(
             }
         });
     }
-    let port = match remuda_native::tui::RemotePort::system(&target.node_fp) {
+    let port = match remuda_native::session_port::RemotePort::system(&target.node_fp) {
         Ok(port) => port,
         Err(error) => return fail(format!("cluster remote: {}: {error}", target.node_fp)),
     };

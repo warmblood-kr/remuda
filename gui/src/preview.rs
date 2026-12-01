@@ -2,10 +2,10 @@ use crate::terminal_view::Screen;
 use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
 use remuda_core::agent::Size;
 use remuda_core::protocol::Request;
+use remuda_native::session_port::{RemotePort, SessionPort};
 use remuda_native::session_preview::{
     decode_capture, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
 };
-use remuda_native::tui::{RemotePort, SessionPort};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
