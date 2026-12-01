@@ -4071,7 +4071,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     let doc = work.join("welcome.md");
     fs::write(&doc, b"# Peer document").unwrap();
     let url = url::Url::from_file_path(&doc).unwrap();
-    let script = r#"printf 'ready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
     let lua = format!(
         "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
         serde_json::to_string(script).unwrap(),
@@ -4160,6 +4160,9 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     wait_for("peer terminal ready", Duration::from_secs(3), || {
         contains(terminal.capture(0).unwrap(), "ready")
     });
+    assert!(matches!(terminal.send(&Request::InstanceMouseState {
+        name: session.name.clone(), instance_id: instance.clone(),
+    }).unwrap(), Response::MouseState(state) if state.encoding == remuda_core::agent::MouseEncoding::Sgr));
     let mut input = Request::RemoteInputLine {
         name: session.name.clone(),
         instance_id: "stale-instance".into(),
@@ -5751,6 +5754,7 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
         )
     });
     check_ssh_peer_controls(&peer, &fingerprint, instance, &mut request);
+    check_ssh_peer_close(&peer, &fingerprint, &mut request);
     check_ssh_node_operations(&gateway, &peer, &fingerprint, instance, &mut request);
     assert!(matches!(
         request(serde_json::to_value(Request::List).unwrap()),
@@ -5758,6 +5762,35 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
     ));
     drop(input);
     assert!(workspace.wait().unwrap().success());
+}
+
+fn check_ssh_peer_close(
+    peer: &Node,
+    fingerprint: &str,
+    request: &mut impl FnMut(serde_json::Value) -> Response,
+) {
+    peer.start_named_session("close-proof", "sleep 60");
+    let operation = |operation| serde_json::json!({"WorkspacePeer": {"Session": {"peer": fingerprint, "operation": operation}}});
+    let Response::Sessions(rows) = request(operation(serde_json::json!("List"))) else {
+        panic!("expected the peer catalog")
+    };
+    let instance = rows
+        .into_iter()
+        .find(|row| row.name == "close-proof")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let close = |instance_id: &str, confirm| {
+        operation(
+            serde_json::json!({"Close": {"name": "close-proof", "instance_id": instance_id, "confirm": confirm}}),
+        )
+    };
+    assert!(matches!(
+        request(close(&instance, false)),
+        Response::Error(_)
+    ));
+    assert!(matches!(request(close("stale", true)), Response::Error(_)));
+    assert_eq!(request(close(&instance, true)), Response::Ok);
 }
 
 fn check_ssh_node_operations(
