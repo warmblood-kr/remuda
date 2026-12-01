@@ -7,6 +7,8 @@ use crate::cluster_remote::{
     RemoteSelection as RemotePollSelection, RemoteSessionSnapshot, RemoteSnapshot, RemoteSource,
     RemoteState,
 };
+use crate::net::browser::DocumentRequest;
+use crate::tui_documents;
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
 use confirm::{Confirmation, Decision};
@@ -15,9 +17,14 @@ use queue::{InputQueue, PendingBatch, QueueEvent, QueueState};
 use remote_calls::{RemoteCall, RemoteDispatcher, RemotePort};
 use remuda_core::agent::StyledCell;
 use remuda_core::clock::Clock;
-use remuda_core::protocol::{expand_runs, Request, Response};
+use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::SessionSummary;
+use remuda_core::session_identity::{
+    observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
+};
 use remuda_core::session_view::{SessionView, ViewEntry};
+use remuda_core::workspace_catalog::CatalogSnapshot;
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use sender::InputSender;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -27,9 +34,24 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-type QueueIdentity = (Option<String>, String, String, String, u64);
+type QueueIdentity = queue::BatchIdentity;
 
-const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
+fn session_row_index(
+    sessions: &[SessionSummary],
+    name: &str,
+    instance: Option<&str>,
+) -> Option<usize> {
+    reconcile_selection(
+        sessions
+            .iter()
+            .map(|row| (row.name.as_str(), row.instance_id.as_deref())),
+        Some(name),
+        instance,
+    )
+    .index
+}
+
+pub(crate) const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
 
 fn unsupported_request_reason(request: &Request, response: &Response) -> Option<&'static str> {
     let Response::Error(reason) = response else {
@@ -176,7 +198,8 @@ pub struct ClusterUi {
     file_link_hits: bool,
     node: String,
     local_targets: Vec<String>,
-    sessions: Vec<SessionSummary>,
+    sessions: CatalogSnapshot<SessionSummary>,
+    catalog_refresh: RefreshLane,
     local_view: Option<LocalView>,
     local_view_requested_at: Option<Duration>,
     selected: usize,
@@ -328,10 +351,17 @@ struct RemoteNodeView {
 
 struct RemoteViewReply {
     node: String,
-    generation: u64,
+    ticket: RefreshTicket,
     requested_at: Duration,
     result: Option<SessionView>,
     unsupported: bool,
+}
+
+#[derive(Default)]
+struct RemoteViewRefresh {
+    lane: RefreshLane,
+    retry_at: Option<Duration>,
+    backoff: Option<Duration>,
 }
 
 /// One asynchronous `RenderedSessionList` request per expanded remote node.
@@ -341,10 +371,7 @@ struct RemoteViewLoader {
     replies: mpsc::Receiver<RemoteViewReply>,
     sender: mpsc::Sender<RemoteViewReply>,
     finished: Arc<AtomicU64>,
-    next: u64,
-    in_flight: HashMap<String, u64>,
-    retry_at: HashMap<String, Duration>,
-    backoff: HashMap<String, Duration>,
+    refreshes: HashMap<String, RemoteViewRefresh>,
 }
 
 impl RemoteViewLoader {
@@ -355,10 +382,7 @@ impl RemoteViewLoader {
             replies,
             sender,
             finished: Arc::new(AtomicU64::new(0)),
-            next: 0,
-            in_flight: HashMap::new(),
-            retry_at: HashMap::new(),
-            backoff: HashMap::new(),
+            refreshes: HashMap::new(),
         }
     }
 
@@ -370,13 +394,13 @@ impl RemoteViewLoader {
         let Some(transport) = self.transport.clone() else {
             return false;
         };
-        if self.in_flight.contains_key(node) || self.retry_at.get(node).is_some_and(|at| now < *at)
-        {
+        let refresh = self.refreshes.entry(node.to_owned()).or_default();
+        if refresh.retry_at.is_some_and(|at| now < at) {
             return false;
         }
-        let generation = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.in_flight.insert(node.to_owned(), generation);
+        let Some(ticket) = refresh.lane.start_now() else {
+            return false;
+        };
         let sender = self.sender.clone();
         let finished = Arc::clone(&self.finished);
         let node_owned = node.to_owned();
@@ -392,7 +416,7 @@ impl RemoteViewLoader {
                     };
                 let reply = RemoteViewReply {
                     node: node_owned,
-                    generation,
+                    ticket,
                     requested_at: now,
                     result,
                     unsupported,
@@ -403,9 +427,14 @@ impl RemoteViewLoader {
             })
             .is_ok();
         if !spawned {
-            self.in_flight.remove(node);
+            refresh.lane.complete(ticket);
         }
         spawned
+    }
+
+    fn retain_nodes(&mut self, nodes: &[RemoteNodeSnapshot]) {
+        self.refreshes
+            .retain(|key, _| nodes.iter().any(|node| &node.registry_key == key));
     }
 
     /// Drain finished requests. The caller must report the outcome through
@@ -413,11 +442,13 @@ impl RemoteViewLoader {
     fn take_replies(&mut self) -> Vec<RemoteViewReply> {
         let mut replies = Vec::new();
         while let Ok(reply) = self.replies.try_recv() {
-            if self.in_flight.get(&reply.node).copied() != Some(reply.generation) {
-                continue;
+            if self
+                .refreshes
+                .get_mut(&reply.node)
+                .is_some_and(|refresh| refresh.lane.complete(reply.ticket))
+            {
+                replies.push(reply);
             }
-            self.in_flight.remove(&reply.node);
-            replies.push(reply);
         }
         replies
     }
@@ -426,22 +457,19 @@ impl RemoteViewLoader {
     /// returning a malformed or identity-mismatched view must not be asked
     /// again on every UI tick, so any unaccepted result backs off.
     fn settle(&mut self, reply: &RemoteViewReply, accepted: bool, now: Duration) {
+        let Some(refresh) = self.refreshes.get_mut(&reply.node) else {
+            return;
+        };
         if reply.unsupported {
-            self.retry_at
-                .insert(reply.node.clone(), now + REMOTE_VIEW_UNSUPPORTED_BACKOFF);
-            self.backoff.remove(&reply.node);
+            refresh.retry_at = Some(now + REMOTE_VIEW_UNSUPPORTED_BACKOFF);
+            refresh.backoff = None;
         } else if !accepted {
-            let delay = self
-                .backoff
-                .get(&reply.node)
-                .copied()
-                .unwrap_or(REMOTE_VIEW_RETRY_BASE);
-            self.retry_at.insert(reply.node.clone(), now + delay);
-            self.backoff
-                .insert(reply.node.clone(), (delay * 2).min(REMOTE_VIEW_RETRY_MAX));
+            let delay = refresh.backoff.unwrap_or(REMOTE_VIEW_RETRY_BASE);
+            refresh.retry_at = Some(now + delay);
+            refresh.backoff = Some((delay * 2).min(REMOTE_VIEW_RETRY_MAX));
         } else {
-            self.retry_at.remove(&reply.node);
-            self.backoff.remove(&reply.node);
+            refresh.retry_at = None;
+            refresh.backoff = None;
         }
     }
 }
@@ -461,11 +489,10 @@ struct LocalView {
 /// One nonblocking local `RenderedSessionList` request at a time. A slow
 /// decorator delays only this reply, never key handling or painting.
 struct LocalViewLoader {
-    replies: mpsc::Receiver<(u64, Duration, Option<SessionView>)>,
-    sender: mpsc::Sender<(u64, Duration, Option<SessionView>)>,
+    replies: mpsc::Receiver<(RefreshTicket, Duration, Option<SessionView>)>,
+    sender: mpsc::Sender<(RefreshTicket, Duration, Option<SessionView>)>,
     finished: Arc<AtomicU64>,
-    next: u64,
-    in_flight: Option<u64>,
+    refresh: RefreshLane,
 }
 
 impl LocalViewLoader {
@@ -475,8 +502,7 @@ impl LocalViewLoader {
             replies,
             sender,
             finished: Arc::new(AtomicU64::new(0)),
-            next: 0,
-            in_flight: None,
+            refresh: RefreshLane::default(),
         }
     }
 
@@ -485,7 +511,7 @@ impl LocalViewLoader {
     }
 
     fn idle(&self) -> bool {
-        self.in_flight.is_none()
+        self.refresh.active().is_none()
     }
 
     fn request(&mut self, path: &Path, at: Duration) -> bool {
@@ -497,33 +523,29 @@ impl LocalViewLoader {
     where
         F: FnOnce() -> Option<SessionView> + Send + 'static,
     {
-        if !self.idle() {
+        let Some(ticket) = self.refresh.start_now() else {
             return false;
-        }
-        let generation = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.in_flight = Some(generation);
+        };
         let sender = self.sender.clone();
         let finished = Arc::clone(&self.finished);
         let spawned = std::thread::Builder::new()
             .name("cluster-tui-local-view".into())
             .spawn(move || {
                 let result = fetch();
-                if sender.send((generation, at, result)).is_ok() {
+                if sender.send((ticket, at, result)).is_ok() {
                     finished.fetch_add(1, Ordering::SeqCst);
                 }
             })
             .is_ok();
         if !spawned {
-            self.in_flight = None;
+            self.refresh.complete(ticket);
         }
         spawned
     }
 
     fn take_reply(&mut self) -> Option<(Duration, Option<SessionView>)> {
-        while let Ok((generation, at, result)) = self.replies.try_recv() {
-            if self.in_flight == Some(generation) {
-                self.in_flight = None;
+        while let Ok((ticket, at, result)) = self.replies.try_recv() {
+            if self.refresh.complete(ticket) {
                 return Some((at, result));
             }
         }
@@ -550,7 +572,8 @@ impl ClusterUi {
         Self {
             node: node.into(),
             local_targets: vec![node.into()],
-            sessions,
+            sessions: CatalogSnapshot::new(sessions),
+            catalog_refresh: RefreshLane::default(),
             local_view: None,
             local_view_requested_at: None,
             selected: 0,
@@ -671,6 +694,8 @@ impl ClusterUi {
             !self.has_remote_session(&node, &wire_name, &instance_id)
         }) {
             self.remote_composer_target = None;
+            self.partial_input_confirm_target = None;
+            self.sync_composer_history();
             self.composer_focused = false;
         }
         self.retain_remote_views();
@@ -845,6 +870,14 @@ impl ClusterUi {
     /// Why an action must not go to this node right now, if it must not.
     /// Retained rows are for reading: only a node whose last collection
     /// succeeded authorizes input or a close, so stale rows cannot act.
+    fn catalog_action_refusal(&self, peer: Option<&str>) -> Option<String> {
+        match peer {
+            Some(key) => self.stale_action_refusal(key),
+            None if !self.sessions.is_current() => Some("local session catalog is stale".into()),
+            None => None,
+        }
+    }
+
     fn stale_action_refusal(&self, node_key: &str) -> Option<String> {
         let Some(node) = self
             .remote_snapshot
@@ -854,7 +887,7 @@ impl ClusterUi {
         else {
             return Some("the selected node is no longer connected".to_owned());
         };
-        if node.state == RemoteState::Reachable {
+        if node.catalog_is_current() {
             return None;
         }
         let state = match (node.expired, last_updated_age(node, self.snapshot_wall())) {
@@ -1017,13 +1050,25 @@ impl ClusterUi {
             .map(|session| (session.name.clone(), session.instance_id.clone()));
         if self.ended.is_none() {
             if let Some(previous) = previous {
-                let same_start = sessions.iter().any(|session| {
-                    session.name == previous.name && session.instance_id == previous.instance_id
-                });
-                let restarted = sessions.iter().any(|session| {
-                    session.name == previous.name && session.instance_id != previous.instance_id
-                });
-                if !same_start && restarted {
+                let state = observe_summary_selection(
+                    SnapshotFreshness::Fresh,
+                    &sessions,
+                    &previous.name,
+                    previous.instance_id.as_deref(),
+                );
+                let changed = state == SelectedSession::Replaced
+                    || (state == SelectedSession::Unbound
+                        && sessions.iter().any(|row| row.name == previous.name)
+                        && session_row_index(
+                            &sessions,
+                            &previous.name,
+                            previous.instance_id.as_deref(),
+                        )
+                        .is_none());
+                let missing = state == SelectedSession::Missing
+                    || (state == SelectedSession::Unbound
+                        && !sessions.iter().any(|row| row.name == previous.name));
+                if changed {
                     self.notice = Some((
                         format!("{} restarted; the old session ended", previous.name),
                         at,
@@ -1037,8 +1082,9 @@ impl ClusterUi {
                         })
                     {
                         self.composer_target = None;
+                        self.sync_composer_history();
                     }
-                } else if !same_start {
+                } else if missing {
                     let cached = self.last_frame.as_ref().filter(|frame| {
                         frame.summary.name == previous.name
                             && frame.summary.instance_id == previous.instance_id
@@ -1049,31 +1095,25 @@ impl ClusterUi {
                 }
             }
         }
-        self.sessions = sessions;
+        self.sessions.replace(sessions);
         if let Some(ended) = &self.ended {
             let mut summary = ended.summary.clone();
             summary.alive = false;
             summary.attached = false;
-            self.sessions.push(summary);
+            self.sessions.presentation_rows_mut().push(summary);
             let ended_index = self.sessions.len() - 1;
             self.selected = selected
-                .and_then(|(name, instance_id)| {
-                    self.sessions.iter().position(|session| {
-                        session.name == name && session.instance_id == instance_id
-                    })
+                .and_then(|(name, instance)| {
+                    session_row_index(&self.sessions, &name, instance.as_deref())
                 })
                 .unwrap_or(ended_index);
             self.active = ended_index;
         } else {
-            let selected_index = selected.and_then(|(name, instance_id)| {
-                self.sessions
-                    .iter()
-                    .position(|session| session.name == name && session.instance_id == instance_id)
+            let selected_index = selected.and_then(|(name, instance)| {
+                session_row_index(&self.sessions, &name, instance.as_deref())
             });
-            let active_index = active.and_then(|(name, instance_id)| {
-                self.sessions
-                    .iter()
-                    .position(|session| session.name == name && session.instance_id == instance_id)
+            let active_index = active.and_then(|(name, instance)| {
+                session_row_index(&self.sessions, &name, instance.as_deref())
             });
             self.selected = selected_index.unwrap_or(self.selected);
             self.active = active_index.unwrap_or(self.active);
@@ -1151,25 +1191,13 @@ impl ClusterUi {
                 ended.summary.instance_id.as_deref(),
             )
         });
-        let mut expected = HashMap::with_capacity(self.sessions.len());
-        for session in &self.sessions {
-            let identity = (session.name.as_str(), session.instance_id.as_deref());
-            if ended.is_some_and(|ended| ended == identity) {
-                continue;
-            }
-            let Some(instance) = session.instance_id.as_deref() else {
-                return false;
-            };
-            expected.insert(session.name.as_str(), instance);
-        }
-        if expected.len() != view.entries().len() {
-            return false;
-        }
-        let mut seen = HashSet::with_capacity(view.entries().len());
-        view.entries().iter().all(|entry| {
-            expected.get(entry.name.as_str()).copied() == Some(entry.instance_id.as_str())
-                && seen.insert(entry.name.as_str())
-        })
+        remuda_core::session_view::order_matching_sessions(
+            self.sessions.iter().filter(|session| {
+                ended != Some((session.name.as_str(), session.instance_id.as_deref()))
+            }),
+            view.entries(),
+        )
+        .is_some()
     }
 
     fn local_identity(&self, index: usize) -> Option<(&str, &str)> {
@@ -1189,13 +1217,14 @@ impl ClusterUi {
 
     fn set_ended(&mut self, ended: EndedState) {
         let summary = ended.ended_summary();
-        self.sessions.retain(|session| {
+        self.sessions.presentation_rows_mut().retain(|session| {
             session.name != summary.name || session.instance_id != summary.instance_id
         });
-        self.sessions.push(summary);
+        self.sessions.presentation_rows_mut().push(summary);
         self.selected = self.sessions.len() - 1;
         self.active = self.selected;
         self.composer_target = None;
+        self.sync_composer_history();
         self.composer_focused = false;
         self.ended = Some(ended);
         self.retain_local_view();
@@ -1203,7 +1232,7 @@ impl ClusterUi {
 
     fn clear_ended(&mut self) {
         if let Some(ended) = self.ended.take() {
-            self.sessions.retain(|session| {
+            self.sessions.presentation_rows_mut().retain(|session| {
                 session.name != ended.summary.name
                     || session.instance_id != ended.summary.instance_id
             });
@@ -1239,11 +1268,11 @@ impl ClusterUi {
         let Some(pending) = self.pending_close.take() else {
             return;
         };
-        if let Some((registry_key, _)) = pending.remote_target.as_ref() {
-            if let Some(refusal) = self.stale_action_refusal(registry_key) {
-                self.notice = Some((format!("close not sent: {refusal}"), now));
-                return;
-            }
+        if let Some(refusal) =
+            self.catalog_action_refusal(pending.remote_target.as_ref().map(|(key, _)| key.as_str()))
+        {
+            self.notice = Some((format!("close not sent: {refusal}"), now));
+            return;
         }
         let request = confirmed_close(pending.name.clone(), pending.instance_id.clone());
         let remote_node = pending.remote_target.as_ref().map(|(key, _)| key.clone());
@@ -1620,7 +1649,12 @@ impl ClusterUi {
                 return None;
             }
             self.remote_session(active)
-                .filter(|(_, session)| session.alive)
+                .filter(|(node, session)| {
+                    matches!(
+                        node.session_state(&session.wire_name, &session.instance_id),
+                        SelectedSession::Current(_)
+                    )
+                })
                 .map(|(node, session)| {
                     (
                         Some(node.registry_key.clone()),
@@ -1629,15 +1663,14 @@ impl ClusterUi {
                     )
                 })
         } else {
-            self.sessions
-                .get(self.active)
-                .filter(|session| session.alive)
-                .and_then(|session| {
-                    session
-                        .instance_id
-                        .as_ref()
-                        .map(|id| (None, session.name.clone(), id.clone()))
-                })
+            self.sessions.get(self.active).and_then(|session| {
+                let id = session.instance_id.as_ref()?;
+                matches!(
+                    self.local_session_state(&session.name, id),
+                    SelectedSession::Current(_)
+                )
+                .then(|| (None, session.name.clone(), id.clone()))
+            })
         };
         let Some((node, name, instance)) = target else {
             self.last_resize = None;
@@ -2014,7 +2047,7 @@ impl ClusterUi {
                     None => TreeRow::Plain {
                         prefix,
                         label: session.name.clone(),
-                        status: session_cell(session.alive, false, pending),
+                        status: session_cell(session.alive, !self.sessions.is_current(), pending),
                     },
                 }
             })
@@ -2204,7 +2237,13 @@ impl ClusterUi {
                             "{} / {} · {} · snapshot {}s ago",
                             self.node,
                             session.name,
-                            if session.alive { "live" } else { "ended" },
+                            if !self.sessions.is_current() {
+                                "catalog stale"
+                            } else if session.alive {
+                                "live"
+                            } else {
+                                "ended"
+                            },
                             age_seconds(now, self.snapshot_at.unwrap_or(now))
                         )
                     },
@@ -2576,6 +2615,10 @@ impl ClusterUi {
         } else if !self.local_node_selected {
             if let Some(session) = self.sessions.get(self.selected) {
                 if session.alive {
+                    if let Some(refusal) = self.catalog_action_refusal(None) {
+                        self.notice = Some((format!("close not requested: {refusal}"), now));
+                        return;
+                    }
                     if let Some(instance_id) = session.instance_id.clone() {
                         self.active = self.selected;
                         self.remote_close_confirmation = None;
@@ -2661,14 +2704,7 @@ impl ClusterUi {
         if self.composer_target.is_none() && self.remote_composer_target.is_none() {
             self.bind_composer_target();
         }
-        let history_key = match (&self.remote_composer_target, &self.composer_target) {
-            (Some((node, _, _, wire_name, instance)), _) => {
-                format!("remote\0{node}\0{wire_name}\0{instance}")
-            }
-            (None, Some((name, instance))) => format!("local\0{name}\0{instance}"),
-            (None, None) => String::new(),
-        };
-        self.composer.set_history_target(&history_key);
+        self.sync_composer_history();
         match self.composer.handle_key(event, &self.keymap) {
             ComposerAction::None => {
                 if self
@@ -2722,24 +2758,21 @@ impl ClusterUi {
         &mut self,
         target: Option<(String, String, String, String, String)>,
         now: Duration,
-    ) -> bool {
+    ) {
         if self.remote_composer_target == target {
-            return false;
+            return;
         }
         self.partial_input_confirm_target = None;
-        let discarded = if let Some((_, node_label, name, _, _)) = &self.remote_composer_target {
-            if self.composer.text().is_empty() {
-                false
-            } else {
-                self.composer.clear();
-                self.set_input_notice(format!("draft for {node_label}/{name} discarded"), now);
-                true
-            }
-        } else {
-            false
-        };
+        let retained = self
+            .remote_composer_target
+            .as_ref()
+            .filter(|_| !self.composer.text().is_empty())
+            .map(|(_, node_label, name, _, _)| format!("draft for {node_label}/{name} retained"));
         self.remote_composer_target = target;
-        discarded
+        self.sync_composer_history();
+        if let Some(notice) = retained {
+            self.set_input_notice(notice, now);
+        }
     }
 
     fn remote_target_may_be_partial(&self, node: &str, wire_name: &str, instance_id: &str) -> bool {
@@ -2749,15 +2782,34 @@ impl ClusterUi {
                 .has_partial_input_warning_for(node, wire_name, instance_id)
     }
 
+    fn sync_composer_history(&mut self) {
+        let history_key = match (&self.remote_composer_target, &self.composer_target) {
+            (Some((node, _, _, wire_name, instance)), _) => {
+                format!("remote\0{node}\0{wire_name}\0{instance}")
+            }
+            (None, Some((name, instance))) => format!("local\0{name}\0{instance}"),
+            (None, None) => String::new(),
+        };
+        self.composer.set_history_target(&history_key);
+    }
+
     fn bind_composer_target(&mut self) {
-        if self.composer.text().is_empty() {
-            self.composer_target = self.sessions.get(self.active).and_then(|session| {
-                session
-                    .instance_id
-                    .as_ref()
-                    .map(|instance_id| (session.name.clone(), instance_id.clone()))
-            });
-        }
+        self.composer_target = self.sessions.get(self.active).and_then(|session| {
+            session
+                .instance_id
+                .as_ref()
+                .map(|instance_id| (session.name.clone(), instance_id.clone()))
+        });
+        self.sync_composer_history();
+    }
+
+    fn local_session_state(&self, name: &str, instance_id: &str) -> SelectedSession {
+        observe_summary_selection(
+            self.sessions.freshness(),
+            &self.sessions,
+            name,
+            Some(instance_id),
+        )
     }
 
     fn enqueue_draft(&mut self, bytes: Vec<u8>, now: Duration) {
@@ -2767,22 +2819,21 @@ impl ClusterUi {
             self.set_input_notice("input unavailable: session identity is missing".into(), now);
             return;
         };
-        let Some(session) = self.sessions.iter().find(|session| session.name == name) else {
-            self.restore_draft(&bytes);
-            self.set_input_notice("input unavailable: session is no longer listed".into(), now);
-            return;
+        let state = self.local_session_state(&name, &instance_id);
+        let refusal = match state {
+            SelectedSession::Current(_) => None,
+            SelectedSession::Stale => Some("input unavailable: local session catalog is stale"),
+            SelectedSession::Unavailable(_) => Some("input unavailable: session is unreachable"),
+            SelectedSession::Ended(_) => Some("input disabled: session ended"),
+            _ => Some("input unavailable: session identity changed"),
         };
-        if session.instance_id.as_deref() != Some(instance_id.as_str()) {
+        if let Some(refusal) = refusal {
             self.restore_draft(&bytes);
-            self.set_input_notice("input disabled: session restarted".into(), now);
+            self.set_input_notice(refusal.into(), now);
             return;
         }
-        if !session.alive {
-            self.restore_draft(&bytes);
-            self.set_input_notice("input disabled: session ended".into(), now);
-            return;
-        }
-        match self.input_sender.enqueue_line(
+        match self.composer.enqueue(
+            &mut self.input_sender,
             &mut self.input_queue,
             queue::InputTarget {
                 remote_node: None,
@@ -2792,10 +2843,7 @@ impl ClusterUi {
             bytes.clone(),
             Instant::now(),
         ) {
-            Ok(_) => {
-                self.notice = None;
-                self.composer_target = None;
-            }
+            Ok(()) => self.notice = None,
             Err(error) => {
                 self.restore_draft(&bytes);
                 self.set_input_notice(format!("input not queued: {error}"), now);
@@ -2825,7 +2873,7 @@ impl ClusterUi {
             wire_name: wire_name.clone(),
             instance_id: instance_id.clone(),
         };
-        let Some((_, session)) = self.remote_session(&selection) else {
+        let Some((snapshot, session)) = self.remote_session(&selection) else {
             self.restore_draft(&bytes);
             self.set_input_notice(
                 format!("remote input unavailable: {node_label}/{name} is no longer listed"),
@@ -2833,16 +2881,22 @@ impl ClusterUi {
             );
             return;
         };
-        let wire_name = session.wire_name.clone();
-        if !session.alive {
+        let state = snapshot.session_state(&wire_name, &instance_id);
+        let refusal = match state {
+            SelectedSession::Current(_) => None,
+            SelectedSession::Ended(_) => Some(format!(
+                "remote input disabled: {node_label}/{name} has ended"
+            )),
+            _ => Some("input unavailable: session identity changed".into()),
+        };
+        if let Some(refusal) = refusal {
             self.restore_draft(&bytes);
-            self.set_input_notice(
-                format!("remote input disabled: {node_label}/{name} has ended"),
-                now,
-            );
+            self.set_input_notice(refusal, now);
             return;
         }
-        match self.input_sender.enqueue_line(
+        let wire_name = session.wire_name.clone();
+        match self.composer.enqueue(
+            &mut self.input_sender,
             &mut self.input_queue,
             queue::InputTarget {
                 remote_node: Some(node_key),
@@ -2852,7 +2906,7 @@ impl ClusterUi {
             bytes.clone(),
             Instant::now(),
         ) {
-            Ok(_) => self.notice = None,
+            Ok(()) => self.notice = None,
             Err(error) => {
                 self.restore_draft(&bytes);
                 self.set_input_notice(format!("remote input not queued: {error}"), now);
@@ -2863,7 +2917,9 @@ impl ClusterUi {
     fn restore_draft(&mut self, bytes: &[u8]) {
         let draft = bytes.strip_suffix(b"\r").unwrap_or(bytes);
         if let Ok(text) = std::str::from_utf8(draft) {
-            self.composer.restore_draft(text);
+            if self.composer.text() != text {
+                self.composer.restore_draft(text);
+            }
         }
     }
 
@@ -2914,11 +2970,22 @@ impl ClusterUi {
     /// Send the batch now Sending. A local batch waits for the daemon; a
     /// remote one goes to `port`, and its reply is applied when it arrives.
     fn send_pending_via(&mut self, path: &Path, now: Duration, port: Option<&mut dyn RemotePort>) {
-        let remote = self
-            .input_queue
-            .sending_batch()
-            .map(|batch| batch.remote_node.is_some());
-        let event = match (remote, port) {
+        let batch = self.input_queue.sending_batch();
+        // An already dispatched request must still settle. A retained catalog
+        // cannot authorize a new send or an ambiguous retry.
+        if let Some(batch) = batch.as_ref().filter(|_| !self.remote_input_in_flight) {
+            if let Some(reason) = self.catalog_action_refusal(batch.remote_node.as_deref()) {
+                let event = self.input_sender.refuse_started(
+                    &mut self.input_queue,
+                    batch,
+                    reason,
+                    Instant::now(),
+                );
+                self.handle_send_event(event, now);
+                return;
+            }
+        }
+        let event = match (batch.map(|batch| batch.remote_node.is_some()), port) {
             (Some(true), Some(port)) => {
                 if !self.remote_input_in_flight {
                     match self
@@ -2975,6 +3042,7 @@ impl ClusterUi {
     }
 
     fn handle_send_event(&mut self, event: Option<QueueEvent>, now: Duration) {
+        self.composer.apply_receipts(&mut self.input_queue);
         self.uncertain_visible_since.borrow_mut().retain(|key, _| {
             self.input_queue
                 .items()
@@ -3002,18 +3070,7 @@ impl ClusterUi {
                 self.set_input_notice(reason, now);
             }
             Some(QueueEvent::Dropped { reason, .. }) | Some(QueueEvent::Failed { reason, .. }) => {
-                let mut draft_discarded = false;
-                if reason.contains("session restarted") {
-                    if self.remote_composer_target.is_some() {
-                        draft_discarded = self.set_remote_composer_target(None, now);
-                        self.composer_focused = false;
-                    } else {
-                        self.composer_target = None;
-                    }
-                }
-                if !draft_discarded {
-                    self.set_input_notice(reason, now);
-                }
+                self.set_input_notice(reason, now);
             }
             Some(QueueEvent::RemoteControlDisabled { node, .. }) => {
                 self.remote_control_disabled.insert(node.clone());
@@ -4169,13 +4226,7 @@ fn wrap_to_two_lines(text: &str, width: usize) -> Vec<String> {
 }
 
 fn queue_identity(batch: &PendingBatch) -> QueueIdentity {
-    (
-        batch.remote_node.clone(),
-        batch.name.clone(),
-        batch.instance_id.clone(),
-        batch.client_id.clone(),
-        batch.seq,
-    )
+    batch.identity()
 }
 
 fn queue_line(batch: &PendingBatch) -> String {
@@ -4240,21 +4291,35 @@ fn sync_local_list(
     local_views: &mut LocalViewLoader,
     now: Duration,
 ) {
-    match list(path) {
+    let result = ui
+        .catalog_refresh
+        .collect(|| list(path))
+        .expect("synchronous cluster TUI owns the local catalog refresh lane");
+    match result {
         Ok(current) => {
             ui.sessions_synced(current, now);
-            if let Some((requested_at, result)) = local_views.take_reply() {
-                ui.apply_local_view(result, requested_at, now);
-            }
-            if ui.expanded && ui.local_view_due(now) && local_views.idle() {
-                ui.local_view_requested_at = Some(now);
-                if !local_views.request(path, now) {
-                    ui.local_view_failed();
-                }
-            }
+            sync_local_view(ui, path, local_views, now);
         }
         // `List` already waited; do not add a second timeout on a stalled node.
-        Err(_) => ui.local_view_failed(),
+        Err(_) => {
+            ui.sessions.mark_stale();
+            ui.local_view_failed();
+        }
+    }
+}
+
+fn sync_local_view(ui: &mut ClusterUi, path: &Path, loader: &mut LocalViewLoader, now: Duration) {
+    if !ui.sessions.is_current() {
+        return;
+    }
+    if let Some((requested_at, result)) = loader.take_reply() {
+        ui.apply_local_view(result, requested_at, now);
+    }
+    if ui.expanded && ui.local_view_due(now) && loader.idle() {
+        ui.local_view_requested_at = Some(now);
+        if !loader.request(path, now) {
+            ui.local_view_failed();
+        }
     }
 }
 
@@ -4275,18 +4340,24 @@ fn screen(
     let captured_at = clock.now();
     match response {
         Response::StyledScreen {
-            rows, instance_id, ..
-        } => Ok((
-            rows.iter()
-                .map(|row| {
-                    let cells = expand_runs(row);
-                    styled_screen_row(&cells)
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            captured_at,
+            rows,
+            wrapped,
             instance_id,
-        )),
+            ..
+        } => {
+            use crate::session_preview::{expand_preview_rows, IdentityPolicy};
+            let cells = expand_preview_rows(&rows, &wrapped, IdentityPolicy::TuiCompatible, false)
+                .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+            Ok((
+                cells
+                    .iter()
+                    .map(|row| styled_screen_row(row))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                captured_at,
+                instance_id,
+            ))
+        }
         Response::Error(error) => Err(io::Error::other(error)),
         other => Err(io::Error::other(format!(
             "unexpected CaptureStyled response: {other:?}"
@@ -4520,7 +4591,8 @@ impl PreviewLayout {
 }
 
 struct DocumentPreview {
-    result: mpsc::Receiver<Result<String, String>>,
+    result: Option<mpsc::Receiver<Result<String, String>>>,
+    presentation: Option<DocumentRequest>,
     content: Option<Result<String, String>>,
     offset: usize,
     focus: PreviewPane,
@@ -4547,15 +4619,15 @@ impl DocumentPreview {
     }
 
     fn load_drive(uri: String, size: Option<u64>, loading: Arc<AtomicBool>) -> Option<Self> {
-        const MAX_PREVIEW_BYTES: u64 = 1024 * 1024;
-        let title = uri.rsplit('/').next().unwrap_or(&uri).to_owned();
+        use tui_documents::MAX_TEXT_BYTES;
+        let title = tui_documents::filename(&uri);
         Self::load(title, None, loading, move || {
-            if size.is_some_and(|size| size > MAX_PREVIEW_BYTES) {
+            if size.is_some_and(|size| size > MAX_TEXT_BYTES) {
                 return Err("Text preview is limited to 1 MiB.".into());
             }
             let bytes =
                 crate::net::browser::read_local_drive(&uri).map_err(|error| error.to_string())?;
-            if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+            if bytes.len() as u64 > MAX_TEXT_BYTES {
                 return Err("Text preview is limited to 1 MiB.".into());
             }
             Ok(bytes)
@@ -4589,7 +4661,8 @@ impl DocumentPreview {
             return None;
         }
         Some(Self {
-            result,
+            result: Some(result),
+            presentation: None,
             content: None,
             offset: 0,
             focus: PreviewPane::Document,
@@ -4597,6 +4670,19 @@ impl DocumentPreview {
             origin,
             title,
         })
+    }
+
+    fn from_delivery(request: DocumentRequest, text: String) -> Self {
+        Self {
+            title: tui_documents::filename(&request.uri),
+            result: None,
+            presentation: Some(request),
+            content: Some(Ok(text)),
+            offset: 0,
+            focus: PreviewPane::Document,
+            maximized: None,
+            origin: None,
+        }
     }
 
     fn layout(&self, ui: &ClusterUi, cols: u16, now: Duration) -> PreviewLayout {
@@ -4630,30 +4716,23 @@ impl DocumentPreview {
 
     fn document_lines(&mut self, cols: u16, rows: u16) -> Vec<String> {
         if self.content.is_none() {
-            self.content = self.result.try_recv().ok();
+            self.content = self
+                .result
+                .as_ref()
+                .and_then(|result| result.try_recv().ok());
         }
         let header = if self.focus == PreviewPane::Document {
             "> "
         } else {
             ""
         };
-        let title = crate::text::strip_terminal_controls(&self.title);
-        let header = format!("{header}{title}");
+        let title = format!("{header}{}", self.title);
         let body = match &self.content {
             Some(Ok(body)) => body.as_str(),
             Some(Err(error)) => error,
             None => "Loading from the source node…",
         };
-        let height = usize::from(rows.saturating_sub(2));
-        let offset = self.offset.min(body.lines().count().saturating_sub(height));
-        let mut frame = vec![truncate(&header, usize::from(cols)), String::new()];
-        frame.extend(body.lines().skip(offset).take(height).map(|line| {
-            truncate(
-                &crate::text::strip_terminal_controls(line),
-                usize::from(cols),
-            )
-        }));
-        frame
+        tui_documents::lines(&title, body, self.offset, cols, rows)
     }
 
     fn terminal_navigation(ui: &ClusterUi) -> bool {
@@ -4774,19 +4853,14 @@ impl DocumentPreview {
             _ if !document_focused => return (false, false),
             KeyCode::Esc => return (true, true),
             _ => {
-                let page = usize::from(rows.saturating_sub(3)).max(1);
-                let max_offset = self
+                let body = self
                     .content
                     .as_ref()
-                    .and_then(|content| content.as_ref().ok())
-                    .map_or(0, |body| body.lines().count().saturating_sub(page));
-                self.offset = match key.code {
-                    KeyCode::Up => self.offset.saturating_sub(1),
-                    KeyCode::Down => self.offset.saturating_add(1).min(max_offset),
-                    KeyCode::PageUp => self.offset.saturating_sub(page),
-                    KeyCode::PageDown => self.offset.saturating_add(page).min(max_offset),
-                    _ => self.offset,
-                };
+                    .and_then(|content| content.as_ref().ok());
+                if let Some(body) = body {
+                    self.offset =
+                        tui_documents::scroll(body, self.offset, key.code, rows.saturating_sub(1));
+                }
             }
         }
         (true, false)
@@ -4943,13 +5017,20 @@ fn run_loop(
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
+    let documents = tui_documents::Subscription::new(path, tui_documents::Scope::Cluster);
     let mut link_press = None;
     let mut last_full_repaint = clock.now();
     let mut frames = frame_writer()?;
+    let mut local_cadence = RefreshCadence::immediate();
     loop {
-        sync_local_list(&mut ui, path, &mut local_views, clock.now());
-        // Read before syncing: an update landing during sync/render wakes the wait.
+        // Sample before draining so a reply arriving mid-frame wakes this wait.
         let seen = wake();
+        let now = clock.now();
+        if local_cadence.take(now, INPUT_WAIT, false) {
+            sync_local_list(&mut ui, path, &mut local_views, now);
+        } else {
+            sync_local_view(&mut ui, path, &mut local_views, now);
+        }
         ui.remote_synced(remote_source);
         ui.update_node_status(path);
         sync_remote_views(&mut ui, &mut remote_views, clock.now());
@@ -4977,6 +5058,16 @@ fn run_loop(
         {
             file_preview = None;
             previous = None;
+        }
+        if DocumentPreview::terminal_navigation(&ui)
+            && file_preview
+                .as_ref()
+                .is_none_or(|preview| preview.presentation.is_none())
+        {
+            if let Some((request, text)) = documents.next() {
+                file_preview = Some(DocumentPreview::from_delivery(request, text));
+                previous = None;
+            }
         }
         let layout = file_preview
             .as_ref()
@@ -5024,6 +5115,13 @@ fn run_loop(
             // Anything another writer left in stdout's buffer goes first.
             io::stdout().flush()?;
             write_frame(&mut frames, &output)?;
+            if let (
+                Some(PreviewLayout::Split { .. } | PreviewLayout::Document { .. }),
+                Some(preview),
+            ) = (layout, &mut file_preview)
+            {
+                documents.presented(&mut preview.presentation, rows.saturating_sub(1));
+            }
         }
         previous = Some(next);
         ui.send_close_pending_via(path, port(&mut remote_calls), clock.now());
@@ -5100,6 +5198,7 @@ fn run_loop(
 
 /// Ask for rendered views of expanded reachable nodes and apply finished ones.
 fn sync_remote_views(ui: &mut ClusterUi, loader: &mut RemoteViewLoader, now: Duration) {
+    loader.retain_nodes(&ui.remote_snapshot.nodes);
     for node in ui.remote_view_targets(now) {
         loader.request(&node, now);
     }
@@ -5526,6 +5625,16 @@ mod tests {
         assert!(batch.line_submit);
         assert!(matches!(super::sender::input_request(batch),
             Request::InputLine { bytes, .. } if bytes == "한e\u{301}z\r".as_bytes()));
+        assert_eq!(ui.composer.text(), "한e\u{301}z");
+        ui.key(KeyCode::Enter);
+        assert_eq!(ui.input_queue.items().count(), 1);
+        let now = Instant::now();
+        let sending = ui.input_queue.begin_due(now).unwrap();
+        let event =
+            ui.input_queue
+                .finish_batch(&sending, SendOutcome::Ack { duplicate: false }, now);
+        ui.handle_send_event(event, clock.now());
+        assert_eq!(ui.composer.text(), "");
         ui.handle_event(Event::Paste("again".into()), clock.now());
         ui.key(KeyCode::Enter);
         assert_eq!(ui.input_queue.items().count(), 2);
@@ -5638,7 +5747,7 @@ mod tests {
         ui.resize_pane(100, 24, clock.now(), |_, _| {
             panic!("successful resize repeated")
         });
-        ui.sessions[0].alive = false;
+        ui.sessions.presentation_rows_mut()[0].alive = false;
         ui.resize_pane(100, 24, clock.now(), |_, _| panic!("ended resize"));
     }
 
@@ -5707,7 +5816,8 @@ mod tests {
             KeyModifiers::ALT,
             Duration::ZERO,
         );
-        assert_eq!(ui.composer.text(), "");
+        assert_eq!(ui.composer.text(), "q");
+        assert_eq!(ui.input_queue.items().count(), 1);
         assert!(ui
             .keymap
             .display_help("cluster.tree", &[])
@@ -9864,6 +9974,55 @@ mod tests {
     }
 
     #[test]
+    fn failed_local_catalog_retains_rows_without_authorizing_session_writes() {
+        let clock = ManualClock::new();
+        let previous = vec![session("dev", true)];
+        let mut ui = make_ui("studio", previous.clone(), clock.now());
+        ui.bind_composer_target();
+
+        let mut local_views = LocalViewLoader::new();
+        super::sync_local_list(
+            &mut ui,
+            std::path::Path::new("missing-catalog.socket"),
+            &mut local_views,
+            clock.now(),
+        );
+
+        assert_eq!(&ui.sessions[..], &previous);
+        ui.enqueue_draft(b"keep this draft\r".to_vec(), clock.now());
+        assert!(ui.input_queue.items().next().is_none());
+        assert_eq!(ui.composer.text(), "keep this draft");
+        assert!(ui.resize_plan(100, 24, clock.now()).is_none());
+
+        ui.sessions_synced(previous, clock.now());
+        ui.enqueue_draft(b"keep this draft\r".to_vec(), clock.now());
+        assert!(ui.input_queue.items().next().is_some());
+    }
+
+    #[test]
+    fn stale_peer_catalog_cannot_resize_or_dispatch_queued_input() {
+        let clock = ManualClock::new();
+        let mut ui = selected_remote_ui(&clock, remote_screen("body"));
+        ui.remote_input_enabled = true;
+        ui.remote_snapshot.nodes[0].state = RemoteState::Stale;
+        assert!(ui.resize_plan(100, 24, clock.now()).is_none());
+
+        ui.remote_snapshot.nodes[0].state = RemoteState::Reachable;
+        ui.select_target(Some("fp-laptop/build")).unwrap();
+        ui.enter_selected(clock.now());
+        ui.enqueue_remote_draft(b"queued before disconnect\r".to_vec(), clock.now());
+        assert!(ui.input_queue.begin_due(Instant::now()).is_some());
+        ui.remote_snapshot.nodes[0].state = RemoteState::Stale;
+        let transport = FakeRemoteInput::new(Response::Ack { duplicate: false });
+        ui.send_pending(
+            std::path::Path::new("unused"),
+            clock.now(),
+            Some(&transport),
+        );
+        assert!(transport.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn stale_node_refuses_keys_mode_and_a_confirmed_close() {
         use crossterm::event::{KeyCode, KeyModifiers};
         let clock = ManualClock::new();
@@ -10444,7 +10603,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_remote_target_discards_unsaved_draft_with_original_target_notice() {
+    fn switching_remote_target_retains_unsaved_draft_with_original_target_notice() {
         let clock = ManualClock::new();
         let mut snapshot = remote_snapshot(
             RemoteState::Reachable,
@@ -10490,14 +10649,14 @@ mod tests {
         assert_eq!(ui.composer.text(), "");
         assert_eq!(
             ui.notice.as_ref().map(|(notice, _)| notice.as_str()),
-            Some("draft for laptop/build discarded")
+            Some("draft for laptop/build retained")
         );
         assert_eq!(ui.input_queue.items().count(), 0);
         assert_eq!(ui.remote_composer_target.as_ref().unwrap().2, "shell");
     }
 
     #[test]
-    fn reentering_unavailable_remote_target_discards_draft_before_target_clear() {
+    fn reentering_unavailable_remote_target_retains_draft_before_target_clear() {
         let clock = ManualClock::new();
         let source = FakeRemoteSource(Mutex::new(remote_snapshot(
             RemoteState::Reachable,
@@ -10539,7 +10698,7 @@ mod tests {
         assert_eq!(ui.remote_composer_target, None);
         assert_eq!(
             ui.notice.as_ref().map(|(notice, _)| notice.as_str()),
-            Some("draft for laptop/build discarded")
+            Some("draft for laptop/build retained")
         );
         assert_eq!(ui.input_queue.items().count(), 0);
     }

@@ -333,6 +333,25 @@ impl InputSender {
         self.finish(queue, &started.batch, outcome, now)
     }
 
+    pub(super) fn refuse_started(
+        &mut self,
+        queue: &mut InputQueue,
+        batch: &PendingBatch,
+        reason: String,
+        now: Instant,
+    ) -> Option<QueueEvent> {
+        if batch.has_uncertain_attempt() {
+            return self.finish(queue, batch, SendOutcome::Uncertain, now);
+        }
+        let outcome = SendOutcome::Error(format!("input not sent: {reason}"));
+        if batch.paste_id.is_some() {
+            return self.finish(queue, batch, outcome, now);
+        }
+        let event = queue.finish_batch(batch, outcome, now);
+        self.rotate_target(queue, batch);
+        event
+    }
+
     fn finish(
         &mut self,
         queue: &mut InputQueue,
@@ -340,7 +359,7 @@ impl InputSender {
         outcome: SendOutcome,
         now: Instant,
     ) -> Option<QueueEvent> {
-        let mut event = queue.finish(batch.seq, outcome, now);
+        let mut event = queue.finish_batch(batch, outcome, now);
         if matches!(event, Some(QueueEvent::Sent { .. })) {
             self.partial_input_targets.remove(&(
                 batch.remote_node.clone(),

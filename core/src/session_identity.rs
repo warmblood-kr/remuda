@@ -31,16 +31,13 @@ pub fn reconcile_selection<'a>(
             identity: None,
         };
     };
-    let mut index = None;
-    let mut names = 0usize;
-    for (i, (name, instance)) in sessions.into_iter().enumerate() {
-        if name == selected_name {
-            names += 1;
-            if index.is_none() && instance == selected_instance {
-                index = Some(i);
-            }
-        }
-    }
+    let (index, names) = locate_selection(
+        sessions
+            .into_iter()
+            .map(|(name, instance)| (name, instance, ())),
+        selected_name,
+        selected_instance,
+    );
     let identity = selected_instance.map(|_| {
         if names > 1 {
             SelectionIdentity::Ambiguous
@@ -50,7 +47,112 @@ pub fn reconcile_selection<'a>(
             SelectionIdentity::ChangedOrMissing
         }
     });
-    SelectionReconciliation { index, identity }
+    SelectionReconciliation {
+        index: index.map(|(index, ())| index),
+        identity,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotFreshness {
+    Fresh,
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionAvailability {
+    Live,
+    Unavailable,
+    Ended,
+}
+
+impl SessionAvailability {
+    pub fn from_flags(alive: bool, unavailable: bool) -> Self {
+        match (alive, unavailable) {
+            (_, true) => Self::Unavailable,
+            (true, false) => Self::Live,
+            (false, false) => Self::Ended,
+        }
+    }
+}
+
+/// Interpretation of a selected instance against one admitted node's catalog.
+/// This result does not authorize a request or pin a later action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectedSession {
+    Current(usize),
+    Unavailable(usize),
+    Ended(usize),
+    Stale,
+    Missing,
+    Replaced,
+    Ambiguous(Option<usize>),
+    Unbound,
+}
+
+/// Stale catalogs cannot report removal or replacement. A fresh catalog
+/// distinguishes an absent name from a changed instance and returns its
+/// current position only for a unique exact match.
+pub fn observe_selection<'a>(
+    freshness: SnapshotFreshness,
+    sessions: impl IntoIterator<Item = (&'a str, Option<&'a str>, SessionAvailability)>,
+    selected_name: &str,
+    selected_instance: Option<&str>,
+) -> SelectedSession {
+    use SelectedSession::*;
+    if freshness == SnapshotFreshness::Stale {
+        return Stale;
+    }
+    let Some(instance) = selected_instance.filter(|instance| !instance.is_empty()) else {
+        return Unbound;
+    };
+    let (exact, names) = locate_selection(sessions, selected_name, Some(instance));
+    match (exact, names) {
+        (exact, 2..) => Ambiguous(exact.map(|(index, _)| index)),
+        (Some((index, SessionAvailability::Live)), _) => Current(index),
+        (Some((index, SessionAvailability::Unavailable)), _) => Unavailable(index),
+        (Some((index, SessionAvailability::Ended)), _) => Ended(index),
+        (None, 0) => Missing,
+        (None, _) => Replaced,
+    }
+}
+
+pub fn observe_summary_selection(
+    freshness: SnapshotFreshness,
+    summaries: &[crate::registry::SessionSummary],
+    name: &str,
+    instance: Option<&str>,
+) -> SelectedSession {
+    observe_selection(
+        freshness,
+        summaries.iter().map(|row| {
+            (
+                row.name.as_str(),
+                row.instance_id.as_deref(),
+                SessionAvailability::from_flags(row.alive, row.unavailable),
+            )
+        }),
+        name,
+        instance,
+    )
+}
+
+fn locate_selection<'a, T>(
+    sessions: impl IntoIterator<Item = (&'a str, Option<&'a str>, T)>,
+    selected_name: &str,
+    selected_instance: Option<&str>,
+) -> (Option<(usize, T)>, usize) {
+    let mut exact = None;
+    let mut names = 0;
+    for (index, (name, instance, observation)) in sessions.into_iter().enumerate() {
+        if name == selected_name {
+            names += 1;
+            if exact.is_none() && instance == selected_instance {
+                exact = Some((index, observation));
+            }
+        }
+    }
+    (exact, names)
 }
 
 #[cfg(test)]
@@ -81,6 +183,48 @@ mod tests {
         assert_eq!(
             classify_selection(selected, "missing", "one"),
             SelectionIdentity::ChangedOrMissing
+        );
+    }
+
+    #[test]
+    fn fresh_catalog_classifies_lifecycle_and_stale_catalog_cannot_replace() {
+        use SelectedSession::*;
+        use SessionAvailability::{Ended as EndedRow, Live, Unavailable as UnavailableRow};
+        use SnapshotFreshness::{Fresh, Stale as StaleCatalog};
+
+        let rows = [
+            ("else", Some("e"), Live),
+            ("shell", Some("old"), Live),
+            ("dead", Some("d"), EndedRow),
+            ("unavailable", Some("u"), UnavailableRow),
+        ];
+        assert_eq!(
+            observe_selection(Fresh, rows, "shell", Some("old")),
+            Current(1)
+        );
+        assert_eq!(observe_selection(Fresh, rows, "dead", Some("d")), Ended(2));
+        assert_eq!(
+            observe_selection(Fresh, rows, "unavailable", Some("u")),
+            Unavailable(3)
+        );
+        assert_eq!(
+            observe_selection(Fresh, rows, "shell", Some("new")),
+            Replaced
+        );
+        assert_eq!(observe_selection(Fresh, rows, "gone", Some("old")), Missing);
+        assert_eq!(observe_selection(Fresh, rows, "shell", Some("")), Unbound);
+        assert_eq!(
+            observe_selection(StaleCatalog, rows, "shell", Some("new")),
+            Stale
+        );
+        assert_eq!(
+            observe_selection(
+                Fresh,
+                rows.into_iter().chain([("shell", Some("duplicate"), Live)]),
+                "shell",
+                Some("old")
+            ),
+            Ambiguous(Some(1))
         );
     }
 

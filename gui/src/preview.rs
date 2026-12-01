@@ -1,15 +1,146 @@
+use crate::terminal_view::Screen;
 use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
-use remuda_native::session_preview::{capture, IdentityPolicy, PreviewFrame};
+use remuda_core::agent::Size;
+use remuda_native::session_preview::{capture, CaptureFailure, IdentityPolicy, PreviewFrame};
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
-pub(crate) fn styled(frame: PreviewFrame) -> Result<crate::terminal_view::Screen, String> {
-    let mut screen = crate::terminal_view::Screen::from_cells(frame.cells)?;
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ViewportPolicy {
+    #[default]
+    ResizeSession,
+    #[cfg(any(target_os = "ios", test))]
+    Reflow,
+}
+
+impl ViewportPolicy {
+    pub(crate) fn session_resize(self, size: Option<Size>) -> Option<Size> {
+        match self {
+            Self::ResizeSession => size,
+            #[cfg(any(target_os = "ios", test))]
+            Self::Reflow => None,
+        }
+    }
+
+    pub(crate) fn display(self, screen: &Screen, size: Option<Size>) -> Cow<'_, Screen> {
+        match (self, size) {
+            #[cfg(any(target_os = "ios", test))]
+            (Self::Reflow, Some(size)) => Cow::Owned(screen.reflow(usize::from(size.cols()))),
+            _ => Cow::Borrowed(screen),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Terminal(CaptureFailure),
+    StaleHelper,
+}
+
+impl Failure {
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::Terminal(failure) => failure.message(),
+            Self::StaleHelper => crate::STALE_HELPER,
+        }
+    }
+
+    pub(crate) const fn is_transient(self) -> bool {
+        match self {
+            Self::Terminal(failure) => failure.is_transient(),
+            Self::StaleHelper => false,
+        }
+    }
+
+    fn from_provider(message: &str) -> Self {
+        match message {
+            "" => Self::StaleHelper,
+            "Provider output limit exceeded" => CaptureFailure::TooLarge.into(),
+            crate::provider::TIMEOUT_ERROR | "Provider response: timed out waiting on channel" => {
+                CaptureFailure::TimedOut.into()
+            }
+            _ => CaptureFailure::Unavailable.into(),
+        }
+    }
+}
+
+impl From<CaptureFailure> for Failure {
+    fn from(failure: CaptureFailure) -> Self {
+        Self::Terminal(failure)
+    }
+}
+
+pub(crate) enum Source {
+    Worker,
+    Ssh(crate::SshWorkspace),
+    #[cfg(target_os = "ios")]
+    Paired(crate::ipad_pairing::PairedTransport),
+    Unavailable,
+}
+
+impl Source {
+    pub(crate) fn read(
+        self,
+        selection: &Selection,
+        resize: Option<Size>,
+        scroll: usize,
+    ) -> Result<Screen, Failure> {
+        match self {
+            Self::Worker => worker_preview(selection, resize, scroll),
+            Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
+            #[cfg(target_os = "ios")]
+            Self::Paired(transport) => transport.screen(scroll).map_err(Into::into),
+            Self::Unavailable => Err(CaptureFailure::Unavailable.into()),
+        }
+    }
+}
+
+fn worker_preview(
+    selection: &Selection,
+    resize: Option<Size>,
+    scroll: usize,
+) -> Result<Screen, Failure> {
+    let peer = selection.peer.as_deref().unwrap_or("");
+    let kind = if selection.peer.is_some() {
+        "peer"
+    } else {
+        "local"
+    };
+    let size = resize
+        .map(|size| format!("{}x{}", size.cols(), size.rows()))
+        .unwrap_or_default();
+    let path = std::env::current_exe().map_err(|error| CaptureFailure::from_io(&error))?;
+    let bytes = crate::provider::output(
+        &path,
+        &[
+            "--internal-preview-worker",
+            kind,
+            peer,
+            &selection.name,
+            &selection.instance,
+            &size,
+            &scroll.to_string(),
+            crate::PREVIEW_ABI,
+        ],
+        crate::provider::TIMEOUT,
+    )
+    .map_err(|error| Failure::from_provider(&error))?;
+    crate::read_worker_reply_with_abi::<Result<Screen, CaptureFailure>>(&bytes, crate::PREVIEW_ABI)
+        .map_err(|_| Failure::StaleHelper)?
+        .map_err(Into::into)
+}
+
+pub(crate) fn styled(frame: PreviewFrame) -> Result<Screen, CaptureFailure> {
+    let mut screen = Screen::from_cells(frame.cells).map_err(|_| CaptureFailure::TooLarge)?;
+    if screen.text.len() > 65_536 {
+        return Err(CaptureFailure::TooLarge);
+    }
     screen.scrollback_len = frame.scrollback_len;
     screen.wrapped = frame.wrapped;
     Ok(screen)
 }
 
-fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, String> {
+fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => capture(
             remuda_native::daemon::socket_path("default").as_path(),
@@ -18,6 +149,7 @@ fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, S
             scroll,
             IdentityPolicy::Strict,
         )
+        .map_err(|error| error.failure)
         .and_then(styled)
         .map(|mut screen| {
             // Routing hint only: the input worker reads the mode again
@@ -27,15 +159,21 @@ fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, S
             screen
         }),
         Some(fp) => {
-            if !peer_is_unique(&discover_peers().map_err(|e| e.to_string())?, fp) {
-                return Err("peer unavailable".into());
+            if !peer_is_unique(
+                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                fp,
+            ) {
+                return Err(CaptureFailure::Unavailable);
             }
-            match remuda_native::cluster_api::resolve_call(fp, None).map_err(|e| e.to_string())? {
+            match remuda_native::cluster_api::resolve_call(fp, None)
+                .map_err(|error| CaptureFailure::from_io(&error))?
+            {
                 remuda_native::cluster_api::ResolvedCall::Remote { fingerprint, .. }
                     if fingerprint == *fp => {}
-                _ => return Err("peer unavailable".into()),
+                _ => return Err(CaptureFailure::Unavailable),
             }
-            let port = remuda_native::tui::RemotePort::system(fp).map_err(|e| e.to_string())?;
+            let port = remuda_native::tui::RemotePort::system(fp)
+                .map_err(|error| CaptureFailure::from_io(&error))?;
             let deadline = Instant::now() + Duration::from_secs(4);
             let text = loop {
                 match capture(
@@ -45,15 +183,21 @@ fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, S
                     scroll,
                     IdentityPolicy::Strict,
                 )
+                .map_err(|error| error.failure)
                 .and_then(styled)
                 {
                     Ok(text) => break Ok(text),
-                    Err(e) if Instant::now() >= deadline => break Err(e),
+                    Err(error) if !error.is_transient() || Instant::now() >= deadline => {
+                        break Err(error)
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 }
             };
-            if !peer_is_unique(&discover_peers().map_err(|e| e.to_string())?, fp) {
-                return Err("peer unavailable".into());
+            if !peer_is_unique(
+                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                fp,
+            ) {
+                return Err(CaptureFailure::Unavailable);
             }
             text
         }
@@ -85,13 +229,17 @@ pub fn worker(args: &[String], abi: Option<&str>) -> i32 {
         None => 0,
         Some(Err(_)) => return 1,
     };
-    match fetch(&s, scroll) {
-        Ok(mut screen) if abi == Some(super::PREVIEW_ABI) => {
-            screen.resize_refused = resize_refused;
+    let result = fetch(&s, scroll).map(|mut screen| {
+        screen.resize_refused = resize_refused;
+        screen
+    });
+    match (abi, result) {
+        (Some(super::PREVIEW_ABI), result) => super::write_worker_reply_with_abi(&result, abi),
+        (Some(super::PREVIEW_SCREEN_ABI), Ok(screen)) => {
             super::write_worker_reply_with_abi(&screen, abi)
         }
-        Ok(screen) => super::write_worker_reply_with_abi(&screen.text, abi),
-        Err(_) => 1,
+        (_, Ok(screen)) => super::write_worker_reply_with_abi(&screen.text, abi),
+        (_, Err(_)) => 1,
     }
 }
 
@@ -124,6 +272,23 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
 mod tests {
     use super::*;
     use remuda_core::agent::{Color, Cursor, StyledCell};
+    #[test]
+    fn read_only_viewport_reflows_without_requesting_session_resize() {
+        let screen = Screen::from_cells(vec![vec![StyledCell {
+            text: "abcdef".into(),
+            ..Default::default()
+        }]])
+        .unwrap();
+        let size = Some(Size::for_viewport(4, 24));
+        assert!(ViewportPolicy::Reflow.session_resize(size).is_none());
+        assert_eq!(ViewportPolicy::Reflow.display(&screen, size).rows.len(), 2);
+        assert_eq!(ViewportPolicy::ResizeSession.session_resize(size), size);
+        assert!(matches!(
+            ViewportPolicy::ResizeSession.display(&screen, size),
+            Cow::Borrowed(_)
+        ));
+    }
+
     #[test]
     fn text_removes_controls_and_directional_formatting() {
         let frame = PreviewFrame {

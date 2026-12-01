@@ -1,9 +1,7 @@
 use super::*;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
-#[cfg(not(target_os = "ios"))]
-use gpui_kit::base::Toggle;
-use gpui_kit::base::{Button, Tab, Tabs};
+use gpui_kit::base::{Button, Tab, Tabs, Toggle};
 
 fn render_node_metric(
     metric: remuda_native::node_status::Metric,
@@ -136,42 +134,46 @@ impl LocalGui {
     fn entries(&self) -> Vec<Entry<'_>> {
         let query = self.search.as_deref().unwrap_or("").to_lowercase();
         let filtering = !query.is_empty() || self.attention_only;
+        let primary_name = self.terminal.primary_name();
         let mut entries = Vec::new();
-        let groups = std::iter::once(None).chain(self.peers.iter().enumerate().map(Some));
+        let groups =
+            std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
         for peer in groups {
-            let (name, expanded, rows, loading, unavailable, flagged) =
-                if let Some((_, peer)) = peer {
-                    let remote = self.remote_sessions.get(&peer.fingerprint);
-                    let unreachable =
-                        self.peer_status
-                            .get(&peer.fingerprint)
-                            .is_some_and(|status| {
-                                matches!(
-                                    status.state,
-                                    Reachability::Connecting | Reachability::Offline
-                                )
-                            });
-                    let unavailable = !self.peer_current(&peer.fingerprint)
-                        || unreachable
-                        || remote.is_some_and(|r| r.error);
-                    (
-                        peer.label.as_str(),
-                        self.expanded_peers.contains(&peer.fingerprint),
-                        remote.map(|r| r.rows.as_slice()).unwrap_or_default(),
-                        remote.is_some_and(|r| r.loading),
-                        unavailable,
-                        !peer.admitted || unreachable || remote.is_some_and(|r| r.error),
-                    )
-                } else {
-                    (
-                        self.primary_node_name(),
-                        self.local_expanded,
-                        self.sessions.as_slice(),
-                        self.loading,
-                        self.error,
-                        self.error,
-                    )
-                };
+            let (name, expanded, rows, loading, unavailable, flagged) = if let Some((_, peer)) =
+                peer
+            {
+                let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
+                let unreachable = self
+                    .catalog_state
+                    .peer_status
+                    .get(&peer.fingerprint)
+                    .is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            Reachability::Connecting | Reachability::Offline
+                        )
+                    });
+                let unavailable = !self.peer_current(&peer.fingerprint)
+                    || unreachable
+                    || remote.is_some_and(|r| !r.rows.is_current());
+                (
+                    peer.label.as_str(),
+                    self.expanded_peers.contains(&peer.fingerprint),
+                    remote.map(|r| r.rows.rows()).unwrap_or_default(),
+                    remote.is_some_and(|r| r.loading),
+                    unavailable,
+                    !peer.admitted || unreachable || remote.is_some_and(|r| !r.rows.is_current()),
+                )
+            } else {
+                (
+                    primary_name.as_ref(),
+                    self.local_expanded,
+                    self.catalog_state.sessions.rows(),
+                    self.catalog_state.loading,
+                    !self.catalog_state.sessions.is_current(),
+                    !self.catalog_state.sessions.is_current(),
+                )
+            };
             let node_matches = name.to_lowercase().contains(&query);
             let matches = |row: &Session| {
                 (node_matches || row.name.to_lowercase().contains(&query))
@@ -228,12 +230,17 @@ impl LocalGui {
 
     fn refresh_filter_data(&mut self) {
         let missing: Vec<_> = self
+            .catalog_state
             .peers
             .iter()
             .filter(|p| {
                 self.peer_current(&p.fingerprint)
-                    && !self.remote_sessions.contains_key(&p.fingerprint)
                     && !self
+                        .catalog_state
+                        .remote_sessions
+                        .contains_key(&p.fingerprint)
+                    && !self
+                        .catalog_state
                         .peer_status
                         .get(&p.fingerprint)
                         .is_some_and(|s| s.state == Reachability::Offline)
@@ -278,16 +285,10 @@ impl LocalGui {
                 .sidebar_tabs_focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx))
-            || [
-                &self.refresh_focus,
-                #[cfg(not(target_os = "ios"))]
-                &self.attention_focus,
-                #[cfg(not(target_os = "ios"))]
-                &self.keys_focus,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|focus| focus.is_focused(window))
+            || [&self.refresh_focus, &self.attention_focus, &self.keys_focus]
+                .into_iter()
+                .flatten()
+                .any(|focus| focus.is_focused(window))
         {
             return;
         }
@@ -371,11 +372,12 @@ impl LocalGui {
             ("enter", TreeRow::Session(peer, name, instance)) => {
                 let rows = match peer.as_deref() {
                     Some(fp) => self
+                        .catalog_state
                         .remote_sessions
                         .get(fp)
-                        .map(|state| state.rows.as_slice())
+                        .map(|state| state.rows.rows())
                         .unwrap_or_default(),
-                    None => &self.sessions,
+                    None => self.catalog_state.sessions.rows(),
                 };
                 if let Some(row) = rows
                     .iter()
@@ -398,18 +400,8 @@ impl LocalGui {
         }
     }
 
-    fn primary_node_name(&self) -> &str {
-        #[cfg(target_os = "ios")]
-        if let Some(paired) = &self.paired {
-            return &paired.issuer_label;
-        }
-        self.ssh
-            .as_ref()
-            .map_or("This device", |ssh| ssh.destination())
-    }
-
-    fn primary_node_label(&self) -> String {
-        display_label(self.primary_node_name())
+    pub(super) fn primary_node_label(&self) -> String {
+        display_label(&self.terminal.primary_name())
     }
 
     fn selected_node_panel(
@@ -426,15 +418,19 @@ impl LocalGui {
         let name = peer.as_ref().map_or_else(
             || self.primary_node_label(),
             |fp| {
-                self.peers
+                self.catalog_state
+                    .peers
                     .iter()
                     .find(|peer| peer.fingerprint == *fp)
                     .map_or_else(|| display_label(fp), |peer| display_label(&peer.label))
             },
         );
-        let peer_entry = peer
-            .as_ref()
-            .and_then(|fp| self.peers.iter().find(|p| &p.fingerprint == fp));
+        let peer_entry = peer.as_ref().and_then(|fp| {
+            self.catalog_state
+                .peers
+                .iter()
+                .find(|p| &p.fingerprint == fp)
+        });
         let details = self
             .selected_status_target()
             .map_or_else(remuda_native::node_status::Status::unavailable, |node| {
@@ -455,13 +451,17 @@ impl LocalGui {
             |age| format!("{caption} · updated {} ago", compact_age(age)),
         );
         let (rows, rows_unavailable, rows_loading) = match peer {
-            None => (self.sessions.as_slice(), self.error, self.loading),
-            Some(fp) => self.remote_sessions.get(fp).map_or(
+            None => (
+                self.catalog_state.sessions.rows(),
+                !self.catalog_state.sessions.is_current(),
+                self.catalog_state.loading,
+            ),
+            Some(fp) => self.catalog_state.remote_sessions.get(fp).map_or(
                 (&[][..], !self.peer_current(fp), false),
                 |state| {
                     (
-                        state.rows.as_slice(),
-                        state.error || !self.peer_current(fp),
+                        state.rows.rows(),
+                        !state.rows.is_current() || !self.peer_current(fp),
                         state.loading,
                     )
                 },
@@ -561,28 +561,28 @@ impl LocalGui {
 
     fn node_status_label(&self, peer: Option<&Peer>) -> (String, u32) {
         let Some(peer) = peer else {
-            return if self.error {
+            return if !self.catalog_state.sessions.is_current() {
                 ("Offline".into(), theme().danger)
-            } else if self.loading {
+            } else if self.catalog_state.loading {
                 ("Connecting".into(), theme().warning)
-            } else if self.ssh.is_some() {
-                ("Online".into(), theme().success)
             } else {
-                ("Local".into(), theme().subtle)
+                let (status, color) = self.terminal.primary_ready_label();
+                (status.into(), color)
             };
         };
         if !peer.admitted {
             return ("Revoked".into(), theme().danger);
         }
-        let state = self.peer_status.get(&peer.fingerprint);
+        let state = self.catalog_state.peer_status.get(&peer.fingerprint);
         let (status, color) = match state.map(|s| s.state) {
             Some(Reachability::Reachable) => ("Online", theme().success),
             Some(Reachability::Connecting) => ("Connecting", theme().warning),
             Some(Reachability::Offline) => ("Offline", theme().danger),
             _ if self
+                .catalog_state
                 .remote_sessions
                 .get(&peer.fingerprint)
-                .is_some_and(|r| r.error) =>
+                .is_some_and(|r| !r.rows.is_current()) =>
             {
                 ("Unavailable", theme().danger)
             }
@@ -751,25 +751,21 @@ impl LocalGui {
                             }),
                     )
                     .tooltip(move |_, app| app.new(|_| FullName(full_name.clone())).into());
-                if session.alive
-                    && !unavailable
-                    && self.ssh.is_none()
-                    && (fp.is_some() || cfg!(target_os = "macos"))
-                {
-                    if let Some(instance) = session.instance_id.clone() {
-                        let target = Selection {
-                            peer: fp.clone(),
-                            name: session.name.clone(),
-                            instance,
-                        };
-                        item = item.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                if let Some(instance) = session.instance_id.clone() {
+                    let target = Selection {
+                        peer: fp.clone(),
+                        name: session.name.clone(),
+                        instance,
+                    };
+                    item = item.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if this.can_force_close(&target) {
                                 this.session_menu = Some((event.position, target.clone()));
                                 cx.notify();
-                            }),
-                        );
-                    }
+                            }
+                        }),
+                    );
                 }
                 if openable {
                     item = item
@@ -816,7 +812,7 @@ fn compact_age(age: Duration) -> String {
     }
 }
 
-fn display_label(value: &str) -> String {
+pub(super) fn display_label(value: &str) -> String {
     let escaped = label(value);
     escaped[1..escaped.len() - 1].to_owned()
 }
@@ -839,12 +835,10 @@ impl Render for LocalGui {
             .session_action_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        #[cfg(not(target_os = "ios"))]
         let attention_focus = self
             .attention_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        #[cfg(not(target_os = "ios"))]
         let keys_focus = self
             .keys_focus
             .get_or_insert_with(|| cx.focus_handle())
@@ -854,20 +848,24 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let viewport = window.viewport_size();
-        #[cfg(target_os = "ios")]
-        let visible_height = crate::usable_workspace_bounds(window).size.height;
-        #[cfg(not(target_os = "ios"))]
-        let visible_height = viewport.height;
+        let visible = self.platform.viewport(window);
+        let visible_height = visible.size.height;
         let width = f32::from(viewport.width);
         let narrow = width < 700.;
-        let sidebar_divider = if cfg!(target_os = "ios") { 20. } else { 5. };
+        let touch_dividers = self.platform.touch_dividers;
+        let sidebar_divider = if touch_dividers { 20. } else { 5. };
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
         let live = self.live.is_some();
         let peer = self
             .selection
             .as_ref()
             .and_then(|s| s.peer.as_deref())
-            .and_then(|fp| self.peers.iter().find(|p| p.fingerprint == fp));
+            .and_then(|fp| {
+                self.catalog_state
+                    .peers
+                    .iter()
+                    .find(|p| p.fingerprint == fp)
+            });
         let node = peer.map_or_else(
             || self.primary_node_label(),
             |peer| display_label(&peer.label),
@@ -878,8 +876,8 @@ impl Render for LocalGui {
         );
         let detail = self.selection.as_ref().and_then(|selection| {
             let rows = match &selection.peer {
-                Some(peer) => &self.remote_sessions.get(peer)?.rows,
-                None => &self.sessions,
+                Some(peer) => self.catalog_state.remote_sessions.get(peer)?.rows.rows(),
+                None => self.catalog_state.sessions.rows(),
             };
             let row = rows.iter().find(|row| {
                 row.name == selection.name
@@ -893,7 +891,18 @@ impl Render for LocalGui {
             .as_ref()
             .is_some_and(|s| self.selection_current(s));
         let current = current && !self.selected_peer_offline();
-        let snapshot = if let Some(at) = self.preview_received {
+        let snapshot = if let Some(error) = self.preview_failure {
+            self.preview_received.map_or_else(
+                || error.message().to_owned(),
+                |at| {
+                    format!(
+                        "{} · Last known screen {} ago",
+                        error.message(),
+                        compact_age(at.elapsed())
+                    )
+                },
+            )
+        } else if let Some(at) = self.preview_received {
             if live {
                 format!("Screen · {} ago", compact_age(at.elapsed()))
             } else if self.preview_failed || !current {
@@ -908,19 +917,27 @@ impl Render for LocalGui {
         } else {
             "Select a session in the tree".into()
         };
-        let connected = usize::from(!self.error && !self.loading)
-            + self
-                .peers
-                .iter()
-                .filter(|p| {
-                    p.admitted
-                        && self
-                            .peer_status
-                            .get(&p.fingerprint)
-                            .is_some_and(|s| s.state == Reachability::Reachable)
-                })
-                .count();
-        let total = 1 + self.peers.iter().filter(|p| p.admitted).count();
+        let connected =
+            usize::from(self.catalog_state.sessions.is_current() && !self.catalog_state.loading)
+                + self
+                    .catalog_state
+                    .peers
+                    .iter()
+                    .filter(|p| {
+                        p.admitted
+                            && self
+                                .catalog_state
+                                .peer_status
+                                .get(&p.fingerprint)
+                                .is_some_and(|s| s.state == Reachability::Reachable)
+                    })
+                    .count();
+        let total = 1 + self
+            .catalog_state
+            .peers
+            .iter()
+            .filter(|p| p.admitted)
+            .count();
         let mut tree = div()
             .id("session-sidebar")
             .debug_selector(|| "session-sidebar".into())
@@ -940,34 +957,9 @@ impl Render for LocalGui {
             tree.w(px(sidebar)).h_full()
         };
         let docs = self.documents.clone();
-        let file_origin = match (&self.ssh, self.selection.as_ref()) {
-            #[cfg(target_os = "ios")]
-            (_, Some(selection)) if self.is_paired_browser() => self
-                .paired_transport(selection)
-                .map(browser::FileLinkOrigin::Paired)
-                .unwrap_or(browser::FileLinkOrigin::Unavailable),
-            (None, Some(selection)) => {
-                selection
-                    .peer
-                    .as_ref()
-                    .map_or(browser::FileLinkOrigin::Local, |peer| {
-                        browser::FileLinkOrigin::ClusterPeer {
-                            peer: peer.clone(),
-                            session: selection.name.clone(),
-                            instance: selection.instance.clone(),
-                        }
-                    })
-            }
-            (Some(ssh), Some(selection)) => browser::FileLinkOrigin::BrowserPeer {
-                workspace: ssh.clone(),
-                session: selection.name.clone(),
-                instance: selection.instance.clone(),
-            },
-            _ => browser::FileLinkOrigin::Unavailable,
-        };
-        let open_terminal_link = docs
-            .as_ref()
-            .map(|docs| browser::Browser::terminal_link_handler(docs.downgrade(), file_origin));
+        let open_terminal_link = docs.as_ref().map(|docs| {
+            browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
+        });
         let workspace_wide = browser::Browser::wide(window);
         let document_selected = docs
             .as_ref()
@@ -1071,12 +1063,10 @@ impl Render for LocalGui {
         let entries = self.entries();
         let empty = entries.is_empty();
         let show_help = self.show_help;
-        #[cfg(not(target_os = "ios"))]
         let filtered = self.attention_only;
         div()
             .size_full()
-            .when(cfg!(target_os = "ios") && !self.is_paired_browser(), |root| {
-                let visible = crate::usable_workspace_bounds(window);
+            .when(self.platform.inset_workspace, |root| {
                 let top = visible.origin.y;
                 let bottom = window.viewport_size().height - visible.bottom();
                 root.pt(top).pb(bottom)
@@ -1085,7 +1075,7 @@ impl Render for LocalGui {
             .when(narrow, |root| root.flex_col())
             .bg(rgb(theme().bg))
             .text_color(rgb(theme().fg))
-            .when(cfg!(target_os = "macos"), |root| root.font_family("Menlo"))
+            .when_some(self.platform.font_family, |root, font| root.font_family(font))
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.session_menu.take().is_some() {
@@ -1165,12 +1155,12 @@ impl Render for LocalGui {
                                     .flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(div().text_sm().child(if self.peers.is_empty() {
+                                    .child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
                                         "Sessions"
                                     } else {
                                         "Cluster"
                                     }))
-                                    .when(!self.peers.is_empty(), |d| {
+                                    .when(!self.catalog_state.peers.is_empty(), |d| {
                                         d.child(
                                             div()
                                                 .text_xs()
@@ -1199,11 +1189,7 @@ impl Render for LocalGui {
                                     })),
                             ),
                     )
-                    .children({
-                        #[cfg(target_os = "ios")]
-                        let toolbar = None::<gpui::Div>;
-                        #[cfg(not(target_os = "ios"))]
-                        let toolbar = Some(
+                    .when(self.platform.sidebar_toolbar, |sidebar| sidebar.child(
                         div()
                             .flex()
                             .flex_wrap()
@@ -1249,9 +1235,7 @@ impl Render for LocalGui {
                                         move |pressed, _, window, cx| activate(&pressed, window, cx)
                                     }),
                             ),
-                        );
-                        toolbar
-                    })
+                    ))
                     .when_some(self.search.as_ref(), |d, query| {
                         d.child(
                             div()
@@ -1275,8 +1259,8 @@ impl Render for LocalGui {
                                 .child(STALE_HELPER),
                         )
                     })
-                    .when(self.nodes_loading || self.nodes_error, |d| {
-                        d.child(div().text_xs().pb_1().child(if self.nodes_loading {
+                    .when(self.catalog_state.nodes_loading || self.catalog_state.nodes_error, |d| {
+                        d.child(div().text_xs().pb_1().child(if self.catalog_state.nodes_loading {
                             "Loading nodes…"
                         } else {
                             "Node list may be stale"
@@ -1345,26 +1329,21 @@ impl Render for LocalGui {
                         .flex_none()
                         .h_full()
                         .bg(rgb(theme().divider))
-                        .when(cfg!(target_os = "ios"), |divider| divider.relative().child(
+                        .when(touch_dividers, |divider| divider.relative().child(
                             div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(theme().handle))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
-                        .children({
-                            #[cfg(target_os = "ios")]
-                            {
-                                let view = cx.weak_entity();
-                                Some(crate::document_split::touch_handle(move |bounds, event, cx| {
-                                    use crate::document_split::{touch_phase, DividerTouch};
-                                    let _ = view.update(cx, |this, cx| {
-                                        if let DividerTouch::Moved(dx) = touch_phase(&mut this.sidebar_touch_resize, event, bounds) {
-                                            this.sidebar_width = (this.sidebar_width + dx).clamp(208., (width - 385.).max(208.));
-                                            cx.notify();
-                                        }
-                                    });
-                                }).into_any_element())
-                            }
-                            #[cfg(not(target_os = "ios"))]
-                            { None::<AnyElement> }
+                        .when(touch_dividers, |divider| {
+                            let view = cx.weak_entity();
+                            divider.child(crate::document_split::touch_handle(move |bounds, event, cx| {
+                                use crate::document_split::{touch_phase, DividerTouch};
+                                let _ = view.update(cx, |this, cx| {
+                                    if let DividerTouch::Moved(dx) = touch_phase(&mut this.sidebar_touch_resize, event, bounds) {
+                                        this.sidebar_width = (this.sidebar_width + dx).clamp(208., (width - 385.).max(208.));
+                                        cx.notify();
+                                    }
+                                });
+                            }))
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1383,6 +1362,17 @@ impl Render for LocalGui {
                     .min_h_0()
                     .min_w_0()
                     .when_some(content_tabs, |d, tabs| d.child(tabs))
+                    .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
+                        d.child(
+                            div()
+                                .id("ssh-startup-error")
+                                .debug_selector(|| "ssh-startup-error".into())
+                                .px_4()
+                                .py_3()
+                                .text_color(rgb(theme().warning))
+                                .child(format!("Could not connect to {}. {failure}", display_label(destination)))
+                        )
+                    })
                     .when_some(node_panel, |d, panel| d.child(panel))
                     .child(
                         div()
@@ -1440,6 +1430,7 @@ impl Render for LocalGui {
                                                                 .max_w_full()
                                                                 .text_sm()
                                                                 .text_color(rgb(if self.preview_failed
+                                                                    || self.preview_failure.is_some()
                                                                     || (!current && self.preview_received.is_some())
                                                                 {
                                                                     theme().warning
@@ -1563,17 +1554,12 @@ impl Render for LocalGui {
                                                                 .when_some(
                                                                     self.preview.as_ref(),
                                                                     |d, screen| {
-                                                                        #[cfg(target_os = "ios")]
-                                                                        if let (true, Some(size)) = (self.is_paired_browser(), self.viewport.get()) {
-                                                                            return d.child(screen.reflow(usize::from(size.cols())).view(
+                                                                        d.child(self.terminal.viewport
+                                                                            .display(screen, self.viewport.get())
+                                                                            .view(
                                                                                 &self.terminal_selection,
                                                                                 open_terminal_link.clone(),
-                                                                            ));
-                                                                        }
-                                                                        d.child(screen.view(
-                                                                            &self.terminal_selection,
-                                                                            open_terminal_link.clone(),
-                                                                        ))
+                                                                            ))
                                                                     },
                                                                 ),
                                                         ),
@@ -1585,9 +1571,7 @@ impl Render for LocalGui {
                                 )
                             })
                             .when(split, |d| {
-                                let divider = crate::document_split::DocumentSplit::divider();
-                                #[cfg(target_os = "ios")]
-                                let divider = {
+                                let divider = self.document_split.divider().when(touch_dividers, |divider| {
                                     let view = cx.weak_entity();
                                     divider.child(crate::document_split::touch_handle(move |bounds, event, cx| {
                                         let _ = view.update(cx, |this, cx| {
@@ -1596,7 +1580,7 @@ impl Render for LocalGui {
                                             }
                                         });
                                     }))
-                                };
+                                });
                                 d.child(divider.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1611,7 +1595,7 @@ impl Render for LocalGui {
                             .when_some(document, |d, doc| d.child(doc)),
                     ),
             )
-            .when_some(self.session_menu.clone(), |root, (position, target)| {
+            .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target)), |root, (position, target)| {
                 root.child(gpui::deferred(gpui::anchored().position(position).child(
                     div()
                         .id("session-context-menu")
@@ -1698,7 +1682,6 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
         .child(text)
 }
 
-#[cfg(not(target_os = "ios"))]
 fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle {
     Toggle::new(id)
         .debug_selector(move || id.into())
@@ -1721,7 +1704,6 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
         .child(text)
 }
 
-#[cfg(not(target_os = "ios"))]
 fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)

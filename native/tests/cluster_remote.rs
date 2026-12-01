@@ -1514,6 +1514,75 @@ fn session_text(session: &remuda_native::cluster_remote::RemoteSessionSnapshot) 
         .unwrap_or_default()
 }
 
+#[test]
+fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gateway = Node::start("ssh-gw");
+    gateway.start_session("stty -echo; printf 'SSH_READY\\n'; while IFS= read -r line; do printf 'SSH_ACK:%s\\n' \"$line\"; done");
+    let bind = gateway
+        .command()
+        .args([
+            "-e",
+            "remuda.rebind('session.list.browse', 'session.compose', 'u')",
+        ])
+        .output()
+        .unwrap();
+    assert!(bind.status.success(), "gateway key binding: {bind:?}");
+    let client = gateway.root.join("client");
+    fs::create_dir(&client).unwrap();
+    let ssh = client.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+for last do :; done
+printf '%s\n' "$last" > "$FIXTURE_MODE"
+if [ "$last" = 'remuda _browser-workspace' ]; then
+    exec env REMUDA_RUNTIME_DIR="$FIXTURE_RUNTIME" XDG_STATE_HOME="$FIXTURE_STATE" \
+        "$FIXTURE_REMUDA" -s "$FIXTURE_NODE" _browser-workspace
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let mode = client.join("ssh-mode");
+    let runtime = client.join("runtime");
+    let mut command = portable_pty::CommandBuilder::new(&gateway.binary);
+    command.args(["browser", "fixture"]);
+    command.env(
+        "PATH",
+        std::env::join_paths([client.clone(), "/usr/bin".into(), "/bin".into()]).unwrap(),
+    );
+    command.env("HOME", &client);
+    command.env("XDG_CONFIG_HOME", client.join("config"));
+    command.env("XDG_STATE_HOME", client.join("state"));
+    command.env("REMUDA_RUNTIME_DIR", &runtime);
+    command.env("FIXTURE_MODE", &mode);
+    command.env("FIXTURE_RUNTIME", &gateway.runtime);
+    command.env("FIXTURE_STATE", &gateway.state);
+    command.env("FIXTURE_REMUDA", &gateway.binary);
+    command.env("FIXTURE_NODE", &gateway.name);
+    let mut tui = RemoteTui::spawn(command, 100, 24);
+    wait_for("SSH command", Duration::from_secs(8), || mode.exists());
+    assert_eq!(
+        fs::read_to_string(mode).unwrap().trim(),
+        "remuda _browser-workspace"
+    );
+    tui.wait_for("SSH_READY", Duration::from_secs(8));
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("✎ proof ›", Duration::from_secs(5));
+    tui.writer.write_all(b"client-side-line\r").unwrap();
+    tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
+    tui.writer.write_all(b"\x1cq").unwrap();
+    let mut exit = None;
+    wait_for("Browser terminal exit", Duration::from_secs(5), || {
+        exit = tui.child.try_wait().unwrap();
+        exit.is_some()
+    });
+    assert!(exit.unwrap().success());
+    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+}
+
 struct RemoteTui {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     pid: u32,
@@ -1530,6 +1599,34 @@ impl RemoteTui {
     }
 
     fn start_at_size(node: &Node, target: Option<&str>, cols: u16, rows: u16) -> Self {
+        Self::start_with_args(
+            node,
+            ["cluster", "remote"].into_iter().chain(target),
+            cols,
+            rows,
+        )
+    }
+
+    fn start_with_args<'a>(
+        node: &Node,
+        args: impl IntoIterator<Item = &'a str>,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
+        let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
+        command.args(["-s", &node.name]);
+        command.args(args);
+        command.env("REMUDA_RUNTIME_DIR", &node.runtime);
+        command.env("XDG_RUNTIME_DIR", &node.runtime);
+        command.env("HOME", node.root.join("home"));
+        command.env("XDG_CONFIG_HOME", node.root.join("config"));
+        command.env("XDG_DATA_HOME", node.root.join("data"));
+        command.env("XDG_CACHE_HOME", node.root.join("cache"));
+        command.env("XDG_STATE_HOME", &node.state);
+        Self::spawn(command, cols, rows)
+    }
+
+    fn spawn(command: portable_pty::CommandBuilder, cols: u16, rows: u16) -> Self {
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows,
@@ -1538,18 +1635,6 @@ impl RemoteTui {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
-        command.args(["-s", &node.name, "cluster", "remote"]);
-        if let Some(target) = target {
-            command.arg(target);
-        }
-        command.env("REMUDA_RUNTIME_DIR", &node.runtime);
-        command.env("XDG_RUNTIME_DIR", &node.runtime);
-        command.env("HOME", node.root.join("home"));
-        command.env("XDG_CONFIG_HOME", node.root.join("config"));
-        command.env("XDG_DATA_HOME", node.root.join("data"));
-        command.env("XDG_CACHE_HOME", node.root.join("cache"));
-        command.env("XDG_STATE_HOME", &node.state);
         let child = pty.slave.spawn_command(command).expect("spawn remote TUI");
         let pid = child.process_id().expect("remote TUI child PID");
         drop(pty.slave);
@@ -3323,9 +3408,36 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     point_client_at(&primary, &session_node, &session_listener);
     point_client_at(&primary, &standby, &standby_listener);
     point_client_at(&standby, &session_node, &session_listener);
-    session_node.start_session(
-        r#"printf 'standby proof\n'; while IFS= read -r line; do printf 'accepted:%s\n' "$line"; done"#,
-    );
+    let dense_output = if terminal {
+        // Alternating styles serialize as separate runs even on an 80x24 PTY.
+        r#"if [ "$line" = before-outage ]; then
+            row=0
+            while [ "$row" -lt 10 ]; do
+                col=0
+                while [ "$col" -lt 32 ]; do
+                    printf '\033[31mx\033[32my'
+                    col=$((col + 1))
+                done
+                printf '\033[0m\n'
+                row=$((row + 1))
+            done
+        fi
+        "#
+    } else {
+        ""
+    };
+    session_node.start_session(&format!(
+        r#"printf 'standby proof\n'
+        row=0
+        while [ "$row" -lt 25 ]; do
+            printf '\033[35mhistory-row-%s\033[0m\n' "$row"
+            row=$((row + 1))
+        done
+        while IFS= read -r line; do
+            {dense_output}
+            printf 'accepted:%s\n' "$line"
+        done"#
+    ));
 
     let decorated = session_node.command().args(["-e", r#"
         remuda.session_list_decorate = function()
@@ -3575,6 +3687,94 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         None
     };
 
+    let target = ClientTerminalTarget {
+        node: fingerprint.clone(),
+        name: "proof".into(),
+        instance_id: instance_id.clone(),
+    };
+    let screen = || {
+        join::client_terminal_screen_with_standby(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+            key,
+            timestamp(),
+            &target,
+            Some(&acknowledged),
+        )
+        .unwrap()
+    };
+    let capture = |target: &ClientTerminalTarget| {
+        join::client_terminal_capture_with_standby(
+            primary_invite.issuer_addr,
+            &primary_invite.issuer_static_pubkey,
+            key,
+            timestamp(),
+            target,
+            24,
+            Some(&acknowledged),
+        )
+        .unwrap()
+    };
+    let expected_history = terminal.then(|| {
+        let path = remuda_native::daemon::socket_path_in(&session_node.runtime, &session_node.name);
+        let history = remuda_native::client::request(
+            &path,
+            &Request::CaptureStyled {
+                name: target.name.clone(),
+                scrollback: 24,
+            },
+        )
+        .unwrap();
+        let serialized = serde_json::to_string(&history).unwrap();
+        assert!(serialized.contains("history-row-0"), "{serialized:.1000}");
+        assert_eq!(
+            capture(&target),
+            (history.clone(), join::TerminalScreenRoute::Issuer),
+            "paired issuer should return the same styled scrollback as the session port",
+        );
+        let mut stale_target = target.clone();
+        stale_target.instance_id.push_str("-replaced");
+        assert_eq!(
+            capture(&stale_target),
+            (Response::WrongInstance, join::TerminalScreenRoute::Issuer),
+        );
+        history
+    });
+    let large_snapshot = terminal.then(|| {
+        let path = remuda_native::daemon::socket_path_in(&session_node.runtime, &session_node.name);
+        let request = Request::Sync {
+            name: target.name.clone(),
+            instance_id: Some(target.instance_id.clone()),
+            since: 0,
+            timeout_ms: 0,
+        };
+        wait_for("large snapshot ready", Duration::from_secs(3), || {
+            matches!(
+                remuda_native::client::request(&path, &request),
+                Ok(reply @ Response::Sync { .. }) if {
+                    let encoded = serde_json::to_string(&reply).unwrap();
+                    encoded.len() > 65_535 && encoded.contains("accepted:before-outage")
+                }
+            )
+        });
+        let (response, route) = screen();
+        assert_eq!(route, join::TerminalScreenRoute::Issuer);
+        let response_bytes = serde_json::to_vec(&response).unwrap().len();
+        let Response::Sync {
+            instance_id,
+            snapshot,
+            ..
+        } = response
+        else {
+            panic!("primary failed to return the oversized snapshot: {response:?}");
+        };
+        assert!(
+            response_bytes > 65_535,
+            "received only {response_bytes} bytes"
+        );
+        assert_eq!(instance_id, target.instance_id);
+        snapshot.rows
+    });
     primary.stop_daemon();
     assert!(list(
         primary_invite.issuer_addr,
@@ -3603,23 +3803,26 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             .any(|line| line.contains("STANDBY-METADATA-PROOF"))
     }));
     assert_eq!(instance_id, session_instance(recovered));
-    let target = ClientTerminalTarget {
-        node: fingerprint.clone(),
-        name: "proof".into(),
+    if let Some(history) = expected_history {
+        assert_eq!(
+            capture(&target),
+            (history, join::TerminalScreenRoute::Standby)
+        );
+    }
+    let (response, route) = screen();
+    assert_eq!(route, join::TerminalScreenRoute::Standby);
+    let Response::Sync {
         instance_id,
+        snapshot,
+        ..
+    } = response
+    else {
+        panic!("standby failed to return the snapshot: {response:?}");
     };
-    assert!(matches!(
-        join::client_terminal_screen_with_standby(
-            primary_invite.issuer_addr,
-            &primary_invite.issuer_static_pubkey,
-            key,
-            timestamp(),
-            &target,
-            Some(&acknowledged),
-        )
-        .unwrap(),
-        (Response::Sync { .. }, join::TerminalScreenRoute::Standby)
-    ));
+    assert_eq!(instance_id, target.instance_id);
+    if let Some(rows) = large_snapshot {
+        assert_eq!(snapshot.rows, rows);
+    }
     if terminal {
         // A deliberate repeat in the test proves daemon dedup is gateway-independent.
         assert!(matches!(submit(&input), Response::Ack { duplicate: true }));
@@ -5469,6 +5672,269 @@ fn strict_input_real_local_and_peer_reject_replaced_session() {
 }
 
 #[test]
+fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
+    use std::io::{BufRead, BufReader};
+
+    let gateway = Node::start("workspace-gateway");
+    let peer = Node::start("workspace-peer");
+    admit_pair(&gateway, &peer);
+    let listener = Listener::start(&peer);
+    register_endpoint(&gateway, &peer, listener.address);
+    peer.start_session(
+        r#"stty -echo; printf 'WORKSPACE-PEER-MARKER\n'; while IFS= read -r line; do printf 'received:%s\n' "$line"; done"#,
+    );
+
+    let mut workspace = gateway
+        .command()
+        .arg("_browser-workspace")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = workspace.stdin.take().unwrap();
+    let mut output = BufReader::new(workspace.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(
+        line.as_bytes(),
+        remuda_native::remote_front::WORKSPACE_HELLO
+    );
+    let mut request = |value: serde_json::Value| -> Response {
+        serde_json::to_writer(&mut input, &value).unwrap();
+        writeln!(&mut input).unwrap();
+        input.flush().unwrap();
+        line.clear();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    assert_eq!(
+        request(serde_json::json!({"WorkspacePeer": "ControlSupport"})),
+        Response::Ok
+    );
+    let fingerprint = peer.fingerprint();
+    let peers = request(serde_json::json!({"WorkspacePeer": "Directory"}));
+    let Response::Value(directory) = peers else {
+        panic!("expected an admitted-peer directory through SSH stdio, got {peers:?}");
+    };
+    let entries: serde_json::Value = serde_json::from_str(&directory).unwrap();
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["fingerprint"], fingerprint);
+    let operation = |operation| serde_json::json!({"WorkspacePeer": {"Session": {"peer": fingerprint, "operation": operation}}});
+    assert!(matches!(
+        request(serde_json::json!({
+            "WorkspacePeer": {"Session": {"peer": "not-admitted", "operation": "List"}}
+        })),
+        Response::Error(_)
+    ));
+    let Response::Sessions(rows) = request(operation(serde_json::json!("List"))) else {
+        panic!("peer session list unavailable");
+    };
+    let instance = rows
+        .iter()
+        .find(|row| row.name == "proof")
+        .unwrap()
+        .instance_id
+        .as_ref()
+        .unwrap();
+    let capture = |instance_id: &str| {
+        operation(
+            serde_json::json!({"Capture": {"name": "proof", "instance_id": instance_id, "scrollback": 0}}),
+        )
+    };
+    assert_eq!(request(capture("stale-instance")), Response::WrongInstance);
+    wait_for("SSH peer screen", Duration::from_secs(3), || {
+        matches!(
+            request(capture(instance)),
+            Response::StyledScreen { rows, instance_id: Some(id), .. }
+                if id == *instance && rows
+                    .iter()
+                    .any(|row| row.iter().map(|run| run.text.as_str()).collect::<String>().contains("WORKSPACE-PEER-MARKER"))
+        )
+    });
+    check_ssh_peer_controls(&peer, &fingerprint, instance, &mut request);
+    check_ssh_node_operations(&gateway, &peer, &fingerprint, instance, &mut request);
+    assert!(matches!(
+        request(serde_json::to_value(Request::List).unwrap()),
+        Response::Sessions(_)
+    ));
+    drop(input);
+    assert!(workspace.wait().unwrap().success());
+}
+
+fn check_ssh_node_operations(
+    gateway: &Node,
+    peer: &Node,
+    fingerprint: &str,
+    peer_instance: &str,
+    request: &mut impl FnMut(serde_json::Value) -> Response,
+) {
+    let on_peer = |operation| {
+        serde_json::json!({
+            "WorkspacePeer": {"Session": {"peer": fingerprint, "operation": operation}}
+        })
+    };
+    let gateway_status = request(serde_json::json!("NodeStatus"));
+    let peer_status = request(on_peer(serde_json::json!("NodeStatus")));
+    assert!(
+        matches!(gateway_status, Response::NodeStatus(_))
+            && matches!(peer_status, Response::NodeStatus(_)),
+        "SSH status responses: gateway={gateway_status:?}, peer={peer_status:?}"
+    );
+
+    assert_eq!(
+        request(serde_json::json!({"WorkspacePeer": "NodeOperationsSupport"})),
+        Response::Ok
+    );
+    gateway.start_session("sleep 30");
+    let proof = |reply| {
+        let Response::Sessions(rows) = reply else {
+            panic!("expected sessions: {reply:?}");
+        };
+        rows.into_iter()
+            .find(|session| &session.name == "proof")
+            .and_then(|session| session.instance_id)
+    };
+    let gateway_instance = proof(request(serde_json::json!("List"))).unwrap();
+    assert_ne!(gateway_instance, peer_instance);
+    let close = |instance: &str, confirm: bool| serde_json::json!({"ForceClose": {"name":"proof", "instance_id":instance, "confirm":confirm}});
+    for (node, instance, remote) in [
+        (gateway, gateway_instance.as_str(), false),
+        (peer, peer_instance, true),
+    ] {
+        let target = |operation| {
+            if remote {
+                on_peer(operation)
+            } else {
+                operation
+            }
+        };
+        assert!(node
+            .command()
+            .args(["cluster", "control", "off"])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            request(target(close(instance, true))),
+            Response::RemoteControlDisabled
+        );
+        assert!(node
+            .command()
+            .args(["cluster", "control", "on"])
+            .status()
+            .unwrap()
+            .success());
+        for malformed in [
+            close(instance, false),
+            close("", true),
+            close("stale", true),
+        ] {
+            assert!(matches!(request(target(malformed)), Response::Error(_)));
+        }
+    }
+    assert!(matches!(
+        request(serde_json::json!({"WorkspacePeer": {"Session": {
+            "peer":"not-admitted","operation":close(peer_instance, true)
+        }}})),
+        Response::Error(_)
+    ));
+    assert_eq!(
+        proof(request(serde_json::json!("List"))),
+        Some(gateway_instance.clone())
+    );
+    assert_eq!(
+        proof(request(on_peer(serde_json::json!("List")))).as_deref(),
+        Some(peer_instance)
+    );
+
+    let closed_peer = request(on_peer(close(peer_instance, true)));
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(closed_peer, Response::Ok);
+        assert!(proof(request(on_peer(serde_json::json!("List")))).is_none());
+        assert_eq!(
+            proof(request(serde_json::json!("List"))),
+            Some(gateway_instance.clone())
+        );
+        assert_eq!(request(close(&gateway_instance, true)), Response::Ok);
+        assert!(proof(request(serde_json::json!("List"))).is_none());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(matches!(closed_peer, Response::Error(reason) if reason.contains("macOS only")));
+        assert!(
+            matches!(request(close(&gateway_instance, true)), Response::Error(reason) if reason.contains("macOS only"))
+        );
+    }
+}
+
+fn check_ssh_peer_controls(
+    peer: &Node,
+    node: &str,
+    instance: &str,
+    request: &mut impl FnMut(serde_json::Value) -> Response,
+) {
+    let operation = |operation: serde_json::Value| serde_json::json!({"WorkspacePeer": {"Session": {"peer": node, "operation": operation}}});
+    let capture = |instance_id: &str| {
+        operation(serde_json::json!({"Capture": {
+            "name": "proof", "instance_id": instance_id, "scrollback": 0
+        }}))
+    };
+    let send = |node: &str, instance_id: &str, seq: u64, text: &str| {
+        serde_json::json!({"WorkspacePeer": {"Session": {
+            "peer": node, "operation": {"Input": {
+                "name": "proof", "instance_id": instance_id,
+                "client_id": "00000000000000000000000000000042",
+                "seq": seq, "bytes": text.as_bytes(), "line": true
+            }}
+        }}})
+    };
+    assert_eq!(
+        request(send(node, instance, 1, "authorized")),
+        Response::Ack { duplicate: false }
+    );
+    assert_eq!(
+        request(send(node, "stale-instance", 2, "stale-write")),
+        Response::WrongInstance
+    );
+    assert!(matches!(
+        request(send("not-admitted", instance, 2, "unlisted-write")),
+        Response::Error(_)
+    ));
+    wait_for("SSH peer input", Duration::from_secs(3), || {
+        let Response::StyledScreen { rows, .. } = request(capture(instance)) else {
+            return false;
+        };
+        let text = rows
+            .iter()
+            .flat_map(|row| row.iter().map(|run| run.text.as_str()))
+            .collect::<String>();
+        text.contains("received:authorized")
+            && !text.contains("stale-write")
+            && !text.contains("unlisted-write")
+    });
+    let resize = operation(serde_json::json!({"Resize": {
+        "name": "proof", "instance_id": instance,
+        "size": remuda_core::agent::Size::for_viewport(94, 38)
+    }}));
+    for (setting, expected) in [
+        ("off", Response::RemoteControlDisabled),
+        ("on", Response::Ok),
+    ] {
+        let control = peer
+            .command()
+            .args(["cluster", "control", setting])
+            .output()
+            .unwrap();
+        assert!(
+            control.status.success(),
+            "cluster control failed: {control:?}"
+        );
+        assert_eq!(request(resize.clone()), expected);
+    }
+}
+
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "one delivery contract exercised over four transport combinations"
@@ -5636,6 +6102,125 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
             assert!(child.wait().unwrap().success());
         }
     }
+}
+
+#[test]
+fn herd_tui_displays_a_local_document_and_returns_to_the_session_list() {
+    let node = Node::start_with_binary_env_named(
+        "herd-doc",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    let note = node.root.join("herd-document.md");
+    fs::write(&note, "HERD_DOCUMENT_BODY\n").unwrap();
+    let uri = "remuda:///notes/herd-document.md";
+    put_fixture_doc(&node, &note, uri, false);
+
+    let mut tui = RemoteTui::start_with_args(&node, [], 100, 24);
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("q quit"),
+            Duration::from_secs(4),
+            Duration::from_millis(50),
+        ),
+        "herd screen did not start:\n{}",
+        tui.screen_text()
+    );
+    let receipt = node.root.join("herd-document-receipt.json");
+    node.start_named_session(
+        "writer",
+        &format!(
+            "'{}' browser open-document --session herd-document '{}' > '{}'; sleep 20",
+            node.binary.display(),
+            uri,
+            receipt.display(),
+        ),
+    );
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("HERD_DOCUMENT_BODY"),
+            Duration::from_secs(6),
+            Duration::from_millis(50),
+        ),
+        "published body never reached the herd:\n{}",
+        tui.screen_text()
+    );
+    assert!(
+        wait_for_marker(
+            || fs::read(&receipt)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|receipt| receipt["status"] == "displayed"),
+            Duration::from_secs(8),
+            Duration::from_millis(50),
+        ),
+        "publisher receipt: {:?}",
+        fs::read_to_string(&receipt),
+    );
+
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.writer.flush().unwrap();
+    assert!(wait_for_marker(
+        || {
+            let text = tui.screen_text();
+            !text.contains("HERD_DOCUMENT_BODY") && text.contains("writer")
+        },
+        Duration::from_secs(4),
+        Duration::from_millis(50),
+    ));
+}
+
+#[test]
+fn cluster_tui_displays_a_peer_document_and_returns_a_receipt() {
+    let source = Node::start_with_binary_env_named(
+        "tui-doc-source",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    let viewer = Node::start("tui-doc-viewer");
+    admit_pair(&source, &viewer);
+    let listener = Listener::start(&source);
+    register_endpoint(&viewer, &source, listener.address);
+    let note = source.root.join("subscriber-note.md");
+    fs::write(&note, "TUI_SUBSCRIBER_BODY\n").unwrap();
+    let uri = "remuda:///notes/subscriber-note.md";
+    put_fixture_doc(&source, &note, uri, false);
+
+    let tui = RemoteTui::start(&viewer, None);
+    assert!(wait_for_marker(
+        || tui.screen_text().contains("remuda"),
+        Duration::from_secs(4),
+        Duration::from_millis(50),
+    ));
+    let receipt = source.root.join("tui-document-receipt.json");
+    source.start_named_session(
+        "writer",
+        &format!(
+            "'{}' browser open-document --session tui-peer-document '{}' > '{}'",
+            source.binary.display(),
+            uri,
+            receipt.display(),
+        ),
+    );
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("TUI_SUBSCRIBER_BODY"),
+            Duration::from_secs(6),
+            Duration::from_millis(50),
+        ),
+        "published body never reached the TUI:\n{}",
+        tui.screen_text()
+    );
+    assert!(wait_for_marker(
+        || fs::read(&receipt)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|receipt| receipt["status"] == "displayed"),
+        Duration::from_secs(4),
+        Duration::from_millis(50),
+    ));
 }
 
 #[test]

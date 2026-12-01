@@ -7,6 +7,8 @@ use std::{cell::RefCell, io, time::Duration};
 
 pub(crate) use crate::input_helper::{Event, Submit};
 
+pub(crate) const SSH_PEER_READ_ONLY: &str = "This SSH gateway only supports peer previews";
+
 pub(crate) struct LiveSession {
     input: InputHelper,
     pending: RefCell<Vec<u8>>,
@@ -51,6 +53,7 @@ impl LiveSession {
         Ok(Self {
             input: InputHelper::with_remote_input(
                 connection,
+                selection.peer.clone(),
                 selection.name.clone(),
                 selection.instance.clone(),
                 compose,

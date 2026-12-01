@@ -3445,7 +3445,7 @@ fn cluster_call_render(
     response: remuda_core::protocol::Response,
     json: bool,
 ) -> ExitCode {
-    use remuda_core::protocol::{expand_runs, Response};
+    use remuda_core::protocol::Response;
     let response = sanitize_peer_response(response);
     if let Response::Error(message) = &response {
         eprintln!("cluster call: {message}");
@@ -3473,13 +3473,9 @@ fn cluster_call_render(
         }
         (CallAction::Capture(_), Response::StyledScreen { rows, .. }) => {
             for row in rows {
-                let cells = expand_runs(&row);
                 println!(
                     "{}",
-                    cells
-                        .iter()
-                        .map(|cell| cell.text.as_str())
-                        .collect::<String>()
+                    row.into_iter().map(|run| run.text).collect::<String>()
                 );
             }
             ExitCode::SUCCESS

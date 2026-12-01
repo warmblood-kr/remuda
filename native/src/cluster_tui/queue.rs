@@ -21,12 +21,31 @@ pub struct PendingBatch {
     pub seq: u64,
     pub bytes: Vec<u8>,
     pub line_submit: bool,
+    pub(super) line_receipt: Option<BatchIdentity>,
     pub state: QueueState,
     pub status: String,
     retry_at: Instant,
     io_retries: u8,
     rate_retries: u8,
     busy_retries: u8,
+}
+
+pub(super) type BatchIdentity = (Option<String>, String, String, String, u64);
+
+impl PendingBatch {
+    pub(super) fn has_uncertain_attempt(&self) -> bool {
+        self.io_retries > 0
+    }
+
+    pub(super) fn identity(&self) -> BatchIdentity {
+        (
+            self.remote_node.clone(),
+            self.name.clone(),
+            self.instance_id.clone(),
+            self.client_id.clone(),
+            self.seq,
+        )
+    }
 }
 
 pub struct InputTarget {
@@ -70,6 +89,8 @@ pub const MAX_QUEUED_BATCHES: usize = 128;
 #[derive(Default)]
 pub struct InputQueue {
     batches: VecDeque<PendingBatch>,
+    // Composer acknowledgements survive pruning of terminal display rows.
+    acknowledged_lines: Vec<BatchIdentity>,
 }
 
 impl InputQueue {
@@ -117,6 +138,7 @@ impl InputQueue {
             seq,
             bytes,
             line_submit: false,
+            line_receipt: None,
             state: QueueState::Waiting,
             status: "waiting to send".into(),
             retry_at: now,
@@ -130,11 +152,21 @@ impl InputQueue {
     pub(super) fn mark_last_line(&mut self) {
         if let Some(batch) = self.batches.back_mut() {
             batch.line_submit = true;
+            // Keep the local receipt identity across a wire client/sequence rotation.
+            batch.line_receipt = Some(batch.identity());
         }
     }
 
     pub fn can_enqueue(&self, count: usize) -> bool {
-        self.batches.len().saturating_add(count) <= MAX_QUEUED_BATCHES
+        self.batches
+            .len()
+            .saturating_add(self.acknowledged_lines.len())
+            .saturating_add(count)
+            <= MAX_QUEUED_BATCHES
+    }
+
+    pub(super) fn take_line_acknowledgements(&mut self) -> Vec<BatchIdentity> {
+        std::mem::take(&mut self.acknowledged_lines)
     }
 
     pub fn items(&self) -> impl DoubleEndedIterator<Item = &PendingBatch> {
@@ -236,15 +268,38 @@ impl InputQueue {
     }
 
     pub fn finish(&mut self, seq: u64, outcome: SendOutcome, now: Instant) -> Option<QueueEvent> {
+        self.finish_matching(|batch| batch.seq == seq, outcome, now)
+    }
+
+    pub(super) fn finish_batch(
+        &mut self,
+        sent: &PendingBatch,
+        outcome: SendOutcome,
+        now: Instant,
+    ) -> Option<QueueEvent> {
+        let identity = sent.identity();
+        self.finish_matching(|batch| batch.identity() == identity, outcome, now)
+    }
+
+    fn finish_matching(
+        &mut self,
+        matches: impl Fn(&PendingBatch) -> bool,
+        outcome: SendOutcome,
+        now: Instant,
+    ) -> Option<QueueEvent> {
         let event = {
             let batch = self
                 .batches
                 .iter_mut()
-                .find(|batch| batch.seq == seq && batch.state == QueueState::Sending)?;
+                .find(|batch| batch.state == QueueState::Sending && matches(batch))?;
+            let seq = batch.seq;
             match outcome {
                 SendOutcome::Ack { duplicate } => {
                     batch.state = QueueState::Sent;
                     batch.status = "sent".into();
+                    if let Some(receipt) = batch.line_receipt.take() {
+                        self.acknowledged_lines.push(receipt);
+                    }
                     Some(QueueEvent::Sent { seq, duplicate })
                 }
                 SendOutcome::Uncertain => {

@@ -23,6 +23,7 @@ pub mod agent;
 pub mod clock;
 pub mod input;
 pub mod keys;
+pub mod line_submission;
 pub mod protocol;
 pub mod registry;
 pub mod session;
@@ -31,6 +32,8 @@ pub mod session_operations;
 pub mod session_view;
 pub mod sync;
 pub mod vfs;
+pub mod workspace_catalog;
+pub mod workspace_refresh;
 
 pub use agent::{AgentError, AgentProcess, Cursor, ExitInfo, ScriptedAgent, Size};
 pub use clock::{Clock, ManualClock, ManualWallClock, WallClock};

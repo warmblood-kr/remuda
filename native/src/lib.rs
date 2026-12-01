@@ -58,6 +58,7 @@ pub mod session_job;
 pub mod session_preview;
 pub mod sqlite;
 pub(crate) mod sqlite_migrate;
+pub mod ssh_workspace;
 #[cfg(unix)]
 mod staged_socket;
 pub(crate) mod storage;
@@ -66,6 +67,7 @@ pub mod terminal_link;
 pub mod text;
 pub mod tick;
 pub mod tui;
+mod tui_documents;
 pub mod vfs_cli;
 mod vfs_lua;
 pub mod vfs_publish;

@@ -1861,14 +1861,7 @@ fn handle_unadmitted_peer(
         }
         return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
     }
-    let response = paired_control_reply(
-        &state,
-        &opened.peer_static,
-        peer_fp,
-        &opened.payload,
-        dispatch,
-    )
-    .or_else(|| {
+    let response = paired_control_reply(&state, &opened, peer_fp, dispatch).or_else(|| {
         paired_workspace_reply(
             &state,
             &opened.peer_static,
@@ -1885,11 +1878,12 @@ fn handle_unadmitted_peer(
 
 fn paired_control_reply(
     state: &ListenerState,
-    key: &[u8],
+    opened: &frame::OpenedRequest,
     peer_fp: &str,
-    payload: &[u8],
     dispatch: &FrameDispatcher,
 ) -> Option<Vec<u8>> {
+    let key = opened.peer_static.as_slice();
+    let payload = opened.payload.as_slice();
     if let Some(payload) = payload.strip_prefix(super::join::CLIENT_WORKSPACE_DOCUMENT) {
         let mut response = Response::error("operator document access denied");
         if paired_operator_may_read_documents(state, key) {
@@ -1929,7 +1923,7 @@ fn paired_control_reply(
     }
     if payload == super::join::CLIENT_CLUSTER_SESSIONS {
         let response = client_cluster_sessions_reply(state, key, peer_fp, dispatch);
-        return Some(encode_client_cluster_sessions(response));
+        return Some(encode_client_cluster_sessions(response, opened.chunked));
     }
     None
 }
@@ -1947,36 +1941,8 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     if let Some(payload) = payload.strip_prefix(super::join::CLIENT_TERMINAL_SCREEN) {
-        let can_read = || {
-            state.join_tokens.client_may_send_terminal_input(key)
-                || paired_operator_may_read(state, key)
-        };
-        let reply = if !can_read() {
-            Response::error("Pair with a new invitation to open terminals.")
-        } else if let Ok(target) =
-            serde_json::from_slice::<super::join::ClientTerminalTarget>(payload)
-        {
-            let request = Request::Sync {
-                name: target.name,
-                instance_id: Some(target.instance_id),
-                since: 0,
-                timeout_ms: 0,
-            };
-            if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
-                let reply = client_workspace_request(&target.node, &request, key, dispatch);
-                if can_read() {
-                    reply
-                } else {
-                    Response::error("terminal access was revoked")
-                }
-            } else {
-                Response::RateLimited
-            }
-        } else {
-            Response::error("invalid terminal selection")
-        };
-        let encoded = serde_json::to_vec(&reply).unwrap_or_default();
-        return Some(encoded);
+        let reply = client_terminal_read_reply(state, key, peer_fp, payload, dispatch);
+        return Some(serde_json::to_vec(&reply).unwrap_or_default());
     }
     if let Some(payload) = payload.strip_prefix(super::join::CLIENT_SESSION_FILE) {
         let reply = if !paired_client_may_read_documents(state, key) {
@@ -2023,6 +1989,57 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     None
+}
+
+fn client_terminal_read_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    use super::join::{ClientTerminalRead, INVALID_TERMINAL_SELECTION};
+    let can_read = || {
+        state.join_tokens.client_may_send_terminal_input(key)
+            || paired_operator_may_read(state, key)
+    };
+    if !can_read() {
+        return Response::error("Pair with a new invitation to open terminals.");
+    }
+    let Ok(read) = serde_json::from_slice::<ClientTerminalRead>(payload) else {
+        return Response::error(INVALID_TERMINAL_SELECTION);
+    };
+    let (target, request) = match read {
+        ClientTerminalRead::Sync(target) => {
+            let request = Request::Sync {
+                name: target.name.clone(),
+                instance_id: Some(target.instance_id.clone()),
+                since: 0,
+                timeout_ms: 0,
+            };
+            (target, request)
+        }
+        ClientTerminalRead::Capture(capture) => {
+            let request = Request::CaptureStyled {
+                name: capture.target.name.clone(),
+                scrollback: capture.scrollback.min(10_000),
+            };
+            (capture.target, request)
+        }
+    };
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return Response::RateLimited;
+    };
+    let reply = client_workspace_request(&target.node, &request, key, dispatch);
+    if !can_read() {
+        return Response::error("terminal access was revoked");
+    }
+    if let Response::StyledScreen { instance_id, .. } = &reply {
+        if target.instance_id.is_empty() || instance_id.as_deref() != Some(&target.instance_id) {
+            return Response::WrongInstance;
+        }
+    }
+    reply
 }
 
 fn client_terminal_input_reply(
@@ -2244,21 +2261,31 @@ fn client_cluster_sessions_reply(
     ClientClusterSessionsReply::Nodes(nodes)
 }
 
-fn encode_client_cluster_sessions(response: super::join::ClientClusterSessionsReply) -> Vec<u8> {
+// Leave headroom for older clients that include HTTP and Noise framing in
+// their single-response limit.
+const LEGACY_PAIRED_CATALOG_BUDGET: usize = 60 * 1024;
+
+fn encode_client_cluster_sessions(
+    response: super::join::ClientClusterSessionsReply,
+    chunked: bool,
+) -> Vec<u8> {
     use super::join::ClientClusterSessionsReply;
-    // The pairing client uses a single-frame HTTP response with its own byte cap.
-    const LIMIT: usize = 60 * 1024;
+    let budget = if chunked {
+        response_payload_limit(chunked)
+    } else {
+        LEGACY_PAIRED_CATALOG_BUDGET
+    };
     let ClientClusterSessionsReply::Nodes(mut nodes) = response else {
         return serde_json::to_vec(&response).unwrap_or_default();
     };
     let views: Vec<_> = nodes.iter_mut().map(|node| node.view.take()).collect();
     let mut response = ClientClusterSessionsReply::Nodes(nodes);
     let mut available =
-        LIMIT.saturating_sub(serde_json::to_vec(&response).map_or(LIMIT, |bytes| bytes.len()));
+        budget.saturating_sub(serde_json::to_vec(&response).map_or(budget, |bytes| bytes.len()));
     if let ClientClusterSessionsReply::Nodes(nodes) = &mut response {
         for (node, view) in nodes.iter_mut().zip(views) {
             if let Some(view) = view {
-                let cost = serde_json::to_vec(&view).map_or(LIMIT, |bytes| bytes.len() + 8);
+                let cost = serde_json::to_vec(&view).map_or(budget, |bytes| bytes.len() + 8);
                 if cost <= available {
                     node.view = Some(view);
                     available -= cost;
@@ -2741,13 +2768,17 @@ fn send_encrypted_response_within(
     );
 }
 
-/// Fit `payload` under the cap of the peer's format (v1 one frame, v2 4 MiB).
-fn bounded_response_payload(payload: &[u8], chunked: bool) -> std::borrow::Cow<'_, [u8]> {
-    let cap = if chunked {
+fn response_payload_limit(chunked: bool) -> usize {
+    if chunked {
         frame::MAX_RESPONSE_TOTAL
     } else {
         frame::MAX_RESPONSE_PAYLOAD
-    };
+    }
+}
+
+/// Fit `payload` under the cap of the peer's format (v1 one frame, v2 4 MiB).
+fn bounded_response_payload(payload: &[u8], chunked: bool) -> std::borrow::Cow<'_, [u8]> {
+    let cap = response_payload_limit(chunked);
     if payload.len() <= cap {
         return payload.into();
     }
@@ -5285,6 +5316,83 @@ mod tests {
         };
         assert_eq!(rows[0][0].text, "안녕하세요 한글 패널 내용");
         assert!(rows[1].is_empty());
+    }
+
+    #[test]
+    fn paired_catalog_retains_rich_rows_with_the_chunked_budget() {
+        use super::super::join::{
+            ClientClusterSessionsReply, ClientNodeSessions, CLIENT_SESSION_VIEW_WIDTH,
+        };
+        use remuda_core::session_view::{SessionView, ViewEntry};
+
+        let catalog = || {
+            ClientClusterSessionsReply::Nodes(
+                (0..6)
+                    .map(|node| {
+                        let sessions: Vec<remuda_core::SessionSummary> = (0..48)
+                            .map(|session| {
+                                let name = format!("session-{session:02}");
+                                serde_json::from_value(serde_json::json!({
+                                    "id": format!("{node}/{name}"),
+                                    "name": name,
+                                    "instance_id": format!("{node}-{session}"),
+                                    "alive": true,
+                                    "idle": Duration::ZERO,
+                                    "size": { "cols": 80, "rows": 24 },
+                                    "attached": false,
+                                }))
+                                .unwrap()
+                            })
+                            .collect();
+                        let entries = sessions
+                            .iter()
+                            .map(|session| ViewEntry {
+                                name: session.name.clone(),
+                                instance_id: session.instance_id.clone().unwrap(),
+                                lines: vec![
+                                    format!("{}  attached to workspace", session.name),
+                                    "  agent: Butler · model: workspace-default".into(),
+                                    "  request: summarize next steps across cluster nodes".into(),
+                                ],
+                            })
+                            .collect();
+                        let view = SessionView::new(sessions.clone(), 3, entries);
+                        view.validate_for_display(None, CLIENT_SESSION_VIEW_WIDTH)
+                            .unwrap();
+                        ClientNodeSessions {
+                            label: format!("node-{node}"),
+                            issuer: node == 0,
+                            fingerprint: format!("{node:064x}"),
+                            sessions: Some(sessions.iter().map(paired_session_row).collect()),
+                            view: Some(view),
+                        }
+                    })
+                    .collect(),
+            )
+        };
+        let full_bytes = serde_json::to_vec(&catalog()).unwrap();
+        assert!(full_bytes.len() > LEGACY_PAIRED_CATALOG_BUDGET);
+        assert!(full_bytes.len() <= frame::MAX_RESPONSE_TOTAL);
+
+        let legacy_bytes = encode_client_cluster_sessions(catalog(), false);
+        assert!(legacy_bytes.len() <= LEGACY_PAIRED_CATALOG_BUDGET);
+        let ClientClusterSessionsReply::Nodes(legacy) =
+            serde_json::from_slice(&legacy_bytes).unwrap()
+        else {
+            panic!("legacy catalog must retain its base rows");
+        };
+        assert!(legacy
+            .iter()
+            .any(|node| node.view.is_none() && node.sessions.as_ref().unwrap().len() == 48));
+
+        let modern_bytes = encode_client_cluster_sessions(catalog(), true);
+        assert_eq!(modern_bytes.len(), full_bytes.len());
+        let ClientClusterSessionsReply::Nodes(modern) =
+            serde_json::from_slice(&modern_bytes).unwrap()
+        else {
+            panic!("chunked catalog must retain its rendered views");
+        };
+        assert!(modern.iter().all(|node| node.view.is_some()));
     }
 
     #[test]

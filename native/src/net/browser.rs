@@ -456,7 +456,7 @@ pub fn read_workspace_open_document(
     read_workspace_document_using(uri, OPEN_DOCUMENT_MAX_BYTES, request)
 }
 
-fn read_workspace_document_using(
+pub(crate) fn read_workspace_document_using(
     uri: &str,
     max_bytes: u64,
     mut request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
@@ -702,6 +702,16 @@ pub fn read_cluster_session_file(
     instance: &str,
     uri: &str,
 ) -> Result<Vec<u8>, DriveReadError> {
+    read_cluster_session_file_limit(fingerprint, session, instance, uri, OPEN_DOCUMENT_MAX_BYTES)
+}
+
+pub(crate) fn read_cluster_session_file_limit(
+    fingerprint: &str,
+    session: &str,
+    instance: &str,
+    uri: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, DriveReadError> {
     use crate::cluster_api::{resolve_call, ResolvedCall};
     let ResolvedCall::Remote {
         fingerprint: peer,
@@ -717,7 +727,7 @@ pub fn read_cluster_session_file(
     let private =
         crate::cluster::identity::load_static_private_key().map_err(|_| DriveReadError::Denied)?;
     let client = ClusterClient::system().with_request_timeout(Duration::from_secs(3));
-    read_session_file_using(session, instance, uri, |request| {
+    read_session_file_using_limit(session, instance, uri, max_bytes, |request| {
         client.request(address, &pinned_static_key, &private, &request)
     })
 }
@@ -727,12 +737,30 @@ pub fn read_session_file_using<E>(
     session: &str,
     instance: &str,
     uri: &str,
+    request_response: impl FnMut(
+        remuda_core::protocol::Request,
+    ) -> Result<remuda_core::protocol::Response, E>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_session_file_using_limit(
+        session,
+        instance,
+        uri,
+        OPEN_DOCUMENT_MAX_BYTES,
+        request_response,
+    )
+}
+
+pub(crate) fn read_session_file_using_limit<E>(
+    session: &str,
+    instance: &str,
+    uri: &str,
+    max_bytes: u64,
     mut request_response: impl FnMut(
         remuda_core::protocol::Request,
     ) -> Result<remuda_core::protocol::Response, E>,
 ) -> Result<Vec<u8>, DriveReadError> {
     use remuda_core::protocol::{Request, Response};
-    drive::transfer_source(OPEN_DOCUMENT_MAX_BYTES, |offset, revision| {
+    drive::transfer_source(max_bytes, |offset, revision| {
         let request = Request::ReadSessionFile {
             name: session.to_owned(),
             instance_id: instance.to_owned(),

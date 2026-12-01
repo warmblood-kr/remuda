@@ -160,13 +160,31 @@ impl ClusterClient {
         payload: &[u8],
         view: bool,
     ) -> Result<Vec<u8>, ClientError> {
+        self.request_payload_at(
+            peer,
+            pinned_peer_static,
+            our_static_private,
+            self.clock.unix_seconds().min(i64::MAX as u64) as i64,
+            payload,
+            view,
+        )
+    }
+
+    pub(super) fn request_payload_at(
+        &self,
+        peer: SocketAddr,
+        pinned_peer_static: &[u8],
+        our_static_private: &[u8],
+        timestamp: i64,
+        payload: &[u8],
+        view: bool,
+    ) -> Result<Vec<u8>, ClientError> {
         let deadline = Instant::now() + self.timeouts.total;
         frame::reject_low_order_dh(our_static_private, pinned_peer_static)
             .map_err(|_| ClientError::Crypto)?;
         if payload.len() > frame::MAX_REQUEST_PAYLOAD {
             return Err(ClientError::RequestTooLarge);
         }
-        let timestamp = self.clock.unix_seconds().min(i64::MAX as u64) as i64;
         let sealed =
             frame::seal_request(our_static_private, pinned_peer_static, timestamp, payload)
                 .map_err(|_| ClientError::Crypto)?;
