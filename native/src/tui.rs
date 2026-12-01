@@ -412,15 +412,7 @@ impl Ui {
             match self.mode.clone() {
                 Mode::Prompt(buffer) => self.prompt_key(key, buffer),
                 Mode::Confirm(name) => self.confirm_key(key, name),
-                Mode::Browse
-                    if self.cluster_browser
-                        && !self.visual
-                        && (matches!(key.code, KeyCode::F(6) | KeyCode::Char('c'))
-                            || (self.node_selected && key.code == KeyCode::Enter))
-                        && key.modifiers.is_empty() =>
-                {
-                    Action::BrowseCluster
-                }
+                Mode::Browse if self.cluster_entry_key(key) => Action::BrowseCluster,
                 Mode::Browse => self.browse_key(key),
             }
         };
@@ -428,6 +420,21 @@ impl Ui {
             self.track_list_selection();
         }
         action
+    }
+
+    fn cluster_entry_key(&self, key: KeyEvent) -> bool {
+        self.cluster_browser
+            && !self.visual
+            && key.modifiers.is_empty()
+            && match key.code {
+                KeyCode::F(6) => true,
+                KeyCode::Enter => self.node_selected,
+                KeyCode::Char('c') => self
+                    .keymap
+                    .resolve(crate::keybindings::LIST_CONTEXT, key)
+                    .is_none(),
+                _ => false,
+            }
     }
 
     /// A press in the list column switches to that row's session, even if
@@ -2261,6 +2268,14 @@ mod visual_mode_tests {
         assert_eq!(ui.on_key(cluster_key), Action::Nothing);
         ui.cluster_browser = true;
         assert_eq!(ui.on_key(cluster_key), Action::BrowseCluster);
+        let alias = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert_eq!(ui.on_key(alias), Action::BrowseCluster);
+        ui.set_keymap(crate::keybindings::test_snapshot(
+            "remuda.rebind('session.list.browse', 'session.toggle_list', 'c')",
+        ));
+        assert_eq!(ui.on_key(alias), Action::Nothing);
+        assert!(!ui.list_visible);
+        ui.list_visible = true;
         let mut click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 0,
