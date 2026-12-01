@@ -1,13 +1,13 @@
 //! Scoped document-open messages over the cluster's pinned Noise transport.
 
-use super::browser_delivery::Delivery;
-pub use super::browser_delivery::{BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL};
 use super::cluster_client::{ClientError, ClusterClient};
 use crate::cluster::{
     encoding,
     vfs::{VfsErrorKind, VfsStore},
     vfs_sync,
 };
+use crate::document_delivery::{valid_id, Delivery};
+pub use crate::document_delivery::{BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read as _};
 use std::net::SocketAddr;
@@ -92,6 +92,16 @@ pub enum Reply {
     ReadFailed,
 }
 
+impl Reply {
+    /// Only an event response may deliver a request to the subscription.
+    pub fn into_polled_document(self) -> Option<DocumentRequest> {
+        match self {
+            Self::Event(request) => request,
+            _ => None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
@@ -123,13 +133,6 @@ fn key(value: &str) -> io::Result<Vec<u8>> {
         .ok()
         .filter(|bytes| bytes.len() == 32)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid Browser key"))
-}
-
-pub(crate) fn valid_id(value: &str) -> bool {
-    (1..=128).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
 impl Service {

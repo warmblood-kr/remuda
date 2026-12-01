@@ -31,35 +31,46 @@ fn request_worker(abi: Option<&str>, response: Response) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut socket = loop {
-        match listener.accept() {
-            Ok((socket, _)) => break socket,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if child.try_wait().unwrap().is_some() {
-                    return child.wait_with_output().unwrap();
-                }
-                assert!(Instant::now() < deadline, "preview worker did not connect");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("accept preview request: {error}"),
-        }
-    };
-    socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(&mut socket).read_line(&mut line).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Request>(&line).unwrap(),
+    // A successful local capture also queries the child's mouse mode.
+    let mouse = matches!(&response, Response::StyledScreen { .. }).then(|| {
+        (
+            Request::MouseState {
+                name: "proof".into(),
+            },
+            Response::MouseState(Default::default()),
+        )
+    });
+    let capture = (
         Request::CaptureStyled {
             name: "proof".into(),
-            scrollback: 0
-        }
+            scrollback: 0,
+        },
+        response,
     );
-    serde_json::to_writer(&mut socket, &response).unwrap();
-    writeln!(socket).unwrap();
-    drop(socket);
+    for (request, response) in std::iter::once(capture).chain(mouse) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if child.try_wait().unwrap().is_some() {
+                        return child.wait_with_output().unwrap();
+                    }
+                    assert!(Instant::now() < deadline, "preview worker did not connect");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept preview request: {error}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut socket).read_line(&mut line).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+        serde_json::to_writer(&mut socket, &response).unwrap();
+        writeln!(socket).unwrap();
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -101,7 +112,7 @@ fn the_previous_workers_retain_their_payload_shapes() {
             Some("--remuda-gui-preview-abi-2"),
             serde_json::json!({
                 "abi": "--remuda-gui-preview-abi-2",
-                "payload": {"text":"", "resize_refused":false,"scrollback_len":0,"rows":[],"wrapped":[]}
+                "payload": {"text":"", "resize_refused":false,"scrollback_len":0,"mouse_reporting":false,"rows":[],"wrapped":[]}
             }),
         ),
     ];

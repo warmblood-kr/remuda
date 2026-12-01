@@ -1,7 +1,18 @@
 //! Open a file beneath a trusted session workdir without following links.
 use std::fs::File;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+
+/// An omitted working directory inherits the daemon's directory for launch
+/// compatibility and confers no file access.
+pub(crate) fn explicit_launch_workdir(cwd: Option<&str>) -> Option<PathBuf> {
+    let path = Path::new(cwd?);
+    if !path.is_absolute() {
+        return None;
+    }
+    let path = path.canonicalize().ok()?;
+    path.is_dir().then_some(path)
+}
 
 pub(crate) fn open(root: &Path, path: &Path) -> io::Result<File> {
     if !root.is_absolute() || root.parent().is_none() {

@@ -1,6 +1,7 @@
 //! Workspace catalog state and polling strategies, separate from window effects.
 use crate::cluster_status::{PeerStatus, Reachability};
-use crate::{peer_is_unique, Peer, Selection, Session, STALE_HELPER};
+use crate::provider::STALE_HELPER;
+use crate::workspace_session::{Selection, Session};
 use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
@@ -9,11 +10,24 @@ use remuda_core::session_identity::{
 use remuda_core::workspace_catalog::CatalogSnapshot;
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use remuda_native::catalog_observation::{ObservedCatalog, REMOTE_RETENTION};
+use remuda_native::remote_front::WorkspacePeerInfo as Peer;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
     time::{Duration, Instant, SystemTime},
 };
+
+pub(super) fn peer_is_unique(peers: &[Peer], fingerprint: &str) -> bool {
+    !fingerprint.is_empty()
+        && peers
+            .iter()
+            .filter(|p| p.fingerprint == fingerprint)
+            .count()
+            == 1
+        && peers
+            .iter()
+            .any(|p| p.fingerprint == fingerprint && p.admitted)
+}
 
 const DIRECTORY_PERIOD: Duration = Duration::from_secs(2);
 const SESSION_PERIOD: Duration = Duration::from_secs(5);
@@ -62,15 +76,35 @@ pub(super) enum CatalogEffect {
     ReconcileSelection,
     PruneExpanded,
     StaleHelper,
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", test))]
     ExpandPeer(String),
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", test))]
     SuspendInput,
+}
+
+/// One accepted observation comprising peer membership and session lists.
+#[cfg(any(target_os = "ios", test))]
+pub(super) struct CatalogBatch {
+    pub(super) primary_fingerprint: Option<String>,
+    pub(super) nodes: Vec<CatalogNodeObservation>,
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(super) enum CatalogNodeObservation {
+    Primary {
+        changed: bool,
+        rows: Option<Vec<Session>>,
+    },
+    Peer {
+        peer: Peer,
+        rows: Option<Vec<Session>>,
+        unreachable: bool,
+    },
 }
 
 pub(super) trait CatalogCoordinator {
     fn refresh(
-        &self,
+        &mut self,
         state: &mut CatalogState,
         target: CatalogTarget,
         interest: CatalogInterest<'_>,
@@ -78,14 +112,14 @@ pub(super) trait CatalogCoordinator {
     ) -> Vec<CatalogEffect>;
 
     fn tick(
-        &self,
+        &mut self,
         state: &mut CatalogState,
         interest: CatalogInterest<'_>,
         now: Instant,
     ) -> Vec<CatalogEffect>;
 
     fn drain(
-        &self,
+        &mut self,
         _state: &mut CatalogState,
         _interest: CatalogInterest<'_>,
     ) -> Vec<CatalogEffect> {
@@ -98,7 +132,7 @@ pub(super) struct DisconnectedCatalog;
 
 impl CatalogCoordinator for DisconnectedCatalog {
     fn refresh(
-        &self,
+        &mut self,
         _state: &mut CatalogState,
         _target: CatalogTarget,
         _interest: CatalogInterest<'_>,
@@ -108,7 +142,7 @@ impl CatalogCoordinator for DisconnectedCatalog {
     }
 
     fn tick(
-        &self,
+        &mut self,
         _state: &mut CatalogState,
         _interest: CatalogInterest<'_>,
         _now: Instant,
@@ -121,7 +155,7 @@ pub(super) struct SplitCatalog<T>(pub(super) T);
 
 impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCatalog<T> {
     fn refresh(
-        &self,
+        &mut self,
         state: &mut CatalogState,
         target: CatalogTarget,
         interest: CatalogInterest<'_>,
@@ -156,7 +190,7 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
     }
 
     fn tick(
-        &self,
+        &mut self,
         state: &mut CatalogState,
         interest: CatalogInterest<'_>,
         now: Instant,
@@ -177,7 +211,11 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
         Vec::new()
     }
 
-    fn drain(&self, state: &mut CatalogState, interest: CatalogInterest<'_>) -> Vec<CatalogEffect> {
+    fn drain(
+        &mut self,
+        state: &mut CatalogState,
+        interest: CatalogInterest<'_>,
+    ) -> Vec<CatalogEffect> {
         state.drain_split(&self.0, interest)
     }
 }
@@ -253,8 +291,6 @@ pub(super) struct CatalogState {
     node_cadence: RefreshCadence<Instant>,
     peer_cadence: RefreshCadence<Instant>,
     session_cadence: RefreshCadence<Instant>,
-    #[cfg(target_os = "ios")]
-    pub(super) paired: Option<crate::ipad_pairing::PairedWorkspace>,
 }
 
 impl CatalogState {
@@ -283,8 +319,71 @@ impl CatalogState {
             node_cadence: RefreshCadence::new(Instant::now()),
             peer_cadence: RefreshCadence::new(Instant::now()),
             session_cadence: RefreshCadence::new(Instant::now()),
-            #[cfg(target_os = "ios")]
-            paired: None,
+        }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) fn apply_batch(
+        &mut self,
+        batch: CatalogBatch,
+        selected_peer: Option<&str>,
+    ) -> Vec<CatalogEffect> {
+        let mut effects = Vec::new();
+        let previous_peers = std::mem::take(&mut self.peers);
+        let mut previous_sessions = std::mem::take(&mut self.remote_sessions);
+        self.sessions.mark_stale();
+        self.loading = false;
+        self.primary_fingerprint = batch.primary_fingerprint;
+        for observation in batch.nodes {
+            match observation {
+                CatalogNodeObservation::Primary { changed, rows } => {
+                    if changed {
+                        if selected_peer.is_none() {
+                            effects.push(CatalogEffect::ClearSelection);
+                        }
+                        if rows.is_none() {
+                            self.sessions.presentation_rows_mut().clear();
+                        }
+                    }
+                    let _ = self.sessions.observe(rows.ok_or(()));
+                }
+                CatalogNodeObservation::Peer {
+                    peer,
+                    rows,
+                    unreachable,
+                } => {
+                    let fingerprint = &peer.fingerprint;
+                    if !previous_peers
+                        .iter()
+                        .any(|peer| &peer.fingerprint == fingerprint)
+                    {
+                        effects.push(CatalogEffect::ExpandPeer(fingerprint.clone()));
+                    }
+                    let mut remote = previous_sessions.remove(fingerprint).unwrap_or_default();
+                    if remote.observe_rows(rows.ok_or(())).is_ok() {
+                        remote.status.state = Reachability::Reachable;
+                    } else if unreachable || remote.status.state == Reachability::Unknown {
+                        remote.status.state = Reachability::Offline;
+                    }
+                    self.remote_sessions.insert(fingerprint.clone(), remote);
+                    self.peers.push(peer);
+                }
+            }
+        }
+        effects.push(CatalogEffect::ReconcileSelection);
+        effects
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) fn batch_failed(&mut self, suspend_input: bool) -> CatalogEffect {
+        self.sessions.mark_stale();
+        for peer in self.remote_sessions.values_mut() {
+            peer.rows.mark_stale();
+        }
+        if suspend_input {
+            CatalogEffect::SuspendInput
+        } else {
+            CatalogEffect::ReconcileSelection
         }
     }
 
@@ -809,7 +908,7 @@ mod tests {
             members: Arc::new(Mutex::new(vec![peer("old"), peer("new")])),
             listed: Default::default(),
         };
-        let coordinator = SplitCatalog(fixture.clone());
+        let mut coordinator = SplitCatalog(fixture.clone());
         let mut state = CatalogState::new();
         state.peers = vec![peer("old")];
         let selection = Selection {
@@ -891,7 +990,7 @@ mod tests {
 
     #[test]
     fn workspace_catalog_policy_drives_refresh_and_tick_without_a_view() {
-        let coordinator = SplitCatalog(crate::WorkerCatalog);
+        let mut coordinator = SplitCatalog(crate::WorkerCatalog);
         let mut state = CatalogState::new();
         // An outstanding load leaves the new generation queued and prevents
         // this state-machine test from spawning another worker.

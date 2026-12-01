@@ -1,5 +1,8 @@
 //! The GUI catalog and preview presentation for a shared SSH workspace.
 
+use crate::terminal_view::Screen;
+use crate::workspace_catalog::{CatalogDirectory, SessionCatalogSource};
+use crate::workspace_session::{session_rows, Selection, Session, SESSION_VIEW_WIDTH};
 use remuda_core::protocol::{Request, Response};
 use remuda_native::{remote_front::WorkspacePeerSessionOp, session_preview::CaptureFailure};
 use std::{
@@ -35,22 +38,22 @@ impl SshWorkspace {
         self.0.input_transport(peer, cancelled)
     }
 
-    pub(crate) fn sessions(&self) -> Result<Vec<crate::Session>, String> {
+    pub(crate) fn sessions(&self) -> Result<Vec<Session>, String> {
         Self::session_rows(self.request(&Request::List), || {
             self.request(&Request::RenderedSessionList {
-                width: crate::SESSION_VIEW_WIDTH,
+                width: SESSION_VIEW_WIDTH,
             })
         })
     }
 
-    pub(crate) fn peer_sessions(&self, peer: &str) -> Result<Vec<crate::Session>, String> {
+    pub(crate) fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String> {
         Self::session_rows(
             self.request_peer(peer, WorkspacePeerSessionOp::List),
             || {
                 self.request_peer(
                     peer,
                     WorkspacePeerSessionOp::RenderedList {
-                        width: crate::SESSION_VIEW_WIDTH,
+                        width: SESSION_VIEW_WIDTH,
                     },
                 )
             },
@@ -60,7 +63,7 @@ impl SshWorkspace {
     fn session_rows(
         list: io::Result<Response>,
         view: impl FnOnce() -> io::Result<Response>,
-    ) -> Result<Vec<crate::Session>, String> {
+    ) -> Result<Vec<Session>, String> {
         let rows = match list {
             Ok(Response::Sessions(rows)) => rows,
             _ => return Err("SSH workspace session list unavailable".into()),
@@ -69,15 +72,15 @@ impl SshWorkspace {
             Ok(Response::RenderedSessionList(view)) => Some(view),
             _ => None,
         };
-        Ok(crate::session_rows(rows, view))
+        Ok(session_rows(rows, view))
     }
 
     pub(crate) fn preview(
         &self,
-        selection: &crate::Selection,
+        selection: &Selection,
         resize: Option<remuda_core::agent::Size>,
         scrollback: usize,
-    ) -> Result<crate::Screen, CaptureFailure> {
+    ) -> Result<Screen, CaptureFailure> {
         use remuda_native::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
         let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
@@ -110,7 +113,7 @@ impl SshWorkspace {
         Ok(screen)
     }
 
-    fn resize(&self, selection: &crate::Selection, size: remuda_core::agent::Size) -> bool {
+    fn resize(&self, selection: &Selection, size: remuda_core::agent::Size) -> bool {
         let name = selection.name.clone();
         let instance_id = selection.instance.clone();
         let response = match &selection.peer {
@@ -157,19 +160,19 @@ impl SshWorkspace {
     }
 }
 
-impl crate::SessionCatalogSource for SshWorkspace {
-    fn sessions(&self) -> Result<Vec<crate::Session>, String> {
+impl SessionCatalogSource for SshWorkspace {
+    fn sessions(&self) -> Result<Vec<Session>, String> {
         SshWorkspace::sessions(self)
     }
 
-    fn directory(&self) -> Result<crate::CatalogDirectory, String> {
-        Ok(crate::CatalogDirectory {
+    fn directory(&self) -> Result<CatalogDirectory, String> {
+        Ok(CatalogDirectory {
             primary_fingerprint: self.0.source_node().map(str::to_owned),
             peers: self.0.peers()?,
         })
     }
 
-    fn peer_sessions(&self, peer: &str) -> Result<Vec<crate::Session>, String> {
+    fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String> {
         SshWorkspace::peer_sessions(self, peer)
     }
 }
@@ -188,7 +191,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert!(row.alive);
-        let mut selection = crate::Selection {
+        let mut selection = Selection {
             peer: None,
             name: row.name.clone(),
             instance: "obsolete-instance".into(),

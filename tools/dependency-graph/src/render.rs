@@ -42,6 +42,17 @@ pub(crate) fn write(graph: &Graph, out: &Path, focus: Option<&str>, images: bool
 }
 
 pub(crate) fn render_images(out: &Path, name: &str, engine: &str, overview: bool) -> Result<()> {
+    match render_with_engine(out, name, engine, overview) {
+        Ok(()) => Ok(()),
+        Err(error) if engine != "dot" => {
+            eprintln!("dependency graph: {error}; retrying {name} with dot");
+            render_with_engine(out, name, "dot", overview)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn render_with_engine(out: &Path, name: &str, engine: &str, overview: bool) -> Result<()> {
     let dot_file = out.join(format!("{name}.dot"));
     for format in ["svg", "png"] {
         let mut dot = Command::new("dot");
@@ -62,7 +73,8 @@ pub(crate) fn render_images(out: &Path, name: &str, engine: &str, overview: bool
             })?;
         if !output.status.success() {
             return Err(format!(
-                "render {name}.{format}: {}",
+                "render {name}.{format} with {engine} ({}): {}",
+                output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )
             .into());

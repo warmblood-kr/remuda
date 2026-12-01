@@ -16,6 +16,8 @@
 //! worth writing. That changes the day a script arrives from another node; the
 //! restricted stdlib belongs in *that* change, where the boundary appears.
 
+mod http;
+
 use crate::client;
 use mlua::{Lua, Table, Value};
 use remuda_core::keys;
@@ -1235,7 +1237,8 @@ pub(crate) fn bindings(
     let table = lua.create_table()?;
     let at = || socket.to_path_buf();
     let input_registry = registry.clone();
-    fail_binding(lua, &table, image.clone())?;
+    fail_binding(lua, &table)?;
+    http::install(lua, &table, image.clone())?;
     pending_bindings(lua, &table, image.pending_replies(), Rc::clone(&caller))?;
     timer_bindings(lua, &table, timers)?;
     caller_binding(lua, &table, caller)?;
@@ -1243,21 +1246,7 @@ pub(crate) fn bindings(
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    // In-process, not a loopback: the image always runs inside the same
-    // daemon this `Registry` belongs to (image.rs), so asking over the wire
-    // for an answer this call already has bought nothing but a socket round
-    // trip on every non-skip_list tick refresh. See steps/031.
-    let image_for_ls = image.clone();
-    table.set(
-        "ls",
-        lua.create_function(move |lua, ()| {
-            if !crate::daemon::keep_exited() {
-                crate::daemon::reap_and_notify(&registry, &image_for_ls);
-            }
-            value(lua, Response::Sessions(registry.list()))
-        })?,
-    )?;
-
+    session_list_binding(lua, &table, registry, image.clone())?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1374,6 +1363,24 @@ pub(crate) fn bindings(
     removed_sleep_error(lua, &table)?;
 
     Ok(table)
+}
+
+fn session_list_binding(
+    lua: &Lua,
+    table: &Table,
+    registry: Arc<remuda_core::Registry>,
+    image: crate::image::Image,
+) -> mlua::Result<()> {
+    // The image and registry share a daemon, so each refresh can read it in process.
+    table.set(
+        "ls",
+        lua.create_function(move |lua, ()| {
+            if !crate::daemon::keep_exited() {
+                crate::daemon::reap_and_notify(&registry, &image);
+            }
+            value(lua, Response::Sessions(registry.list()))
+        })?,
+    )
 }
 
 fn removed_sleep_error(lua: &Lua, table: &Table) -> mlua::Result<()> {
@@ -2119,10 +2126,7 @@ pub(crate) fn stop_modules(lua: &Lua) -> mlua::Result<()> {
     stop_modules.call(())
 }
 
-/// `remuda.capture_styled(name)` — split out of `bindings` for its line cap.
-/// Only what a script needs to tell a TUI's dim ghost text from typed text,
-/// and where the caret is (#137): not colours or the other attributes.
-fn fail_binding(lua: &Lua, table: &Table, image: crate::image::Image) -> mlua::Result<()> {
+fn fail_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.set(
         "fail",
         lua.create_function(
@@ -2139,10 +2143,12 @@ fn fail_binding(lua: &Lua, table: &Table, image: crate::image::Image) -> mlua::R
                 }))
             },
         )?,
-    )?;
-    crate::net::http_client::install(lua, table, image)
+    )
 }
 
+/// `remuda.capture_styled(name)` — split out of `bindings` for its line cap.
+/// Only what a script needs to tell a TUI's dim ghost text from typed text,
+/// and where the caret is (#137): not colours or the other attributes.
 fn capture_styled_binding(lua: &Lua, table: &Table, path: std::path::PathBuf) -> mlua::Result<()> {
     table.set(
         "capture_styled",

@@ -10,9 +10,8 @@ use crate::agent::{
 use crate::clock::Clock;
 use crate::input::{
     ClearInputRateLimiter, ExpectedInstanceInputError, InputBatch, InputDeduplicator, InputError,
-    InputOutcome, InputRateLimiter,
+    InputOutcome, InputRateLimiter, Step,
 };
-use crate::protocol::Step;
 use core::time::Duration;
 use std::borrow::Borrow;
 use std::path::{Path, PathBuf};

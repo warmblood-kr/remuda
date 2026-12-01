@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider::STALE_HELPER;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
 use gpui_kit::base::{Button, Tab, Tabs, Toggle};
@@ -1763,6 +1764,7 @@ impl Render for FullName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_session::session_rows;
     use remuda_core::registry::TeamLeader;
 
     struct MeterLayout;

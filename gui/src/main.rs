@@ -4,9 +4,8 @@ use gpui::{
 };
 use remuda_core::session_identity::SelectedSession;
 use remuda_core::workspace_refresh::{RefreshTicket, SelectedRefresh};
-use remuda_native::node_status::{Node as StatusNode, Status as NodeMetricsStatus};
+use remuda_native::node_status::Status as NodeMetricsStatus;
 use remuda_native::remote_front::WorkspacePeerInfo as Peer;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc},
@@ -15,6 +14,7 @@ use std::{
 
 mod browser;
 mod browser_media;
+mod catalog_worker;
 mod clipboard_image;
 mod cluster_status;
 mod document_split;
@@ -30,23 +30,28 @@ mod live_session;
 mod macos_lifecycle;
 #[cfg(any(target_os = "macos", windows))]
 mod native_document;
+#[cfg(target_os = "ios")]
+mod paired_catalog;
 mod preview;
 mod terminal_view;
 mod theme;
 mod workspace_catalog;
 mod workspace_node_ops;
 mod workspace_platform;
+mod workspace_session;
 mod workspace_terminal;
+use catalog_worker::WorkerCatalog;
 use terminal_view::Screen;
 use theme::theme;
 #[cfg(test)]
 use workspace_catalog::PeerSessions;
 use workspace_catalog::{
-    CatalogCoordinator, CatalogDirectory, CatalogEffect, CatalogInterest, CatalogState,
-    CatalogTarget, DisconnectedCatalog, SessionCatalogSource, SplitCatalog,
+    peer_is_unique, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState,
+    CatalogTarget, DisconnectedCatalog, SplitCatalog,
 };
 use workspace_node_ops::{NativeNodeOperations, NodeOperations, NodeTarget};
 use workspace_platform::WorkspacePlatform;
+use workspace_session::{Selection, Session};
 use workspace_terminal::{PreviewFailure, WorkspaceTerminal};
 #[cfg(target_os = "macos")]
 mod macos_icon;
@@ -61,8 +66,6 @@ mod windows_icon;
 #[cfg(windows)]
 mod windows_input;
 
-const WORKER_ABI: &str = "--remuda-gui-worker-abi-1";
-const DIRECTORY_ABI: &str = "--remuda-gui-directory-abi-2";
 gpui_kit::assets::icon_assets!(
     WorkspaceIcons,
     [
@@ -87,347 +90,6 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-const PREVIEW_SCREEN_ABI: &str = "--remuda-gui-preview-abi-2";
-const PREVIEW_ABI: &str = "--remuda-gui-preview-abi-3";
-const STALE_HELPER: &str = "GUI helper version changed; restart the GUI";
-
-#[derive(Serialize, Deserialize)]
-struct WorkerReply<T> {
-    abi: String,
-    payload: T,
-}
-
-fn write_worker_reply<T: Serialize>(payload: &T, tagged: bool) -> i32 {
-    write_worker_reply_with_abi(payload, tagged.then_some(WORKER_ABI))
-}
-
-fn write_worker_reply_with_abi<T: Serialize>(payload: &T, abi: Option<&str>) -> i32 {
-    let result = if let Some(abi) = abi {
-        serde_json::to_writer(
-            std::io::stdout(),
-            &WorkerReply {
-                abi: abi.to_owned(),
-                payload,
-            },
-        )
-    } else {
-        serde_json::to_writer(std::io::stdout(), payload)
-    };
-    i32::from(result.is_err())
-}
-
-fn read_worker_reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    read_worker_reply_with_abi(bytes, WORKER_ABI)
-}
-
-fn read_worker_reply_with_abi<T: serde::de::DeserializeOwned>(
-    bytes: &[u8],
-    abi: &str,
-) -> Result<T, String> {
-    let reply: WorkerReply<T> =
-        serde_json::from_slice(bytes).map_err(|_| STALE_HELPER.to_string())?;
-    if reply.abi != abi {
-        return Err(STALE_HELPER.to_string());
-    }
-    Ok(reply.payload)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Session {
-    name: String,
-    instance_id: Option<String>,
-    alive: bool,
-    unavailable: bool,
-    #[serde(default)]
-    mouse_tracking: bool,
-    #[serde(default)]
-    decoration: Option<SessionDecoration>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    leader: Option<remuda_core::registry::TeamLeader>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    remote_leader: Option<remuda_core::registry::RemoteTeamLeader>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct SessionDecoration {
-    glyph: String,
-    detail: String,
-}
-
-fn session_team_decoration(team: &remuda_core::registry::SessionTeam) -> Option<SessionDecoration> {
-    let detail = [team.agent_kind.as_deref(), team.model.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-    (!detail.is_empty()).then(|| SessionDecoration {
-        glyph: "●".into(),
-        detail,
-    })
-}
-
-fn session_rows(
-    rows: Vec<remuda_core::SessionSummary>,
-    view: Option<remuda_core::session_view::SessionView>,
-) -> Vec<Session> {
-    let view = view.filter(|view| view.validate().is_ok());
-    rows.into_iter()
-        .map(|row| {
-            let team = row.team.filter(|team| team.validate().is_ok());
-            let decoration = row.instance_id.as_ref().and_then(|instance| {
-                let entry = view
-                    .as_ref()?
-                    .entries()
-                    .iter()
-                    .find(|entry| entry.name == row.name && &entry.instance_id == instance)?;
-                let line = entry.plain_line(0)?;
-                let line = line.trim_start();
-                let (glyph, name_and_detail) = ["🏇", "○", "●", "!"]
-                    .into_iter()
-                    .find_map(|glyph| {
-                        line.strip_prefix(glyph).and_then(|rest| {
-                            let rest = rest.trim_start();
-                            rest.strip_prefix(&row.name)
-                                .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
-                                .map(|_| (glyph, rest))
-                        })
-                    })
-                    .unwrap_or(("●", line));
-                let mut detail = name_and_detail
-                    .strip_prefix(&row.name)?
-                    .trim()
-                    .trim_start_matches('·')
-                    .trim()
-                    .to_owned();
-                for line in (1..entry.lines.len()).filter_map(|i| entry.plain_line(i)) {
-                    if !line.trim().is_empty() {
-                        if !detail.is_empty() {
-                            detail.push_str(" · ");
-                        }
-                        detail.push_str(line.trim());
-                    }
-                }
-                Some(SessionDecoration {
-                    glyph: glyph.into(),
-                    detail,
-                })
-            });
-            let decoration = decoration
-                .filter(|value| !value.detail.is_empty() || value.glyph != "●")
-                .or_else(|| team.as_ref().and_then(session_team_decoration));
-            let (leader, remote_leader) = team
-                .map(|team| (team.leader, team.remote_leader))
-                .unwrap_or_default();
-            Session {
-                name: row.name,
-                instance_id: row.instance_id,
-                alive: row.alive,
-                unavailable: row.unavailable,
-                mouse_tracking: row.mouse_tracking,
-                decoration,
-                leader,
-                remote_leader,
-            }
-        })
-        .collect()
-}
-
-const SESSION_VIEW_WIDTH: u16 = remuda_native::net::join::CLIENT_SESSION_VIEW_WIDTH;
-
-#[derive(Clone)]
-struct WorkerCatalog;
-
-impl WorkerCatalog {
-    fn fetch<T: serde::de::DeserializeOwned>(
-        path: std::path::PathBuf,
-        args: &[&str],
-    ) -> Result<T, String> {
-        provider::output(&path, args, provider::TIMEOUT).and_then(|bytes| read_worker_reply(&bytes))
-    }
-}
-
-impl SessionCatalogSource for WorkerCatalog {
-    fn sessions(&self) -> Result<Vec<Session>, String> {
-        #[cfg(test)]
-        let path = std::env::var_os("REMUDA_GUI_ACCEPTANCE_WORKER")
-            .map(std::path::PathBuf::from)
-            .map(Ok)
-            .unwrap_or_else(std::env::current_exe);
-        #[cfg(not(test))]
-        let path = std::env::current_exe();
-        Self::fetch(
-            path.map_err(|error| error.to_string())?,
-            &["--internal-list-worker", WORKER_ABI],
-        )
-    }
-
-    fn directory(&self) -> Result<CatalogDirectory, String> {
-        let path = std::env::current_exe().map_err(|error| error.to_string())?;
-        let output = provider::output(
-            &path,
-            &["--internal-nodes-worker", DIRECTORY_ABI],
-            provider::TIMEOUT,
-        )?;
-        read_worker_reply_with_abi(&output, DIRECTORY_ABI)
-    }
-
-    fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String> {
-        let path = std::env::current_exe().map_err(|error| error.to_string())?;
-        Self::fetch(path, &["--internal-peer-worker", peer, WORKER_ABI])
-    }
-}
-
-fn worker_deadline() {
-    std::thread::spawn(|| {
-        std::thread::sleep(provider::TIMEOUT);
-        std::process::exit(provider::DEADLINE_EXIT);
-    });
-}
-
-// This worker makes only a List request. Its own deadline survives GUI exit,
-// including when native IPC setup stalls before the client's read timeout.
-fn worker(tagged: bool) -> i32 {
-    worker_deadline();
-    let path = remuda_native::daemon::socket_path("default");
-    let rows = match remuda_native::client::request(&path, &remuda_core::protocol::Request::List) {
-        Ok(remuda_core::protocol::Response::Sessions(rows)) => rows,
-        _ => return 1,
-    };
-    let view = match remuda_native::client::request_with_timeout(
-        &path,
-        &remuda_core::protocol::Request::RenderedSessionList {
-            width: SESSION_VIEW_WIDTH,
-        },
-        Duration::from_secs(2),
-    ) {
-        Ok(remuda_core::protocol::Response::RenderedSessionList(view)) => Some(view),
-        _ => None,
-    };
-    write_worker_reply(&session_rows(rows, view), tagged)
-}
-
-fn peer_is_unique(peers: &[Peer], fingerprint: &str) -> bool {
-    !fingerprint.is_empty()
-        && peers
-            .iter()
-            .filter(|p| p.fingerprint == fingerprint)
-            .count()
-            == 1
-        && peers
-            .iter()
-            .any(|p| p.fingerprint == fingerprint && p.admitted)
-}
-
-// A fingerprint is resolved again immediately before the authenticated request.
-fn peer_worker(fingerprint: &str, tagged: bool) -> i32 {
-    use remuda_core::protocol::{Request, Response};
-    use remuda_native::{
-        cluster,
-        cluster_api::{resolve_call, ResolvedCall},
-        net::cluster_client::ClusterClient,
-    };
-    worker_deadline();
-    let list = || -> Result<Vec<Session>, ()> {
-        if !peer_is_unique(&discover_peers().map_err(|_| ())?, fingerprint) {
-            return Err(());
-        }
-        let ResolvedCall::Remote {
-            fingerprint: resolved,
-            address,
-            pinned_static_key,
-        } = resolve_call(fingerprint, None).map_err(|_| ())?
-        else {
-            return Err(());
-        };
-        if resolved != fingerprint {
-            return Err(());
-        }
-        let private = cluster::identity::load_static_private_key().map_err(|_| ())?;
-        let Response::Sessions(rows) = ClusterClient::system()
-            .request(address, &pinned_static_key, &private, &Request::List)
-            .map_err(|_| ())?
-        else {
-            return Err(());
-        };
-        let view = match ClusterClient::system().request(
-            address,
-            &pinned_static_key,
-            &private,
-            &Request::RenderedSessionList {
-                width: SESSION_VIEW_WIDTH,
-            },
-        ) {
-            Ok(Response::RenderedSessionList(view)) => Some(view),
-            _ => None,
-        };
-        if !peer_is_unique(&discover_peers().map_err(|_| ())?, fingerprint) {
-            return Err(());
-        }
-        Ok(session_rows(rows, view))
-    };
-    match list() {
-        Ok(rows) => write_worker_reply(&rows, tagged),
-        Err(()) => 1,
-    }
-}
-
-// A missing cluster is the normal local-only case; other errors are not.
-fn discover_peers() -> std::io::Result<Vec<Peer>> {
-    discover_directory().map(|directory| directory.peers)
-}
-
-fn discover_directory() -> std::io::Result<CatalogDirectory> {
-    remuda_native::cluster::snapshot().map(directory_from_snapshot)
-}
-
-fn directory_from_snapshot(
-    snapshot: Option<remuda_native::cluster::ClusterSnapshot>,
-) -> CatalogDirectory {
-    snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
-        primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
-        peers: Peer::from_snapshot(snapshot),
-    })
-}
-
-fn node_status_worker(peer: Option<String>) -> i32 {
-    worker_deadline();
-    let node = peer.map_or_else(
-        || StatusNode::Local(remuda_native::daemon::socket_path("default")),
-        StatusNode::Peer,
-    );
-    match node.request() {
-        Ok(sample) => write_worker_reply(&sample, true),
-        Err(_) => 1,
-    }
-}
-
-fn fetch_node_status(
-    node: StatusNode,
-) -> std::io::Result<Option<remuda_core::protocol::NodeMetrics>> {
-    #[cfg(test)]
-    let path = std::env::var_os("REMUDA_GUI_ACCEPTANCE_WORKER")
-        .map(std::path::PathBuf::from)
-        .map(Ok)
-        .unwrap_or_else(std::env::current_exe)?;
-    #[cfg(not(test))]
-    let path = std::env::current_exe()?;
-    let mut args = vec!["--internal-status-worker", WORKER_ABI];
-    if let StatusNode::Peer(fp) = &node {
-        args.push(fp);
-    }
-    let bytes = provider::output(&path, &args, provider::TIMEOUT).map_err(std::io::Error::other)?;
-    read_worker_reply(&bytes).map_err(std::io::Error::other)
-}
-
-fn nodes_worker(abi: Option<&str>) -> i32 {
-    worker_deadline();
-    match discover_directory() {
-        Ok(directory) if abi == Some(DIRECTORY_ABI) => write_worker_reply_with_abi(&directory, abi),
-        Ok(directory) => write_worker_reply(&directory.peers, abi == Some(WORKER_ABI)),
-        Err(_) => 1,
-    }
-}
-
 fn label(value: &str) -> String {
     let mut text = String::from("\"");
     for ch in value.chars() {
@@ -445,12 +107,6 @@ fn label(value: &str) -> String {
     text
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Selection {
-    peer: Option<String>,
-    name: String,
-    instance: String,
-}
 type PreviewResult = (RefreshTicket, Selection, Result<Screen, preview::Failure>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1228,11 +884,11 @@ impl LocalGui {
                     self.expanded_peers.retain(|fp| peer_is_unique(peers, fp));
                 }
                 CatalogEffect::StaleHelper => self.helper_changed = true,
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", test))]
                 CatalogEffect::ExpandPeer(fp) => {
                     self.expanded_peers.insert(fp);
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", test))]
                 CatalogEffect::SuspendInput => self.suspend_input(),
             }
         }
@@ -1496,49 +1152,29 @@ fn main() {
         );
         std::process::exit(i32::from(status.is_err()));
     }
-    if std::env::args().nth(1).as_deref() == Some("--internal-input-worker") {
-        std::process::exit(input_helper::worker(
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ));
-    }
-    if std::env::args().nth(1).as_deref() == Some("--internal-preview-worker") {
-        let mut args = std::env::args().skip(2).collect::<Vec<_>>();
-        let abi = match (args.len(), args.last().map(String::as_str)) {
-            (5, Some(WORKER_ABI)) => Some(WORKER_ABI),
-            (6 | 7, Some(PREVIEW_SCREEN_ABI)) => Some(PREVIEW_SCREEN_ABI),
-            (6 | 7, Some(PREVIEW_ABI)) => Some(PREVIEW_ABI),
-            (4, _) => None,
-            _ => std::process::exit(1),
-        };
-        if abi.is_some() {
-            args.pop();
+    let mut worker_args = std::env::args().skip(1);
+    let worker_status = match worker_args.next().as_deref() {
+        Some("--internal-input-worker") => input_helper::worker(&worker_args.collect::<Vec<_>>()),
+        Some("--internal-preview-worker") => preview::run_worker(worker_args.collect()),
+        Some("--internal-list-worker") => {
+            catalog_worker::list_worker(worker_args.next().as_deref())
         }
-        std::process::exit(preview::worker(&args, abi));
-    }
-    if std::env::args().nth(1).as_deref() == Some("--internal-list-worker") {
-        std::process::exit(worker(
-            std::env::args().nth(2).as_deref() == Some(WORKER_ABI),
-        ));
-    }
-    if std::env::args().nth(1).as_deref() == Some("--internal-status-worker") {
-        let tagged = std::env::args().nth(2).as_deref() == Some(WORKER_ABI);
-        std::process::exit(if tagged {
-            node_status_worker(std::env::args().nth(3))
-        } else {
-            1
-        });
-    }
-    if std::env::args().nth(1).as_deref() == Some("--internal-nodes-worker") {
-        std::process::exit(nodes_worker(std::env::args().nth(2).as_deref()));
-    }
-    if std::env::args().nth(1).as_deref() == Some("--internal-peer-worker") {
-        let tagged = std::env::args().nth(3).as_deref() == Some(WORKER_ABI);
-        std::process::exit(
-            std::env::args()
-                .nth(2)
-                .map_or(1, |fp| peer_worker(&fp, tagged)),
-        );
-    }
+        Some("--internal-status-worker") => {
+            workspace_node_ops::status_worker(worker_args.next().as_deref(), worker_args.next())
+        }
+        Some("--internal-nodes-worker") => {
+            catalog_worker::nodes_worker(worker_args.next().as_deref())
+        }
+        Some("--internal-peer-worker") => catalog_worker::peer_worker(
+            worker_args.next().as_deref(),
+            worker_args.next().as_deref(),
+        ),
+        _ => return open_app(),
+    };
+    std::process::exit(worker_status);
+}
+
+fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
             Some(host) if remuda_native::net::browser::valid_ssh_destination(&host) => Some(host),
@@ -1824,6 +1460,9 @@ fn open_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::STALE_HELPER;
+    use crate::workspace_catalog::CatalogDirectory;
+    use crate::workspace_session::session_rows;
 
     fn pause_preview_worker(gui: &mut LocalGui) -> RefreshTicket {
         gui.preview_refresh.select(&Selection {
@@ -2125,26 +1764,6 @@ mod tests {
         assert!(cx.debug_bounds("session-pane").is_some());
     }
 
-    #[test]
-    fn worker_reply_rejects_legacy_and_wrong_abi() {
-        assert_eq!(
-            read_worker_reply::<Vec<String>>(br#"["old"]"#).unwrap_err(),
-            STALE_HELPER
-        );
-        assert_eq!(
-            read_worker_reply::<Vec<String>>(br#"{"abi":"wrong","payload":[]}"#).unwrap_err(),
-            STALE_HELPER
-        );
-        let bytes = serde_json::to_vec(&WorkerReply {
-            abi: WORKER_ABI.to_owned(),
-            payload: vec!["ok"],
-        })
-        .unwrap();
-        assert_eq!(
-            read_worker_reply::<Vec<String>>(&bytes).unwrap(),
-            vec!["ok"]
-        );
-    }
     #[gpui::test]
     fn helper_abi_error_shows_restart_notice(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| LocalGui::new());
@@ -2252,33 +1871,6 @@ mod tests {
             label: name.into(),
             admitted: true,
         }
-    }
-    #[test]
-    fn node_snapshot_keeps_membership_states_and_local_only_is_empty() {
-        use remuda_native::cluster::{ClusterSnapshot, NodeIdentity, Registry};
-        assert!(directory_from_snapshot(None).peers.is_empty());
-        let entries = serde_json::json!([
-            {"node_fp":"self","static_pubkey":"x","state":"admitted","version":1,"by":"self"},
-            {"node_fp":"peer1","static_pubkey":"x","state":"admitted","version":1,"by":"self"},
-            {"node_fp":"peer2","static_pubkey":"x","state":"revoked","version":1,"by":"self"}
-        ]);
-        let snapshot = ClusterSnapshot {
-            identity: NodeIdentity {
-                node_name: "local".into(),
-                node_fp: "self".into(),
-                static_pubkey: vec![],
-            },
-            registry: Registry {
-                authorized_nodes: serde_json::from_value(entries).unwrap(),
-            },
-            aliases: [("peer1".into(), "alpha".into())].into_iter().collect(),
-        };
-        let directory = directory_from_snapshot(Some(snapshot));
-        assert_eq!(directory.primary_fingerprint.as_deref(), Some("self"));
-        let peers = directory.peers;
-        assert_eq!(peers[0], peer("peer1", "alpha"));
-        assert_eq!(peers[1].fingerprint, "peer2");
-        assert!(!peers[1].admitted);
     }
     #[test]
     fn peer_selection_requires_unique_current_full_fingerprint() {
@@ -3378,6 +2970,87 @@ mod tests {
                 !gui.input_current(),
                 "expiry stops input even with an admitted route"
             );
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                b"keep this draft\r"
+            );
+            gui
+        });
+        assert!(cx.debug_bounds("line-composer").is_some());
+    }
+
+    #[gpui::test]
+    fn paired_batch_refresh_keeps_the_exact_composer_and_fences_unsafe_input(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace_catalog::{CatalogBatch, CatalogNodeObservation};
+
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            let batch = |primary: Option<&str>, changed, session| CatalogBatch {
+                primary_fingerprint: primary.map(str::to_owned),
+                nodes: primary
+                    .map(|_| CatalogNodeObservation::Primary {
+                        changed,
+                        rows: None,
+                    })
+                    .into_iter()
+                    .chain([CatalogNodeObservation::Peer {
+                        peer: peer("session-node", "Peer"),
+                        rows: Some(vec![session]),
+                        unreachable: false,
+                    }])
+                    .collect(),
+            };
+            let original = row("agent");
+            let effects = gui.catalog_state.apply_batch(
+                batch(Some("original-gateway"), false, original.clone()),
+                None,
+            );
+            gui.apply_catalog_effects(effects);
+            gui.select_session(Some("session-node".into()), original.clone());
+            let selection = gui.selection.clone().unwrap();
+            let editor = line_input::LineInput::with_history(
+                Default::default(),
+                gui.platform.composer,
+                window,
+                cx,
+            );
+            assert!(editor.insert("keep this draft", window, cx));
+            gui.line_input = Some(editor);
+
+            for (primary, changed) in [(None, false), (Some("new-gateway"), true)] {
+                let effects = gui.catalog_state.apply_batch(
+                    batch(primary, changed, original.clone()),
+                    selection.peer.as_deref(),
+                );
+                gui.apply_catalog_effects(effects);
+                assert_eq!(gui.catalog_state.primary_fingerprint.as_deref(), primary);
+                assert_eq!(gui.selection.as_ref(), Some(&selection));
+                assert!(gui.input_current());
+                assert_eq!(
+                    gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                    b"keep this draft\r"
+                );
+            }
+
+            gui.line_submission.queued(b"keep this draft\r".to_vec());
+            let effect = gui.catalog_state.batch_failed(true);
+            gui.apply_catalog_effects(vec![effect]);
+            assert_eq!(gui.selection_state(&selection), SelectedSession::Stale);
+            assert!(!gui.input_current());
+            assert!(!gui.line_submission.is_pending());
+
+            let mut replacement = original;
+            replacement.instance_id = Some("replacement".into());
+            let effects = gui.catalog_state.apply_batch(
+                batch(Some("new-gateway"), false, replacement),
+                selection.peer.as_deref(),
+            );
+            gui.apply_catalog_effects(effects);
+            assert_eq!(gui.selection_state(&selection), SelectedSession::Replaced);
+            assert!(!gui.input_current());
             assert_eq!(
                 gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
                 b"keep this draft\r"

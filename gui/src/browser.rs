@@ -1,4 +1,5 @@
 use crate::theme::theme;
+use crate::workspace_session::Selection;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
@@ -6,10 +7,9 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
 use remuda_core::agent::{AgentProcess, Size};
-use remuda_native::net::browser::{
-    ssh_arguments, Client, DocumentRequest, DriveListing, Operation, Outcome, Reply,
-};
-use remuda_native::net::workspace_documents::{self, DocumentSource, Receipt};
+use remuda_native::document_delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda_native::net::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
+use remuda_native::net::workspace_documents;
 use remuda_native::{CommandBuilder, PtyAgent};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -522,7 +522,7 @@ impl Browser {
         let (send_document, documents) = mpsc::sync_channel(1);
         let (displayed, results) = mpsc::channel();
         if access.subscribes() {
-            workspace_documents::subscribe(access.clone(), send_document, results);
+            document_delivery::subscribe(access.clone(), send_document, results);
         }
         let source = access.drive_source().map(Arc::new);
         let drive = source.clone().map(Drive::new);
@@ -1324,7 +1324,7 @@ impl Browser {
 
     pub(crate) fn terminal_link_handler(
         browser: gpui::WeakEntity<Self>,
-        selection: Option<&crate::Selection>,
+        selection: Option<&Selection>,
     ) -> terminal_view::LinkHandler {
         let selection = selection.cloned();
         std::rc::Rc::new(move |uri, _, cx| {
@@ -2190,7 +2190,7 @@ impl DocumentAccess {
         }
     }
 
-    fn terminal_origin(&self, selection: Option<&crate::Selection>) -> FileLinkOrigin {
+    fn terminal_origin(&self, selection: Option<&Selection>) -> FileLinkOrigin {
         let Some(selection) = selection else {
             return FileLinkOrigin::Unavailable;
         };
@@ -2235,12 +2235,36 @@ impl DocumentAccess {
 impl DocumentSource for DocumentAccess {
     type Document = Document;
 
-    fn send(&self, operation: &Operation) -> std::io::Result<Reply> {
+    fn poll(&self, instance: &str) -> std::io::Result<Option<DocumentRequest>> {
         match &self.client {
-            Some(client) => client.send(operation).map_err(std::io::Error::other),
-            None => self
-                .connection
-                .workspace_request(workspace_documents::workspace_operation(operation)?),
+            Some(client) => client
+                .send(&Operation::Poll {
+                    instance: instance.to_owned(),
+                })
+                .map(Reply::into_polled_document)
+                .map_err(std::io::Error::other),
+            None => workspace_documents::poll(instance, |operation| {
+                self.connection.workspace_request(operation)
+            }),
+        }
+    }
+
+    fn finish(&self, instance: &str, receipt: Receipt) -> std::io::Result<()> {
+        match &self.client {
+            Some(client) => {
+                let (request, outcome) = receipt;
+                client
+                    .send(&Operation::Finish {
+                        instance: instance.to_owned(),
+                        request,
+                        outcome,
+                    })
+                    .map(|_| ())
+                    .map_err(std::io::Error::other)
+            }
+            None => workspace_documents::finish(instance, receipt, |operation| {
+                self.connection.workspace_request(operation)
+            }),
         }
     }
 
@@ -2773,7 +2797,7 @@ mod tests {
         let uri = url::Url::from_file_path(source).unwrap();
         let local = DocumentAccess::new(DeliveryConnection::Local, None);
         let disconnected = DocumentAccess::new(DeliveryConnection::Unsupported, None);
-        let local_selection = crate::Selection {
+        let local_selection = Selection {
             peer: None,
             name: "session".into(),
             instance: "instance".into(),
@@ -2784,7 +2808,7 @@ mod tests {
         assert!(
             read_linked_file(uri, disconnected.terminal_origin(Some(&local_selection))).is_err()
         );
-        let peer_selection = crate::Selection {
+        let peer_selection = Selection {
             peer: Some("peer".into()),
             ..local_selection
         };

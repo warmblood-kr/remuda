@@ -24,11 +24,10 @@ use crate::agent::{
 };
 use crate::input::{
     ExpectedInstanceInputError, InputBatch, InputDeduplicator, InputError, InputOutcome,
-    InputRateLimiter, MAX_INPUT_BYTES,
+    InputRateLimiter, Step, MAX_INPUT_BYTES,
 };
-use crate::protocol::Step;
 use crate::session::{InputSubmitOutcome, Session};
-use crate::session_operations::{Lifecycle, SessionHandle};
+use crate::session_operations::{HostBuild, Lifecycle, SessionHandle};
 use core::time::Duration;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -768,11 +767,11 @@ impl Registry {
     }
 
     /// Each host-backed session's host build, by name; `None` if unreachable.
-    pub fn hosted_builds(&self) -> Vec<crate::protocol::HostBuild> {
+    pub fn hosted_builds(&self) -> Vec<HostBuild> {
         let mut builds: Vec<_> = self
             .hosted_handles()
             .iter()
-            .map(|handle| crate::protocol::HostBuild {
+            .map(|handle| HostBuild {
                 name: handle.identity().name.clone(),
                 build: handle.inspect().ok().and_then(|seen| seen.host_build),
             })

@@ -1,4 +1,8 @@
-//! Live delivery state for one user's active Browser.
+//! Document publication, window subscriptions and presentation receipts.
+
+mod subscription;
+
+pub use subscription::{subscribe, DocumentSource, Receipt};
 
 pub use remuda_core::protocol::{BrowserDocumentOrigin, BrowserDocumentOutcome as Outcome};
 use std::collections::{HashMap, VecDeque};
@@ -11,6 +15,13 @@ const MAX_RESULTS: usize = 64;
 const MAX_SUBSCRIBERS: usize = 16;
 
 pub use remuda_core::protocol::BrowserDocumentRequest as DocumentRequest;
+
+pub(crate) fn valid_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
 
 enum Recipient {
     Waiting,

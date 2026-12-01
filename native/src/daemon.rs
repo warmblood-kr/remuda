@@ -14,6 +14,7 @@
 
 use crate::image::Image;
 use crate::ipc::{self, Listener, Stream, TryClone};
+pub use crate::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::process_ancestry;
 use crate::pty::PtyAgent;
 #[cfg(unix)]
@@ -122,93 +123,6 @@ impl Drop for SyncPermit {
     fn drop(&mut self) {
         ACTIVE_SYNCS.fetch_sub(1, Ordering::SeqCst);
     }
-}
-
-/// Where a node's socket lives. Prefer `$XDG_RUNTIME_DIR`; Android falls back
-/// to its process temp directory, while other Unix systems keep their old path.
-pub fn socket_path(server: &str) -> PathBuf {
-    socket_path_in(&runtime_dir(), server)
-}
-
-/// Runtime root used by the client and daemon entry points.
-pub fn runtime_dir() -> PathBuf {
-    std::env::var_os("REMUDA_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(default_runtime_dir)
-}
-
-/// The same derivation with the runtime directory supplied — what the daemon
-/// tests use, so they exercise the shipped naming instead of a hand-built path
-/// that only resembles it.
-pub fn socket_path_in(base: &Path, server: &str) -> PathBuf {
-    #[cfg(unix)]
-    {
-        base.join("remuda").join(format!("{server}.sock"))
-    }
-    // A named pipe has no directory to live in, so the runtime directory folds
-    // into the pipe's NAME. That is what keeps `REMUDA_RUNTIME_DIR` isolating
-    // one daemon from another on Windows the way a directory does on unix.
-    #[cfg(windows)]
-    {
-        PathBuf::from(format!(
-            r"\\.\pipe\remuda-{:016x}-{server}",
-            fingerprint(base.as_os_str())
-        ))
-    }
-}
-
-fn default_runtime_dir() -> PathBuf {
-    let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-    let temp_dir = std::env::temp_dir();
-    #[cfg(unix)]
-    {
-        let who = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
-        runtime_base_for(
-            cfg!(target_os = "android"),
-            xdg_runtime_dir.as_deref(),
-            &temp_dir,
-            &who,
-        )
-    }
-    #[cfg(windows)]
-    {
-        let who = std::env::var("USERNAME").unwrap_or_else(|_| "nobody".into());
-        runtime_base_for(false, xdg_runtime_dir.as_deref(), &temp_dir, &who)
-    }
-}
-
-fn runtime_base_for(
-    is_android: bool,
-    xdg_runtime_dir: Option<&std::ffi::OsStr>,
-    temp_dir: &Path,
-    user: &str,
-) -> PathBuf {
-    if let Some(path) = xdg_runtime_dir {
-        return PathBuf::from(path);
-    }
-    if is_android {
-        return temp_dir.to_path_buf();
-    }
-    #[cfg(unix)]
-    {
-        PathBuf::from(format!("/tmp/remuda-{user}"))
-    }
-    #[cfg(windows)]
-    {
-        PathBuf::from(format!(r"\\remuda\{user}"))
-    }
-}
-
-/// FNV-1a over the runtime directory, so an arbitrarily long path still yields
-/// a pipe name inside the 256-character limit. Only used on Windows.
-#[cfg(windows)]
-fn fingerprint(text: &std::ffi::OsStr) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 /// The shell a bare `new` starts. `$SHELL` first on every host: a person's
@@ -822,7 +736,7 @@ fn resolve_listener_bind(
 
 struct DaemonListenerControl {
     task: Mutex<ListenerTask>,
-    workspace_documents: Mutex<crate::net::browser_delivery::Delivery>,
+    workspace_documents: Mutex<crate::document_delivery::Delivery>,
 }
 
 impl DaemonListenerControl {
@@ -2682,25 +2596,23 @@ fn handle_request(
                 .unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &result)
         }
-        Request::WorkspaceDocument(operation) => {
-            use remuda_core::protocol::WorkspaceDocumentOp;
-            if matches!(&operation,
-                WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. }
-                    if instance.starts_with(OPERATOR_SUBSCRIBER_PREFIX)
-            ) {
-                return reply(
-                    &stream,
-                    &workspace_document_reply(crate::net::browser::Reply::Denied),
-                );
-            }
-            reply(&stream, &workspace_document(&listener_task, operation))
-        }
+        Request::WorkspaceDocument(operation) => reply(
+            &stream,
+            &crate::net::workspace_documents::respond_local(
+                &listener_task.workspace_documents,
+                operation,
+            ),
+        ),
         Request::WorkspaceOperatorDocument {
             operator_key,
             operation,
         } => reply(
             &stream,
-            &workspace_operator_document(&listener_task, &operator_key, operation),
+            &crate::net::workspace_documents::respond_operator(
+                &listener_task.workspace_documents,
+                &operator_key,
+                operation,
+            ),
         ),
         Request::BrowserPublishDocument { id, uri } => {
             let caller = caller_context(&stream, registry, accepted);
@@ -2896,7 +2808,7 @@ fn publish_browser_document(
             return Response::error(error);
         }
     }
-    if !crate::net::browser::valid_id(&id) {
+    if !crate::document_delivery::valid_id(&id) {
         return Response::error("invalid document request ID");
     }
     if !matches!(
@@ -2921,7 +2833,7 @@ fn publish_browser_document(
         session: session.clone(),
         instance_id: instance_id.clone(),
     };
-    let request = crate::net::browser::DocumentRequest {
+    let request = crate::document_delivery::DocumentRequest {
         id: id.clone(),
         uri: uri.clone(),
         origin: Some(origin.clone()),
@@ -2932,128 +2844,6 @@ fn publish_browser_document(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .publish_workspace(request, std::time::Instant::now());
     Response::BrowserDocumentPublished { origin, outcome }
-}
-
-const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
-
-fn operator_subscriber_id(key: &[u8; 32], window: &str) -> Option<String> {
-    use std::fmt::Write as _;
-
-    if !crate::net::browser::valid_id(window) {
-        return None;
-    }
-    let mut instance = OPERATOR_SUBSCRIBER_PREFIX.to_owned();
-    for byte in key {
-        write!(instance, "{byte:02x}").expect("formatting into a String cannot fail");
-    }
-    instance.push('-');
-    instance.push_str(window);
-    crate::net::browser::valid_id(&instance).then_some(instance)
-}
-
-fn workspace_operator_document(
-    listener: &DaemonListenerControl,
-    operator_key: &[u8; 32],
-    mut operation: remuda_core::protocol::WorkspaceDocumentOp,
-) -> Response {
-    use crate::net::browser::{self, Operation, Reply};
-    use remuda_core::protocol::WorkspaceDocumentOp;
-
-    match operation {
-        WorkspaceDocumentOp::Poll { ref mut instance }
-        | WorkspaceDocumentOp::Finish {
-            ref mut instance, ..
-        } => {
-            let Some(principal) = operator_subscriber_id(operator_key, instance) else {
-                return workspace_document_reply(Reply::Invalid);
-            };
-            *instance = principal;
-            workspace_document(listener, operation)
-        }
-        WorkspaceDocumentOp::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => workspace_document_reply(browser::paired_drive(Operation::ReadChunk {
-            uri,
-            offset,
-            revision,
-        })),
-        _ => workspace_document_reply(Reply::Denied),
-    }
-}
-
-fn workspace_document(
-    listener: &DaemonListenerControl,
-    operation: remuda_core::protocol::WorkspaceDocumentOp,
-) -> Response {
-    use crate::net::browser::{valid_id, Reply};
-    use remuda_core::protocol::WorkspaceDocumentOp;
-
-    let answer = match operation {
-        WorkspaceDocumentOp::Peers => {
-            let peers = crate::cluster::nodes().ok().flatten().map_or_else(
-                Vec::new,
-                |(local, registry)| {
-                    registry
-                        .authorized_nodes
-                        .into_iter()
-                        .filter(|peer| {
-                            peer.node_fp != local.node_fp
-                                && peer.endpoint.is_some()
-                                && peer.state == crate::cluster::registry::NodeState::Admitted
-                        })
-                        .take(16)
-                        .map(|peer| peer.node_fp)
-                        .collect()
-                },
-            );
-            Reply::WorkspacePeers(peers)
-        }
-        WorkspaceDocumentOp::List { directory, after } => {
-            match crate::net::browser::list_local_drive(directory.as_deref(), after.as_deref()) {
-                Ok(listing) => Reply::Directory(listing),
-                Err(_) => Reply::ReadFailed,
-            }
-        }
-        WorkspaceDocumentOp::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => crate::net::browser::workspace_document_read(&uri, offset, revision.as_deref()),
-        WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
-            let mut delivery = listener
-                .workspace_documents
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match delivery.poll(&instance, std::time::Instant::now()) {
-                Ok(event) => Reply::Event(event),
-                Err(outcome) => Reply::Outcome(outcome),
-            }
-        }
-        WorkspaceDocumentOp::Finish {
-            instance,
-            request,
-            outcome,
-        } if valid_id(&instance) => {
-            let mut delivery = listener
-                .workspace_documents
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if delivery.finish(&instance, &request, outcome, std::time::Instant::now()) {
-                Reply::Accepted
-            } else {
-                Reply::Denied
-            }
-        }
-        _ => Reply::Invalid,
-    };
-    workspace_document_reply(answer)
-}
-
-fn workspace_document_reply(answer: crate::net::browser::Reply) -> Response {
-    serde_json::to_string(&answer)
-        .map_or_else(|error| Response::error(error.to_string()), Response::Value)
 }
 
 fn caller_context(
@@ -4635,7 +4425,7 @@ fn spawn(
     for arg in &argv[1..] {
         builder.arg(arg);
     }
-    let launch_workdir = explicit_launch_workdir(cwd);
+    let launch_workdir = crate::workdir_read::explicit_launch_workdir(cwd);
     match (cwd, &launch_workdir) {
         (Some(_), Some(workdir)) => builder.cwd(workdir),
         (Some(cwd), None) => builder.cwd(cwd),
@@ -4673,17 +4463,6 @@ fn spawn(
         Arc::new(SystemClock::new()),
     )
     .with_launch_workdir(launch_workdir))
-}
-
-/// An omitted working directory inherits the daemon's directory for launch
-/// compatibility and confers no file access.
-pub(crate) fn explicit_launch_workdir(cwd: Option<&str>) -> Option<std::path::PathBuf> {
-    let path = std::path::Path::new(cwd?);
-    if !path.is_absolute() {
-        return None;
-    }
-    let path = path.canonicalize().ok()?;
-    path.is_dir().then_some(path)
 }
 
 /// The file portable-pty will find for `program` (portable-pty 0.9.0,
@@ -5196,47 +4975,6 @@ fn reply(mut stream: &Stream, response: &Response) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn workspace_operator_subscribers_are_stable_and_device_scoped() {
-        let id = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
-        assert_eq!(
-            id,
-            super::operator_subscriber_id(&[1; 32], "window-1").unwrap()
-        );
-        assert_ne!(
-            id,
-            super::operator_subscriber_id(&[2; 32], "window-1").unwrap()
-        );
-        assert_ne!(
-            id,
-            super::operator_subscriber_id(&[1; 32], "window-2").unwrap()
-        );
-        assert!(id.starts_with(super::OPERATOR_SUBSCRIBER_PREFIX));
-        assert!(super::operator_subscriber_id(&[1; 32], "").is_none());
-        assert!(super::operator_subscriber_id(&[1; 32], "path/window").is_none());
-        assert!(super::operator_subscriber_id(&[1; 32], &"x".repeat(55)).is_none());
-
-        use crate::net::browser_delivery::{Delivery, DocumentRequest, Outcome};
-        let mut delivery = Delivery::default();
-        let now = std::time::Instant::now();
-        let request = DocumentRequest {
-            id: "open-1".into(),
-            uri: "remuda:///shared/test.md".into(),
-            origin: None,
-        };
-        assert_eq!(delivery.poll(&id, now), Ok(None));
-        assert_eq!(
-            delivery.publish_workspace(request.clone(), now),
-            Outcome::Pending
-        );
-        assert_eq!(delivery.poll(&id, now), Ok(Some(request.clone())));
-        let different_device = super::operator_subscriber_id(&[2; 32], "window-1").unwrap();
-        assert!(!delivery.finish(&different_device, &request, Outcome::Displayed, now));
-        let same_device_after_switch = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
-        assert!(delivery.finish(&same_device_after_switch, &request, Outcome::Displayed, now));
-        assert_eq!(delivery.poll(&id, now), Ok(None));
-    }
-
     /// A pid rewritten in the lock file is never seen half written: a
     /// reader always parses one whole pid (#713 reload_faults flake).
     #[cfg(unix)]
@@ -5271,7 +5009,7 @@ mod tests {
         acquire_sync_permit, attempt_paste_cleanup, auto_listener_addresses,
         auto_listener_ip_changed, drain_queued_attach_input, finish_shutdown_verdict,
         forward_attach_input, paste_cleanup_trace, paste_write_started_callback,
-        report_attach_input_failure, runtime_base_for, shell_or_default, shutdown_verdict,
+        report_attach_input_failure, shell_or_default, shutdown_verdict,
         shutdown_verdict_with_classifier, PasteCleanupState, ShutdownClaims, ShutdownInputs,
         ShutdownPeer, ShutdownRefusal, ShutdownVerdict, SyncPermit, ATTACH_INPUT_FAILURE_NOTICE,
         MAX_CONCURRENT_SYNCS,
@@ -5283,7 +5021,6 @@ mod tests {
     use remuda_core::agent::{AgentError, Color, StyledCell};
     use remuda_core::protocol::collapse_runs;
     use remuda_core::protocol::Response;
-    use std::ffi::OsStr;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -6648,41 +6385,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn android_runtime_base_uses_termux_temp_dir_when_xdg_is_unset() {
-        assert_eq!(
-            runtime_base_for(
-                true,
-                None,
-                Path::new("/data/data/com.termux/files/usr/tmp"),
-                "nobody",
-            ),
-            Path::new("/data/data/com.termux/files/usr/tmp")
-        );
-    }
-
-    #[test]
-    fn android_runtime_base_prefers_xdg_runtime_dir() {
-        assert_eq!(
-            runtime_base_for(
-                true,
-                Some(OsStr::new("/run/user/1000")),
-                Path::new("/data/data/com.termux/files/usr/tmp"),
-                "nobody",
-            ),
-            Path::new("/run/user/1000")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_android_runtime_base_keeps_the_per_user_tmp_path() {
-        assert_eq!(
-            runtime_base_for(false, None, Path::new("/termux/tmp"), "jeongsoo"),
-            Path::new("/tmp/remuda-jeongsoo")
-        );
-    }
-
     #[cfg(unix)]
     fn socket_test_dir(label: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -6820,15 +6522,6 @@ mod tests {
         assert!(error.to_string().contains("is a symlink; refusing"));
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn non_android_windows_runtime_base_keeps_the_per_user_pipe_prefix() {
-        assert_eq!(
-            runtime_base_for(false, None, Path::new(r"C:\Temp"), "jeongsoo"),
-            Path::new(r"\\remuda\jeongsoo")
-        );
     }
 
     fn cell(text: &str, fg: Color) -> StyledCell {

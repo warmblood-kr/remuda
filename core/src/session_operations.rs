@@ -10,9 +10,9 @@
 //! }
 //! ```
 use crate::agent::{AgentError, ExitInfo, MouseState, OutputWakeup, Size, VersionedSnapshot};
-use crate::input::{InputBatch, InputError, InputOutcome};
-use crate::protocol::Step;
+use crate::input::{InputBatch, InputError, InputOutcome, Step};
 use crate::session::{Attachment, InputSubmitOutcome, Session};
+use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -186,6 +186,15 @@ pub struct Observation {
     /// The newest human attach generation; an attachment older than this was
     /// taken over. `None` from a host that does not report it.
     pub attach_generation: Option<u64>,
+}
+
+/// One host-backed session and the build of its host.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct HostBuild {
+    pub name: String,
+    /// `None` when the host could not be reached.
+    #[serde(default)]
+    pub build: Option<String>,
 }
 
 /// Implementations retain stable client/sequence/payload context across adapter

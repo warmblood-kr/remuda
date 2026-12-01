@@ -1,10 +1,62 @@
 //! Bounded subprocess adapter, called only from background workers.
+use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT: Duration = Duration::from_secs(8);
 pub const DEADLINE_EXIT: i32 = 124;
 pub const TIMEOUT_ERROR: &str = "Provider request timed out";
+
+pub(super) const WORKER_ABI: &str = "--remuda-gui-worker-abi-1";
+pub(super) const STALE_HELPER: &str = "GUI helper version changed; restart the GUI";
+
+#[derive(Serialize, Deserialize)]
+struct WorkerReply<T> {
+    abi: String,
+    payload: T,
+}
+
+pub(super) fn write_worker_reply<T: Serialize>(payload: &T, tagged: bool) -> i32 {
+    write_worker_reply_with_abi(payload, tagged.then_some(WORKER_ABI))
+}
+
+pub(super) fn write_worker_reply_with_abi<T: Serialize>(payload: &T, abi: Option<&str>) -> i32 {
+    let result = if let Some(abi) = abi {
+        serde_json::to_writer(
+            std::io::stdout(),
+            &WorkerReply {
+                abi: abi.to_owned(),
+                payload,
+            },
+        )
+    } else {
+        serde_json::to_writer(std::io::stdout(), payload)
+    };
+    i32::from(result.is_err())
+}
+
+pub(super) fn read_worker_reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    read_worker_reply_with_abi(bytes, WORKER_ABI)
+}
+
+pub(super) fn read_worker_reply_with_abi<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    abi: &str,
+) -> Result<T, String> {
+    let reply: WorkerReply<T> =
+        serde_json::from_slice(bytes).map_err(|_| STALE_HELPER.to_string())?;
+    if reply.abi != abi {
+        return Err(STALE_HELPER.to_string());
+    }
+    Ok(reply.payload)
+}
+
+pub(super) fn worker_deadline() {
+    std::thread::spawn(|| {
+        std::thread::sleep(TIMEOUT);
+        std::process::exit(DEADLINE_EXIT);
+    });
+}
 
 #[cfg(any(unix, windows))]
 fn process_failure(status: std::process::ExitStatus, stderr: &[u8]) -> String {
@@ -236,5 +288,31 @@ mod tests {
             let result = output("/bin/sh", &["-c", cmd], TIMEOUT);
             assert!(result.unwrap_err().contains("limit exceeded"));
         }
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn worker_reply_rejects_legacy_and_wrong_abi() {
+        assert_eq!(
+            read_worker_reply::<Vec<String>>(br#"["old"]"#).unwrap_err(),
+            STALE_HELPER
+        );
+        assert_eq!(
+            read_worker_reply::<Vec<String>>(br#"{"abi":"wrong","payload":[]}"#).unwrap_err(),
+            STALE_HELPER
+        );
+        let bytes = serde_json::to_vec(&WorkerReply {
+            abi: WORKER_ABI.to_owned(),
+            payload: vec!["ok"],
+        })
+        .unwrap();
+        assert_eq!(
+            read_worker_reply::<Vec<String>>(&bytes).unwrap(),
+            vec!["ok"]
+        );
     }
 }

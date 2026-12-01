@@ -1,6 +1,7 @@
 //! Node operations selected with the workspace connection.
 
-use crate::{fetch_node_status, ssh_workspace::SshWorkspace};
+use crate::provider::{self, read_worker_reply, worker_deadline, write_worker_reply, WORKER_ABI};
+use crate::ssh_workspace::SshWorkspace;
 use remuda_core::protocol::{NodeMetrics, Request, Response};
 use remuda_native::node_status::Node;
 use std::io;
@@ -54,6 +55,37 @@ pub(super) trait NodeOperations: Send + Sync {
 }
 
 pub(super) struct NativeNodeOperations;
+
+pub(super) fn status_worker(abi: Option<&str>, peer: Option<String>) -> i32 {
+    if abi != Some(WORKER_ABI) {
+        return 1;
+    }
+    worker_deadline();
+    let node = peer.map_or_else(
+        || Node::Local(remuda_native::daemon::socket_path("default")),
+        Node::Peer,
+    );
+    match node.request() {
+        Ok(sample) => write_worker_reply(&sample, true),
+        Err(_) => 1,
+    }
+}
+
+fn fetch_node_status(node: Node) -> std::io::Result<Option<remuda_core::protocol::NodeMetrics>> {
+    #[cfg(test)]
+    let path = std::env::var_os("REMUDA_GUI_ACCEPTANCE_WORKER")
+        .map(std::path::PathBuf::from)
+        .map(Ok)
+        .unwrap_or_else(std::env::current_exe)?;
+    #[cfg(not(test))]
+    let path = std::env::current_exe()?;
+    let mut args = vec!["--internal-status-worker", WORKER_ABI];
+    if let Node::Peer(fp) = &node {
+        args.push(fp);
+    }
+    let bytes = provider::output(&path, &args, provider::TIMEOUT).map_err(std::io::Error::other)?;
+    read_worker_reply(&bytes).map_err(std::io::Error::other)
+}
 
 impl NodeOperations for NativeNodeOperations {
     fn can_force_close(&self, target: &NodeTarget) -> bool {

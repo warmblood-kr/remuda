@@ -3,7 +3,7 @@
 use crate::live_session::LiveSession;
 use crate::preview::{self, ViewportPolicy};
 use crate::theme::theme;
-use crate::{Selection, SshWorkspace};
+use crate::{ssh_workspace::SshWorkspace, workspace_session::Selection};
 use remuda_core::workspace_refresh::RefreshCadence;
 use std::borrow::Cow;
 use std::io;

@@ -8,16 +8,103 @@
 //! "stop waiting", neither closes the handle, and [`wake`] is where the two meet.
 //!
 //! The address is still a `Path` on both sides, because that is what
-//! `daemon::socket_path` produces — a filesystem path on unix, and the literal
+//! [`socket_path`] produces — a filesystem path on unix, and the literal
 //! `\\.\pipe\…` name on Windows, which `GenericFilePath` passes through verbatim.
 
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Name, ToFsName};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use interprocess::local_socket::{Listener, Stream};
 pub use interprocess::TryClone;
+
+/// Where a node's socket lives. Prefer `$XDG_RUNTIME_DIR`; Android falls back
+/// to its process temp directory, while other Unix systems keep their old path.
+pub fn socket_path(server: &str) -> PathBuf {
+    socket_path_in(&runtime_dir(), server)
+}
+
+/// Runtime root used by the client and daemon entry points.
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("REMUDA_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(default_runtime_dir)
+}
+
+/// The same derivation with the runtime directory supplied — what the daemon
+/// tests use, so they exercise the shipped naming instead of a hand-built path
+/// that only resembles it.
+pub fn socket_path_in(base: &Path, server: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        base.join("remuda").join(format!("{server}.sock"))
+    }
+    // A named pipe has no directory to live in, so the runtime directory folds
+    // into the pipe's NAME. That is what keeps `REMUDA_RUNTIME_DIR` isolating
+    // one daemon from another on Windows the way a directory does on unix.
+    #[cfg(windows)]
+    {
+        PathBuf::from(format!(
+            r"\\.\pipe\remuda-{:016x}-{server}",
+            fingerprint(base.as_os_str())
+        ))
+    }
+}
+
+fn default_runtime_dir() -> PathBuf {
+    let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+    let temp_dir = std::env::temp_dir();
+    #[cfg(unix)]
+    {
+        let who = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
+        runtime_base_for(
+            cfg!(target_os = "android"),
+            xdg_runtime_dir.as_deref(),
+            &temp_dir,
+            &who,
+        )
+    }
+    #[cfg(windows)]
+    {
+        let who = std::env::var("USERNAME").unwrap_or_else(|_| "nobody".into());
+        runtime_base_for(false, xdg_runtime_dir.as_deref(), &temp_dir, &who)
+    }
+}
+
+fn runtime_base_for(
+    is_android: bool,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    temp_dir: &Path,
+    user: &str,
+) -> PathBuf {
+    if let Some(path) = xdg_runtime_dir {
+        return PathBuf::from(path);
+    }
+    if is_android {
+        return temp_dir.to_path_buf();
+    }
+    #[cfg(unix)]
+    {
+        PathBuf::from(format!("/tmp/remuda-{user}"))
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from(format!(r"\\remuda\{user}"))
+    }
+}
+
+/// FNV-1a over the runtime directory, so an arbitrarily long path still yields
+/// a pipe name inside the 256-character limit. Only used on Windows.
+#[cfg(windows)]
+fn fingerprint(text: &std::ffi::OsStr) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum WakeHandle {
@@ -215,6 +302,51 @@ pub fn stop_reader(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn android_runtime_base_uses_termux_temp_dir_when_xdg_is_unset() {
+        assert_eq!(
+            runtime_base_for(
+                true,
+                None,
+                Path::new("/data/data/com.termux/files/usr/tmp"),
+                "nobody",
+            ),
+            Path::new("/data/data/com.termux/files/usr/tmp")
+        );
+    }
+
+    #[test]
+    fn android_runtime_base_prefers_xdg_runtime_dir() {
+        assert_eq!(
+            runtime_base_for(
+                true,
+                Some(OsStr::new("/run/user/1000")),
+                Path::new("/data/data/com.termux/files/usr/tmp"),
+                "nobody",
+            ),
+            Path::new("/run/user/1000")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_android_runtime_base_keeps_the_per_user_tmp_path() {
+        assert_eq!(
+            runtime_base_for(false, None, Path::new("/termux/tmp"), "jeongsoo"),
+            Path::new("/tmp/remuda-jeongsoo")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_android_windows_runtime_base_keeps_the_per_user_pipe_prefix() {
+        assert_eq!(
+            runtime_base_for(false, None, Path::new(r"C:\Temp"), "jeongsoo"),
+            Path::new(r"\\remuda\jeongsoo")
+        );
+    }
 
     #[cfg(unix)]
     #[test]

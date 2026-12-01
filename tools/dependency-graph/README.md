@@ -46,7 +46,7 @@ Graphviz renders the images. Both operations run without a product build.
   references. The SVG tooltip gives the within-module count for each family.
 - Both views show internal references, direct Cargo crates, and Rust standard
   library references. The DOT, SVG, and PNG hide `std`, `serde`, `serde_json`,
-  and `base64` to make the architecture easier to read. TSV keeps those edges.
+  `base64`, and `libc` to make the architecture easier to read. TSV keeps those edges.
   The combined reports exclude test targets, separate test files including
   `tests.rs`, `*_tests.rs`, and `testing.rs`, and recognized named test module
   references.

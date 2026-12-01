@@ -145,7 +145,7 @@ fn read_symlink(path: &Path) -> io::Result<Option<PathBuf>> {
 fn managed_default_socket(socket: &Path) -> bool {
     std::env::var_os("REMUDA_RUNTIME_DIR").is_none()
         && (!cfg!(target_os = "macos") || std::env::var_os("XDG_RUNTIME_DIR").is_none())
-        && socket.parent() == Some(crate::daemon::runtime_dir().join("remuda").as_path())
+        && socket.parent() == Some(crate::ipc::runtime_dir().join("remuda").as_path())
 }
 
 #[cfg(target_os = "macos")]
@@ -991,7 +991,7 @@ impl Hosts {
     fn spawn(self: &Arc<Self>, request: &NewHosted<'_>) -> Result<Arc<HostSession>, String> {
         let _pass = self.gate.enter().map_err(|error| error.to_string())?;
         let mut launch = launch(request)?;
-        let launch_workdir = crate::daemon::explicit_launch_workdir(request.cwd)
+        let launch_workdir = crate::workdir_read::explicit_launch_workdir(request.cwd)
             .and_then(|path| path.into_os_string().into_string().ok())
             .filter(|path| path.len() <= 1024);
         if let Some(workdir) = &launch_workdir {

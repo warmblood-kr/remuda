@@ -278,7 +278,7 @@ fn node_id(kind: &Kind, label: &str) -> String {
 fn show_in_diagram(kind: &Kind, target: &str) -> bool {
     !matches!(
         (kind, target),
-        (Kind::Standard, "std") | (Kind::ThirdParty, "serde" | "serde_json" | "base64")
+        (Kind::Standard, "std") | (Kind::ThirdParty, "serde" | "serde_json" | "base64" | "libc")
     )
 }
 
