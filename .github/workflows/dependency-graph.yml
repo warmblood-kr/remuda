@@ -29,6 +29,15 @@ jobs:
           for file in dependencies.json dependencies.tsv modules.tsv internal.svg internal.png external.svg external.png; do
             test -s "$RUNNER_TEMP/rust-dependency-graph/$file"
           done
+      - name: Generate combined dependency graphs
+        run: |
+          out="$RUNNER_TEMP/rust-dependency-graph/combined"
+          scripts/render-dependencies.sh "$out"
+          for name in file-dependencies module-dependencies; do
+            for format in tsv dot svg png; do
+              test -s "$out/$name.$format"
+            done
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: rust-dependency-graph
