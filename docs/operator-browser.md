@@ -43,9 +43,10 @@ an updated gateway also supports styled scrollback for the selected instance.
 
 `remuda browser [USER@]HOST` opens the session TUI on the client and uses
 OpenSSH to reach the gateway daemon. Add `--gui` to use the same SSH transport
-with the graphical workspace. SSH host verification and login use the client's
-OpenSSH configuration. A server that explicitly reports a missing workspace
-helper opens the legacy remote terminal.
+with the graphical workspace. Both use OpenSSH configuration with a previously
+verified host key and noninteractive authentication. The CLI workspace shows
+the gateway daemon's sessions. A server that explicitly reports a missing
+workspace helper opens the legacy remote terminal.
 
 GUI, single-node TUI, and cluster TUI share refresh scheduling and response
 validation. The views choose their own refresh intervals and presentation,

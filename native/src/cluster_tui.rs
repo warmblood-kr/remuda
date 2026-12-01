@@ -24,7 +24,7 @@ use remuda_core::session_identity::{
 };
 use remuda_core::session_view::{SessionView, ViewEntry};
 use remuda_core::workspace_catalog::CatalogSnapshot;
-use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use sender::InputSender;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -4298,19 +4298,26 @@ fn sync_local_list(
     match result {
         Ok(current) => {
             ui.sessions_synced(current, now);
-            if let Some((requested_at, result)) = local_views.take_reply() {
-                ui.apply_local_view(result, requested_at, now);
-            }
-            if ui.expanded && ui.local_view_due(now) && local_views.idle() {
-                ui.local_view_requested_at = Some(now);
-                if !local_views.request(path, now) {
-                    ui.local_view_failed();
-                }
-            }
+            sync_local_view(ui, path, local_views, now);
         }
         // `List` already waited; do not add a second timeout on a stalled node.
         Err(_) => {
             ui.sessions.mark_stale();
+            ui.local_view_failed();
+        }
+    }
+}
+
+fn sync_local_view(ui: &mut ClusterUi, path: &Path, loader: &mut LocalViewLoader, now: Duration) {
+    if !ui.sessions.is_current() {
+        return;
+    }
+    if let Some((requested_at, result)) = loader.take_reply() {
+        ui.apply_local_view(result, requested_at, now);
+    }
+    if ui.expanded && ui.local_view_due(now) && loader.idle() {
+        ui.local_view_requested_at = Some(now);
+        if !loader.request(path, now) {
             ui.local_view_failed();
         }
     }
@@ -5014,10 +5021,16 @@ fn run_loop(
     let mut link_press = None;
     let mut last_full_repaint = clock.now();
     let mut frames = frame_writer()?;
+    let mut local_cadence = RefreshCadence::immediate();
     loop {
-        sync_local_list(&mut ui, path, &mut local_views, clock.now());
-        // Read before syncing: an update landing during sync/render wakes the wait.
+        // Sample before draining so a reply arriving mid-frame wakes this wait.
         let seen = wake();
+        let now = clock.now();
+        if local_cadence.take(now, INPUT_WAIT, false) {
+            sync_local_list(&mut ui, path, &mut local_views, now);
+        } else {
+            sync_local_view(&mut ui, path, &mut local_views, now);
+        }
         ui.remote_synced(remote_source);
         ui.update_node_status(path);
         sync_remote_views(&mut ui, &mut remote_views, clock.now());

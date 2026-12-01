@@ -5782,13 +5782,17 @@ mod peer_view_fit_acceptance {
                 }
             }
         }
-        for (proof, expected) in [(Some("new".into()), "changed"), (None, "cannot prove")] {
+        use crate::session_preview::CaptureFailure;
+        for (proof, expected) in [
+            (Some("new".into()), CaptureFailure::Replaced),
+            (None, CaptureFailure::UnverifiedInstance),
+        ] {
             let port =
                 super::remote_port::RemotePort::with_link("peer", std::sync::Arc::new(Peer(proof)));
             let mut ui = Ui::new(vec![session("proof", "old")], "sh", None);
             let error = capture_preview(&port, &mut ui, "proof")
                 .expect_err("unbound preview must be unavailable");
-            assert!(error.contains(expected), "unexpected refusal: {error}");
+            assert_eq!(error, expected.message());
         }
     }
 
