@@ -1,14 +1,15 @@
 use super::{pad_to, truncate};
-use crate::net::browser::{list_local_drive, DriveEntry, DriveListing, DriveReadError};
+use crate::net::browser::{DriveEntry, DriveListing, DriveReadError};
+use crate::tui_documents::TerminalConnection;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 
 type ListingReply = mpsc::Receiver<Result<DriveListing, DriveReadError>>;
 
-#[derive(Default)]
 pub(super) struct Sidebar {
     pub(super) visible: bool,
+    connection: TerminalConnection,
     listings: HashMap<String, DriveListing>,
     expanded: HashSet<String>,
     selected: Option<(String, bool)>,
@@ -36,6 +37,18 @@ pub(super) enum Action {
 }
 
 impl Sidebar {
+    pub(super) fn new(connection: TerminalConnection) -> Self {
+        Self {
+            visible: false,
+            connection,
+            listings: HashMap::new(),
+            expanded: HashSet::new(),
+            selected: None,
+            pending: None,
+            error: None,
+        }
+    }
+
     pub(super) fn toggle(&mut self) {
         self.visible = !self.visible;
         if self.visible && !self.listings.contains_key("") {
@@ -49,11 +62,12 @@ impl Sidebar {
         }
         let (reply, receiver) = mpsc::sync_channel(1);
         let scope = directory.clone();
+        let connection = self.connection.clone();
         match std::thread::Builder::new()
             .name("cluster-drive-list".into())
             .spawn(move || {
                 let scope = (!scope.is_empty()).then_some(scope.as_str());
-                let _ = reply.send(list_local_drive(scope, after.as_deref()));
+                let _ = reply.send(connection.list_drive(scope, after.as_deref()));
             }) {
             Ok(_) => {
                 self.error = None;

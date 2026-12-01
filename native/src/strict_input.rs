@@ -3,7 +3,10 @@
 //! Call from a worker: a transport may block. This type does not provide a
 //! queue or cancel an in-flight write. Any non-acknowledgement permanently
 //! stops this controller because delivery may have happened.
-use remuda_core::protocol::{Request, Response};
+use remuda_core::{
+    input::InputOutcome,
+    protocol::{Request, Response},
+};
 use std::{io, path::PathBuf, time::Duration};
 
 pub const MAX_BATCH: usize = crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
@@ -87,6 +90,16 @@ impl<T: InputTransport> StrictInput<T> {
             stopped: false,
         })
     }
+    pub fn mouse_state(&mut self) -> Option<remuda_core::agent::MouseState> {
+        match self.transport.send(&Request::InstanceMouseState {
+            name: self.name.clone(),
+            instance_id: self.instance.clone(),
+        }) {
+            Ok(Response::MouseState(state)) => Some(state),
+            _ => None,
+        }
+    }
+
     /// Never retries: NotAcknowledged includes outcomes where delivery is unknown.
     pub fn send(&mut self, bytes: &[u8]) -> InputResult {
         self.send_batch(bytes, None)
@@ -135,8 +148,13 @@ impl<T: InputTransport> StrictInput<T> {
                 bytes,
             },
         };
-        match self.transport.send(&request) {
-            Ok(Response::Ack { duplicate: false }) => {
+        match self
+            .transport
+            .send(&request)
+            .ok()
+            .and_then(|reply| reply.input_receipt())
+        {
+            Some(Ok(InputOutcome::Ack { duplicate: false })) => {
                 self.next = next;
                 InputResult::Applied
             }

@@ -145,8 +145,7 @@ impl LocalGui {
                 let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
                 let unreachable = self
                     .catalog_state
-                    .peer_status
-                    .get(&peer.fingerprint)
+                    .peer_status(&peer.fingerprint)
                     .is_some_and(|status| {
                         matches!(
                             status.state,
@@ -239,11 +238,6 @@ impl LocalGui {
                         .catalog_state
                         .remote_sessions
                         .contains_key(&p.fingerprint)
-                    && !self
-                        .catalog_state
-                        .peer_status
-                        .get(&p.fingerprint)
-                        .is_some_and(|s| s.state == Reachability::Offline)
             })
             .map(|p| p.fingerprint.clone())
             .collect();
@@ -573,7 +567,7 @@ impl LocalGui {
         if !peer.admitted {
             return ("Revoked".into(), theme().danger);
         }
-        let state = self.catalog_state.peer_status.get(&peer.fingerprint);
+        let state = self.catalog_state.peer_status(&peer.fingerprint);
         let (status, color) = match state.map(|s| s.state) {
             Some(Reachability::Reachable) => ("Online", theme().success),
             Some(Reachability::Connecting) => ("Connecting", theme().warning),
@@ -927,8 +921,7 @@ impl Render for LocalGui {
                         p.admitted
                             && self
                                 .catalog_state
-                                .peer_status
-                                .get(&p.fingerprint)
+                                .peer_status(&p.fingerprint)
                                 .is_some_and(|s| s.state == Reachability::Reachable)
                     })
                     .count();
@@ -1797,6 +1790,7 @@ mod tests {
             instance_id: Some(name.into()),
             alive: true,
             unavailable: false,
+            mouse_tracking: false,
             decoration: None,
             leader: leader.map(|(name, instance)| TeamLeader {
                 name: name.into(),

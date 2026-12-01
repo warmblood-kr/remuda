@@ -1516,10 +1516,22 @@ fn session_text(session: &remuda_native::cluster_remote::RemoteSessionSnapshot) 
 
 #[test]
 fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
-    use std::os::unix::fs::PermissionsExt;
-
     let gateway = Node::start("ssh-gw");
     gateway.start_session("stty -echo; printf 'SSH_READY\\n'; while IFS= read -r line; do printf 'SSH_ACK:%s\\n' \"$line\"; done");
+    let peer = Node::start_with_binary_env_named(
+        "ssh-peer",
+        gateway.binary.clone(),
+        Vec::new(),
+        Some("default"),
+    );
+    admit_pair(&gateway, &peer);
+    let listener = Listener::start(&peer);
+    point_client_at(&gateway, &peer, &listener);
+    peer.start_named_session("peer-proof", "stty -echo; printf 'PEER_READY\\n'; while IFS= read -r line; do printf 'PEER_ACK:%s\\n' \"$line\"; done");
+    let note = peer.root.join("ssh-tree-document.md");
+    fs::write(&note, "SSH_TREE_DOCUMENT_BODY\n").unwrap();
+    let uri = "remuda:///notes/ssh-tree-document.md";
+    put_fixture_doc(&peer, &note, uri, false);
     let bind = gateway
         .command()
         .args([
@@ -1529,6 +1541,84 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
         .output()
         .unwrap();
     assert!(bind.status.success(), "gateway key binding: {bind:?}");
+    let (mut tui, runtime) = start_ssh_browser(&gateway);
+    tui.wait_for("SSH_READY", Duration::from_secs(8));
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("✎ proof ›", Duration::from_secs(5));
+    tui.writer.write_all(b"client-side-line\r").unwrap();
+    tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
+    tui.writer.write_all(b"\x1c\x1b[17~").unwrap();
+    tui.wait_for(
+        &remuda_native::cluster::node_label(&peer.fingerprint()),
+        Duration::from_secs(6),
+    );
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Remuda >", Duration::from_secs(5));
+    tui.writer.write_all(b"gateway-tree-line\r").unwrap();
+    tui.wait_for("SSH_ACK:gateway-tree-line", Duration::from_secs(10));
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
+    tui.wait_for("peer-proof", Duration::from_secs(6));
+    tui.writer.write_all(b"\x1b[B").unwrap();
+    tui.wait_for("2/2 ok", Duration::from_secs(5));
+    let peer_selection = tui.output_len();
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("PEER_READY", Duration::from_secs(6));
+    tui.wait_for_from(peer_selection, "Remuda >", Duration::from_secs(5));
+    tui.writer.write_all(b"peer-line").unwrap();
+    tui.wait_for("Remuda > peer-line", Duration::from_secs(5));
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("PEER_ACK:peer-line", Duration::from_secs(5));
+    tui.writer.write_all(b"\x1c").unwrap();
+    let receipt = peer.root.join("ssh-tree-receipt.json");
+    peer.start_named_session(
+        "doc-writer",
+        &format!(
+            "'{}' browser open-document --session ssh-tree-document '{}' > '{}'",
+            peer.binary.display(),
+            uri,
+            receipt.display(),
+        ),
+    );
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("SSH_TREE_DOCUMENT_BODY"),
+            Duration::from_secs(10),
+            Duration::from_millis(30)
+        ),
+        "document was not rendered; receipt: {:?}; discovery: {:?}; screen: {}",
+        fs::read_to_string(&receipt),
+        remuda_native::client::request(
+            &remuda_native::daemon::socket_path_in(&gateway.runtime, &gateway.name),
+            &Request::WorkspaceDocument(remuda_core::protocol::WorkspaceDocumentOp::Peers)
+        ),
+        tui.screen_text()
+    );
+    wait_for("peer document receipt", Duration::from_secs(5), || {
+        fs::read(&receipt)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|receipt| receipt["status"] == "displayed")
+    });
+    tui.writer.write_all(b"\x1b").unwrap();
+    wait_for("peer document dismissed", Duration::from_secs(5), || {
+        !tui.screen_text().contains("ssh-tree-document.md")
+    });
+    tui.writer.write_all(b"q").unwrap();
+    tui.wait_for("SSH_READY", Duration::from_secs(5));
+    tui.writer.write_all(b"q").unwrap();
+    let mut exit = None;
+    wait_for("Browser terminal exit", Duration::from_secs(5), || {
+        exit = tui.child.try_wait().unwrap();
+        exit.is_some()
+    });
+    assert!(exit.unwrap().success());
+    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+}
+
+fn start_ssh_browser(gateway: &Node) -> (RemoteTui, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
     let client = gateway.root.join("client");
     fs::create_dir(&client).unwrap();
     let ssh = client.join("ssh");
@@ -1562,25 +1652,13 @@ fi
     command.env("FIXTURE_STATE", &gateway.state);
     command.env("FIXTURE_REMUDA", &gateway.binary);
     command.env("FIXTURE_NODE", &gateway.name);
-    let mut tui = RemoteTui::spawn(command, 100, 24);
+    let tui = RemoteTui::spawn(command, 100, 24);
     wait_for("SSH command", Duration::from_secs(8), || mode.exists());
     assert_eq!(
         fs::read_to_string(mode).unwrap().trim(),
         "remuda _browser-workspace"
     );
-    tui.wait_for("SSH_READY", Duration::from_secs(8));
-    tui.writer.write_all(b"u").unwrap();
-    tui.wait_for("✎ proof ›", Duration::from_secs(5));
-    tui.writer.write_all(b"client-side-line\r").unwrap();
-    tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
-    tui.writer.write_all(b"\x1cq").unwrap();
-    let mut exit = None;
-    wait_for("Browser terminal exit", Duration::from_secs(5), || {
-        exit = tui.child.try_wait().unwrap();
-        exit.is_some()
-    });
-    assert!(exit.unwrap().success());
-    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+    (tui, runtime)
 }
 
 struct RemoteTui {
@@ -3992,7 +4070,8 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda_core::WallClock;
     use remuda_native::cluster::join_line::JoinLine;
-    use remuda_native::net::join::{self, ClientTerminalInput, ClientTerminalTarget};
+    use remuda_native::net::join;
+    use remuda_native::net::paired_workspace::{PairedConnection, PairedProfile};
 
     let gateway = Node::start("ipad-gateway");
     let peer = Node::start_with_env(
@@ -4008,7 +4087,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     let doc = work.join("welcome.md");
     fs::write(&doc, b"# Peer document").unwrap();
     let url = url::Url::from_file_path(&doc).unwrap();
-    let script = r#"printf 'ready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
     let lua = format!(
         "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
         serde_json::to_string(script).unwrap(),
@@ -4043,13 +4122,18 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         assert!(output.status.success(), "{output:?}");
     }
     gateway.start_named_session("gateway-proof", "sleep 20");
-    let nodes = join::client_cluster_sessions(
-        invite.issuer_addr,
-        &invite.issuer_static_pubkey,
-        &key,
-        timestamp(),
-    )
-    .unwrap();
+    let connection = PairedConnection::new(
+        PairedProfile {
+            address: invite.issuer_addr,
+            issuer: invite.issuer_fingerprint.clone(),
+            issuer_key: invite.issuer_static_pubkey,
+            standby: None,
+            standby_fingerprint: None,
+        },
+        Arc::new(SystemWallClock::new()),
+        move || Ok(key.clone()),
+    );
+    let nodes = connection.list().unwrap();
     for node in &nodes {
         if node.issuer || node.fingerprint == peer.fingerprint() {
             let view = node
@@ -4075,106 +4159,9 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .iter()
         .find(|session| session.name == "proof")
         .unwrap();
-    let target = ClientTerminalTarget {
-        node: fingerprint,
-        name: session.name.clone(),
-        instance_id: session.instance_id.clone().unwrap(),
-    };
-    let screen = || {
-        join::client_terminal_screen(
-            invite.issuer_addr,
-            &invite.issuer_static_pubkey,
-            &key,
-            timestamp(),
-            &target,
-        )
-        .unwrap()
-    };
-    let contains = |needle: &str| match screen() {
-        Response::Sync { snapshot, .. } => snapshot
-            .rows
-            .iter()
-            .flatten()
-            .map(|run| run.text.as_str())
-            .collect::<String>()
-            .contains(needle),
-        other => panic!("unexpected iPad terminal screen: {other:?}"),
-    };
-    wait_for("peer terminal ready", Duration::from_secs(3), || {
-        contains("ready")
-    });
-    let input = ClientTerminalInput {
-        node: target.node.clone(),
-        name: target.name.clone(),
-        instance_id: target.instance_id.clone(),
-        client_id: "0123456789abcdef0123456789abcdef".into(),
-        seq: 1,
-        bytes: b"ipad-test".to_vec(),
-        line: true,
-    };
-    assert!(matches!(
-        join::client_terminal_input(
-            invite.issuer_addr,
-            &invite.issuer_static_pubkey,
-            &key,
-            timestamp(),
-            &input
-        )
-        .unwrap(),
-        Response::Ack { duplicate: false }
-    ));
-    wait_for(
-        "input reflected on iPad terminal",
-        Duration::from_secs(3),
-        || contains("received:ipad-test"),
-    );
-    for _ in 0..12 {
-        assert!(contains("received:ipad-test"));
-    }
-    let file = remuda_native::net::browser::read_session_file_using(
-        &target.name,
-        &target.instance_id,
-        url.as_str(),
-        |request| {
-            let Request::ReadSessionFile {
-                name,
-                instance_id,
-                uri,
-                offset,
-                revision,
-            } = request
-            else {
-                panic!("unexpected document request")
-            };
-            join::client_session_file(
-                invite.issuer_addr,
-                &invite.issuer_static_pubkey,
-                &key,
-                timestamp(),
-                &join::ClientSessionFile {
-                    node: target.node.clone(),
-                    name,
-                    instance_id,
-                    uri,
-                    offset,
-                    revision,
-                },
-            )
-        },
-    )
-    .unwrap();
-    assert_eq!(file, b"# Peer document");
-    use remuda_native::net::browser::{Operation, Reply};
-    let listing = |directory| {
-        join::client_drive(
-            invite.issuer_addr,
-            &invite.issuer_static_pubkey,
-            &key,
-            timestamp(),
-            &Operation::List { directory },
-        )
-        .unwrap()
-    };
+    check_paired_session(&connection, &fingerprint, session, &url);
+    use remuda_native::net::browser::Reply;
+    let listing = |directory| connection.list_drive(directory, None).unwrap();
     assert!(matches!(listing(None), Reply::Denied));
     let file_path = gateway.root.join("drive.md");
     fs::write(&file_path, b"# Shared Drive document").unwrap();
@@ -4202,24 +4189,10 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         Reply::Denied
     ));
     assert_eq!(
-        join::client_read_drive(
-            invite.issuer_addr,
-            &invite.issuer_static_pubkey,
-            &key,
-            timestamp(),
-            "remuda:///shared/drive.md"
-        )
-        .unwrap(),
+        connection.read_drive("remuda:///shared/drive.md").unwrap(),
         b"# Shared Drive document"
     );
-    assert!(join::client_read_drive(
-        invite.issuer_addr,
-        &invite.issuer_static_pubkey,
-        &key,
-        timestamp(),
-        "remuda:///other/private.md"
-    )
-    .is_err());
+    assert!(connection.read_drive("remuda:///other/private.md").is_err());
     fs::write(
         policy_dir.join("ipad-drive.json"),
         br#"{"directory":"remuda:///"}"#,
@@ -4237,15 +4210,66 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .iter()
         .any(|entry| entry.name == "other" && entry.is_directory));
     assert_eq!(
-        join::client_read_drive(
-            invite.issuer_addr,
-            &invite.issuer_static_pubkey,
-            &key,
-            timestamp(),
-            "remuda:///other/private.md"
-        )
-        .unwrap(),
+        connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
+    );
+}
+
+fn check_paired_session(
+    connection: &remuda_native::net::paired_workspace::PairedConnection,
+    fingerprint: &str,
+    session: &remuda_native::net::join::ClientSession,
+    url: &url::Url,
+) {
+    use remuda_native::strict_input::InputTransport;
+
+    let instance = session.instance_id.as_ref().unwrap();
+    let mut terminal = connection
+        .bind(Some(fingerprint), &session.name, instance)
+        .unwrap();
+    assert_eq!(terminal.source_node(), fingerprint);
+    let contains = |screen: Response, needle: &str| match screen {
+        Response::StyledScreen { rows, .. } => rows
+            .iter()
+            .flatten()
+            .map(|run| run.text.as_str())
+            .collect::<String>()
+            .contains(needle),
+        other => panic!("unexpected workspace terminal screen: {other:?}"),
+    };
+    wait_for("peer terminal ready", Duration::from_secs(3), || {
+        contains(terminal.capture(0).unwrap(), "ready")
+    });
+    assert!(matches!(terminal.send(&Request::InstanceMouseState {
+        name: session.name.clone(), instance_id: instance.clone(),
+    }).unwrap(), Response::MouseState(state) if state.encoding == remuda_core::agent::MouseEncoding::Sgr));
+    let mut input = Request::RemoteInputLine {
+        name: session.name.clone(),
+        instance_id: "stale-instance".into(),
+        client_id: "0123456789abcdef0123456789abcdef".into(),
+        seq: 1,
+        bytes: b"ipad-test".to_vec(),
+    };
+    assert_eq!(terminal.send(&input).unwrap(), Response::WrongInstance);
+    let Request::RemoteInputLine { instance_id, .. } = &mut input else {
+        unreachable!()
+    };
+    instance_id.clone_from(instance);
+    assert_eq!(
+        terminal.send(&input).unwrap(),
+        Response::Ack { duplicate: false }
+    );
+    wait_for(
+        "input reflected on iPad terminal",
+        Duration::from_secs(3),
+        || contains(terminal.capture(0).unwrap(), "received:ipad-test"),
+    );
+    for _ in 0..12 {
+        assert!(contains(terminal.capture(0).unwrap(), "received:ipad-test"));
+    }
+    assert_eq!(
+        terminal.read_session_file(url.as_str()).unwrap(),
+        b"# Peer document"
     );
 }
 
@@ -5742,6 +5766,11 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
         )
     };
     assert_eq!(request(capture("stale-instance")), Response::WrongInstance);
+    let mouse = |instance_id: &str| {
+        operation(serde_json::json!({"MouseState": {"name": "proof", "instance_id": instance_id}}))
+    };
+    assert_eq!(request(mouse("stale-instance")), Response::WrongInstance);
+    assert!(matches!(request(mouse(instance)), Response::MouseState(_)));
     wait_for("SSH peer screen", Duration::from_secs(3), || {
         matches!(
             request(capture(instance)),
@@ -5752,6 +5781,7 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
         )
     });
     check_ssh_peer_controls(&peer, &fingerprint, instance, &mut request);
+    check_ssh_peer_close(&peer, &fingerprint, &mut request);
     check_ssh_node_operations(&gateway, &peer, &fingerprint, instance, &mut request);
     assert!(matches!(
         request(serde_json::to_value(Request::List).unwrap()),
@@ -5759,6 +5789,35 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
     ));
     drop(input);
     assert!(workspace.wait().unwrap().success());
+}
+
+fn check_ssh_peer_close(
+    peer: &Node,
+    fingerprint: &str,
+    request: &mut impl FnMut(serde_json::Value) -> Response,
+) {
+    peer.start_named_session("close-proof", "sleep 60");
+    let operation = |operation| serde_json::json!({"WorkspacePeer": {"Session": {"peer": fingerprint, "operation": operation}}});
+    let Response::Sessions(rows) = request(operation(serde_json::json!("List"))) else {
+        panic!("expected the peer catalog")
+    };
+    let instance = rows
+        .into_iter()
+        .find(|row| row.name == "close-proof")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let close = |instance_id: &str, confirm| {
+        operation(
+            serde_json::json!({"Close": {"name": "close-proof", "instance_id": instance_id, "confirm": confirm}}),
+        )
+    };
+    assert!(matches!(
+        request(close(&instance, false)),
+        Response::Error(_)
+    ));
+    assert!(matches!(request(close("stale", true)), Response::Error(_)));
+    assert_eq!(request(close(&instance, true)), Response::Ok);
 }
 
 fn check_ssh_node_operations(

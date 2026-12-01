@@ -9,7 +9,7 @@ const USAGE: &str =
 pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode {
     if matches!(args, ["-h" | "--help" | "help"]) {
         println!(
-            "{USAGE}\n\nWithout a host, open the local workspace or choose a remote host on macOS or Windows. With a host, browse the gateway daemon’s sessions through SSH without starting a local daemon. Use --gui for the graphical client.\nThe remote login account must have remuda on its PATH and a running daemon. Older versions without the workspace helper open the remote terminal interface. An SSH config alias is accepted."
+            "{USAGE}\n\nWithout a host, open the local workspace or choose a remote host on macOS or Windows. With a host, browse sessions through SSH without starting a local daemon. Press F6 or c to open the cluster tree on a clustered gateway. Use --gui for the graphical client.\nThe remote login account must have remuda on its PATH and a running daemon. Older versions without the workspace helper open the remote terminal interface. An SSH config alias is accepted."
         );
         return ExitCode::SUCCESS;
     }

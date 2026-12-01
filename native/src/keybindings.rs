@@ -77,19 +77,19 @@ fn validate(context: &str, key: &str, action: Option<&str>) -> Result<String, St
         return Err(format!("unknown action: {}", action.unwrap()));
     }
     let event = normalize_event(parse_key(key)?);
-    // Legacy browse handlers ignore most modifiers. Reserve their entire
-    // event code until each command has migrated to the registry.
+    // Legacy browse handlers ignore most modifiers. Plain `c` can be rebound;
+    // Ctrl-C still belongs to the legacy quit handler.
     if context == LIST_CONTEXT
-        && matches!(
+        && (matches!(
             event.code,
-            KeyCode::Char('c' | 'q' | 'k' | 'j' | 'h' | 'n' | 'x' | 'y' | 'v' | 'p' | 'i')
+            KeyCode::Char('q' | 'k' | 'j' | 'h' | 'n' | 'x' | 'y' | 'v' | 'p' | 'i')
                 | KeyCode::Up
                 | KeyCode::Down
                 | KeyCode::PageUp
                 | KeyCode::PageDown
                 | KeyCode::End
                 | KeyCode::Enter
-        )
+        ) || (event.code == KeyCode::Char('c') && !event.modifiers.is_empty()))
     {
         return Err(format!("key conflicts with a legacy browse command: {key}"));
     }

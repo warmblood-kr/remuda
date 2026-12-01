@@ -42,7 +42,7 @@ struct Document {
 
 enum DriveSource {
     #[cfg(target_os = "ios")]
-    Paired(crate::ipad_pairing::PairedDrive),
+    Paired(remuda_native::net::paired_workspace::PairedConnection),
     Remote(Arc<Client>),
     Local,
     Workspace(DeliveryConnection),
@@ -57,7 +57,7 @@ impl DriveSource {
                 })
             }
             #[cfg(target_os = "ios")]
-            Self::Paired(drive) => return drive.read(uri),
+            Self::Paired(drive) => return drive.read_drive(uri).map_err(|error| error.to_string()),
             Self::Remote(client) => client.read_file(uri),
             Self::Local => remuda_native::net::browser::read_local_drive(uri),
         }
@@ -77,10 +77,14 @@ impl DriveSource {
                 }
             }
             #[cfg(target_os = "ios")]
-            Self::Paired(drive) => drive.list(&match after {
-                Some(after) => Operation::ListMore { directory, after },
-                None => Operation::List { directory },
-            }),
+            Self::Paired(drive) => match drive.list_drive(directory, after) {
+                Ok(Reply::Directory(listing)) => Ok(listing),
+                Ok(Reply::Denied) => {
+                    Err("This node has not shared that Drive folder with the iPad.".into())
+                }
+                Ok(_) => Err("Could not load Drive.".into()),
+                Err(error) => Err(error.to_string()),
+            },
             Self::Remote(client) => list(
                 client,
                 match after {
@@ -100,7 +104,7 @@ impl DriveSource {
 #[derive(Clone)]
 enum FileLinkOrigin {
     #[cfg(target_os = "ios")]
-    Paired(crate::ipad_pairing::PairedTransport),
+    Paired(remuda_native::net::paired_workspace::BoundPairedSession),
     Local,
     ClusterPeer {
         peer: String,
@@ -575,7 +579,7 @@ impl Browser {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn paired(
-        drive: crate::ipad_pairing::PairedDrive,
+        drive: remuda_native::net::paired_workspace::PairedConnection,
         focus: FocusHandle,
         cx: &mut App,
     ) -> Self {
@@ -1973,7 +1977,7 @@ impl Drop for Browser {
 #[derive(Clone)]
 enum DeliveryConnection {
     #[cfg(target_os = "ios")]
-    Paired(crate::ipad_pairing::PairedDrive),
+    Paired(remuda_native::net::paired_workspace::PairedConnection),
     Unsupported,
     Local,
     Ssh(crate::ssh_workspace::SshWorkspace),
@@ -2108,7 +2112,10 @@ impl DeliveryConnection {
                 let Self::Paired(drive) = via.as_ref() else {
                     unreachable!()
                 };
-                FileLinkOrigin::Paired(drive.document_source(origin))
+                drive
+                    .bind_document(origin)
+                    .map(FileLinkOrigin::Paired)
+                    .ok_or_else(|| String::from("Document source is not connected."))?
             }
             Self::Peer { fingerprint, .. } if fingerprint == &origin.node => {
                 FileLinkOrigin::WorkspacePeer {
@@ -2119,7 +2126,10 @@ impl DeliveryConnection {
                 }
             }
             #[cfg(target_os = "ios")]
-            Self::Paired(drive) => FileLinkOrigin::Paired(drive.document_source(origin)),
+            Self::Paired(drive) => drive
+                .bind_document(origin)
+                .map(FileLinkOrigin::Paired)
+                .ok_or_else(|| String::from("Document source is not connected."))?,
             Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
                 return Err(String::from("Document source is not connected.").into())
             }
@@ -2207,7 +2217,7 @@ impl DocumentAccess {
             },
             #[cfg(target_os = "ios")]
             (DeliveryConnection::Paired(drive), peer) => drive
-                .terminal_file_source(peer, name, id)
+                .bind(peer, name, id)
                 .map_or(FileLinkOrigin::Unavailable, FileLinkOrigin::Paired),
             _ => FileLinkOrigin::Unavailable,
         }
@@ -2385,7 +2395,9 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         #[cfg(target_os = "ios")]
         FileLinkOrigin::Paired(transport) => (
             Some(transport.source_node().to_owned()),
-            transport.read_session_file(url.as_str())?,
+            transport
+                .read_session_file(url.as_str())
+                .map_err(|error| error.to_string())?,
         ),
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };

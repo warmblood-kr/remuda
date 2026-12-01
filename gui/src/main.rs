@@ -30,8 +30,6 @@ mod live_session;
 mod macos_lifecycle;
 #[cfg(any(target_os = "macos", windows))]
 mod native_document;
-#[cfg(any(target_os = "ios", test))]
-mod paired_route;
 mod preview;
 mod terminal_view;
 mod theme;
@@ -140,6 +138,8 @@ struct Session {
     alive: bool,
     unavailable: bool,
     #[serde(default)]
+    mouse_tracking: bool,
+    #[serde(default)]
     decoration: Option<SessionDecoration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     leader: Option<remuda_core::registry::TeamLeader>,
@@ -217,6 +217,7 @@ fn session_rows(
                 instance_id: row.instance_id,
                 alive: row.alive,
                 unavailable: row.unavailable,
+                mouse_tracking: row.mouse_tracking,
                 decoration,
                 leader: team.and_then(|team| team.leader),
             }
@@ -451,7 +452,6 @@ struct LocalGui {
     resize_start: Option<(f32, f32)>,
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
-    node_status: Option<cluster_status::ClusterStatus>,
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
@@ -538,7 +538,6 @@ impl LocalGui {
             resize_start: None,
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
-            node_status: None,
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
@@ -717,7 +716,7 @@ impl LocalGui {
         self.selection
             .as_ref()
             .and_then(|s| s.peer.as_deref())
-            .and_then(|fp| self.catalog_state.peer_status.get(fp))
+            .and_then(|fp| self.catalog_state.peer_status(fp))
             .is_some_and(|status| {
                 matches!(
                     status.state,
@@ -981,6 +980,11 @@ impl LocalGui {
         let (limit, mouse_reporting) = self.preview.as_ref().map_or((0, false), |screen| {
             (screen.scrollback_len, screen.mouse_reporting)
         });
+        let mouse_reporting = mouse_reporting
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| self.catalog_state.mouse_tracking(selection));
         let lines = self.terminal_scroll.wheel_lines(event.delta);
         if lines == 0 {
             return;
@@ -1021,16 +1025,7 @@ impl LocalGui {
         self.drain();
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
-        let was_offline = self.selected_peer_offline();
-        if let Some(status) = &self.node_status {
-            self.catalog_state.peer_status = status.snapshot();
-        }
         let offline = self.selected_peer_offline();
-        if was_offline && !offline {
-            if let Some(fp) = self.selection.as_ref().and_then(|s| s.peer.clone()) {
-                self.refresh_peer(fp);
-            }
-        }
         if self.live.is_some()
             && (offline
                 || self.preview_failed
@@ -1218,7 +1213,15 @@ impl LocalGui {
         match peer {
             None => self.local_expanded = expanded,
             Some(fp) if expanded && self.peer_current(&fp) => {
-                if self.expanded_peers.insert(fp.clone()) {
+                if self.expanded_peers.insert(fp.clone())
+                    && self
+                        .catalog_state
+                        .remote_sessions
+                        .get(&fp)
+                        .is_none_or(|peer| {
+                            !peer.rows.is_current() && peer.refresh.active().is_none()
+                        })
+                {
                     self.refresh_peer(fp);
                 }
             }
@@ -1757,7 +1760,6 @@ fn open_workspace(
                             };
                             gui.documents =
                                 Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
-                            gui.node_status = cluster_status::ClusterStatus::start().ok();
                         }
                     }
 
@@ -2325,6 +2327,9 @@ mod tests {
         let peer = &gui.catalog_state.remote_sessions["a"];
         assert!(!peer.rows.is_current() && !peer.loading);
         assert_eq!(peer.rows[0].name, "proof");
+        let status = gui.catalog_state.peer_status("a").unwrap();
+        assert_eq!(status.state, cluster_status::Reachability::Connecting);
+        assert!(status.last_updated_at.is_some());
     }
 
     #[test]
@@ -2655,6 +2660,7 @@ mod tests {
             instance_id: Some("instance".into()),
             alive: true,
             unavailable: false,
+            mouse_tracking: false,
             decoration: None,
             leader: None,
         }

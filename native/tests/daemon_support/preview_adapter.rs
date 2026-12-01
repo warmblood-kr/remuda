@@ -1,5 +1,5 @@
 //! Headless GUI boundary proof; plain text only, no input or attachment.
-use remuda_native::session_preview::{capture, IdentityPolicy};
+use remuda_native::session_preview::{capture, CaptureIdentity, PreviewOutput};
 use remuda_native::tui::SessionPort;
 
 pub fn preview<P: SessionPort + ?Sized>(
@@ -7,8 +7,15 @@ pub fn preview<P: SessionPort + ?Sized>(
     name: &str,
     instance: &str,
 ) -> Result<String, String> {
-    let frame = capture(port, name, Some(instance), 0, IdentityPolicy::Strict)
-        .map_err(|error| error.to_string())?;
+    let frame = capture(
+        port,
+        name,
+        Some(instance),
+        0,
+        CaptureIdentity::Exact,
+        PreviewOutput::Compact,
+    )
+    .map_err(|error| error.to_string())?;
     let mut text = String::new();
     for row in frame.cells {
         for cell in row {

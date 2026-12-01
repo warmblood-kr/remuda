@@ -1,13 +1,14 @@
 use crate::net::browser::{
     read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
-    DocumentRequest, DriveReadError, Operation, Outcome, Reply,
+    DocumentRequest, DriveListing, DriveReadError, Operation, Outcome, Reply,
 };
 use crate::net::workspace_documents::{self, DocumentSource, Receipt};
 use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 
@@ -28,10 +29,10 @@ impl Subscription {
     }
 
     pub(crate) fn ssh(workspace: crate::ssh_workspace::SshWorkspace) -> Self {
-        Self::subscribe(TerminalConnection::Ssh(workspace), Scope::Local)
+        Self::subscribe(TerminalConnection::ssh(workspace), Scope::Local)
     }
 
-    fn subscribe(connection: TerminalConnection, scope: Scope) -> Self {
+    pub(crate) fn subscribe(connection: TerminalConnection, scope: Scope) -> Self {
         let (loaded, documents) = mpsc::sync_channel(1);
         let (receipts, results) = mpsc::channel();
         workspace_documents::subscribe(
@@ -117,16 +118,134 @@ struct TerminalDocuments {
 }
 
 #[derive(Clone)]
-enum TerminalConnection {
+pub(crate) enum TerminalConnection {
     Daemon(PathBuf),
-    Ssh(crate::ssh_workspace::SshWorkspace),
+    Ssh {
+        workspace: crate::ssh_workspace::SshWorkspace,
+        peer_poll: Arc<Mutex<()>>,
+    },
 }
 
 impl TerminalConnection {
+    pub(crate) fn ssh(workspace: crate::ssh_workspace::SshWorkspace) -> Self {
+        Self::Ssh {
+            workspace,
+            peer_poll: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn workspace(&self, peer: Option<&str>, operation: WorkspaceDocumentOp) -> io::Result<Reply> {
+        let _poll = match (self, peer, &operation) {
+            (Self::Ssh { peer_poll, .. }, Some(_), WorkspaceDocumentOp::Poll { .. }) => {
+                match peer_poll.try_lock() {
+                    Ok(guard) => Some(guard),
+                    Err(_) => return Ok(Reply::Event(None)),
+                }
+            }
+            _ => None,
+        };
+        let polling = matches!(operation, WorkspaceDocumentOp::Poll { .. });
+        let request = match peer {
+            Some(peer) => Request::WorkspacePeerDocument {
+                peer: peer.to_owned(),
+                operation,
+            },
+            None => Request::WorkspaceDocument(operation),
+        };
+        match self.request(&request) {
+            Err(error) if polling && crate::ssh_workspace::is_queue_refusal(&error) => {
+                // The peer was never contacted. Keep the ordinary poll cadence
+                // so local contention cannot expire the live subscription.
+                Ok(Reply::Event(None))
+            }
+            result => workspace_documents::decode_reply(result?),
+        }
+    }
+
+    pub(crate) fn list_drive(
+        &self,
+        directory: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<DriveListing, DriveReadError> {
+        match self {
+            Self::Daemon(_) => crate::net::browser::list_local_drive(directory, after),
+            Self::Ssh { .. } => match self.workspace(
+                None,
+                WorkspaceDocumentOp::List {
+                    directory: directory.map(ToOwned::to_owned),
+                    after: after.map(ToOwned::to_owned),
+                },
+            ) {
+                Ok(Reply::Directory(listing)) => Ok(listing),
+                Ok(Reply::Denied) => Err(DriveReadError::Denied),
+                _ => Err(DriveReadError::Unavailable),
+            },
+        }
+    }
+
+    pub(crate) fn read_drive(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
+        match self {
+            Self::Daemon(_) => crate::net::browser::read_local_drive(uri),
+            Self::Ssh { .. } => read_workspace_document_using(uri, MAX_TEXT_BYTES, |operation| {
+                self.workspace(None, operation)
+            }),
+        }
+    }
+
+    pub(crate) fn read_peer_file(
+        &self,
+        peer: &str,
+        name: &str,
+        instance: &str,
+        uri: &str,
+        max: u64,
+    ) -> Result<Vec<u8>, DriveReadError> {
+        match self {
+            Self::Daemon(_) => read_cluster_session_file_limit(peer, name, instance, uri, max),
+            Self::Ssh { .. } => {
+                read_session_file_using_limit(name, instance, uri, max, |request| {
+                    let Request::ReadSessionFile {
+                        name,
+                        instance_id,
+                        uri,
+                        offset,
+                        revision,
+                    } = request
+                    else {
+                        return Err(io::Error::other("unexpected linked-file request"));
+                    };
+                    self.request(&Request::WorkspacePeerDocument {
+                        peer: peer.to_owned(),
+                        operation: WorkspaceDocumentOp::ReadSessionChunk {
+                            name,
+                            instance_id,
+                            uri,
+                            offset,
+                            revision,
+                        },
+                    })
+                })
+            }
+        }
+    }
+
     fn request(&self, request: &Request) -> io::Result<remuda_core::protocol::Response> {
         match self {
             Self::Daemon(socket) => workspace_documents::daemon_request(socket, request),
-            Self::Ssh(workspace) => workspace.request(request),
+            Self::Ssh { workspace, .. } => {
+                let deadline = Instant::now() + Duration::from_millis(250);
+                loop {
+                    match workspace.request(request) {
+                        Err(error)
+                            if crate::ssh_workspace::is_queue_refusal(&error)
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        result => return result,
+                    }
+                }
+            }
         }
     }
 
@@ -139,21 +258,14 @@ impl TerminalConnection {
                 .ok()
                 .flatten()
                 .is_some_and(|(identity, _)| identity.node_fp == origin),
-            Self::Ssh(workspace) => workspace.source_node() == Some(origin),
+            Self::Ssh { workspace, .. } => workspace.source_node() == Some(origin),
         }
     }
 }
 
 impl TerminalDocuments {
     fn workspace(&self, operation: WorkspaceDocumentOp) -> io::Result<Reply> {
-        let request = match &self.peer {
-            Some(peer) => Request::WorkspacePeerDocument {
-                peer: peer.clone(),
-                operation,
-            },
-            None => Request::WorkspaceDocument(operation),
-        };
-        workspace_documents::decode_reply(self.connection.request(&request)?)
+        self.connection.workspace(self.peer.as_deref(), operation)
     }
 
     fn read_file(&self, request: &DocumentRequest) -> Result<Vec<u8>, DriveReadError> {
@@ -164,7 +276,7 @@ impl TerminalDocuments {
             if peer != &origin.node {
                 return Err(DriveReadError::Denied);
             }
-            return read_cluster_session_file_limit(
+            return self.connection.read_peer_file(
                 peer,
                 &origin.session,
                 &origin.instance_id,

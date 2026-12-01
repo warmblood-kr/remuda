@@ -20,6 +20,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug)]
+enum QueueRefusal {
+    Busy,
+    Expired,
+}
+
+impl std::fmt::Display for QueueRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Busy => "SSH workspace busy",
+            Self::Expired => "SSH request expired in queue",
+        })
+    }
+}
+
+impl std::error::Error for QueueRefusal {}
+
+pub(crate) fn is_queue_refusal(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<QueueRefusal>())
+}
+
 struct Job {
     request: Vec<u8>,
     cancelled: Option<Arc<AtomicBool>>,
@@ -268,7 +291,16 @@ impl SshWorkspace {
     }
 
     pub fn peers(&self) -> Result<Vec<WorkspacePeerInfo>, String> {
-        match self.request_workspace_peer(WorkspacePeerOp::Directory) {
+        self.peers_with_timeout(WORKSPACE_TIMEOUT)
+    }
+
+    pub(crate) fn peers_with_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<Vec<WorkspacePeerInfo>, String> {
+        let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Directory);
+        let frame = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+        match self.dispatch_frame_with_timeout(frame, None, timeout) {
             Ok(Response::Value(directory)) => {
                 serde_json::from_str(&directory).map_err(|error| error.to_string())
             }
@@ -351,55 +383,71 @@ impl SshWorkspace {
 /// ordered-input port as an admitted cluster node.
 impl crate::tui::PeerLink for SshWorkspace {
     fn send(&self, request: &Request, timeout: Duration) -> io::Result<Response> {
-        let guarded_line;
-        let request = if let Request::InputLine {
-            name,
-            instance_id,
-            client_id,
-            seq,
-            bytes,
-        } = request
-        {
-            guarded_line = Request::RemoteInputLine {
-                name: name.clone(),
-                instance_id: instance_id.clone(),
-                client_id: client_id.clone(),
-                seq: *seq,
-                bytes: bytes.clone(),
-            };
-            &guarded_line
-        } else {
-            request
-        };
+        let guarded_line = guarded_ssh_line(request);
+        let request = guarded_line.as_ref().unwrap_or(request);
         let frames = serde_json::to_vec(request)?;
         let result = self.dispatch_frame_with_timeout(frames, None, timeout);
+        if matches!(request, Request::Close { .. }) {
+            return Ok(ssh_close_reply(result));
+        }
         if !matches!(
             request,
             Request::Input { .. } | Request::RemoteInputLine { .. }
         ) {
             return result;
         }
-        match result {
-            Ok(
-                response @ (Response::Ack { .. }
-                | Response::Busy
-                | Response::RateLimited
-                | Response::WrongInstance
-                | Response::RemoteControlDisabled),
-            ) => Ok(response),
-            // These exact front refusals preceded any dispatch. Use the existing
-            // unsupported reply the common composer recognizes.
-            Ok(Response::Error(reason))
-                if matches!(request, Request::RemoteInputLine { .. })
-                    && reason == "request is not available to the workspace" =>
-            {
-                Ok(Response::error(crate::cluster_tui::INVALID_REMOTE_REQUEST))
-            }
-            // Any other answer could have been lost after the write reached the
-            // remote daemon. Never let the common line queue replay it.
-            _ => Ok(Response::Uncertain),
-        }
+        Ok(ssh_input_reply(request, result))
     }
+}
+
+/// An SSH write missing its definitive reply must never be replayed by an
+/// input queue. Busy and rate-limit responses prove the write did not start.
+pub(crate) fn ssh_input_reply(request: &Request, result: io::Result<Response>) -> Response {
+    match result {
+        Ok(response) if response.input_receipt().is_some() => response,
+        // These exact front refusals preceded any dispatch. Use the existing
+        // unsupported reply the common composer recognizes.
+        Ok(Response::Error(reason))
+            if matches!(request, Request::RemoteInputLine { .. })
+                && reason == "request is not available to the workspace" =>
+        {
+            Response::error(crate::cluster_tui::INVALID_REMOTE_REQUEST)
+        }
+        Err(error) if is_queue_refusal(&error) => Response::Busy,
+        // Any other answer could have been lost after the write reached the
+        // remote daemon. Never let the common line queue replay it.
+        _ => Response::Uncertain,
+    }
+}
+
+pub(crate) fn ssh_close_reply(result: io::Result<Response>) -> Response {
+    match result {
+        Ok(reply) => reply,
+        Err(error) if is_queue_refusal(&error) => Response::Busy,
+        Err(_) => Response::Uncertain,
+    }
+}
+
+/// Both SSH terminal paths preserve the batch identity but use the guarded
+/// remote line variant expected by the helper.
+pub(crate) fn guarded_ssh_line(request: &Request) -> Option<Request> {
+    let Request::InputLine {
+        name,
+        instance_id,
+        client_id,
+        seq,
+        bytes,
+    } = request
+    else {
+        return None;
+    };
+    Some(Request::RemoteInputLine {
+        name: name.clone(),
+        instance_id: instance_id.clone(),
+        client_id: client_id.clone(),
+        seq: *seq,
+        bytes: bytes.clone(),
+    })
 }
 
 fn stop_child(child: &Mutex<Child>) {
@@ -486,7 +534,7 @@ fn dispatch_job(
     })
     .map_err(|error| match error {
         mpsc::TrySendError::Full(_) => {
-            io::Error::new(io::ErrorKind::WouldBlock, "SSH workspace busy")
+            io::Error::new(io::ErrorKind::WouldBlock, QueueRefusal::Busy)
         }
         mpsc::TrySendError::Disconnected(_) => {
             io::Error::new(io::ErrorKind::BrokenPipe, "SSH workspace unavailable")
@@ -497,7 +545,7 @@ fn dispatch_job(
         Err(mpsc::RecvTimeoutError::Timeout) => {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "SSH request expired in queue",
+                QueueRefusal::Expired,
             ));
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -534,7 +582,7 @@ fn serve_jobs(incoming: mpsc::Receiver<Job>, mut run: impl FnMut(&[u8]) -> io::R
         let refusal = if Instant::now() >= job.queued_until {
             Some(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "SSH request expired in queue",
+                QueueRefusal::Expired,
             ))
         } else if job
             .cancelled
@@ -571,37 +619,44 @@ impl InputTransport for SshInput {
         let Some(peer) = &self.peer else {
             return self.workspace.dispatch(request, cancelled);
         };
-        let line = matches!(request, Request::RemoteInputLine { .. });
-        let (Request::Input {
-            name,
-            instance_id,
-            client_id,
-            seq,
-            bytes,
-        }
-        | Request::RemoteInputLine {
-            name,
-            instance_id,
-            client_id,
-            seq,
-            bytes,
-        }) = request
-        else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not an SSH input request",
-            ));
-        };
-        let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Session {
-            peer: peer.clone(),
-            operation: WorkspacePeerSessionOp::Input {
+        let operation = match request {
+            Request::InstanceMouseState { name, instance_id } => {
+                WorkspacePeerSessionOp::MouseState {
+                    name: name.clone(),
+                    instance_id: instance_id.clone(),
+                }
+            }
+            Request::Input {
+                name,
+                instance_id,
+                client_id,
+                seq,
+                bytes,
+            }
+            | Request::RemoteInputLine {
+                name,
+                instance_id,
+                client_id,
+                seq,
+                bytes,
+            } => WorkspacePeerSessionOp::Input {
                 name: name.clone(),
                 instance_id: instance_id.clone(),
                 client_id: client_id.clone(),
                 seq: *seq,
                 bytes: bytes.clone(),
-                line,
+                line: matches!(request, Request::RemoteInputLine { .. }),
             },
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not an SSH input request",
+                ))
+            }
+        };
+        let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Session {
+            peer: peer.clone(),
+            operation,
         });
         self.workspace
             .dispatch_frame(serde_json::to_vec(&request)?, cancelled)

@@ -4,12 +4,18 @@ use remuda_core::agent::{Cursor, Size, StyledCell};
 use remuda_core::protocol::{expand_runs, Response, StyledRun};
 use std::{fmt, io, sync::Arc};
 
-/// Compatibility applies the TUI's historical local/remote distinction.
-/// Strict requires proof of the selected instance on every node.
+/// The proof a connector requires for a read-only capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdentityPolicy {
-    TuiCompatible,
-    Strict,
+pub enum CaptureIdentity {
+    Exact,
+    TrustedLocalLegacy,
+}
+
+/// Allocation and cursor rules for the display consuming the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewOutput {
+    Compact,
+    Terminal,
 }
 
 /// Bounded reasons shared by capture adapters and GUI workers.
@@ -118,16 +124,16 @@ impl std::error::Error for CaptureFailure {}
 #[derive(Debug)]
 pub struct CaptureError {
     pub failure: CaptureFailure,
-    /// The TUI retains its historical diagnostics. GUI consumers display the
+    /// Terminal consumers retain their historical diagnostics. Compact consumers display the
     /// bounded failure category and never forward these strings to workers.
-    tui_detail: Option<String>,
+    terminal_detail: Option<String>,
 }
 
 impl CaptureError {
     fn detail(failure: CaptureFailure, detail: String) -> Self {
         Self {
             failure,
-            tui_detail: Some(detail),
+            terminal_detail: Some(detail),
         }
     }
 }
@@ -136,14 +142,18 @@ impl From<CaptureFailure> for CaptureError {
     fn from(failure: CaptureFailure) -> Self {
         Self {
             failure,
-            tui_detail: None,
+            terminal_detail: None,
         }
     }
 }
 
 impl fmt::Display for CaptureError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.tui_detail.as_deref().unwrap_or(self.failure.message()))
+        formatter.write_str(
+            self.terminal_detail
+                .as_deref()
+                .unwrap_or(self.failure.message()),
+        )
     }
 }
 
@@ -165,12 +175,14 @@ pub fn capture<P: SessionPort + ?Sized>(
     name: &str,
     expected: Option<&str>,
     scrollback: usize,
-    policy: IdentityPolicy,
+    identity: CaptureIdentity,
+    output: PreviewOutput,
 ) -> Result<PreviewFrame, CaptureError> {
     decode_capture(
         port.capture_instance(name, expected, scrollback),
         expected,
-        policy,
+        identity,
+        output,
         port.remote_node().is_some(),
     )
 }
@@ -179,7 +191,8 @@ pub fn capture<P: SessionPort + ?Sized>(
 pub fn decode_capture(
     response: std::io::Result<Response>,
     expected: Option<&str>,
-    policy: IdentityPolicy,
+    identity: CaptureIdentity,
+    output: PreviewOutput,
     remote: bool,
 ) -> Result<PreviewFrame, CaptureError> {
     match response {
@@ -192,39 +205,14 @@ pub fn decode_capture(
             instance_id,
             output_version,
         }) => {
-            let rejected = match policy {
-                IdentityPolicy::TuiCompatible => {
-                    remote && (expected.is_none() || instance_id.as_deref() != expected)
-                }
-                IdentityPolicy::Strict => expected
-                    .filter(|id| !id.is_empty())
-                    .is_none_or(|id| instance_id.as_deref() != Some(id)),
-            };
-            if rejected {
-                let failure = if instance_id.as_deref().is_some_and(|id| !id.is_empty())
-                    && expected.is_some_and(|id| !id.is_empty())
-                {
-                    CaptureFailure::Replaced
-                } else {
-                    CaptureFailure::UnverifiedInstance
-                };
-                return Err(match policy {
-                    IdentityPolicy::Strict => failure.into(),
-                    IdentityPolicy::TuiCompatible => CaptureError::detail(
-                        failure,
-                        "peer could not prove the selected preview instance".into(),
-                    ),
-                });
-            }
-            let cells = expand_preview_rows(&rows, &wrapped, policy, remote)
+            verify_identity(expected, instance_id.as_deref(), identity, remote)?;
+            let cells = expand_preview_rows(&rows, &wrapped, output, remote)
                 .map_err(|_| CaptureFailure::TooLarge)?;
             Ok(PreviewFrame {
                 cells,
                 wrapped,
-                // Strict previews are currently text-only. The wire cursor is
-                // untrusted and its scrollback/display-column mapping has not
-                // been established here, so do not pass it to GUI consumers.
-                cursor: if policy == IdentityPolicy::Strict {
+                // Compact frames do not preserve the terminal's cursor layout.
+                cursor: if output == PreviewOutput::Compact {
                     Cursor {
                         row: 0,
                         col: 0,
@@ -241,29 +229,45 @@ pub fn decode_capture(
         }
         Ok(response) => {
             let failure = CaptureFailure::from_reply(&response);
-            Err(match (policy, response) {
-                (IdentityPolicy::TuiCompatible, Response::Error(reason)) => {
+            Err(match (output, response) {
+                (PreviewOutput::Terminal, Response::Error(reason)) => {
                     CaptureError::detail(failure, reason)
                 }
-                (IdentityPolicy::TuiCompatible, other) => {
+                (PreviewOutput::Terminal, other) => {
                     CaptureError::detail(failure, format!("Ok({other:?})"))
                 }
-                (IdentityPolicy::Strict, _) => failure.into(),
+                (PreviewOutput::Compact, _) => failure.into(),
             })
         }
         Err(error) => {
             let failure = CaptureFailure::from_io(&error);
-            Err(match (policy, failure) {
+            Err(match (output, failure) {
                 (
-                    IdentityPolicy::TuiCompatible,
+                    PreviewOutput::Terminal,
                     CaptureFailure::Replaced | CaptureFailure::UnverifiedInstance,
                 ) => failure.into(),
-                (IdentityPolicy::TuiCompatible, _) => {
+                (PreviewOutput::Terminal, _) => {
                     CaptureError::detail(failure, format!("Err({error:?})"))
                 }
-                (IdentityPolicy::Strict, _) => failure.into(),
+                (PreviewOutput::Compact, _) => failure.into(),
             })
         }
+    }
+}
+
+fn verify_identity(
+    expected: Option<&str>,
+    actual: Option<&str>,
+    identity: CaptureIdentity,
+    remote: bool,
+) -> Result<(), CaptureFailure> {
+    let expected = expected.filter(|id| !id.is_empty());
+    let actual = actual.filter(|id| !id.is_empty());
+    match (expected, actual) {
+        (Some(expected), Some(actual)) if expected == actual => Ok(()),
+        (Some(_), Some(_)) => Err(CaptureFailure::Replaced),
+        _ if !remote && identity == CaptureIdentity::TrustedLocalLegacy => Ok(()),
+        _ => Err(CaptureFailure::UnverifiedInstance),
     }
 }
 
@@ -272,7 +276,7 @@ pub fn decode_capture(
 pub(crate) fn expand_preview_rows(
     rows: &[Vec<StyledRun>],
     wrapped: &[bool],
-    policy: IdentityPolicy,
+    output: PreviewOutput,
     remote: bool,
 ) -> Result<Vec<Vec<StyledCell>>, &'static str> {
     const LIMIT_ERROR: &str = "Preview exceeds display limits";
@@ -284,7 +288,7 @@ pub(crate) fn expand_preview_rows(
     const STRICT_MAX_RUNS: usize = 65_536;
     const STRICT_MAX_TEXT_BYTES: usize = 262_144;
 
-    let strict = policy == IdentityPolicy::Strict;
+    let strict = output == PreviewOutput::Compact;
     if rows.len() > usize::from(u16::MAX)
         || (strict
             && (rows.len() > STRICT_MAX_ROWS
@@ -420,7 +424,14 @@ mod tests {
         )
     }
     fn strict(port: &Port) -> Result<PreviewFrame, CaptureError> {
-        capture(port, "session", Some("one"), 0, IdentityPolicy::Strict)
+        capture(
+            port,
+            "session",
+            Some("one"),
+            0,
+            CaptureIdentity::Exact,
+            PreviewOutput::Compact,
+        )
     }
     #[test]
     fn strict_requires_nonempty_matching_instance_on_either_node() {
@@ -437,7 +448,8 @@ mod tests {
                     "session",
                     expected,
                     0,
-                    IdentityPolicy::Strict,
+                    CaptureIdentity::Exact,
+                    PreviewOutput::Compact,
                 );
                 assert_eq!(
                     result.is_ok(),
@@ -490,7 +502,7 @@ mod tests {
             matches!(strict(&port), Err(error) if error.failure == CaptureFailure::Unavailable)
         );
         assert!(
-            matches!(capture(&port, "session", Some("one"), 0, IdentityPolicy::TuiCompatible), Err(error) if error.tui_detail.as_deref() == Some("unsafe\u{1b}[31m"))
+            matches!(capture(&port, "session", Some("one"), 0, CaptureIdentity::TrustedLocalLegacy, PreviewOutput::Terminal), Err(error) if error.terminal_detail.as_deref() == Some("unsafe\u{1b}[31m"))
         );
     }
     #[test]
@@ -522,7 +534,8 @@ mod tests {
             "session",
             Some("one"),
             0,
-            IdentityPolicy::TuiCompatible,
+            CaptureIdentity::TrustedLocalLegacy,
+            PreviewOutput::Terminal,
         )
         .unwrap();
         assert_eq!(
@@ -582,8 +595,17 @@ mod tests {
         let normal_url = "https://example.com/project";
         linked.hyperlink = Some(normal_url.into());
         let normal = frame(true, Some("one"), vec![vec![linked]], vec![], cursor);
-        for policy in [IdentityPolicy::Strict, IdentityPolicy::TuiCompatible] {
-            let check = |port| capture(port, "session", Some("one"), 0, policy);
+        for output in [PreviewOutput::Compact, PreviewOutput::Terminal] {
+            let check = |port| {
+                capture(
+                    port,
+                    "session",
+                    Some("one"),
+                    0,
+                    CaptureIdentity::Exact,
+                    output,
+                )
+            };
             assert!(
                 matches!(check(&oversized), Err(error) if error.failure == CaptureFailure::TooLarge)
             );
@@ -612,21 +634,40 @@ mod tests {
     #[test]
     fn tui_legacy_local_and_remote_rules_are_preserved() {
         assert!(capture(
+            &plain(false, Some("replacement"), "wrong session"),
+            "session",
+            Some("old"),
+            0,
+            CaptureIdentity::TrustedLocalLegacy,
+            PreviewOutput::Terminal,
+        )
+        .is_err());
+        assert!(capture(
             &plain(false, None, "local"),
             "session",
             Some("old"),
             0,
-            IdentityPolicy::TuiCompatible
+            CaptureIdentity::TrustedLocalLegacy,
+            PreviewOutput::Terminal
         )
         .is_ok());
         let remote = plain(true, Some("one"), "a\u{1b}b");
-        assert!(capture(&remote, "session", None, 0, IdentityPolicy::TuiCompatible).is_err());
+        assert!(capture(
+            &remote,
+            "session",
+            None,
+            0,
+            CaptureIdentity::TrustedLocalLegacy,
+            PreviewOutput::Terminal
+        )
+        .is_err());
         assert!(capture(
             &remote,
             "session",
             Some("two"),
             0,
-            IdentityPolicy::TuiCompatible
+            CaptureIdentity::TrustedLocalLegacy,
+            PreviewOutput::Terminal
         )
         .is_err());
         let frame = capture(
@@ -634,7 +675,8 @@ mod tests {
             "session",
             Some("one"),
             0,
-            IdentityPolicy::TuiCompatible,
+            CaptureIdentity::TrustedLocalLegacy,
+            PreviewOutput::Terminal,
         )
         .unwrap();
         assert_eq!(

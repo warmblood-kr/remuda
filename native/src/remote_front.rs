@@ -209,7 +209,16 @@ pub enum WorkspacePeerSessionOp {
         instance_id: String,
         confirm: bool,
     },
+    Close {
+        name: String,
+        instance_id: String,
+        confirm: bool,
+    },
     List,
+    MouseState {
+        name: String,
+        instance_id: String,
+    },
     RenderedList {
         width: u16,
     },
@@ -257,13 +266,16 @@ fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
     // Let terminal submission or process exit be verified before the
     // GUI's eight-second SSH service deadline.
     let timeout = match request {
-        Request::ForceClose { .. } | Request::RemoteInputLine { .. } => {
+        Request::Close { .. } | Request::ForceClose { .. } | Request::RemoteInputLine { .. } => {
             std::time::Duration::from_secs(7)
         }
         _ => std::time::Duration::from_secs(2),
     };
-    let reply = crate::node_status::request_peer(&peer, &request, timeout)
-        .map_err(|error| error.to_string())?;
+    let reply = match crate::node_status::request_peer(&peer, &request, timeout) {
+        Ok(reply) => reply,
+        Err(_) if matches!(request, Request::Close { .. }) => Response::Uncertain,
+        Err(error) => return Err(error.to_string()),
+    };
     match (&reply, expected) {
         (Response::StyledScreen { instance_id, .. }, Some(expected))
             if instance_id.as_deref() != Some(expected.as_str()) =>
@@ -291,7 +303,22 @@ fn workspace_peer_request(
             },
             None,
         ),
+        WorkspacePeerSessionOp::Close {
+            name,
+            instance_id,
+            confirm,
+        } => (
+            Request::Close {
+                name,
+                instance_id: Some(instance_id),
+                confirm: Some(confirm),
+            },
+            None,
+        ),
         WorkspacePeerSessionOp::List => (Request::List, None),
+        WorkspacePeerSessionOp::MouseState { name, instance_id } => {
+            (Request::InstanceMouseState { name, instance_id }, None)
+        }
         WorkspacePeerSessionOp::RenderedList { width } => {
             (Request::RenderedSessionList { width }, None)
         }
@@ -368,8 +395,8 @@ pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
         .flatten()
         .map(|(node, _)| node.node_fp);
     serve_workspace_stream(&mut input, &mut output, identity.as_deref(), |request| {
-        let force_close = matches!(request, Request::ForceClose { .. });
-        if force_close || matches!(request, Request::ResizeSession { .. }) {
+        let close = matches!(request, Request::Close { .. } | Request::ForceClose { .. });
+        if close || matches!(request, Request::ResizeSession { .. }) {
             match crate::cluster::control::enabled() {
                 Ok(true) => (),
                 Ok(false) => {
@@ -381,7 +408,7 @@ pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
                 Err(_) => return Err("remote control setting unavailable"),
             }
         }
-        let timeout = if force_close {
+        let timeout = if close {
             std::time::Duration::from_secs(7)
         } else {
             request_timeout(&request)
@@ -389,7 +416,7 @@ pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
         let request = peer_input_request(request);
         match forward_request_with_timeout(daemon_path, &request, timeout) {
             Ok(reply) => Ok(reply),
-            Err(_) if force_close => serde_json::to_vec(&Response::Uncertain)
+            Err(_) if close => serde_json::to_vec(&Response::Uncertain)
                 .map_err(|_| "workspace response encode failed"),
             Err(_) => Err("local daemon request failed"),
         }
@@ -445,6 +472,7 @@ fn serve_workspace_stream(
                 }
                 Request::NodeStatus
                 | Request::ForceClose { .. }
+                | Request::Close { .. }
                 | Request::List
                 | Request::RenderedSessionList { .. }
                 | Request::CaptureStyled {
@@ -452,6 +480,7 @@ fn serve_workspace_stream(
                     ..
                 }
                 | Request::ReadSessionFile { .. }
+                | Request::InstanceMouseState { .. }
                 | Request::ResizeSession { .. }
                 | Request::Input { .. }
                 | Request::RemoteInputLine { .. } => {
@@ -637,6 +666,15 @@ fn authorize_input(
     validate_batch(client_id, seq, bytes).map(|_| ())
 }
 
+fn authorize_resize(size: remuda_core::Size) -> Result<(), String> {
+    if size.cols() > remuda_core::Size::MAX_RESIZE_COLS
+        || size.rows() > remuda_core::Size::MAX_RESIZE_ROWS
+    {
+        return Err("remote resize exceeds viewport limits".into());
+    }
+    Ok(())
+}
+
 /// Explicit request allowlist; new variants need a policy decision.
 /// Threat model: Sync is read-only and bounded; Eval and writes stay refused.
 pub fn authorize(request: &Request) -> Result<(), String> {
@@ -677,26 +715,25 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::ClearInput { .. } => Err(refusal("ClearInput")),
         Request::Send { .. } => Err(refusal("Send")),
         Request::Feed { .. } => Err(refusal("Feed")),
-        Request::ResizeSession { size, .. } => {
-            if size.cols() > remuda_core::Size::MAX_RESIZE_COLS
-                || size.rows() > remuda_core::Size::MAX_RESIZE_ROWS
-            {
-                return Err("remote resize exceeds viewport limits".into());
-            }
-            Ok(())
-        }
+        Request::ResizeSession { size, .. } => authorize_resize(*size),
         Request::Resize { .. } => Err(refusal("Resize")),
         Request::RefreshSession { .. } => Err(refusal("RefreshSession")),
         Request::Capture { .. } => Err(refusal("Capture")),
         Request::MouseState { .. } => Err(refusal("MouseState")),
+        Request::InstanceMouseState { name, instance_id }
+            if !name.is_empty() && !instance_id.is_empty() =>
+        {
+            Ok(())
+        }
+        Request::InstanceMouseState { .. } => Err(refusal("InstanceMouseState")),
         Request::Attach { .. } => Err(refusal("Attach")),
         Request::AttachTracked { .. } => Err(refusal("AttachTracked")),
         Request::AttachStatus { .. } => Err(refusal("AttachStatus")),
         Request::Close {
-            instance_id: Some(_),
+            name,
+            instance_id: Some(instance),
             confirm: Some(true),
-            ..
-        } => Ok(()),
+        } if !name.is_empty() && !instance.is_empty() => Ok(()),
         Request::Close { .. } => Err(refusal("Close")),
         Request::ListDir { .. } => Err(refusal("ListDir")),
         Request::Mkdir { .. } => Err(refusal("Mkdir")),
