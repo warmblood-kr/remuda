@@ -3,7 +3,11 @@
 //! Peer I/O runs on background threads so a slow peer never stalls the screen.
 use super::port::{KeyStream, SessionPort};
 use crate::net::peer_link::{NoiseLink, PeerLink};
+use crate::session_preview::CaptureFailure;
 use remuda_core::protocol::{Request, Response};
+use remuda_core::session_identity::{
+    observe_summary_selection, SelectedSession, SnapshotFreshness,
+};
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +36,29 @@ struct Cache {
     screen: Option<CachedScreen>,
     capture: RefreshLane,
     last_ok: Option<Instant>,
+}
+
+fn capture_refusal(list: &Response, name: &str, expected: &str) -> Option<io::Result<Response>> {
+    let rows = match list {
+        Response::Sessions(rows) => rows,
+        Response::Busy | Response::RateLimited => return Some(Ok(list.clone())),
+        _ => return Some(Err(io::Error::other(CaptureFailure::Unavailable))),
+    };
+    let failure =
+        match observe_summary_selection(SnapshotFreshness::Fresh, rows, name, Some(expected)) {
+            SelectedSession::Current(_) | SelectedSession::Ended(_) => return None,
+            SelectedSession::Missing => CaptureFailure::Missing,
+            SelectedSession::Unavailable(_) | SelectedSession::Stale => CaptureFailure::Unavailable,
+            SelectedSession::Ambiguous(_) | SelectedSession::Unbound => {
+                CaptureFailure::UnverifiedInstance
+            }
+            SelectedSession::Replaced => match rows.iter().find(|row| row.name == name) {
+                Some(row) if row.unavailable => CaptureFailure::Unavailable,
+                Some(row) if row.instance_id.is_none() => CaptureFailure::UnverifiedInstance,
+                _ => CaptureFailure::Replaced,
+            },
+        };
+    Some(Err(io::Error::other(failure)))
 }
 
 struct Shared {
@@ -322,30 +349,11 @@ impl SessionPort for RemotePort {
         instance: Option<&str>,
         scrollback: usize,
     ) -> io::Result<Response> {
-        use crate::session_preview::CaptureFailure;
-
         let expected = instance
             .filter(|id| !id.is_empty())
             .ok_or_else(|| io::Error::other(CaptureFailure::UnverifiedInstance))?;
-        let rows = match self.request(&Request::List)? {
-            Response::Sessions(rows) => rows,
-            response @ (Response::Busy | Response::RateLimited) => return Ok(response),
-            _ => return Err(io::Error::other(CaptureFailure::Unavailable)),
-        };
-        let mut matching = rows.iter().filter(|row| row.name == name);
-        let Some(current) = matching.next() else {
-            return Err(io::Error::other(CaptureFailure::Missing));
-        };
-        if matching.next().is_some() {
-            return Err(io::Error::other(CaptureFailure::UnverifiedInstance));
-        }
-        if current.unavailable {
-            return Err(io::Error::other(CaptureFailure::Unavailable));
-        }
-        match current.instance_id.as_deref() {
-            Some(id) if id == expected => {}
-            Some(_) => return Err(io::Error::other(CaptureFailure::Replaced)),
-            None => return Err(io::Error::other(CaptureFailure::UnverifiedInstance)),
+        if let Some(refused) = capture_refusal(&self.request(&Request::List)?, name, expected) {
+            return refused;
         }
         let key = (name.to_owned(), expected.to_owned(), scrollback);
         {
@@ -356,27 +364,36 @@ impl SessionPort for RemotePort {
                 self.shared.changed.notify_all();
             }
         }
-        self.cached(|cache| match &cache.screen {
-            Some((read, answer))
-                if read.0 == key.0 && read.1 == key.1 && (read.2 == key.2 || answer.is_ok()) =>
-            {
-                Some(match answer {
-                    Ok(Response::StyledScreen {
-                        instance_id: Some(id),
-                        ..
-                    }) if id == expected => answer.clone(),
-                    Ok(Response::StyledScreen {
-                        instance_id: None, ..
-                    }) => Err(Arc::new(io::Error::other(
-                        CaptureFailure::UnverifiedInstance,
-                    ))),
-                    Ok(Response::StyledScreen { .. }) => {
-                        Err(Arc::new(io::Error::other(CaptureFailure::Replaced)))
+        self.cached(|cache| {
+            // List can finish while this request waits. Consult the same
+            // connection's newest observation under the frame cache lock.
+            match cache.list.as_ref()? {
+                Ok(list) => {
+                    if let Some(refused) = capture_refusal(list, name, expected) {
+                        return Some(refused.map_err(Arc::new));
                     }
-                    other => other.clone(),
-                })
+                }
+                Err(error) => return Some(Err(error.clone())),
             }
-            _ => None,
+            let (read, answer) = cache.screen.as_ref()?;
+            if read.0 != key.0 || read.1 != key.1 || (read.2 != key.2 && answer.is_err()) {
+                return None;
+            }
+            Some(match answer {
+                Ok(Response::StyledScreen {
+                    instance_id: Some(id),
+                    ..
+                }) if id == expected => answer.clone(),
+                Ok(Response::StyledScreen {
+                    instance_id: None, ..
+                }) => Err(Arc::new(io::Error::other(
+                    CaptureFailure::UnverifiedInstance,
+                ))),
+                Ok(Response::StyledScreen { .. }) => {
+                    Err(Arc::new(io::Error::other(CaptureFailure::Replaced)))
+                }
+                other => other.clone(),
+            })
         })
     }
 
@@ -557,6 +574,71 @@ mod tests {
             *self.release.lock().unwrap() = true;
             self.released.notify_all();
         }
+    }
+
+    #[test]
+    fn capture_wait_rechecks_the_newest_catalog_before_display() {
+        struct Peer {
+            next_list: Mutex<Option<mpsc::Receiver<()>>>,
+            sent_list: AtomicBool,
+        }
+        impl PeerLink for Peer {
+            fn send(&self, request: &Request, timeout: Duration) -> io::Result<Response> {
+                match request {
+                    Request::List => {
+                        let mut reply = SlowPeer::default().send(request, timeout)?;
+                        if self.sent_list.swap(true, Ordering::SeqCst) {
+                            if let Some(release) = self.next_list.lock().unwrap().take() {
+                                release.recv_timeout(Duration::from_secs(2)).unwrap();
+                            }
+                            let Response::Sessions(rows) = &mut reply else {
+                                unreachable!();
+                            };
+                            rows[0].instance_id = Some("replacement".into());
+                        }
+                        Ok(reply)
+                    }
+                    Request::CaptureStyled { .. } => Ok(Response::StyledScreen {
+                        rows: vec![],
+                        instance_id: Some("i".into()),
+                        output_version: Some(1),
+                        wrapped: vec![],
+                        scrollback_len: 0,
+                        scrollback_total: 0,
+                        cursor: remuda_core::agent::Cursor {
+                            row: 0,
+                            col: 0,
+                            visible: false,
+                        },
+                    }),
+                    other => panic!("unexpected request: {other:?}"),
+                }
+            }
+        }
+
+        let (release, next_list) = mpsc::channel();
+        let port = Arc::new(RemotePort::with_link(
+            "gateway",
+            Arc::new(Peer {
+                next_list: Mutex::new(Some(next_list)),
+                sent_list: AtomicBool::new(false),
+            }),
+        ));
+        let capture = {
+            let port = port.clone();
+            std::thread::spawn(move || port.capture_instance("build", Some("i"), 0))
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while port.cache().wanted.is_none() {
+            assert!(Instant::now() < deadline, "capture never started");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        release.send(()).unwrap();
+        let result = capture.join().unwrap();
+        assert!(
+            matches!(result, Err(ref error) if crate::session_preview::CaptureFailure::from_io(error) == crate::session_preview::CaptureFailure::Replaced),
+            "newer catalog must veto the old frame: {result:?}"
+        );
     }
 
     #[test]
