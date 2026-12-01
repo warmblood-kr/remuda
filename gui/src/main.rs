@@ -3,7 +3,7 @@ use gpui::{
     WindowOptions,
 };
 use remuda_core::session_identity::SelectedSession;
-use remuda_core::workspace_refresh::{RefreshLane, RefreshTicket};
+use remuda_core::workspace_refresh::{RefreshTicket, SelectedRefresh};
 use remuda_native::node_status::{Node as StatusNode, Status as NodeMetricsStatus};
 use remuda_native::remote_front::WorkspacePeerInfo as Peer;
 use serde::{Deserialize, Serialize};
@@ -487,7 +487,7 @@ struct LocalGui {
     preview: Option<Screen>,
     terminal_scroll: terminal_view::HistoryScroll,
     terminal_selection: terminal_view::TextSelection,
-    preview_refresh: RefreshLane,
+    preview_refresh: SelectedRefresh<Selection>,
     preview_sender: mpsc::Sender<PreviewResult>,
     preview_results: mpsc::Receiver<PreviewResult>,
 }
@@ -573,7 +573,7 @@ impl LocalGui {
             preview: None,
             terminal_scroll: Default::default(),
             terminal_selection: Default::default(),
-            preview_refresh: RefreshLane::default(),
+            preview_refresh: SelectedRefresh::default(),
             preview_sender,
             preview_results,
         }
@@ -668,14 +668,15 @@ impl LocalGui {
         self.schedule_preview();
     }
     fn schedule_preview(&mut self) {
-        if self
+        let Some(selection) = self
             .selection
             .as_ref()
-            .is_some_and(|selection| self.selection_current(selection))
-            && (self.preview_refresh.active().is_none()
-                || self.preview_refresh.active() != self.preview_refresh.latest())
-        {
-            self.preview_refresh.request();
+            .filter(|selection| self.selection_current(selection))
+        else {
+            return;
+        };
+        self.preview_refresh.select(selection);
+        if self.preview_refresh.request() {
             self.launch_preview();
         }
     }
@@ -1120,8 +1121,8 @@ impl LocalGui {
     }
 
     fn start_preview_work(&mut self) -> Option<(RefreshTicket, Selection)> {
-        let ticket = self.preview_refresh.start()?;
-        if let Some(selection) = self.selection.clone().filter(|s| self.selection_current(s)) {
+        let (ticket, selection) = self.preview_refresh.start()?;
+        if self.selection.as_ref() == Some(&selection) && self.selection_current(&selection) {
             return Some((ticket, selection));
         }
         self.preview_refresh.complete(ticket);
@@ -1358,7 +1359,7 @@ impl LocalGui {
 
     fn drain(&mut self) {
         while let Ok((ticket, selection, result)) = self.preview_results.try_recv() {
-            if self.preview_refresh.complete(ticket)
+            if self.preview_refresh.complete(ticket) == Some(&selection)
                 && self.selection.as_ref() == Some(&selection)
                 && self.selection_current(&selection)
             {
@@ -1795,7 +1796,12 @@ mod tests {
     use super::*;
 
     fn pause_preview_worker(gui: &mut LocalGui) -> RefreshTicket {
-        let ticket = gui.preview_refresh.start_now().unwrap();
+        gui.preview_refresh.select(&Selection {
+            peer: None,
+            name: "old".into(),
+            instance: "old".into(),
+        });
+        let (ticket, _) = gui.preview_refresh.start_now().unwrap();
         gui.preview_refresh.invalidate();
         ticket
     }

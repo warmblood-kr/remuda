@@ -8,7 +8,7 @@ use remuda_core::protocol::{Request, Response};
 use remuda_core::session_identity::{
     observe_summary_selection, SelectedSession, SnapshotFreshness,
 };
-use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane};
+use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, SelectedRefresh};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -31,10 +31,9 @@ type CachedScreen = (ScreenKey, CachedReply);
 #[derive(Default)]
 struct Cache {
     list: Option<CachedReply>,
-    /// The screen the user is looking at: (name, instance, scrollback).
-    wanted: Option<ScreenKey>,
     screen: Option<CachedScreen>,
-    capture: RefreshLane,
+    /// The requested (name, instance, scrollback) on this port's node.
+    capture: SelectedRefresh<ScreenKey>,
     last_ok: Option<Instant>,
 }
 
@@ -170,16 +169,14 @@ fn spawn_reader(link: Arc<dyn PeerLink>, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         while !shared.stop.load(Ordering::SeqCst) {
             let list = link.send(&Request::List, REMOTE_REQUEST_TIMEOUT);
-            let (wanted, ticket) = {
+            let work = {
                 let mut cache = shared
                     .cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let wanted = cache.wanted.clone();
-                let ticket = wanted.as_ref().and_then(|_| cache.capture.start_now());
-                (wanted, ticket)
+                cache.capture.start_now()
             };
-            let screen = ticket.zip(wanted.as_ref()).map(|(ticket, key)| {
+            let screen = work.map(|(ticket, key)| {
                 let request = Request::CaptureStyled {
                     name: key.0.clone(),
                     scrollback: key.2,
@@ -194,17 +191,18 @@ fn spawn_reader(link: Arc<dyn PeerLink>, shared: Arc<Shared>) {
                 cache.last_ok = Some(Instant::now());
             }
             cache.list = Some(list.map_err(Arc::new));
-            if let Some((ticket, key, answer)) = screen {
-                if cache.capture.complete(ticket) {
+            let wanted = screen.map(|(ticket, key, answer)| {
+                if cache.capture.complete(ticket) == Some(&key) {
                     cache.screen = Some((key.clone(), answer.map_err(Arc::new)));
                 }
-            }
+                key
+            });
             shared.changed.notify_all();
             // A target change also wakes a reader that is between captures.
             let _ = shared
                 .changed
                 .wait_timeout_while(cache, POLL_INTERVAL, |cache| {
-                    cache.wanted == wanted && !shared.stop.load(Ordering::SeqCst)
+                    cache.capture.target() == wanted.as_ref() && !shared.stop.load(Ordering::SeqCst)
                 });
         }
     });
@@ -358,9 +356,7 @@ impl SessionPort for RemotePort {
         let key = (name.to_owned(), expected.to_owned(), scrollback);
         {
             let mut cache = self.cache();
-            if cache.wanted.as_ref() != Some(&key) {
-                cache.wanted = Some(key.clone());
-                cache.capture.invalidate();
+            if cache.capture.select(&key) {
                 self.shared.changed.notify_all();
             }
         }
@@ -629,7 +625,7 @@ mod tests {
             std::thread::spawn(move || port.capture_instance("build", Some("i"), 0))
         };
         let deadline = Instant::now() + Duration::from_secs(2);
-        while port.cache().wanted.is_none() {
+        while port.cache().capture.target().is_none() {
             assert!(Instant::now() < deadline, "capture never started");
             std::thread::sleep(Duration::from_millis(1));
         }
