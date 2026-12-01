@@ -1112,6 +1112,16 @@ impl LocalGui {
             live_session::Event::PasteUnavailable => {
                 self.live_notice = Some("The terminal does not accept bracketed paste");
             }
+            live_session::Event::LineRejected(reason) => {
+                use remuda_core::line_submission::LineRejection;
+
+                self.line_submission.reject_before_write();
+                self.suspend_input();
+                self.live_notice = Some(match reason {
+                    LineRejection::Busy => "Line was not sent · session input busy",
+                    LineRejection::RateLimited => "Line was not sent · input rate limited",
+                });
+            }
             live_session::Event::NotAcknowledged => {
                 self.suspend_input();
                 self.live_notice =
@@ -3330,6 +3340,91 @@ mod tests {
             gui
         });
         assert!(cx.debug_bounds("line-composer").is_some());
+    }
+
+    #[gpui::test]
+    fn remote_composer_distinguishes_refusal_from_unconfirmed_delivery(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use remuda_core::protocol::{Request, Response};
+
+        struct Reply {
+            response: Option<Response>,
+            sent: std::sync::mpsc::Sender<Request>,
+        }
+        impl remuda_native::strict_input::InputTransport for Reply {
+            fn send(&mut self, request: &Request) -> std::io::Result<Response> {
+                self.sent.send(request.clone()).unwrap();
+                Ok(self.response.take().expect("a composed line is sent once"))
+            }
+        }
+
+        for (response, notice) in [
+            (Response::Busy, "Line was not sent · session input busy"),
+            (
+                Response::RateLimited,
+                "Line was not sent · input rate limited",
+            ),
+            (
+                Response::Uncertain,
+                "Input outcome unconfirmed · check the terminal before retrying",
+            ),
+        ] {
+            let (sent, requests) = std::sync::mpsc::channel();
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let mut gui = LocalGui::new();
+                gui.catalog_state.sessions.replace(vec![row("agent")]);
+                pause_preview_worker(&mut gui);
+                gui.select_session(None, gui.catalog_state.sessions[0].clone());
+                let instance = gui.selection.as_ref().unwrap().instance.clone();
+                let helper = input_helper::InputHelper::with_input_transport(
+                    Reply {
+                        response: Some(response),
+                        sent,
+                    },
+                    Default::default(),
+                    "agent".into(),
+                    instance.clone(),
+                    true,
+                )
+                .unwrap();
+                gui.live = Some(live_session::LiveSession::from_input_helper(helper));
+                let editor = line_input::LineInput::with_history(
+                    Default::default(),
+                    gui.platform.composer,
+                    window,
+                    cx,
+                );
+                assert!(editor.insert("keep draft", window, cx));
+                gui.line_input = Some(editor);
+                gui.submit_composer(window, cx);
+                assert!(gui.line_submission.is_pending());
+
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let live = gui.live.as_ref().unwrap();
+                let event = loop {
+                    if let Some(event) = live.poll() {
+                        break event;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                };
+                gui.apply_live_event(event, window, cx);
+                assert!(!gui.line_submission.is_pending());
+                assert_eq!(
+                    gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                    b"keep draft\r"
+                );
+                assert!(matches!(
+                    requests.try_iter().collect::<Vec<_>>().as_slice(),
+                    [Request::RemoteInputLine { name, instance_id, seq: 1, bytes, .. }]
+                        if name == "agent" && instance_id == &instance && bytes == b"keep draft\r"
+                ));
+                assert_eq!(gui.live_notice, Some(notice));
+                gui
+            });
+            assert!(cx.debug_bounds("line-composer").is_some());
+        }
     }
 
     #[gpui::test]

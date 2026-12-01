@@ -1,5 +1,12 @@
 //! Confirmation of the active composer draft, independent of view and connector.
 
+/// A composed line was declined before the terminal write began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineRejection {
+    Busy,
+    RateLimited,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LineSubmission {
     #[default]
@@ -24,6 +31,12 @@ impl LineSubmission {
                 *self = state;
                 None
             }
+        }
+    }
+
+    pub fn reject_before_write(&mut self) {
+        if self.is_pending() {
+            *self = Self::Ready;
         }
     }
 

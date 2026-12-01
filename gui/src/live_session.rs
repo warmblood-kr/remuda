@@ -90,6 +90,14 @@ impl LiveSession {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_input_helper(input: InputHelper) -> Self {
+        Self {
+            input,
+            pending: RefCell::new(Vec::new()),
+        }
+    }
+
     pub(crate) fn submit(&self, bytes: &[u8]) -> Submit {
         match self.input.submit(bytes) {
             Submit::Busy => {
