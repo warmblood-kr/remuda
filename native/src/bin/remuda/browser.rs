@@ -1,4 +1,5 @@
 use remuda_native::net::browser::{ssh_arguments, valid_ssh_destination as valid_destination};
+use remuda_native::ssh_workspace::{BootstrapFailure, SshWorkspace};
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode};
 
@@ -8,7 +9,7 @@ const USAGE: &str =
 pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode {
     if matches!(args, ["-h" | "--help" | "help"]) {
         println!(
-            "{USAGE}\n\nWithout a host, open the local workspace or choose a remote host on macOS or Windows. With a host, connect through SSH. Use --gui for the native client.\nAn SSH config alias is accepted. The remote login account must have remuda on its PATH."
+            "{USAGE}\n\nWithout a host, open the local workspace or choose a remote host on macOS or Windows. With a host, browse the gateway daemon’s sessions through SSH without starting a local daemon. Use --gui for the graphical client.\nThe remote login account must have remuda on its PATH and a running daemon. Older versions without the workspace helper open the remote terminal interface. An SSH config alias is accepted."
         );
         return ExitCode::SUCCESS;
     }
@@ -63,6 +64,15 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return super::fail("remuda browser requires an interactive terminal");
+    }
+
+    match SshWorkspace::connect(destination) {
+        Ok(workspace) => match remuda_native::tui::run_ssh_browser(workspace) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(error) => return super::fail(format!("remuda browser: {error}")),
+        },
+        Err(BootstrapFailure::LegacyHelperMissing) => (),
+        Err(error) => return super::fail(format!("remuda browser: {error}")),
     }
 
     // Keep the command on the server fixed. Host trust and user authentication

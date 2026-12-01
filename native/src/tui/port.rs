@@ -45,6 +45,19 @@ pub trait SessionPort {
         })
     }
 
+    /// Resize the session held by the caller. Remote ports require an instance.
+    fn resize_instance(
+        &self,
+        name: &str,
+        _instance: Option<&str>,
+        size: remuda_core::agent::Size,
+    ) -> io::Result<Response> {
+        self.request(&Request::Resize {
+            name: name.to_owned(),
+            size,
+        })
+    }
+
     /// Nonblocking peer view; `None` keeps the plain list usable.
     fn session_list_view(
         &self,
@@ -452,7 +465,7 @@ mod tests {
         };
         assert_eq!(super::super::list(&port).unwrap(), Vec::new());
         super::super::kill(&port, "dev", Some("i".into())).unwrap();
-        super::super::resize(&port, "dev", remuda_core::Size::new(80, 24)).unwrap();
+        super::super::resize(&port, "dev", None, remuda_core::Size::new(80, 24)).unwrap();
         let sent = port.sent.lock().unwrap();
         assert!(matches!(sent[0], Request::List));
         assert!(matches!(

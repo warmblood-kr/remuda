@@ -76,7 +76,7 @@ impl NodeOperations for NativeNodeOperations {
 
 impl NodeOperations for SshWorkspace {
     fn can_force_close(&self, _target: &NodeTarget) -> bool {
-        self.node_operations
+        self.supports_node_operations()
     }
 
     fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {

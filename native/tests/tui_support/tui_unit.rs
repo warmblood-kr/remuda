@@ -156,12 +156,10 @@ fn capped_anchor_retries_on_every_frame_keep_the_content_anchored() {
 #[test]
 fn an_idle_list_refreshes_on_the_slow_tick_not_every_poll_wake() {
     let mut refreshes = 0;
-    let mut since_last = Duration::ZERO;
-    for _ in 0..25 {
-        since_last += TICK_TYPING;
-        if should_refresh(false, since_last, TICK) {
+    let mut cadence = RefreshCadence::new(Duration::ZERO);
+    for wake in 1..=25 {
+        if cadence.take(TICK_TYPING * wake, TICK, false) {
             refreshes += 1;
-            since_last = Duration::ZERO;
         }
     }
     assert!(
@@ -177,12 +175,13 @@ fn an_idle_list_refreshes_on_the_slow_tick_not_every_poll_wake() {
 /// while focused, so the corrected screen is ~40ms behind, not 250ms.
 #[test]
 fn a_focused_sessions_late_echo_is_retried_within_the_typing_tick() {
+    let mut cadence = RefreshCadence::new(Duration::ZERO);
     assert!(
-        !should_refresh(false, TICK_TYPING - Duration::from_millis(1), TICK_TYPING),
+        !cadence.take(TICK_TYPING - Duration::from_millis(1), TICK_TYPING, false),
         "sanity: not yet at the boundary"
     );
     assert!(
-        should_refresh(false, TICK_TYPING, TICK_TYPING),
+        cadence.take(TICK_TYPING, TICK_TYPING, false),
         "a focused session's unforced refresh must fire within TICK_TYPING, \
              not wait out the rest of TICK"
     );
@@ -194,7 +193,7 @@ fn a_focused_sessions_late_echo_is_retried_within_the_typing_tick() {
 #[test]
 fn a_key_forces_an_immediate_refresh_regardless_of_the_tick() {
     assert!(
-        should_refresh(true, Duration::ZERO, TICK),
+        RefreshCadence::new(Duration::ZERO).take(Duration::ZERO, TICK, true),
         "a keystroke must not wait for a tick to be echoed"
     );
 }
@@ -203,12 +202,9 @@ fn a_key_forces_an_immediate_refresh_regardless_of_the_tick() {
 /// both pass by accident of a threshold that admits everything or nothing.
 #[test]
 fn refresh_waits_for_the_slow_tick_when_nothing_forced_it() {
-    assert!(!should_refresh(
-        false,
-        TICK - Duration::from_millis(1),
-        TICK
-    ));
-    assert!(should_refresh(false, TICK, TICK));
+    let mut cadence = RefreshCadence::new(Duration::ZERO);
+    assert!(!cadence.take(TICK - Duration::from_millis(1), TICK, false));
+    assert!(cadence.take(TICK, TICK, false));
 }
 
 fn row(name: &str, alive: bool, attached: bool) -> SessionSummary {
@@ -2957,7 +2953,7 @@ fn a_narrow_preview_does_not_send_a_resize_request() {
     let mut ui = make_ui(vec![row("background", true, false)]);
     let shown = Some(ShownTarget::Session("background".into()));
     let mut requests = Vec::new();
-    resize_shown_session_with(&mut ui, &shown, None, 36, 24, |name, size| {
+    resize_shown_session_with(&mut ui, &shown, None, 36, 24, |name, _, size| {
         requests.push((name.to_owned(), size));
         Ok(())
     });
@@ -2974,7 +2970,7 @@ fn a_focused_narrow_attach_still_sends_its_pane_resize() {
     let shown = Some(ShownTarget::Session("agent".into()));
 
     let mut requests = Vec::new();
-    resize_shown_session_with(&mut ui, &shown, Some("agent"), 36, 24, |name, size| {
+    resize_shown_session_with(&mut ui, &shown, Some("agent"), 36, 24, |name, _, size| {
         requests.push((name.to_owned(), size));
         Ok(())
     });

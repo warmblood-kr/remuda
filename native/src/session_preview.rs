@@ -253,11 +253,15 @@ pub fn decode_capture(
         }
         Err(error) => {
             let failure = CaptureFailure::from_io(&error);
-            Err(match policy {
-                IdentityPolicy::TuiCompatible => {
+            Err(match (policy, failure) {
+                (
+                    IdentityPolicy::TuiCompatible,
+                    CaptureFailure::Replaced | CaptureFailure::UnverifiedInstance,
+                ) => failure.into(),
+                (IdentityPolicy::TuiCompatible, _) => {
                     CaptureError::detail(failure, format!("Err({error:?})"))
                 }
-                IdentityPolicy::Strict => failure.into(),
+                (IdentityPolicy::Strict, _) => failure.into(),
             })
         }
     }
