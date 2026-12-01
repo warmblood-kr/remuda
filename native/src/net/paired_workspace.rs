@@ -119,11 +119,19 @@ impl PairedConnection {
     }
 
     fn exchange<T>(&self, request: impl FnOnce(Exchange<'_>) -> io::Result<T>) -> io::Result<T> {
+        self.with_client_key(|key| request(self.exchange_context(key)?))
+    }
+
+    fn with_client_key<T>(&self, request: impl FnOnce(&[u8]) -> io::Result<T>) -> io::Result<T> {
         let key = (self.0.client_key)()?;
-        request(Exchange {
+        request(&key)
+    }
+
+    fn exchange_context<'a>(&'a self, key: &'a [u8]) -> io::Result<Exchange<'a>> {
+        Ok(Exchange {
             address: self.0.profile.address,
             issuer_key: &self.0.profile.issuer_key,
-            client_key: &key,
+            client_key: key,
             now: timestamp(self.0.clock.as_ref())?,
             route: self.route(),
         })
@@ -370,7 +378,24 @@ impl BoundPairedSession {
     }
 
     pub fn read_session_file(&self, uri: &str) -> io::Result<Vec<u8>> {
-        self.connection.exchange(|exchange| {
+        self.read_session_file_via(uri, |exchange, file| {
+            join::client_session_file_with_standby(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                file,
+                exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
+    fn read_session_file_via(
+        &self,
+        uri: &str,
+        mut send: impl FnMut(&Exchange<'_>, &join::ClientSessionFile) -> io::Result<Response>,
+    ) -> io::Result<Vec<u8>> {
+        self.connection.with_client_key(|key| {
             browser::read_session_file_using(
                 &self.target.name,
                 &self.target.instance_id,
@@ -386,11 +411,11 @@ impl BoundPairedSession {
                     else {
                         return Err(io::Error::other("Unsupported document operation."));
                     };
-                    join::client_session_file_with_standby(
-                        exchange.address,
-                        exchange.issuer_key,
-                        exchange.client_key,
-                        timestamp(self.connection.0.clock.as_ref())?,
+                    // The file and its revision stay pinned across chunks, but
+                    // every request uses the current authenticated gateway lease.
+                    let exchange = self.connection.exchange_context(key)?;
+                    send(
+                        &exchange,
                         &join::ClientSessionFile {
                             node: self.target.node.clone(),
                             name,
@@ -399,7 +424,6 @@ impl BoundPairedSession {
                             offset,
                             revision,
                         },
-                        exchange.route.standby.as_ref(),
                     )
                 },
             )
@@ -477,6 +501,92 @@ mod tests {
             terminal_input: true,
             documents: true,
         }
+    }
+
+    #[test]
+    fn file_chunks_keep_the_origin_and_revision_when_the_standby_lease_changes() {
+        use crate::cluster::{encoding::encode_base64, vfs::sha256_hex};
+        use std::sync::atomic::AtomicUsize;
+
+        // The transfer accepts only complete 32 KiB chunks or a final tail.
+        let chunk_size = 32 * 1024;
+        let mut body = vec![b'a'; chunk_size];
+        body.push(b'b');
+        let revision = sha256_hex(&body);
+        let uri = "file:///fixture/notes.md";
+        let clock = Arc::new(ManualWallClock::new(5));
+        let key_loads = Arc::new(AtomicUsize::new(0));
+        let old_lease = lease(10);
+        let new_lease = OperatorGateway {
+            address: "127.0.0.1:7442".parse().unwrap(),
+            ..lease(20)
+        };
+        let catalog = PairedConnection::new(
+            PairedProfile {
+                address: "127.0.0.1:7440".parse().unwrap(),
+                issuer: "original".into(),
+                issuer_key: [0; 32],
+                standby: Some(old_lease.clone()),
+                standby_fingerprint: None,
+            },
+            clock.clone(),
+            {
+                let key_loads = key_loads.clone();
+                move || {
+                    key_loads.fetch_add(1, Ordering::Relaxed);
+                    Ok(Zeroizing::new(vec![0; 32]))
+                }
+            },
+        );
+        let file = catalog.bind(None, "agent", "first-instance").unwrap();
+        let expected = [(0, 5, &old_lease), (chunk_size, 11, &new_lease)];
+        let mut requests = 0;
+        let result = file
+            .read_session_file_via(uri, |exchange, request| {
+                let (offset, now, lease) = expected[requests];
+                let standby = exchange.route.standby.as_ref().unwrap();
+                assert_eq!(exchange.now, now);
+                assert_eq!(standby.address, lease.address);
+                assert_eq!(standby.expires_at, lease.expires_at);
+                assert_eq!(request.node, "original");
+                assert_eq!(request.name, "agent");
+                assert_eq!(request.instance_id, "first-instance");
+                assert_eq!(request.uri, uri);
+                assert_eq!(request.offset, offset as u64);
+                assert_eq!(
+                    request.revision.as_deref(),
+                    (offset != 0).then_some(revision.as_str())
+                );
+                requests += 1;
+                if offset == 0 {
+                    let renewal = PairedCatalogRefresh {
+                        connection: catalog.clone(),
+                        rows: Ok(vec![ClientNodeSessions {
+                            label: "Observed node".into(),
+                            issuer: true,
+                            fingerprint: "observed".into(),
+                            sessions: None,
+                            view: None,
+                        }]),
+                        standby: Some(new_lease.clone()),
+                    };
+                    let rows = renewal.accept().unwrap();
+                    assert!(catalog.observe_primary(&rows[0]));
+                    clock.set_unix_seconds(11);
+                }
+                let end = (offset + chunk_size).min(body.len());
+                let chunk = browser::DriveChunk {
+                    revision: revision.clone(),
+                    offset: offset as u64,
+                    size: body.len() as u64,
+                    data_b64: encode_base64(&body[offset..end]),
+                };
+                Ok(Response::Value(serde_json::to_string(&chunk)?))
+            })
+            .unwrap();
+        assert_eq!(result, body);
+        assert_eq!(requests, 2);
+        assert_eq!(key_loads.load(Ordering::Relaxed), 1);
     }
 
     #[test]
