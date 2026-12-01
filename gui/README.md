@@ -39,11 +39,12 @@ agent, the wheel goes to that program instead, as it does in `remuda attach`.
 Sessions on a peer or over SSH keep scrolling history.
 
 The **Theme** button next to **Find /** cycles System, Light and Dark and
-applies at once, terminal included. System follows the OS light or dark
-appearance. The choice is saved in `$XDG_STATE_HOME/remuda/gui-theme` (or
-`~/.local/state/remuda/gui-theme`) and restored on the next launch; a missing
-or unreadable file means System. The document reader keeps its light page in
-both themes.
+applies at once. Light turns the terminal and document side light gray and
+keeps the session and Browser sidebars dark. System follows the OS light or
+dark appearance. The choice is saved in `$XDG_STATE_HOME/remuda/gui-theme`
+(else `~/.local/state/remuda/gui-theme`, or `%LOCALAPPDATA%\remuda\gui-theme`
+on Windows) and restored on the next launch; a missing or unreadable file
+means System. The document reader keeps its light page in both themes.
 
 Use `remuda gui` on macOS or Windows to open this view. With a configured
 cluster, expand an admitted node to browse its sessions. Each node folds

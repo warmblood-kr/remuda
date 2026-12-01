@@ -1234,7 +1234,7 @@ fn default_window_bounds(cx: &App) -> Bounds<gpui::Pixels> {
 }
 
 /// Applies the saved theme choice and keeps `System` in step with the OS.
-fn apply_theme(window: &mut Window) {
+pub(crate) fn apply_theme(window: &mut Window) {
     if let Some(path) = crate::theme::preference_path() {
         crate::theme::set_preference(crate::theme::load(&path));
     }

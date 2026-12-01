@@ -614,6 +614,15 @@ mod tests {
     }
 
     #[test]
+    fn faint_text_still_reads_on_the_light_terminal() {
+        crate::theme::set_preference(crate::theme::Preference::Light);
+        let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
+        run.dim = true;
+        let (faint, bg) = run_colors(&run);
+        assert!(crate::theme::contrast(faint, bg) >= 4.5);
+    }
+
+    #[test]
     fn faint_text_is_drawn_between_its_color_and_the_background() {
         let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
         assert_eq!(run_colors(&run), (theme().fg, theme().bg));

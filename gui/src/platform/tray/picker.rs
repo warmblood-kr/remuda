@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
@@ -16,6 +17,7 @@ pub(super) fn open() {
             },
             |window, cx| {
                 window.set_window_title("Open Remuda Browser");
+                crate::workspace::apply_theme(window);
                 #[cfg(windows)]
                 crate::platform::windows::icon::install(window);
                 #[cfg(target_os = "macos")]
@@ -148,8 +150,8 @@ impl Render for Picker {
             .on_key_down(cx.listener(Self::key))
             .size_full()
             .p_4()
-            .bg(rgb(0x191d24))
-            .text_color(rgb(0xe8eaf0))
+            .bg(rgb(theme().panel))
+            .text_color(rgb(theme().fg))
             .when(cfg!(target_os = "macos"), |root| root.font_family("Menlo"))
             .child("SSH host or alias")
             .child(
@@ -158,8 +160,12 @@ impl Render for Picker {
                     .px_2()
                     .py_1()
                     .border_1()
-                    .border_color(rgb(0x799ebe))
-                    .bg(rgb(if self.replace { 0x233e57 } else { 0x101216 }))
+                    .border_color(rgb(theme().accent))
+                    .bg(rgb(if self.replace {
+                        theme().selected
+                    } else {
+                        theme().bg
+                    }))
                     .truncate()
                     .child(if self.host.is_empty() {
                         "user@host".into()
@@ -172,7 +178,7 @@ impl Render for Picker {
                     .id("connect-browser")
                     .px_2()
                     .py_1()
-                    .bg(rgb(0x233e57))
+                    .bg(rgb(theme().selected))
                     .cursor_pointer()
                     .child("Connect")
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -182,7 +188,7 @@ impl Render for Picker {
                     div()
                         .pt_1()
                         .text_sm()
-                        .text_color(rgb(0xffad9f))
+                        .text_color(rgb(theme().danger))
                         .child(error),
                 )
             })

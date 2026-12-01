@@ -1,6 +1,7 @@
 //! Every color the GUI draws, named by role. Views read `theme()`.
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,8 +47,6 @@ pub(crate) struct Theme {
     pub on_primary: u32,
     /// Text on a focused control.
     pub on_control: u32,
-    /// Text on a selected browser row.
-    pub on_row: u32,
     /// Selected terminal text background.
     pub selection: u32,
     /// Selected terminal text.
@@ -123,7 +122,6 @@ pub(crate) const DARK: Theme = Theme {
     primary: 0x346a9f,
     on_primary: 0xffffff,
     on_control: 0xffffff,
-    on_row: 0xf4f6fc,
     selection: 0x386491,
     on_selection: 0xffffff,
     link: 0x8bc3ff,
@@ -156,8 +154,8 @@ pub(crate) const DARK: Theme = Theme {
 };
 
 pub(crate) const LIGHT: Theme = Theme {
-    bg: 0xfbfbfc,
-    fg: 0x1c2027,
+    bg: 0xf4f5f7,
+    fg: 0x111418,
     panel: 0xf0f2f5,
     surface: 0xe3e7ed,
     divider: 0xd5dbe3,
@@ -167,8 +165,8 @@ pub(crate) const LIGHT: Theme = Theme {
     control_hover: 0xd3dde9,
     border: 0xc3ccd8,
     selected: 0xd6e4f4,
-    browser_sidebar: 0xeceff4,
-    browser_sidebar_fg: 0x1c2027,
+    browser_sidebar: DARK.browser_sidebar,
+    browser_sidebar_fg: DARK.browser_sidebar_fg,
     split: 0xc6cfdb,
     handle: 0x8593a5,
     accent: 0x3a6ea5,
@@ -176,7 +174,6 @@ pub(crate) const LIGHT: Theme = Theme {
     primary: 0x2f6aa8,
     on_primary: 0xffffff,
     on_control: 0x1c2027,
-    on_row: 0x1c2027,
     selection: 0xbcd5f0,
     on_selection: 0x1c2027,
     link: 0x0b5cad,
@@ -242,6 +239,7 @@ impl Preference {
 }
 
 // Views render on the main thread only; thread-local keeps tests independent.
+// Another thread calling `theme()` sees the defaults (System, dark).
 thread_local! {
     static PREFERENCE: Cell<Preference> = const { Cell::new(Preference::System) };
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
@@ -258,6 +256,12 @@ pub(crate) fn theme() -> &'static Theme {
     } else {
         &LIGHT
     }
+}
+
+/// Colors for the session and Browser sidebars, which stay dark in the light
+/// theme too: only the terminal and document side turns light.
+pub(crate) fn sidebar_theme() -> &'static Theme {
+    &DARK
 }
 
 pub(crate) fn preference() -> Preference {
@@ -282,19 +286,32 @@ pub(crate) fn cycle() {
     }
 }
 
-/// `$XDG_STATE_HOME/remuda/gui-theme`, else `~/.local/state/remuda/gui-theme`.
+/// `gui-theme` in the Remuda state directory; see `state_dir`.
 pub(crate) fn preference_path() -> Option<PathBuf> {
     // Tests never read or write the developer's real state directory.
     if cfg!(test) {
         return None;
     }
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(base.join("remuda").join("gui-theme"))
+    state_dir(|key| std::env::var_os(key), cfg!(windows)).map(|dir| dir.join("gui-theme"))
+}
+
+/// `$XDG_STATE_HOME/remuda`, else `~/.local/state/remuda`, or on Windows
+/// `%LOCALAPPDATA%/remuda` (falling back to `%USERPROFILE%/AppData/Local/remuda`).
+fn state_dir(env: impl Fn(&str) -> Option<OsString>, windows: bool) -> Option<PathBuf> {
+    let absolute = |key| {
+        env(key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = absolute("XDG_STATE_HOME").or_else(|| {
+        if windows {
+            absolute("LOCALAPPDATA")
+                .or_else(|| absolute("USERPROFILE").map(|profile| profile.join("AppData/Local")))
+        } else {
+            absolute("HOME").map(|home| home.join(".local/state"))
+        }
+    })?;
+    Some(base.join("remuda"))
 }
 
 /// A missing or unreadable file means `System`.
@@ -313,25 +330,28 @@ pub(crate) fn save(path: &Path, choice: Preference) -> io::Result<()> {
 }
 
 #[cfg(test)]
+fn luminance(color: u32) -> f64 {
+    let channel = |shift: u32| {
+        let c = f64::from((color >> shift) & 0xff) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+/// WCAG contrast ratio between two colors, from 1 to 21.
+#[cfg(test)]
+pub(crate) fn contrast(a: u32, b: u32) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn luminance(color: u32) -> f64 {
-        let channel = |shift: u32| {
-            let c = f64::from((color >> shift) & 0xff) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-    }
-
-    fn contrast(a: u32, b: u32) -> f64 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     fn failures(pairs: &[(&str, u32, u32)], minimum: f64) -> Vec<String> {
         pairs
@@ -375,14 +395,7 @@ mod tests {
         pairs.extend([
             ("on_primary", t.on_primary, t.primary),
             ("on_control", t.on_control, t.control_hover),
-            ("on_row", t.on_row, t.selected),
             ("on_selection", t.on_selection, t.selection),
-            (
-                "browser_sidebar_fg",
-                t.browser_sidebar_fg,
-                t.browser_sidebar,
-            ),
-            ("muted on browser_sidebar", t.muted, t.browser_sidebar),
             ("on_selected", t.on_selected, t.doc_hover),
             ("on_selected", t.on_selected, t.doc_selected),
             ("doc_ink", t.doc_ink, t.doc_paper),
@@ -442,7 +455,6 @@ mod tests {
             t.primary,
             t.on_primary,
             t.on_control,
-            t.on_row,
             t.selection,
             t.on_selection,
             t.link,
@@ -474,10 +486,10 @@ mod tests {
             [
                 0x101216, 0xe8eaf0, 0x191d24, 0x252d38, 0x262e3a, 0x282f38, 0x2a3340, 0x303a49,
                 0x34445a, 0x354454, 0x233e57, 0x232834, 0xebeff8, 0x354055, 0x63768d, 0x799ebe,
-                0x233145, 0x346a9f, 0xffffff, 0xffffff, 0xf4f6fc, 0x386491, 0xffffff, 0x8bc3ff,
-                0xb5beca, 0x9bb0c6, 0xadcceb, 0xffad9f, 0xe7c279, 0x7bdda8, 0x65d89b, 0xd1a163,
-                0x647083, 0x8a9bb2, 0xf4f6fc, 0x52647a, 0x365370, 0xd7dcde, 0xe5e8e8, 0xf7f7f5,
-                0x1c2327, 0xa8b5c2, 0x465565, 0xe8edf1, 0xf1f4f7, 0x235495,
+                0x233145, 0x346a9f, 0xffffff, 0xffffff, 0x386491, 0xffffff, 0x8bc3ff, 0xb5beca,
+                0x9bb0c6, 0xadcceb, 0xffad9f, 0xe7c279, 0x7bdda8, 0x65d89b, 0xd1a163, 0x647083,
+                0x8a9bb2, 0xf4f6fc, 0x52647a, 0x365370, 0xd7dcde, 0xe5e8e8, 0xf7f7f5, 0x1c2327,
+                0xa8b5c2, 0x465565, 0xe8edf1, 0xf1f4f7, 0x235495,
             ]
         );
         assert_eq!(
@@ -486,6 +498,67 @@ mod tests {
                 0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
                 0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
             ]
+        );
+    }
+
+    #[test]
+    fn sidebars_keep_the_dark_colors_in_the_light_theme() {
+        set_preference(Preference::Light);
+        assert_eq!(theme().bg, LIGHT.bg);
+        assert_eq!(sidebar_theme().panel, DARK.panel);
+        assert_eq!(sidebar_theme().fg, DARK.fg);
+        assert_eq!(sidebar_theme().selected, DARK.selected);
+        assert_eq!(
+            (LIGHT.browser_sidebar, LIGHT.browser_sidebar_fg),
+            (DARK.browser_sidebar, DARK.browser_sidebar_fg)
+        );
+    }
+
+    #[test]
+    fn light_body_is_dimmer_than_pure_white() {
+        assert!(luminance(LIGHT.bg) < luminance(0xffffff) - 0.05);
+    }
+
+    #[test]
+    fn state_dir_prefers_xdg_then_the_platform_default() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let all = &[
+            ("XDG_STATE_HOME", "/xdg"),
+            ("HOME", "/home/u"),
+            ("LOCALAPPDATA", "/c/Users/u/AppData/Local"),
+            ("USERPROFILE", "/c/Users/u"),
+        ];
+        assert_eq!(
+            state_dir(env(all), false),
+            Some(PathBuf::from("/xdg/remuda"))
+        );
+        assert_eq!(
+            state_dir(env(all), true),
+            Some(PathBuf::from("/xdg/remuda"))
+        );
+        assert_eq!(
+            state_dir(env(&all[1..]), false),
+            Some(PathBuf::from("/home/u/.local/state/remuda"))
+        );
+        assert_eq!(
+            state_dir(env(&all[1..]), true),
+            Some(PathBuf::from("/c/Users/u/AppData/Local/remuda"))
+        );
+        assert_eq!(
+            state_dir(env(&all[3..]), true),
+            Some(PathBuf::from("/c/Users/u/AppData/Local/remuda"))
+        );
+        assert_eq!(state_dir(env(&[("HOME", "/home/u")]), true), None);
+        assert_eq!(
+            state_dir(env(&[("XDG_STATE_HOME", "relative")]), false),
+            None
         );
     }
 

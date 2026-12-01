@@ -1,4 +1,4 @@
-use crate::theme::theme;
+use crate::theme::{sidebar_theme, theme};
 use crate::workspace::session::Selection;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
@@ -476,6 +476,7 @@ pub fn open(
                 app,
                 crate::platform::macos::lifecycle::WindowKind::Browser,
             );
+            crate::workspace::apply_theme(window);
             let focus = app.focus_handle();
             focus.focus(window, app);
             let handle = window.window_handle();
@@ -1153,8 +1154,8 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme().browser_sidebar))
-            .text_color(rgb(theme().browser_sidebar_fg))
+            .bg(rgb(sidebar_theme().browser_sidebar))
+            .text_color(rgb(sidebar_theme().browser_sidebar_fg))
             .text_sm()
             .child(switcher)
             .child(body)
@@ -1215,10 +1216,10 @@ impl Browser {
                     .rounded_sm()
                     .text_xs()
                     .cursor_pointer()
-                    .hover(|row| row.bg(rgb(theme().control_hover)))
+                    .hover(|row| row.bg(rgb(sidebar_theme().control_hover)))
                     .when(selected, |row| {
-                        row.bg(rgb(theme().selected))
-                            .text_color(rgb(theme().on_row))
+                        row.bg(rgb(sidebar_theme().selected))
+                            .text_color(rgb(sidebar_theme().on_selected))
                     })
                     .child(
                         div()
@@ -1238,7 +1239,7 @@ impl Browser {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_color(rgb(theme().muted))
+                                .text_color(rgb(sidebar_theme().muted))
                                 .child(drive_file_size(size)),
                         )
                     })
@@ -1318,6 +1319,7 @@ impl Browser {
             .child(crate::widgets::scroll_area(
                 &self.drive_scroll,
                 ScrollbarMode::Always,
+                sidebar_theme(),
                 entries,
             ))
             .into_any_element()
@@ -1819,6 +1821,7 @@ impl Browser {
             crate::widgets::scroll_area(
                 &tab.scroll,
                 ScrollbarMode::Always,
+                theme(),
                 div()
                     .id(gpui::SharedString::from(format!(
                         "document:{}",
