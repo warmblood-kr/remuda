@@ -1,0 +1,348 @@
+use crate::terminal::view::{styled, Screen};
+use crate::workspace::catalog::peer_is_unique;
+use crate::workspace::catalog::worker::discover_peers;
+use crate::workspace::session::Selection;
+use crate::workspace::worker::{self as provider, worker_deadline, STALE_HELPER, WORKER_ABI};
+use remuda::session::port::{RemotePort, SessionPort};
+use remuda::session::preview::{decode_capture, CaptureFailure, CaptureIdentity, PreviewOutput};
+use remuda_core::protocol::Request;
+use remuda_core::session::agent::Size;
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ViewportPolicy {
+    #[default]
+    ResizeSession,
+    #[cfg(any(target_os = "ios", test))]
+    Reflow,
+}
+
+impl ViewportPolicy {
+    pub(crate) fn session_resize(self, size: Option<Size>) -> Option<Size> {
+        match self {
+            Self::ResizeSession => size,
+            #[cfg(any(target_os = "ios", test))]
+            Self::Reflow => None,
+        }
+    }
+
+    pub(crate) fn display(self, screen: &Screen, size: Option<Size>) -> Cow<'_, Screen> {
+        match (self, size) {
+            #[cfg(any(target_os = "ios", test))]
+            (Self::Reflow, Some(size)) => Cow::Owned(screen.reflow(usize::from(size.cols()))),
+            _ => Cow::Borrowed(screen),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Terminal(CaptureFailure),
+    StaleHelper,
+}
+
+impl Failure {
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::Terminal(failure) => failure.message(),
+            Self::StaleHelper => STALE_HELPER,
+        }
+    }
+
+    pub(crate) const fn is_transient(self) -> bool {
+        match self {
+            Self::Terminal(failure) => failure.is_transient(),
+            Self::StaleHelper => false,
+        }
+    }
+
+    fn from_provider(message: &str) -> Self {
+        match message {
+            "" => Self::StaleHelper,
+            "Provider output limit exceeded" => CaptureFailure::TooLarge.into(),
+            crate::workspace::worker::TIMEOUT_ERROR
+            | "Provider response: timed out waiting on channel" => CaptureFailure::TimedOut.into(),
+            _ => CaptureFailure::Unavailable.into(),
+        }
+    }
+}
+
+impl From<CaptureFailure> for Failure {
+    fn from(failure: CaptureFailure) -> Self {
+        Self::Terminal(failure)
+    }
+}
+
+pub(crate) enum Source {
+    Worker,
+    Ssh(crate::connection::ssh::SshWorkspace),
+    #[cfg(target_os = "ios")]
+    Paired(remuda::net::paired_workspace::BoundPairedSession),
+    Unavailable,
+}
+
+impl Source {
+    pub(crate) fn read(
+        self,
+        selection: &Selection,
+        resize: Option<Size>,
+        scroll: usize,
+    ) -> Result<Screen, Failure> {
+        match self {
+            Self::Worker => worker_preview(selection, resize, scroll),
+            Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
+            #[cfg(target_os = "ios")]
+            Self::Paired(transport) => {
+                let reply = transport
+                    .capture(scroll)
+                    .map_err(|error| CaptureFailure::from_io(&error))?;
+                decode_capture(
+                    Ok(reply),
+                    Some(transport.instance_id()),
+                    CaptureIdentity::Exact,
+                    PreviewOutput::Compact,
+                    true,
+                )
+                .map_err(|error| error.failure)
+                .and_then(styled)
+                .map_err(Into::into)
+            }
+            Self::Unavailable => Err(CaptureFailure::Unavailable.into()),
+        }
+    }
+}
+
+fn worker_preview(
+    selection: &Selection,
+    resize: Option<Size>,
+    scroll: usize,
+) -> Result<Screen, Failure> {
+    let peer = selection.peer.as_deref().unwrap_or("");
+    let kind = if selection.peer.is_some() {
+        "peer"
+    } else {
+        "local"
+    };
+    let size = resize
+        .map(|size| format!("{}x{}", size.cols(), size.rows()))
+        .unwrap_or_default();
+    let path = std::env::current_exe().map_err(|error| CaptureFailure::from_io(&error))?;
+    let bytes = crate::workspace::worker::output(
+        &path,
+        &[
+            "--internal-preview-worker",
+            kind,
+            peer,
+            &selection.name,
+            &selection.instance,
+            &size,
+            &scroll.to_string(),
+            PREVIEW_ABI,
+        ],
+        crate::workspace::worker::TIMEOUT,
+    )
+    .map_err(|error| Failure::from_provider(&error))?;
+    provider::read_worker_reply_with_abi::<Result<Screen, CaptureFailure>>(&bytes, PREVIEW_ABI)
+        .map_err(|_| Failure::StaleHelper)?
+        .map_err(Into::into)
+}
+
+fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
+    let result = match &s.peer {
+        None => decode_capture(
+            remuda::client::request(
+                remuda::daemon::socket_path("default").as_path(),
+                &Request::CaptureStyled {
+                    name: s.name.clone(),
+                    scrollback: scroll,
+                },
+            ),
+            Some(&s.instance),
+            CaptureIdentity::Exact,
+            PreviewOutput::Compact,
+            false,
+        )
+        .map_err(|error| error.failure)
+        .and_then(styled)
+        .map(|mut screen| {
+            // Routing hint only: the input worker reads the mode again
+            // before it encodes a wheel report.
+            screen.mouse_reporting = crate::terminal::input_worker::mouse_state(&s.name)
+                .is_some_and(|state| state.mode != remuda_core::session::agent::MouseMode::None);
+            screen
+        }),
+        Some(fp) => {
+            if !peer_is_unique(
+                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                fp,
+            ) {
+                return Err(CaptureFailure::Unavailable);
+            }
+            match remuda::cluster_api::resolve_call(fp, None)
+                .map_err(|error| CaptureFailure::from_io(&error))?
+            {
+                remuda::cluster_api::ResolvedCall::Remote { fingerprint, .. }
+                    if fingerprint == *fp => {}
+                _ => return Err(CaptureFailure::Unavailable),
+            }
+            let port = RemotePort::system(fp).map_err(|error| CaptureFailure::from_io(&error))?;
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let text = loop {
+                match decode_capture(
+                    port.capture_instance(&s.name, Some(&s.instance), scroll),
+                    Some(&s.instance),
+                    CaptureIdentity::Exact,
+                    PreviewOutput::Compact,
+                    true,
+                )
+                .map_err(|error| error.failure)
+                .and_then(styled)
+                {
+                    Ok(text) => break Ok(text),
+                    Err(error) if !error.is_transient() || Instant::now() >= deadline => {
+                        break Err(error)
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            };
+            if !peer_is_unique(
+                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                fp,
+            ) {
+                return Err(CaptureFailure::Unavailable);
+            }
+            text
+        }
+    };
+    result
+}
+
+const PREVIEW_SCREEN_ABI: &str = "--remuda-gui-preview-abi-2";
+const PREVIEW_ABI: &str = "--remuda-gui-preview-abi-3";
+
+pub(crate) fn run_worker(mut args: Vec<String>) -> i32 {
+    let abi = match (args.len(), args.last().map(String::as_str)) {
+        (5, Some(WORKER_ABI)) => Some(WORKER_ABI),
+        (6 | 7, Some(PREVIEW_SCREEN_ABI)) => Some(PREVIEW_SCREEN_ABI),
+        (6 | 7, Some(PREVIEW_ABI)) => Some(PREVIEW_ABI),
+        (4, _) => None,
+        _ => return 1,
+    };
+    if abi.is_some() {
+        args.pop();
+    }
+    worker(&args, abi)
+}
+
+fn worker(args: &[String], abi: Option<&str>) -> i32 {
+    if !matches!(args.len(), 4..=6) || args[2].is_empty() || args[3].is_empty() {
+        return 1;
+    }
+    let peer = match args[0].as_str() {
+        "local" if args[1].is_empty() => None,
+        "peer" if !args[1].is_empty() => Some(args[1].clone()),
+        _ => return 1,
+    };
+    worker_deadline();
+    let s = Selection {
+        peer,
+        name: args[2].clone(),
+        instance: args[3].clone(),
+    };
+    let resize_refused = args
+        .get(4)
+        .filter(|value| !value.is_empty())
+        .is_some_and(|value| !resize(&s, value));
+    let scroll = match args.get(5).map(|value| value.parse::<usize>()) {
+        Some(Ok(scroll)) => scroll.min(10_000),
+        None => 0,
+        Some(Err(_)) => return 1,
+    };
+    let result = fetch(&s, scroll).map(|mut screen| {
+        screen.resize_refused = resize_refused;
+        screen
+    });
+    match (abi, result) {
+        (Some(PREVIEW_ABI), result) => provider::write_worker_reply_with_abi(&result, abi),
+        (Some(PREVIEW_SCREEN_ABI), Ok(screen)) => {
+            provider::write_worker_reply_with_abi(&screen, abi)
+        }
+        (_, Ok(screen)) => provider::write_worker_reply_with_abi(&screen.text, abi),
+        (_, Err(_)) => 1,
+    }
+}
+
+fn resize(selection: &Selection, dimensions: &str) -> bool {
+    use remuda::session::input::{InputTransport, LocalInput, PeerInput};
+    use remuda_core::{
+        protocol::{Request, Response},
+        session::agent::Size,
+    };
+
+    let Some(size) = dimensions
+        .split_once('x')
+        .and_then(|(cols, rows)| Some(Size::for_viewport(cols.parse().ok()?, rows.parse().ok()?)))
+    else {
+        return false;
+    };
+    let request = Request::ResizeSession {
+        name: selection.name.clone(),
+        instance_id: selection.instance.clone(),
+        size,
+    };
+    let response = match &selection.peer {
+        Some(peer) => PeerInput::new(peer.clone()).and_then(|mut peer| peer.send(&request)),
+        None => LocalInput(remuda::daemon::socket_path("default")).send(&request),
+    };
+    matches!(response, Ok(Response::Ok))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remuda::session::preview::PreviewFrame;
+    use remuda_core::session::agent::{Color, Cursor, StyledCell};
+    #[test]
+    fn read_only_viewport_reflows_without_requesting_session_resize() {
+        let screen = Screen::from_cells(vec![vec![StyledCell {
+            text: "abcdef".into(),
+            ..Default::default()
+        }]])
+        .unwrap();
+        let size = Some(Size::for_viewport(4, 24));
+        assert!(ViewportPolicy::Reflow.session_resize(size).is_none());
+        assert_eq!(ViewportPolicy::Reflow.display(&screen, size).rows.len(), 2);
+        assert_eq!(ViewportPolicy::ResizeSession.session_resize(size), size);
+        assert!(matches!(
+            ViewportPolicy::ResizeSession.display(&screen, size),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn text_removes_controls_and_directional_formatting() {
+        let frame = PreviewFrame {
+            cells: vec![vec![StyledCell {
+                text: "a\u{1b}\u{202e}b".into(),
+                fg: Color::Idx(2),
+                bg: Color::Rgb(0, 0, 32),
+                ..Default::default()
+            }]],
+            wrapped: vec![],
+            cursor: Cursor {
+                row: 0,
+                col: 0,
+                visible: false,
+            },
+            scrollback_len: 0,
+            scrollback_total: 0,
+            instance_id: Some("1".into()),
+            output_version: None,
+        };
+        let screen = styled(frame).unwrap();
+        assert_eq!(screen.text, "ab\n");
+        assert_eq!(screen.rows[0][0].fg, Color::Idx(2));
+        assert_eq!(screen.rows[0][0].bg, Color::Rgb(0, 0, 32));
+    }
+}

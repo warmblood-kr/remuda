@@ -1,0 +1,158 @@
+//! Node operations selected with the workspace connection.
+
+use crate::connection::ssh::SshWorkspace;
+use crate::workspace::worker::{
+    self as provider, read_worker_reply, worker_deadline, write_worker_reply, WORKER_ABI,
+};
+use remuda::node_status::Node;
+use remuda::remote_front::WorkspacePeerSessionOp;
+use remuda_core::protocol::{NodeMetrics, Request, Response};
+use std::io;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum NodeTarget {
+    Primary,
+    Peer(String),
+}
+
+impl NodeTarget {
+    pub(super) fn from_peer(peer: Option<&str>) -> Self {
+        peer.map_or(Self::Primary, |fingerprint| Self::Peer(fingerprint.into()))
+    }
+
+    fn native(self) -> Node {
+        match self {
+            Self::Primary => Node::Local(remuda::daemon::socket_path("default")),
+            Self::Peer(fingerprint) => Node::Peer(fingerprint),
+        }
+    }
+}
+
+pub(super) enum NodeOperation {
+    Status,
+    ForceClose { name: String, instance_id: String },
+}
+
+impl NodeOperation {
+    pub(super) fn request(self) -> Request {
+        match self {
+            Self::Status => Request::NodeStatus,
+            Self::ForceClose { name, instance_id } => Request::ForceClose {
+                name,
+                instance_id,
+                confirm: true,
+            },
+        }
+    }
+}
+
+pub(super) trait NodeOperations: Send + Sync {
+    fn can_force_close(&self, target: &NodeTarget) -> bool;
+    fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>>;
+    fn force_close(
+        &self,
+        target: NodeTarget,
+        name: String,
+        instance_id: String,
+    ) -> io::Result<Response>;
+}
+
+pub(super) struct NativeNodeOperations;
+
+pub(super) fn status_worker(abi: Option<&str>, peer: Option<String>) -> i32 {
+    if abi != Some(WORKER_ABI) {
+        return 1;
+    }
+    worker_deadline();
+    let node = peer.map_or_else(
+        || Node::Local(remuda::daemon::socket_path("default")),
+        Node::Peer,
+    );
+    match node.request() {
+        Ok(sample) => write_worker_reply(&sample, true),
+        Err(_) => 1,
+    }
+}
+
+fn fetch_node_status(node: Node) -> std::io::Result<Option<remuda_core::protocol::NodeMetrics>> {
+    #[cfg(test)]
+    let path = std::env::var_os("REMUDA_GUI_ACCEPTANCE_WORKER")
+        .map(std::path::PathBuf::from)
+        .map(Ok)
+        .unwrap_or_else(std::env::current_exe)?;
+    #[cfg(not(test))]
+    let path = std::env::current_exe()?;
+    let mut args = vec!["--internal-status-worker", WORKER_ABI];
+    if let Node::Peer(fp) = &node {
+        args.push(fp);
+    }
+    let bytes = provider::output(&path, &args, provider::TIMEOUT).map_err(std::io::Error::other)?;
+    read_worker_reply(&bytes).map_err(std::io::Error::other)
+}
+
+impl NodeOperations for NativeNodeOperations {
+    fn can_force_close(&self, target: &NodeTarget) -> bool {
+        cfg!(target_os = "macos") || matches!(target, NodeTarget::Peer(_))
+    }
+
+    fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {
+        fetch_node_status(target.native())
+    }
+
+    fn force_close(
+        &self,
+        target: NodeTarget,
+        name: String,
+        instance_id: String,
+    ) -> io::Result<Response> {
+        target.native().force_close(name, instance_id)
+    }
+}
+
+impl NodeOperations for SshWorkspace {
+    fn can_force_close(&self, _target: &NodeTarget) -> bool {
+        self.supports_node_operations()
+    }
+
+    fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {
+        match self.node_operations_request(target, NodeOperation::Status)? {
+            Response::NodeStatus(sample) => Ok(sample),
+            Response::Error(reason) => Err(io::Error::other(reason)),
+            _ => Err(io::Error::other("node status unavailable")),
+        }
+    }
+
+    fn force_close(
+        &self,
+        target: NodeTarget,
+        name: String,
+        instance_id: String,
+    ) -> io::Result<Response> {
+        self.node_operations_request(target, NodeOperation::ForceClose { name, instance_id })
+    }
+}
+
+impl SshWorkspace {
+    fn node_operations_request(
+        &self,
+        target: crate::workspace::node_operations::NodeTarget,
+        operation: crate::workspace::node_operations::NodeOperation,
+    ) -> io::Result<Response> {
+        match target {
+            NodeTarget::Primary => self.request(&operation.request()),
+            NodeTarget::Peer(fingerprint) => self.request_peer(
+                &fingerprint,
+                match operation {
+                    NodeOperation::Status => WorkspacePeerSessionOp::NodeStatus,
+                    NodeOperation::ForceClose { name, instance_id } => {
+                        WorkspacePeerSessionOp::ForceClose {
+                            name,
+                            instance_id,
+                            confirm: true,
+                        }
+                    }
+                },
+            ),
+        }
+    }
+}

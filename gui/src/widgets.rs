@@ -1,0 +1,65 @@
+//! Shared rendering and focus helpers for workspace and document views.
+use crate::theme::theme;
+use gpui::{div, prelude::*, px, rgb, App, Context, Window};
+
+pub(crate) fn workspace_tab_navigation(
+    event: &gpui::KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+    from_terminal: bool,
+) {
+    let key = &event.keystroke;
+    let modifiers = key.modifiers;
+    if key.key != "tab"
+        || modifiers.control != from_terminal
+        || modifiers.alt
+        || modifiers.platform
+        || modifiers.function
+    {
+        return;
+    }
+    if modifiers.shift {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    cx.stop_propagation();
+}
+
+pub(crate) fn scroll_area(
+    scroll: &gpui::ScrollHandle,
+    mode: gpui_kit::base::ScrollbarMode,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    use gpui_kit::base::Scrollbar;
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(content)
+        .child(Scrollbar::vertical(scroll).mode(mode).styles(|styles| {
+            styles
+                .thumb(|thumb| thumb.bg(rgb(theme().thumb)))
+                .thumb_hover(|thumb| thumb.bg(rgb(theme().thumb_hover)))
+                .thumb_active(|thumb| thumb.bg(rgb(theme().info)))
+        }))
+}
+
+pub(crate) struct FullName(pub(crate) String);
+
+impl Render for FullName {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(420.))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .text_sm()
+            .bg(rgb(theme().focus))
+            .text_color(rgb(theme().fg))
+            .child(self.0.clone())
+    }
+}
