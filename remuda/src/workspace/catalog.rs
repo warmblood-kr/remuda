@@ -1,5 +1,7 @@
 //! Lifetime of accepted remote session lists, shared by workspace views.
 
+pub mod remote;
+
 use remuda_core::session::identity::SnapshotFreshness;
 pub use remuda_core::workspace::catalog::CatalogSnapshot;
 use std::ops::Deref;

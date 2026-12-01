@@ -2,17 +2,16 @@
 //! separate from the herd TUI so its navigation cannot change that workflow.
 
 use crate::client::RawMode;
-use crate::cluster_remote::{
-    ClusterRemoteInput, RemoteInputTransport, RemoteNodeSnapshot,
-    RemoteSelection as RemotePollSelection, RemoteSessionSnapshot, RemoteSnapshot, RemoteSource,
-    RemoteState,
-};
 use crate::net::browser::DocumentRequest;
 use crate::terminal_input::{
     paste_input, to_bytes, unsupported_request_reason, BracketedPasteCapture,
 };
 use crate::terminal_output::{render_preview_row, visible_width};
 use crate::tui_documents;
+use crate::workspace::catalog::remote::{
+    RemoteInputTransport, RemoteNodeSnapshot, RemoteSelection as RemotePollSelection,
+    RemoteSessionSnapshot, RemoteSnapshot, RemoteSource, RemoteState,
+};
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
 use confirm::{Confirmation, Decision};
@@ -4110,7 +4109,7 @@ fn remote_program_cell(
     alive: bool,
     has_error: bool,
     pending: usize,
-    status: Option<&crate::cluster_remote::RemoteProgramStatus>,
+    status: Option<&crate::workspace::catalog::remote::RemoteProgramStatus>,
     now: std::time::Instant,
 ) -> String {
     use remuda_core::session::agent::ProgramState;
@@ -4436,7 +4435,7 @@ fn screen(
             instance_id,
             ..
         } => {
-            use crate::session::preview::{expand_preview_rows, PreviewOutput};
+            use crate::session::preview::rows::{expand_preview_rows, PreviewOutput};
             let cells = expand_preview_rows(&rows, &wrapped, PreviewOutput::Terminal, false)
                 .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
             Ok((
@@ -4500,7 +4499,7 @@ pub fn run_with_remote_selection(
 }
 
 fn system_remote_input() -> Option<Arc<dyn RemoteInputTransport>> {
-    ClusterRemoteInput::system()
+    crate::cluster::remote::ClusterRemoteInput::system()
         .ok()
         .map(|input| Arc::new(input) as Arc<dyn RemoteInputTransport>)
 }
@@ -4549,7 +4548,8 @@ pub(crate) fn run_ssh(
     root: Arc<crate::session::port::RemotePort>,
     documents: &tui_documents::Subscription,
 ) -> io::Result<()> {
-    use crate::cluster_remote::{RemotePoller, SshRemoteTransport};
+    use crate::connection::ssh::SshRemoteTransport;
+    use crate::workspace::catalog::remote::RemotePoller;
     let transport = Arc::new(SshRemoteTransport(workspace.clone()));
     let poller = RemotePoller::from_ssh(transport.clone())?;
     poller.start()?;
@@ -5478,11 +5478,11 @@ mod tests {
         TreeSelection, ERROR_GLYPH, LOCAL_VIEW_REFRESH, LOCAL_VIEW_TTL, REMOTE_VIEW_RETRY_BASE,
         REMOTE_VIEW_UNSUPPORTED_BACKOFF,
     };
-    use crate::cluster_remote::{
-        RemoteNodeSnapshot, RemoteSessionSnapshot, RemoteSnapshot, RemoteState,
-    };
     use crate::terminal_input::BracketedPasteCapture;
     use crate::terminal_output::visible_width;
+    use crate::workspace::catalog::remote::{
+        RemoteNodeSnapshot, RemoteSessionSnapshot, RemoteSnapshot, RemoteState,
+    };
     use remuda_core::clock::{Clock, ManualClock};
     use remuda_core::protocol::{Request, Response};
     use remuda_core::session::agent::{Color, Cursor, ScreenSnapshot, StyledCell};
@@ -5902,7 +5902,7 @@ mod tests {
         ui.resize_pane(40, 30, clock.now(), &mut send);
         let node = &mut ui.remote_snapshot.nodes[0];
         node.sessions[0].instance_id = "replacement".into();
-        node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+        node.listed_sessions = Some(crate::workspace::catalog::remote::ListedSession::fixture(
             &node.sessions,
         ));
         ui.select_target(Some("fp-laptop/build")).unwrap();
@@ -6642,7 +6642,7 @@ mod tests {
             let mut snapshot = self.0.lock().unwrap().clone();
             for node in &mut snapshot.nodes {
                 node.listed_sessions.get_or_insert_with(|| {
-                    crate::cluster_remote::ListedSession::fixture(&node.sessions)
+                    crate::workspace::catalog::remote::ListedSession::fixture(&node.sessions)
                 });
             }
             snapshot
@@ -7226,7 +7226,7 @@ mod tests {
     fn remote_program_status_icons_expire_and_never_override_transport_error() {
         use remuda_core::session::agent::{ProgramState, ProgramStatus};
         let observed_at = std::time::Instant::now();
-        let blocked = crate::cluster_remote::RemoteProgramStatus {
+        let blocked = crate::workspace::catalog::remote::RemoteProgramStatus {
             status: ProgramStatus {
                 state: ProgramState::Blocked,
                 app: None,
@@ -7270,7 +7270,7 @@ mod tests {
             (ProgramState::Blocked, 3_601_000, false),
         ] {
             snapshot.nodes[0].sessions[0].program_status =
-                Some(crate::cluster_remote::RemoteProgramStatus {
+                Some(crate::workspace::catalog::remote::RemoteProgramStatus {
                     status: ProgramStatus {
                         state,
                         app: None,
@@ -8086,7 +8086,7 @@ mod tests {
 
     #[test]
     fn team_annotations_follow_the_exact_cross_node_leader() {
-        use crate::cluster_remote::ListedSession;
+        use crate::workspace::catalog::remote::ListedSession;
         use remuda_core::session::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
 
         const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -8550,7 +8550,7 @@ mod tests {
         second.instance_id = "shell-instance".into();
         let node = &mut ui.remote_snapshot.nodes[0];
         node.sessions.push(second.clone());
-        node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+        node.listed_sessions = Some(crate::workspace::catalog::remote::ListedSession::fixture(
             &node.sessions,
         ));
 

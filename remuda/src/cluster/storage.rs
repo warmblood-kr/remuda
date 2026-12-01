@@ -1,7 +1,7 @@
 //! Shared hardened local state-file operations used by cluster units.
 
 #[cfg(windows)]
-pub(in crate::cluster) mod windows;
+pub(crate) mod windows;
 
 #[cfg(windows)]
 use std::fs::{self, File};

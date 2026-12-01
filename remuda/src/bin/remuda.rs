@@ -3261,7 +3261,7 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
         .map_or_else(|| target.map(str::to_owned), |address| Some(address.text()));
     match snapshot {
         Some(snapshot) => {
-            let poller = match remuda::cluster_remote::RemotePoller::from_registry(
+            let poller = match remuda::workspace::catalog::remote::RemotePoller::from_registry(
                 &snapshot.registry,
                 &snapshot.identity.node_fp,
             ) {
@@ -3355,8 +3355,8 @@ fn cluster_call(
     action: CallAction,
     json: bool,
 ) -> ExitCode {
+    use remuda::cluster::remote::ClusterClient;
     use remuda::cluster_api::{resolve_call, ResolvedCall};
-    use remuda::net::cluster_client::ClusterClient;
     let (address, pinned_static_key) = match resolve_call(target, address) {
         Ok(ResolvedCall::Local) => return cluster_call_local_target(target),
         Ok(ResolvedCall::Remote {
@@ -3402,8 +3402,8 @@ fn cluster_call(
 }
 
 /// Stable list/capture failure words, so scripts do not depend on Display text.
-fn cluster_call_error_word(error: &remuda::net::cluster_client::ClientError) -> (&'static str, u8) {
-    use remuda::net::cluster_client::ClientError;
+fn cluster_call_error_word(error: &remuda::cluster::remote::ClientError) -> (&'static str, u8) {
+    use remuda::cluster::remote::ClientError;
     match error {
         ClientError::Timeout => ("timeout", 3),
         ClientError::Unreachable
@@ -3480,7 +3480,7 @@ fn cluster_call_support(
     private_key: &[u8],
     json: bool,
 ) -> ExitCode {
-    use remuda::net::cluster_client::{ClientError, ClusterClient};
+    use remuda::cluster::remote::{ClientError, ClusterClient};
     use remuda_core::protocol::{Request, Response};
     match ClusterClient::system().request(
         address,

@@ -4,7 +4,7 @@
 //! replies later instead of waiting.
 
 use super::sender::RemoteStarted;
-use crate::cluster_remote::RemoteInputTransport;
+use crate::workspace::catalog::remote::RemoteInputTransport;
 use remuda_core::protocol::{Request, Response};
 use std::collections::HashMap;
 use std::io;

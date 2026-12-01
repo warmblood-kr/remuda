@@ -17,6 +17,7 @@ pub mod cluster_tui;
 pub mod cmd_arguments;
 #[doc(hidden)]
 pub mod codex_observer;
+pub mod connection;
 pub(crate) mod credential;
 pub mod daemon;
 pub mod db_cli;
@@ -53,7 +54,7 @@ pub mod script;
 pub mod session;
 pub mod sqlite;
 pub(crate) mod sqlite_migrate;
-pub mod ssh_workspace;
+pub use connection::ssh as ssh_workspace;
 #[cfg(unix)]
 mod staged_socket;
 pub(crate) mod storage;

@@ -1,8 +1,8 @@
 //! A single authenticated SSH connection to the remote workspace helper.
 
 use crate::{
-    net::browser::valid_ssh_destination,
-    net::peer_link::PeerLink,
+    cluster::operator::browser::valid_ssh_destination,
+    cluster::transport::peer_link::PeerLink,
     remote_front::{
         WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
@@ -815,7 +815,9 @@ mod tests {
             || aborted.set(true),
         );
         release.send(()).unwrap();
-        assert_eq!(expired.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let expired = expired.unwrap_err();
+        assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+        assert!(is_queue_refusal(&expired));
         assert!(
             !aborted.get(),
             "a queued write timeout aborted the active exchange"
@@ -842,7 +844,9 @@ mod tests {
                 release.send(()).unwrap();
             },
         );
-        assert_eq!(stalled.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let stalled = stalled.unwrap_err();
+        assert_eq!(stalled.kind(), io::ErrorKind::TimedOut);
+        assert!(!is_queue_refusal(&stalled));
         assert!(aborted.get(), "an active timeout must abort the stream");
         drop(jobs);
         worker.join().unwrap();
