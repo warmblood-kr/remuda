@@ -1797,6 +1797,7 @@ mod tests {
             instance_id: Some(name.into()),
             alive: true,
             unavailable: false,
+            mouse_tracking: false,
             decoration: None,
             leader: leader.map(|(name, instance)| TeamLeader {
                 name: name.into(),

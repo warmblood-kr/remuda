@@ -2715,7 +2715,10 @@ fn handle_request(
             timeout_ms,
         } => handle_sync(&stream, registry, &name, instance_id, since, timeout_ms),
 
-        Request::MouseState { name } => mouse_state(&stream, registry, &name),
+        Request::MouseState { name } => mouse_state(&stream, registry, &name, None),
+        Request::InstanceMouseState { name, instance_id } => {
+            mouse_state(&stream, registry, &name, Some(&instance_id))
+        }
 
         Request::Attach { name } => attach(stream, reader, registry, &name, false),
         Request::AttachTracked { name } => attach(stream, reader, registry, &name, true),
@@ -4539,22 +4542,33 @@ fn reply_input_result(
     }
 }
 
-fn mouse_state(stream: &Stream, registry: &Registry, name: &str) -> std::io::Result<()> {
-    respond(
-        stream,
-        name,
-        match registry.get(name) {
-            Some(session) => Some(Ok(session.mouse_state())),
-            // A host reports its child's mouse modes with every Inspect (#713).
-            None => registry.hosted(name).map(|handle| {
-                handle
-                    .inspect()
-                    .map(|observation| observation.mouse)
-                    .map_err(remuda_core::session_operations::Error::into_agent)
-            }),
-        },
-        Response::MouseState,
-    )
+fn mouse_state(
+    stream: &Stream,
+    registry: &Registry,
+    name: &str,
+    expected: Option<&str>,
+) -> std::io::Result<()> {
+    let matches = |actual: &str| expected.is_none_or(|expected| expected == actual);
+    let state = if let Some(session) = registry.get(name) {
+        if !matches(session.instance_id()) {
+            return reply(stream, &Response::WrongInstance);
+        }
+        Some(Ok(session.mouse_state()))
+    } else if let Some(handle) = registry.hosted(name) {
+        if !matches(&handle.identity().instance) {
+            return reply(stream, &Response::WrongInstance);
+        }
+        // A host reports its child's mouse modes with every Inspect (#713).
+        Some(
+            handle
+                .inspect()
+                .map(|observation| observation.mouse)
+                .map_err(remuda_core::session_operations::Error::into_agent),
+        )
+    } else {
+        None
+    };
+    respond(stream, name, state, Response::MouseState)
 }
 
 /// The `None`/`Some(Err)`/`Some(Ok)` shape several `Request` arms share: no

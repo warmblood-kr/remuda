@@ -140,6 +140,8 @@ struct Session {
     alive: bool,
     unavailable: bool,
     #[serde(default)]
+    mouse_tracking: bool,
+    #[serde(default)]
     decoration: Option<SessionDecoration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     leader: Option<remuda_core::registry::TeamLeader>,
@@ -217,6 +219,7 @@ fn session_rows(
                 instance_id: row.instance_id,
                 alive: row.alive,
                 unavailable: row.unavailable,
+                mouse_tracking: row.mouse_tracking,
                 decoration,
                 leader: team.and_then(|team| team.leader),
             }
@@ -981,6 +984,11 @@ impl LocalGui {
         let (limit, mouse_reporting) = self.preview.as_ref().map_or((0, false), |screen| {
             (screen.scrollback_len, screen.mouse_reporting)
         });
+        let mouse_reporting = mouse_reporting
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| self.catalog_state.mouse_tracking(selection));
         let lines = self.terminal_scroll.wheel_lines(event.delta);
         if lines == 0 {
             return;
@@ -2655,6 +2663,7 @@ mod tests {
             instance_id: Some("instance".into()),
             alive: true,
             unavailable: false,
+            mouse_tracking: false,
             decoration: None,
             leader: None,
         }

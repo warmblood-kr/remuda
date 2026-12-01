@@ -20,6 +20,8 @@ pub struct ClientSession {
     pub instance_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mouse_tracking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<remuda_core::registry::SessionTeam>,
 }
@@ -41,10 +43,17 @@ pub(super) struct ClientTerminalCapture {
     pub scrollback: usize,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClientTerminalMouseState {
+    pub mouse_state: ClientTerminalTarget,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 pub(super) enum ClientTerminalRead {
     Capture(ClientTerminalCapture),
+    MouseState(ClientTerminalMouseState),
     Sync(ClientTerminalTarget),
 }
 
@@ -156,6 +165,27 @@ pub fn client_terminal_capture_with_standby(
             reply => Ok(reply),
         }
     })
+}
+
+/// Read mouse mode for the same authenticated terminal selection as a capture.
+pub fn client_terminal_mouse_state_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    target: &ClientTerminalTarget,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    let request = ClientTerminalMouseState {
+        mouse_state: target.clone(),
+    };
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        terminal_exchange(address, key, initiator_private, now, &request)
+    })
+    .map(|(reply, _)| reply)
 }
 
 /// Read cluster sessions and retain the original issuer's identity in the workspace.

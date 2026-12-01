@@ -5742,6 +5742,11 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
         )
     };
     assert_eq!(request(capture("stale-instance")), Response::WrongInstance);
+    let mouse = |instance_id: &str| {
+        operation(serde_json::json!({"MouseState": {"name": "proof", "instance_id": instance_id}}))
+    };
+    assert_eq!(request(mouse("stale-instance")), Response::WrongInstance);
+    assert!(matches!(request(mouse(instance)), Response::MouseState(_)));
     wait_for("SSH peer screen", Duration::from_secs(3), || {
         matches!(
             request(capture(instance)),

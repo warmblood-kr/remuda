@@ -87,6 +87,16 @@ impl<T: InputTransport> StrictInput<T> {
             stopped: false,
         })
     }
+    pub fn mouse_state(&mut self) -> Option<remuda_core::agent::MouseState> {
+        match self.transport.send(&Request::InstanceMouseState {
+            name: self.name.clone(),
+            instance_id: self.instance.clone(),
+        }) {
+            Ok(Response::MouseState(state)) => Some(state),
+            _ => None,
+        }
+    }
+
     /// Never retries: NotAcknowledged includes outcomes where delivery is unknown.
     pub fn send(&mut self, bytes: &[u8]) -> InputResult {
         self.send_batch(bytes, None)

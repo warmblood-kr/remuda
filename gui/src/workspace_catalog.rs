@@ -245,6 +245,20 @@ impl CatalogState {
         }
     }
 
+    pub(super) fn mouse_tracking(&self, selection: &Selection) -> bool {
+        let SelectedSession::Current(index) = self.selection_state(selection) else {
+            return false;
+        };
+        match selection.peer.as_ref() {
+            Some(peer) => self
+                .remote_sessions
+                .get(peer)
+                .and_then(|sessions| sessions.rows.get(index)),
+            None => self.sessions.get(index),
+        }
+        .is_some_and(|row| row.mouse_tracking)
+    }
+
     pub(super) fn selection_state(&self, s: &Selection) -> SelectedSession {
         let (rows, fresh) = if let Some(fp) = &s.peer {
             let Some(sessions) = self.remote_sessions.get(fp) else {

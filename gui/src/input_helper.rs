@@ -17,7 +17,7 @@ const DEADLINE: Duration = Duration::from_secs(8);
 // refuses this as an oversized frame before handing bytes to the daemon.
 const PASTE_IMAGE: u32 = 1 << 31;
 // A wheel frame carries [button, count, column, row] instead of input bytes.
-// Only a local worker can read the child's mouse mode, so only it encodes one.
+// The input helper reads the selected child's mode before encoding it.
 const WHEEL: u32 = 1 << 30;
 const WHEEL_FRAME: usize = 6;
 const MAX_WHEEL_REPORTS: u8 = 8;
@@ -78,8 +78,8 @@ fn serve<T: InputTransport>(
             return 1;
         }
         let result = if wheel {
-            let Some(bytes) = local_session
-                .and_then(mouse_state)
+            let Some(bytes) = input
+                .mouse_state()
                 .and_then(|state| wheel_bytes(&bytes, state))
             else {
                 if stdout
@@ -359,7 +359,18 @@ impl InputHelper {
                     .map(u32::from_be_bytes)
                 {
                     Some(length) if length & PASTE_IMAGE != 0 => Event::PasteUnavailable,
-                    Some(length) if length & WHEEL != 0 => Event::WheelUnavailable,
+                    Some(length) if length & WHEEL != 0 => {
+                        match input
+                            .mouse_state()
+                            .and_then(|mode| wheel_bytes(&frame[4..], mode))
+                        {
+                            Some(bytes) if input.send(&bytes) == InputResult::Applied => {
+                                Event::Applied
+                            }
+                            Some(_) => Event::NotAcknowledged,
+                            None => Event::WheelUnavailable,
+                        }
+                    }
                     Some(_) => {
                         let result = if compose {
                             input.send_line(&frame[4..], true)
@@ -667,6 +678,54 @@ mod tests {
         assert!(wheel_bytes(&[0, 1, 0, 3, 0, 4], sgr).is_none());
         assert!(wheel_bytes(&[64, 0, 0, 3, 0, 4], sgr).is_none());
         assert!(wheel_bytes(b"\x1b[<64;3;4M", sgr).is_none());
+    }
+
+    #[test]
+    fn remote_wheel_uses_the_selected_childs_mouse_mode() {
+        use remuda_core::agent::{MouseEncoding, MouseMode, MouseState};
+        use remuda_core::protocol::{Request, Response};
+
+        struct Peer;
+        impl InputTransport for Peer {
+            fn send(&mut self, request: &Request) -> std::io::Result<Response> {
+                Ok(match request {
+                    Request::InstanceMouseState { name, instance_id }
+                        if name == "agent" && instance_id == "current" =>
+                    {
+                        Response::MouseState(MouseState {
+                            mode: MouseMode::PressRelease,
+                            encoding: MouseEncoding::Sgr,
+                            bracketed_paste: false,
+                        })
+                    }
+                    Request::Input {
+                        name,
+                        instance_id,
+                        bytes,
+                        ..
+                    } if name == "agent"
+                        && instance_id == "current"
+                        && bytes == b"\x1b[<64;10;5M" =>
+                    {
+                        Response::Ack { duplicate: false }
+                    }
+                    _ => panic!("unexpected request {request:?}"),
+                })
+            }
+        }
+        let helper = InputHelper::with_input_transport(
+            Peer,
+            Arc::new(AtomicBool::new(false)),
+            "agent".into(),
+            "current".into(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(helper.wheel(true, 1, 10, 5), Submit::Queued);
+        assert_eq!(
+            helper.recv_event_timeout(Duration::from_secs(3)).unwrap(),
+            Event::Applied
+        );
     }
 
     #[test]

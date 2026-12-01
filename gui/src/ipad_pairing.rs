@@ -208,6 +208,23 @@ impl PairedTransport {
 
 impl InputTransport for PairedTransport {
     fn send(&mut self, request: &Request) -> io::Result<Response> {
+        if let Request::InstanceMouseState { name, instance_id } = request {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Err(io::Error::other("Terminal input detached."));
+            }
+            if name != &self.bound.target.name || instance_id != &self.bound.target.instance_id {
+                return Ok(Response::WrongInstance);
+            }
+            let (key, private) = self.profile.credentials()?;
+            return join::client_terminal_mouse_state_with_standby(
+                self.profile.address,
+                &key,
+                &private,
+                timestamp()?,
+                &self.bound.target,
+                self.bound.standby().as_ref(),
+            );
+        }
         let (name, instance_id, client_id, seq, bytes, line) = match request {
             Request::Input {
                 name,
@@ -1399,6 +1416,7 @@ impl CatalogState {
                                     instance_id: row.instance_id,
                                     alive: row.alive,
                                     unavailable: row.unavailable,
+                                    mouse_tracking: row.mouse_tracking,
                                     decoration: team
                                         .as_ref()
                                         .and_then(crate::session_team_decoration),

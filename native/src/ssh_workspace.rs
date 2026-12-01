@@ -571,37 +571,44 @@ impl InputTransport for SshInput {
         let Some(peer) = &self.peer else {
             return self.workspace.dispatch(request, cancelled);
         };
-        let line = matches!(request, Request::RemoteInputLine { .. });
-        let (Request::Input {
-            name,
-            instance_id,
-            client_id,
-            seq,
-            bytes,
-        }
-        | Request::RemoteInputLine {
-            name,
-            instance_id,
-            client_id,
-            seq,
-            bytes,
-        }) = request
-        else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not an SSH input request",
-            ));
-        };
-        let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Session {
-            peer: peer.clone(),
-            operation: WorkspacePeerSessionOp::Input {
+        let operation = match request {
+            Request::InstanceMouseState { name, instance_id } => {
+                WorkspacePeerSessionOp::MouseState {
+                    name: name.clone(),
+                    instance_id: instance_id.clone(),
+                }
+            }
+            Request::Input {
+                name,
+                instance_id,
+                client_id,
+                seq,
+                bytes,
+            }
+            | Request::RemoteInputLine {
+                name,
+                instance_id,
+                client_id,
+                seq,
+                bytes,
+            } => WorkspacePeerSessionOp::Input {
                 name: name.clone(),
                 instance_id: instance_id.clone(),
                 client_id: client_id.clone(),
                 seq: *seq,
                 bytes: bytes.clone(),
-                line,
+                line: matches!(request, Request::RemoteInputLine { .. }),
             },
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not an SSH input request",
+                ))
+            }
+        };
+        let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Session {
+            peer: peer.clone(),
+            operation,
         });
         self.workspace
             .dispatch_frame(serde_json::to_vec(&request)?, cancelled)

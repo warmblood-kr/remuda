@@ -2010,6 +2010,14 @@ fn client_terminal_read_reply(
         return Response::error(INVALID_TERMINAL_SELECTION);
     };
     let (target, request) = match read {
+        ClientTerminalRead::MouseState(read) => {
+            let target = read.mouse_state;
+            let request = Request::InstanceMouseState {
+                name: target.name.clone(),
+                instance_id: target.instance_id.clone(),
+            };
+            (target, request)
+        }
         ClientTerminalRead::Sync(target) => {
             let request = Request::Sync {
                 name: target.name.clone(),
@@ -2302,6 +2310,7 @@ fn paired_session_row(row: &remuda_core::SessionSummary) -> super::join::ClientS
         alive: row.alive,
         instance_id: row.instance_id.clone(),
         unavailable: row.unavailable,
+        mouse_tracking: row.mouse_tracking,
         team: row.team.clone().filter(|team| team.validate().is_ok()),
     }
 }

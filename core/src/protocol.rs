@@ -398,6 +398,11 @@ pub enum Request {
     MouseState {
         name: String,
     },
+    /// Read mouse mode only from the selected session instance.
+    InstanceMouseState {
+        name: String,
+        instance_id: String,
+    },
     /// Take the session over for a human at a terminal. On `Ok`, this
     /// connection becomes a byte pipe.
     Attach {

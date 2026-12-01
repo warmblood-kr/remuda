@@ -210,6 +210,10 @@ pub enum WorkspacePeerSessionOp {
         confirm: bool,
     },
     List,
+    MouseState {
+        name: String,
+        instance_id: String,
+    },
     RenderedList {
         width: u16,
     },
@@ -292,6 +296,9 @@ fn workspace_peer_request(
             None,
         ),
         WorkspacePeerSessionOp::List => (Request::List, None),
+        WorkspacePeerSessionOp::MouseState { name, instance_id } => {
+            (Request::InstanceMouseState { name, instance_id }, None)
+        }
         WorkspacePeerSessionOp::RenderedList { width } => {
             (Request::RenderedSessionList { width }, None)
         }
@@ -452,6 +459,7 @@ fn serve_workspace_stream(
                     ..
                 }
                 | Request::ReadSessionFile { .. }
+                | Request::InstanceMouseState { .. }
                 | Request::ResizeSession { .. }
                 | Request::Input { .. }
                 | Request::RemoteInputLine { .. } => {
@@ -689,6 +697,12 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::RefreshSession { .. } => Err(refusal("RefreshSession")),
         Request::Capture { .. } => Err(refusal("Capture")),
         Request::MouseState { .. } => Err(refusal("MouseState")),
+        Request::InstanceMouseState { name, instance_id }
+            if !name.is_empty() && !instance_id.is_empty() =>
+        {
+            Ok(())
+        }
+        Request::InstanceMouseState { .. } => Err(refusal("InstanceMouseState")),
         Request::Attach { .. } => Err(refusal("Attach")),
         Request::AttachTracked { .. } => Err(refusal("AttachTracked")),
         Request::AttachStatus { .. } => Err(refusal("AttachStatus")),
