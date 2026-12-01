@@ -1,9 +1,11 @@
 use crate::terminal_view::Screen;
 use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
 use remuda_core::agent::Size;
+use remuda_core::protocol::Request;
 use remuda_native::session_preview::{
-    capture, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
+    decode_capture, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
 };
+use remuda_native::tui::{RemotePort, SessionPort};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -92,8 +94,6 @@ impl Source {
             Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
             #[cfg(target_os = "ios")]
             Self::Paired(transport) => {
-                use remuda_native::session_preview::decode_capture;
-
                 let reply = transport
                     .capture(scroll)
                     .map_err(|error| CaptureFailure::from_io(&error))?;
@@ -160,13 +160,18 @@ pub(crate) fn styled(frame: PreviewFrame) -> Result<Screen, CaptureFailure> {
 
 fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
-        None => capture(
-            remuda_native::daemon::socket_path("default").as_path(),
-            &s.name,
+        None => decode_capture(
+            remuda_native::client::request(
+                remuda_native::daemon::socket_path("default").as_path(),
+                &Request::CaptureStyled {
+                    name: s.name.clone(),
+                    scrollback: scroll,
+                },
+            ),
             Some(&s.instance),
-            scroll,
             CaptureIdentity::Exact,
             PreviewOutput::Compact,
+            false,
         )
         .map_err(|error| error.failure)
         .and_then(styled)
@@ -191,17 +196,15 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
                     if fingerprint == *fp => {}
                 _ => return Err(CaptureFailure::Unavailable),
             }
-            let port = remuda_native::tui::RemotePort::system(fp)
-                .map_err(|error| CaptureFailure::from_io(&error))?;
+            let port = RemotePort::system(fp).map_err(|error| CaptureFailure::from_io(&error))?;
             let deadline = Instant::now() + Duration::from_secs(4);
             let text = loop {
-                match capture(
-                    &port,
-                    &s.name,
+                match decode_capture(
+                    port.capture_instance(&s.name, Some(&s.instance), scroll),
                     Some(&s.instance),
-                    scroll,
                     CaptureIdentity::Exact,
                     PreviewOutput::Compact,
+                    true,
                 )
                 .map_err(|error| error.failure)
                 .and_then(styled)

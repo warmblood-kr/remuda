@@ -4787,13 +4787,12 @@ fn capture_styled_for_instance<P: SessionPort + ?Sized>(
     expected: Option<&str>,
     scrollback: usize,
 ) -> Result<StyledCapture, String> {
-    let frame = crate::session_preview::capture(
-        path,
-        name,
+    let frame = crate::session_preview::decode_capture(
+        path.capture_instance(name, expected, scrollback),
         expected,
-        scrollback,
         crate::session_preview::CaptureIdentity::TrustedLocalLegacy,
         crate::session_preview::PreviewOutput::Terminal,
+        path.remote_node().is_some(),
     )
     .map_err(|error| error.to_string())?;
     Ok((

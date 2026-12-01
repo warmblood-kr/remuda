@@ -81,39 +81,31 @@ impl SshWorkspace {
         resize: Option<remuda_core::agent::Size>,
         scrollback: usize,
     ) -> Result<crate::Screen, CaptureFailure> {
-        use remuda_native::session_preview::{
-            capture, decode_capture, CaptureIdentity, PreviewOutput,
-        };
+        use remuda_native::session_preview::{decode_capture, CaptureIdentity, PreviewOutput};
         let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
         let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
-        let frame = match &selection.peer {
-            Some(peer) => {
-                let response = self.request_peer(
-                    peer,
-                    WorkspacePeerSessionOp::Capture {
-                        name: selection.name.clone(),
-                        instance_id: selection.instance.clone(),
-                        scrollback,
-                    },
-                );
-                decode_capture(
-                    response,
-                    expected,
-                    CaptureIdentity::Exact,
-                    PreviewOutput::Compact,
-                    true,
-                )
-            }
-            None => capture(
-                self,
-                &selection.name,
-                expected,
-                scrollback,
-                CaptureIdentity::Exact,
-                PreviewOutput::Compact,
+        let response = match &selection.peer {
+            Some(peer) => self.request_peer(
+                peer,
+                WorkspacePeerSessionOp::Capture {
+                    name: selection.name.clone(),
+                    instance_id: selection.instance.clone(),
+                    scrollback,
+                },
             ),
+            None => self.request(&Request::CaptureStyled {
+                name: selection.name.clone(),
+                scrollback,
+            }),
         };
+        let frame = decode_capture(
+            response,
+            expected,
+            CaptureIdentity::Exact,
+            PreviewOutput::Compact,
+            true,
+        );
         let mut screen = frame
             .map_err(|error| error.failure)
             .and_then(crate::preview::styled)?;
@@ -179,37 +171,6 @@ impl crate::SessionCatalogSource for SshWorkspace {
 
     fn peer_sessions(&self, peer: &str) -> Result<Vec<crate::Session>, String> {
         SshWorkspace::peer_sessions(self, peer)
-    }
-}
-
-impl remuda_native::tui::SessionPort for SshWorkspace {
-    type Keys = remuda_native::client::Hold;
-
-    fn request(&self, request: &Request) -> io::Result<Response> {
-        self.0.request(request)
-    }
-
-    fn hold(&self, _: &str) -> io::Result<Self::Keys> {
-        Err(io::Error::other("SSH workspace uses instance-bound input"))
-    }
-
-    fn probe(&self) -> io::Result<()> {
-        match self.request(&Request::List)? {
-            Response::Sessions(_) => Ok(()),
-            _ => Err(io::Error::other("SSH workspace session list unavailable")),
-        }
-    }
-
-    fn probe_verdict(&self, _: &io::Error) -> (bool, bool) {
-        (true, false)
-    }
-
-    fn label(&self) -> String {
-        self.destination().to_string()
-    }
-
-    fn remote_node(&self) -> Option<String> {
-        Some(self.destination().to_string())
     }
 }
 
