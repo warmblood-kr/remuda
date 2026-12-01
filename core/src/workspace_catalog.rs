@@ -1,5 +1,7 @@
 //! Last observed workspace catalog, independent of polling and presentation.
 
+use crate::session_identity::SnapshotFreshness;
+
 /// A failed refresh keeps the old rows for display but withdraws their authority.
 pub struct CatalogSnapshot<Row> {
     rows: Vec<Row>,
@@ -8,7 +10,10 @@ pub struct CatalogSnapshot<Row> {
 
 impl<Row> Default for CatalogSnapshot<Row> {
     fn default() -> Self {
-        Self::new(Vec::new())
+        Self {
+            rows: Vec::new(),
+            current: false,
+        }
     }
 }
 
@@ -47,6 +52,14 @@ impl<Row> CatalogSnapshot<Row> {
         self.current
     }
 
+    pub fn freshness(&self) -> SnapshotFreshness {
+        if self.is_current() {
+            SnapshotFreshness::Fresh
+        } else {
+            SnapshotFreshness::Stale
+        }
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -71,7 +84,9 @@ mod tests {
 
     #[test]
     fn failure_retains_display_rows_and_only_a_new_observation_restores_authority() {
-        let mut catalog = CatalogSnapshot::new(vec!["first", "second"]);
+        let mut catalog = CatalogSnapshot::default();
+        assert!(!catalog.is_current());
+        catalog.replace(vec!["first", "second"]);
         assert_eq!(catalog.observe(Err("timeout")), Err("timeout"));
         assert!(!catalog.is_current());
         assert_eq!(catalog.rows(), ["first", "second"]);

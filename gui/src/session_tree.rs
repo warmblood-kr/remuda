@@ -133,40 +133,41 @@ impl LocalGui {
         let groups =
             std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
         for peer in groups {
-            let (name, expanded, rows, loading, unavailable, flagged) =
-                if let Some((_, peer)) = peer {
-                    let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
-                    let unreachable = self
-                        .catalog_state
-                        .peer_status
-                        .get(&peer.fingerprint)
-                        .is_some_and(|status| {
-                            matches!(
-                                status.state,
-                                Reachability::Connecting | Reachability::Offline
-                            )
-                        });
-                    let unavailable = !self.peer_current(&peer.fingerprint)
-                        || unreachable
-                        || remote.is_some_and(|r| r.error);
-                    (
-                        peer.label.as_str(),
-                        self.expanded_peers.contains(&peer.fingerprint),
-                        remote.map(|r| r.rows.as_slice()).unwrap_or_default(),
-                        remote.is_some_and(|r| r.loading),
-                        unavailable,
-                        !peer.admitted || unreachable || remote.is_some_and(|r| r.error),
-                    )
-                } else {
-                    (
-                        self.primary_node_name(),
-                        self.local_expanded,
-                        self.catalog_state.sessions.rows(),
-                        self.catalog_state.loading,
-                        !self.catalog_state.sessions.is_current(),
-                        !self.catalog_state.sessions.is_current(),
-                    )
-                };
+            let (name, expanded, rows, loading, unavailable, flagged) = if let Some((_, peer)) =
+                peer
+            {
+                let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
+                let unreachable = self
+                    .catalog_state
+                    .peer_status
+                    .get(&peer.fingerprint)
+                    .is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            Reachability::Connecting | Reachability::Offline
+                        )
+                    });
+                let unavailable = !self.peer_current(&peer.fingerprint)
+                    || unreachable
+                    || remote.is_some_and(|r| !r.rows.is_current());
+                (
+                    peer.label.as_str(),
+                    self.expanded_peers.contains(&peer.fingerprint),
+                    remote.map(|r| r.rows.rows()).unwrap_or_default(),
+                    remote.is_some_and(|r| r.loading),
+                    unavailable,
+                    !peer.admitted || unreachable || remote.is_some_and(|r| !r.rows.is_current()),
+                )
+            } else {
+                (
+                    self.primary_node_name(),
+                    self.local_expanded,
+                    self.catalog_state.sessions.rows(),
+                    self.catalog_state.loading,
+                    !self.catalog_state.sessions.is_current(),
+                    !self.catalog_state.sessions.is_current(),
+                )
+            };
             let node_matches = name.to_lowercase().contains(&query);
             let matches = |row: &Session| {
                 (node_matches || row.name.to_lowercase().contains(&query))
@@ -368,7 +369,7 @@ impl LocalGui {
                         .catalog_state
                         .remote_sessions
                         .get(fp)
-                        .map(|state| state.rows.as_slice())
+                        .map(|state| state.rows.rows())
                         .unwrap_or_default(),
                     None => self.catalog_state.sessions.rows(),
                 };
@@ -463,8 +464,8 @@ impl LocalGui {
                 (&[][..], !self.peer_current(fp), false),
                 |state| {
                     (
-                        state.rows.as_slice(),
-                        state.error || !self.peer_current(fp),
+                        state.rows.rows(),
+                        !state.rows.is_current() || !self.peer_current(fp),
                         state.loading,
                     )
                 },
@@ -575,7 +576,7 @@ impl LocalGui {
                 .catalog_state
                 .remote_sessions
                 .get(&peer.fingerprint)
-                .is_some_and(|r| r.error) =>
+                .is_some_and(|r| !r.rows.is_current()) =>
             {
                 ("Unavailable", 0xffad9f)
             }
@@ -869,7 +870,7 @@ impl Render for LocalGui {
         );
         let detail = self.selection.as_ref().and_then(|selection| {
             let rows = match &selection.peer {
-                Some(peer) => &self.catalog_state.remote_sessions.get(peer)?.rows,
+                Some(peer) => self.catalog_state.remote_sessions.get(peer)?.rows.rows(),
                 None => self.catalog_state.sessions.rows(),
             };
             let row = rows.iter().find(|row| {

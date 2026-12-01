@@ -1,6 +1,7 @@
+use crate::cluster_status::Reachability;
 use crate::{
     terminal_view::Screen, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState,
-    CatalogTarget, LocalGui, Peer, PeerSessions, Selection, Session,
+    CatalogTarget, LocalGui, Peer, Selection, Session,
 };
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
@@ -1303,7 +1304,8 @@ impl CatalogState {
         let mut effects = Vec::new();
         let previous_peers = std::mem::take(&mut self.peers);
         let mut previous_sessions = std::mem::take(&mut self.remote_sessions);
-        self.peer_status.clear();
+        let mut previous_status = std::mem::take(&mut self.peer_status);
+        self.sessions.mark_stale();
         self.loading = false;
         workspace.list_failures = 0;
         workspace
@@ -1354,16 +1356,10 @@ impl CatalogState {
                 let same_issuer = workspace.issuer == fingerprint;
                 workspace.issuer = fingerprint;
                 workspace.issuer_label = node.label;
-                match rows {
-                    Some(rows) => self.sessions.replace(rows),
-                    None if !same_issuer || *misses >= 3 => {
-                        if !same_issuer {
-                            self.sessions.presentation_rows_mut().clear();
-                        }
-                        self.sessions.mark_stale();
-                    }
-                    None => {}
+                if rows.is_none() && !same_issuer {
+                    self.sessions.presentation_rows_mut().clear();
                 }
+                let _ = self.sessions.observe(rows.ok_or(()));
             } else {
                 if !previous_peers
                     .iter()
@@ -1371,35 +1367,21 @@ impl CatalogState {
                 {
                     effects.push(CatalogEffect::ExpandPeer(fingerprint.clone()));
                 }
-                let remote = match rows {
-                    Some(rows) => PeerSessions {
-                        rows,
-                        ..Default::default()
-                    },
-                    None if *misses < 3 => {
-                        previous_sessions
-                            .remove(&fingerprint)
-                            .unwrap_or(PeerSessions {
-                                error: true,
-                                ..Default::default()
-                            })
-                    }
-                    None => PeerSessions {
-                        error: true,
-                        rows: previous_sessions
-                            .remove(&fingerprint)
-                            .map_or_else(Vec::new, |old| old.rows),
-                        ..Default::default()
-                    },
+                let mut remote = previous_sessions.remove(&fingerprint).unwrap_or_default();
+                let observed = remote.rows.observe(rows.ok_or(())).is_ok();
+                let reachability = if observed {
+                    Reachability::Reachable
+                } else if *misses >= 3 {
+                    Reachability::Offline
+                } else {
+                    previous_status
+                        .remove(&fingerprint)
+                        .map_or(Reachability::Offline, |status| status.state)
                 };
                 self.peer_status.insert(
                     fingerprint.clone(),
                     crate::cluster_status::PeerStatus {
-                        state: if remote.error {
-                            crate::cluster_status::Reachability::Offline
-                        } else {
-                            crate::cluster_status::Reachability::Reachable
-                        },
+                        state: reachability,
                         last_updated_at: None,
                     },
                 );
@@ -1457,13 +1439,15 @@ impl CatalogState {
                     workspace.list_failures = workspace.list_failures.saturating_add(1);
                     workspace.next_refresh = now + Duration::from_secs(3);
                     let denied = matches!(result, Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied);
-                    if denied || workspace.list_failures >= 3 {
-                        self.sessions.mark_stale();
-                        for peer in self.remote_sessions.values_mut() {
-                            peer.error = true;
-                        }
-                        return vec![CatalogEffect::SuspendInput];
+                    self.sessions.mark_stale();
+                    for peer in self.remote_sessions.values_mut() {
+                        peer.rows.mark_stale();
                     }
+                    return vec![if denied || workspace.list_failures >= 3 {
+                        CatalogEffect::SuspendInput
+                    } else {
+                        CatalogEffect::ReconcileSelection
+                    }];
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }

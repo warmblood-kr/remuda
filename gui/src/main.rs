@@ -34,7 +34,7 @@ mod terminal_view;
 mod workspace_catalog;
 mod workspace_platform;
 use terminal_view::Screen;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(test)]
 use workspace_catalog::PeerSessions;
 use workspace_catalog::{
     CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
@@ -1206,14 +1206,27 @@ impl LocalGui {
         matches!(self.focused_row, TreeRow::Node(_)) && self.node_details_requested
     }
 
+    fn can_force_close(&self, selected: &Selection) -> bool {
+        matches!(
+            self.selection_state(selected),
+            SelectedSession::Current(_) | SelectedSession::Unavailable(_)
+        )
+    }
+
     fn confirm_force_close(
         &mut self,
         selected: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        const STALE_CLOSE: &str =
+            "Force close not sent · session catalog no longer confirms this instance";
+        if !self.can_force_close(&selected) {
+            self.force_close_notice = Some(STALE_CLOSE.into());
+            return;
+        }
         let peer = selected.peer.clone();
-        let name = selected.name;
+        let name = selected.name.clone();
         let node_label = peer
             .as_ref()
             .and_then(|fp| {
@@ -1235,6 +1248,20 @@ impl LocalGui {
         );
         cx.spawn(async move |view, cx| {
             if confirmation.await.ok() != Some(1) {
+                return;
+            }
+            if view
+                .update(cx, |this, cx| {
+                    if this.can_force_close(&selected) {
+                        return true;
+                    }
+                    this.force_close_notice = Some(STALE_CLOSE.into());
+                    cx.notify();
+                    false
+                })
+                .ok()
+                != Some(true)
+            {
                 return;
             }
             let target = peer.clone().map_or_else(
@@ -2204,7 +2231,7 @@ mod tests {
             .unwrap();
         gui.drain();
         assert!(gui.catalog_state.remote_sessions["b"].rows.is_empty());
-        assert!(gui.catalog_state.remote_sessions["a"].error);
+        assert!(!gui.catalog_state.remote_sessions["a"].rows.is_current());
     }
     #[test]
     fn peer_failure_retains_stale_rows_and_exact_instance_identity() {
@@ -2233,7 +2260,7 @@ mod tests {
             .unwrap();
         gui.drain();
         let peer = &gui.catalog_state.remote_sessions["a"];
-        assert!(peer.error && !peer.loading);
+        assert!(!peer.rows.is_current() && !peer.loading);
         assert_eq!(peer.rows[0].name, "proof");
     }
     #[test]
@@ -2393,6 +2420,24 @@ mod tests {
         assert!(cx.debug_bounds("session-context-menu").is_none());
         cx.simulate_prompt_answer("Cancel");
         assert!(cx.read(|app| view.read(app).force_close_notice.is_none()));
+
+        view.update_in(cx, |gui, window, cx| {
+            gui.confirm_force_close(
+                Selection {
+                    peer: None,
+                    name: "unavailable".into(),
+                    instance: gui.catalog_state.sessions[0].instance_id.clone().unwrap(),
+                },
+                window,
+                cx,
+            );
+            gui.catalog_state.sessions.mark_stale();
+            cx.notify();
+        });
+        cx.simulate_prompt_answer("Force Close");
+        cx.run_until_parked();
+        assert!(cx.read(|app| view.read(app).force_close_notice.as_deref()
+            == Some("Force close not sent · session catalog no longer confirms this instance")));
     }
 
     #[gpui::test]
@@ -2438,7 +2483,7 @@ mod tests {
         view.update(cx, |gui, cx| {
             for (id, row_name) in [("a", "remote-a"), ("b", "remote-b")] {
                 let state = gui.catalog_state.remote_sessions.get_mut(id).unwrap();
-                state.rows = vec![row(row_name)];
+                state.rows.replace(vec![row(row_name)]);
                 state.loading = false;
             }
             cx.notify();
@@ -2911,6 +2956,52 @@ mod tests {
     }
 
     #[test]
+    fn split_peer_results_keep_a_stale_selection_until_the_exact_instance_is_observed() {
+        let mut gui = LocalGui::new();
+        gui.preview_busy = true;
+        gui.catalog_state.peers = vec![peer("full", "peer")];
+        gui.catalog_state.remote_sessions.insert(
+            "full".into(),
+            PeerSessions {
+                rows: remuda_core::workspace_catalog::CatalogSnapshot::new(vec![row("one")]),
+                generation: 1,
+                ..Default::default()
+            },
+        );
+        gui.select_session(Some("full".into()), row("one"));
+        let selected = gui.selection.clone().unwrap();
+
+        for (generation, result, expected) in [
+            (1, Err("offline".into()), SelectedSession::Stale),
+            (0, Ok(vec![row("one")]), SelectedSession::Stale),
+        ] {
+            gui.catalog_state
+                .remote_sender
+                .send((generation, 0, "full".into(), result))
+                .unwrap();
+            gui.drain();
+            assert_eq!(gui.selection_state(&selected), expected);
+            assert_eq!(gui.catalog_state.remote_sessions["full"].rows.len(), 1);
+        }
+
+        gui.catalog_state
+            .remote_sender
+            .send((1, 0, "full".into(), Ok(vec![row("one")])))
+            .unwrap();
+        gui.drain();
+        assert!(gui.selection_current(&selected));
+
+        let mut replacement = row("one");
+        replacement.instance_id = Some("new-instance".into());
+        gui.catalog_state
+            .remote_sender
+            .send((1, 0, "full".into(), Ok(vec![replacement])))
+            .unwrap();
+        gui.drain();
+        assert_eq!(gui.selection_state(&selected), SelectedSession::Replaced);
+    }
+
+    #[test]
     fn preview_peer_revocation_and_refresh_discard_queued_work() {
         let mut gui = LocalGui::new();
         gui.preview_busy = true;
@@ -2918,7 +3009,7 @@ mod tests {
         gui.catalog_state.remote_sessions.insert(
             "full".into(),
             PeerSessions {
-                rows: vec![row("one")],
+                rows: remuda_core::workspace_catalog::CatalogSnapshot::new(vec![row("one")]),
                 ..Default::default()
             },
         );

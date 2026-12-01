@@ -20,10 +20,10 @@ use remuda_core::clock::Clock;
 use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::SessionSummary;
 use remuda_core::session_identity::{
-    observe_selection, observe_summary_selection, reconcile_selection, SelectedSession,
-    SessionAvailability, SnapshotFreshness,
+    observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
 use remuda_core::session_view::{SessionView, ViewEntry};
+use remuda_core::workspace_catalog::CatalogSnapshot;
 use sender::InputSender;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -197,7 +197,7 @@ pub struct ClusterUi {
     file_link_hits: bool,
     node: String,
     local_targets: Vec<String>,
-    sessions: Vec<SessionSummary>,
+    sessions: CatalogSnapshot<SessionSummary>,
     local_view: Option<LocalView>,
     local_view_requested_at: Option<Duration>,
     selected: usize,
@@ -571,7 +571,7 @@ impl ClusterUi {
         Self {
             node: node.into(),
             local_targets: vec![node.into()],
-            sessions,
+            sessions: CatalogSnapshot::new(sessions),
             local_view: None,
             local_view_requested_at: None,
             selected: 0,
@@ -868,6 +868,14 @@ impl ClusterUi {
     /// Why an action must not go to this node right now, if it must not.
     /// Retained rows are for reading: only a node whose last collection
     /// succeeded authorizes input or a close, so stale rows cannot act.
+    fn catalog_action_refusal(&self, peer: Option<&str>) -> Option<String> {
+        match peer {
+            Some(key) => self.stale_action_refusal(key),
+            None if !self.sessions.is_current() => Some("local session catalog is stale".into()),
+            None => None,
+        }
+    }
+
     fn stale_action_refusal(&self, node_key: &str) -> Option<String> {
         let Some(node) = self
             .remote_snapshot
@@ -877,7 +885,7 @@ impl ClusterUi {
         else {
             return Some("the selected node is no longer connected".to_owned());
         };
-        if node.state == RemoteState::Reachable {
+        if node.catalog_is_current() {
             return None;
         }
         let state = match (node.expired, last_updated_age(node, self.snapshot_wall())) {
@@ -1085,12 +1093,12 @@ impl ClusterUi {
                 }
             }
         }
-        self.sessions = sessions;
+        self.sessions.replace(sessions);
         if let Some(ended) = &self.ended {
             let mut summary = ended.summary.clone();
             summary.alive = false;
             summary.attached = false;
-            self.sessions.push(summary);
+            self.sessions.presentation_rows_mut().push(summary);
             let ended_index = self.sessions.len() - 1;
             self.selected = selected
                 .and_then(|(name, instance)| {
@@ -1182,7 +1190,7 @@ impl ClusterUi {
             )
         });
         let mut expected = HashMap::with_capacity(self.sessions.len());
-        for session in &self.sessions {
+        for session in self.sessions.iter() {
             let identity = (session.name.as_str(), session.instance_id.as_deref());
             if ended.is_some_and(|ended| ended == identity) {
                 continue;
@@ -1219,10 +1227,10 @@ impl ClusterUi {
 
     fn set_ended(&mut self, ended: EndedState) {
         let summary = ended.ended_summary();
-        self.sessions.retain(|session| {
+        self.sessions.presentation_rows_mut().retain(|session| {
             session.name != summary.name || session.instance_id != summary.instance_id
         });
-        self.sessions.push(summary);
+        self.sessions.presentation_rows_mut().push(summary);
         self.selected = self.sessions.len() - 1;
         self.active = self.selected;
         self.composer_target = None;
@@ -1234,7 +1242,7 @@ impl ClusterUi {
 
     fn clear_ended(&mut self) {
         if let Some(ended) = self.ended.take() {
-            self.sessions.retain(|session| {
+            self.sessions.presentation_rows_mut().retain(|session| {
                 session.name != ended.summary.name
                     || session.instance_id != ended.summary.instance_id
             });
@@ -1270,11 +1278,11 @@ impl ClusterUi {
         let Some(pending) = self.pending_close.take() else {
             return;
         };
-        if let Some((registry_key, _)) = pending.remote_target.as_ref() {
-            if let Some(refusal) = self.stale_action_refusal(registry_key) {
-                self.notice = Some((format!("close not sent: {refusal}"), now));
-                return;
-            }
+        if let Some(refusal) =
+            self.catalog_action_refusal(pending.remote_target.as_ref().map(|(key, _)| key.as_str()))
+        {
+            self.notice = Some((format!("close not sent: {refusal}"), now));
+            return;
         }
         let request = confirmed_close(pending.name.clone(), pending.instance_id.clone());
         let remote_node = pending.remote_target.as_ref().map(|(key, _)| key.clone());
@@ -1651,7 +1659,12 @@ impl ClusterUi {
                 return None;
             }
             self.remote_session(active)
-                .filter(|(_, session)| session.alive)
+                .filter(|(node, session)| {
+                    matches!(
+                        node.session_state(&session.wire_name, &session.instance_id),
+                        SelectedSession::Current(_)
+                    )
+                })
                 .map(|(node, session)| {
                     (
                         Some(node.registry_key.clone()),
@@ -1660,15 +1673,14 @@ impl ClusterUi {
                     )
                 })
         } else {
-            self.sessions
-                .get(self.active)
-                .filter(|session| session.alive)
-                .and_then(|session| {
-                    session
-                        .instance_id
-                        .as_ref()
-                        .map(|id| (None, session.name.clone(), id.clone()))
-                })
+            self.sessions.get(self.active).and_then(|session| {
+                let id = session.instance_id.as_ref()?;
+                matches!(
+                    self.local_session_state(&session.name, id),
+                    SelectedSession::Current(_)
+                )
+                .then(|| (None, session.name.clone(), id.clone()))
+            })
         };
         let Some((node, name, instance)) = target else {
             self.last_resize = None;
@@ -2045,7 +2057,7 @@ impl ClusterUi {
                     None => TreeRow::Plain {
                         prefix,
                         label: session.name.clone(),
-                        status: session_cell(session.alive, false, pending),
+                        status: session_cell(session.alive, !self.sessions.is_current(), pending),
                     },
                 }
             })
@@ -2235,7 +2247,13 @@ impl ClusterUi {
                             "{} / {} · {} · snapshot {}s ago",
                             self.node,
                             session.name,
-                            if session.alive { "live" } else { "ended" },
+                            if !self.sessions.is_current() {
+                                "catalog stale"
+                            } else if session.alive {
+                                "live"
+                            } else {
+                                "ended"
+                            },
                             age_seconds(now, self.snapshot_at.unwrap_or(now))
                         )
                     },
@@ -2607,6 +2625,10 @@ impl ClusterUi {
         } else if !self.local_node_selected {
             if let Some(session) = self.sessions.get(self.selected) {
                 if session.alive {
+                    if let Some(refusal) = self.catalog_action_refusal(None) {
+                        self.notice = Some((format!("close not requested: {refusal}"), now));
+                        return;
+                    }
                     if let Some(instance_id) = session.instance_id.clone() {
                         self.active = self.selected;
                         self.remote_close_confirmation = None;
@@ -2791,6 +2813,15 @@ impl ClusterUi {
         self.sync_composer_history();
     }
 
+    fn local_session_state(&self, name: &str, instance_id: &str) -> SelectedSession {
+        observe_summary_selection(
+            self.sessions.freshness(),
+            &self.sessions,
+            name,
+            Some(instance_id),
+        )
+    }
+
     fn enqueue_draft(&mut self, bytes: Vec<u8>, now: Duration) {
         let target = self.composer_target.clone();
         let Some((name, instance_id)) = target else {
@@ -2798,14 +2829,10 @@ impl ClusterUi {
             self.set_input_notice("input unavailable: session identity is missing".into(), now);
             return;
         };
-        let state = observe_summary_selection(
-            SnapshotFreshness::Fresh,
-            &self.sessions,
-            &name,
-            Some(&instance_id),
-        );
+        let state = self.local_session_state(&name, &instance_id);
         let refusal = match state {
             SelectedSession::Current(_) => None,
+            SelectedSession::Stale => Some("input unavailable: local session catalog is stale"),
             SelectedSession::Unavailable(_) => Some("input unavailable: session is unreachable"),
             SelectedSession::Ended(_) => Some("input disabled: session ended"),
             _ => Some("input unavailable: session identity changed"),
@@ -2864,18 +2891,7 @@ impl ClusterUi {
             );
             return;
         };
-        let state = observe_selection(
-            SnapshotFreshness::Fresh,
-            snapshot.sessions.iter().map(|row| {
-                (
-                    row.wire_name.as_str(),
-                    Some(row.instance_id.as_str()),
-                    SessionAvailability::from_flags(row.alive, false),
-                )
-            }),
-            &wire_name,
-            Some(&instance_id),
-        );
+        let state = snapshot.session_state(&wire_name, &instance_id);
         let refusal = match state {
             SelectedSession::Current(_) => None,
             SelectedSession::Ended(_) => Some(format!(
@@ -2964,11 +2980,22 @@ impl ClusterUi {
     /// Send the batch now Sending. A local batch waits for the daemon; a
     /// remote one goes to `port`, and its reply is applied when it arrives.
     fn send_pending_via(&mut self, path: &Path, now: Duration, port: Option<&mut dyn RemotePort>) {
-        let remote = self
-            .input_queue
-            .sending_batch()
-            .map(|batch| batch.remote_node.is_some());
-        let event = match (remote, port) {
+        let batch = self.input_queue.sending_batch();
+        // An already dispatched request must still settle. A retained catalog
+        // cannot authorize a new send or an ambiguous retry.
+        if let Some(batch) = batch.as_ref().filter(|_| !self.remote_input_in_flight) {
+            if let Some(reason) = self.catalog_action_refusal(batch.remote_node.as_deref()) {
+                let event = self.input_sender.refuse_started(
+                    &mut self.input_queue,
+                    batch,
+                    reason,
+                    Instant::now(),
+                );
+                self.handle_send_event(event, now);
+                return;
+            }
+        }
+        let event = match (batch.map(|batch| batch.remote_node.is_some()), port) {
             (Some(true), Some(port)) => {
                 if !self.remote_input_in_flight {
                     match self
@@ -4288,7 +4315,10 @@ fn sync_local_list(
             }
         }
         // `List` already waited; do not add a second timeout on a stalled node.
-        Err(_) => ui.local_view_failed(),
+        Err(_) => {
+            ui.sessions.mark_stale();
+            ui.local_view_failed();
+        }
     }
 }
 
@@ -5709,7 +5739,7 @@ mod tests {
         ui.resize_pane(100, 24, clock.now(), |_, _| {
             panic!("successful resize repeated")
         });
-        ui.sessions[0].alive = false;
+        ui.sessions.presentation_rows_mut()[0].alive = false;
         ui.resize_pane(100, 24, clock.now(), |_, _| panic!("ended resize"));
     }
 
@@ -9933,6 +9963,55 @@ mod tests {
         let frame = ui.render_text(100, 24, "", &clock);
         assert!(!frame.contains("build"), "expired rows are gone:\n{frame}");
         assert!(frame.contains("x 200s laptop"), "{frame}");
+    }
+
+    #[test]
+    fn failed_local_catalog_retains_rows_without_authorizing_session_writes() {
+        let clock = ManualClock::new();
+        let previous = vec![session("dev", true)];
+        let mut ui = make_ui("studio", previous.clone(), clock.now());
+        ui.bind_composer_target();
+
+        let mut local_views = LocalViewLoader::new();
+        super::sync_local_list(
+            &mut ui,
+            std::path::Path::new("missing-catalog.socket"),
+            &mut local_views,
+            clock.now(),
+        );
+
+        assert_eq!(&ui.sessions[..], &previous);
+        ui.enqueue_draft(b"keep this draft\r".to_vec(), clock.now());
+        assert!(ui.input_queue.items().next().is_none());
+        assert_eq!(ui.composer.text(), "keep this draft");
+        assert!(ui.resize_plan(100, 24, clock.now()).is_none());
+
+        ui.sessions_synced(previous, clock.now());
+        ui.enqueue_draft(b"keep this draft\r".to_vec(), clock.now());
+        assert!(ui.input_queue.items().next().is_some());
+    }
+
+    #[test]
+    fn stale_peer_catalog_cannot_resize_or_dispatch_queued_input() {
+        let clock = ManualClock::new();
+        let mut ui = selected_remote_ui(&clock, remote_screen("body"));
+        ui.remote_input_enabled = true;
+        ui.remote_snapshot.nodes[0].state = RemoteState::Stale;
+        assert!(ui.resize_plan(100, 24, clock.now()).is_none());
+
+        ui.remote_snapshot.nodes[0].state = RemoteState::Reachable;
+        ui.select_target(Some("fp-laptop/build")).unwrap();
+        ui.enter_selected(clock.now());
+        ui.enqueue_remote_draft(b"queued before disconnect\r".to_vec(), clock.now());
+        assert!(ui.input_queue.begin_due(Instant::now()).is_some());
+        ui.remote_snapshot.nodes[0].state = RemoteState::Stale;
+        let transport = FakeRemoteInput::new(Response::Ack { duplicate: false });
+        ui.send_pending(
+            std::path::Path::new("unused"),
+            clock.now(),
+            Some(&transport),
+        );
+        assert!(transport.requests.lock().unwrap().is_empty());
     }
 
     #[test]

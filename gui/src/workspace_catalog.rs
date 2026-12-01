@@ -161,9 +161,8 @@ type RemoteResult = (u64, u64, String, Result<Vec<Session>, String>);
 
 #[derive(Default)]
 pub(super) struct PeerSessions {
-    pub(super) rows: Vec<Session>,
+    pub(super) rows: CatalogSnapshot<Session>,
     pub(super) loading: bool,
-    pub(super) error: bool,
     pub(super) generation: u64,
 }
 
@@ -235,8 +234,8 @@ impl CatalogState {
                 return SelectedSession::Stale;
             };
             (
-                sessions.rows.as_slice(),
-                self.peer_current(fp) && !sessions.loading && !sessions.error,
+                sessions.rows.rows(),
+                self.peer_current(fp) && !sessions.loading && sessions.rows.is_current(),
             )
         } else {
             (
@@ -266,7 +265,7 @@ impl CatalogState {
         self.remote_pending.clear();
         for sessions in self.remote_sessions.values_mut() {
             sessions.loading = false;
-            sessions.error = true;
+            sessions.rows.mark_stale();
         }
         self.nodes_generation = self
             .nodes_generation
@@ -429,17 +428,12 @@ impl CatalogState {
                     .filter(|state| state.generation == generation)
                 {
                     sessions.loading = false;
-                    match result {
-                        Ok(rows) => {
-                            sessions.rows = rows;
-                            sessions.error = false;
-                        }
-                        Err(error) => {
-                            if error == STALE_HELPER {
-                                effects.push(CatalogEffect::StaleHelper);
-                            }
-                            sessions.error = true;
-                        }
+                    if sessions
+                        .rows
+                        .observe(result)
+                        .is_err_and(|error| error == STALE_HELPER)
+                    {
+                        effects.push(CatalogEffect::StaleHelper);
                     }
                     if interest.selected_peer == Some(fp.as_str()) {
                         effects.push(CatalogEffect::ReconcileSelection);
