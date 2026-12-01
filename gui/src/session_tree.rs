@@ -395,13 +395,7 @@ impl LocalGui {
     }
 
     fn primary_node_name(&self) -> &str {
-        #[cfg(target_os = "ios")]
-        if let Some(paired) = &self.catalog_state.paired {
-            return &paired.issuer_label;
-        }
-        self.ssh
-            .as_ref()
-            .map_or("This device", |ssh| ssh.destination())
+        self.terminal.primary_name(&self.catalog_state)
     }
 
     pub(super) fn primary_node_label(&self) -> String {
@@ -558,10 +552,9 @@ impl LocalGui {
                 ("Offline".into(), 0xffad9f)
             } else if self.catalog_state.loading {
                 ("Connecting".into(), 0xe7c279)
-            } else if self.ssh.is_some() {
-                ("Online".into(), 0x7bdda8)
             } else {
-                ("Local".into(), 0x9bb0c6)
+                let (status, color) = self.terminal.primary_ready_label();
+                (status.into(), color)
             };
         };
         if !peer.admitted {
@@ -947,32 +940,9 @@ impl Render for LocalGui {
             tree.w(px(sidebar)).h_full()
         };
         let docs = self.documents.clone();
-        let file_origin = match (&self.ssh, self.selection.as_ref()) {
-            #[cfg(target_os = "ios")]
-            (_, Some(selection)) if self.is_paired_browser() => self
-                .paired_transport(selection)
-                .map(browser::FileLinkOrigin::Paired)
-                .unwrap_or(browser::FileLinkOrigin::Unavailable),
-            (None, Some(selection)) => {
-                selection
-                    .peer
-                    .as_ref()
-                    .map_or(browser::FileLinkOrigin::Local, |peer| {
-                        browser::FileLinkOrigin::ClusterPeer {
-                            peer: peer.clone(),
-                            session: selection.name.clone(),
-                            instance: selection.instance.clone(),
-                        }
-                    })
-            }
-            (Some(ssh), Some(selection)) => browser::FileLinkOrigin::ssh_session(
-                ssh.clone(),
-                selection.peer.as_deref(),
-                &selection.name,
-                &selection.instance,
-            ),
-            _ => browser::FileLinkOrigin::Unavailable,
-        };
+        let file_origin = self
+            .terminal
+            .file_link_origin(&self.catalog_state, self.selection.as_ref());
         let open_terminal_link = docs
             .as_ref()
             .map(|docs| browser::Browser::terminal_link_handler(docs.downgrade(), file_origin));
@@ -1082,7 +1052,7 @@ impl Render for LocalGui {
         let filtered = self.attention_only;
         div()
             .size_full()
-            .when(self.platform.inset_workspace && !self.is_paired_browser(), |root| {
+            .when(self.platform.inset_workspace, |root| {
                 let top = visible.origin.y;
                 let bottom = window.viewport_size().height - visible.bottom();
                 root.pt(top).pb(bottom)
@@ -1550,7 +1520,7 @@ impl Render for LocalGui {
                                                                 .when_some(
                                                                     self.preview.as_ref(),
                                                                     |d, screen| {
-                                                                        d.child(self.preview_viewport
+                                                                        d.child(self.terminal.viewport
                                                                             .display(screen, self.viewport.get())
                                                                             .view(
                                                                                 &self.terminal_selection,

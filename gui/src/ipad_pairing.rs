@@ -85,7 +85,6 @@ pub(super) struct PairedWorkspace {
     next_refresh: Instant,
     list_failures: u8,
     node_failures: std::collections::HashMap<String, u8>,
-    pub(super) preview_retry: Option<Instant>,
     refresh: Option<mpsc::Receiver<(Option<OperatorGateway>, io::Result<Vec<ClientNodeSessions>>)>>,
 }
 
@@ -1253,10 +1252,12 @@ fn paired_browser(
     window: &mut Window,
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
-    let mut gui = LocalGui::new();
-    gui.node_operations = None;
-    gui.preview_viewport = crate::preview::ViewportPolicy::Reflow;
-    gui.catalog = Box::new(PairedCatalog);
+    let mut gui = LocalGui::with_components(
+        crate::WorkspacePlatform::current().edge_to_edge(),
+        crate::WorkspaceTerminal::paired(),
+        Box::new(PairedCatalog),
+        None,
+    );
     let drive_standby = Arc::new(RwLock::new(profile.standby.clone()));
     let drive = PairedDrive {
         profile: profile.clone(),
@@ -1270,7 +1271,6 @@ fn paired_browser(
         next_refresh: Instant::now() + Duration::from_secs(12),
         list_failures: 0,
         node_failures: Default::default(),
-        preview_retry: None,
         refresh: None,
     });
     let focus = cx.focus_handle();
@@ -1459,35 +1459,20 @@ impl CatalogState {
     }
 }
 
-impl LocalGui {
-    pub(super) fn retry_paired_preview(&mut self) {
-        let Some(workspace) = &mut self.catalog_state.paired else {
-            return;
-        };
-        if workspace
-            .preview_retry
-            .is_some_and(|at| Instant::now() >= at)
-            && !self.preview_busy
-        {
-            workspace.preview_retry = None;
-            self.schedule_preview();
-        }
-    }
-
-    pub(super) fn paired_transport(&self, selection: &Selection) -> Option<PairedTransport> {
-        let workspace = self.catalog_state.paired.as_ref()?;
-        Some(PairedTransport {
-            profile: workspace.profile.clone(),
+impl PairedWorkspace {
+    pub(super) fn terminal_transport(&self, selection: &Selection) -> PairedTransport {
+        PairedTransport {
+            profile: self.profile.clone(),
             target: ClientTerminalTarget {
                 node: selection
                     .peer
                     .clone()
-                    .unwrap_or_else(|| workspace.issuer.clone()),
+                    .unwrap_or_else(|| self.issuer.clone()),
                 name: selection.name.clone(),
                 instance_id: selection.instance.clone(),
             },
             cancelled: Default::default(),
-        })
+        }
     }
 }
 

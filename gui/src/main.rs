@@ -34,6 +34,7 @@ mod terminal_view;
 mod workspace_catalog;
 mod workspace_node_ops;
 mod workspace_platform;
+mod workspace_terminal;
 use terminal_view::Screen;
 #[cfg(test)]
 use workspace_catalog::PeerSessions;
@@ -43,6 +44,7 @@ use workspace_catalog::{
 };
 use workspace_node_ops::{NativeNodeOperations, NodeOperations, NodeTarget};
 use workspace_platform::WorkspacePlatform;
+use workspace_terminal::{PreviewFailure, WorkspaceTerminal};
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod provider;
@@ -431,7 +433,7 @@ enum TreeRow {
 
 struct LocalGui {
     platform: WorkspacePlatform,
-    ssh: Option<SshWorkspace>,
+    terminal: WorkspaceTerminal,
     catalog: Box<dyn CatalogCoordinator>,
     catalog_state: CatalogState,
     tree_focus: Option<gpui::FocusHandle>,
@@ -468,9 +470,7 @@ struct LocalGui {
     clipboard_images: clipboard_image::ClipboardImages,
     line_history: HashMap<Selection, line_input::LineHistory>,
     viewport: terminal_view::Viewport,
-    preview_viewport: preview::ViewportPolicy,
     requested_size: Option<remuda_core::agent::Size>,
-    next_live_preview: Instant,
     focused_row: TreeRow,
     local_expanded: bool,
     expanded_peers: std::collections::HashSet<String>,
@@ -492,11 +492,36 @@ impl LocalGui {
     }
 
     fn with_platform(platform: WorkspacePlatform) -> Self {
+        Self::with_components(
+            platform,
+            WorkspaceTerminal::native(),
+            Box::new(SplitCatalog(WorkerCatalog)),
+            Some(Arc::new(NativeNodeOperations)),
+        )
+    }
+
+    fn with_ssh(connection: &SshWorkspace) -> Self {
+        Self::with_components(
+            WorkspacePlatform::current(),
+            WorkspaceTerminal::ssh(connection.clone()),
+            Box::new(SplitCatalog(connection.clone())),
+            connection
+                .node_operations
+                .then(|| Arc::new(connection.clone()) as Arc<dyn NodeOperations>),
+        )
+    }
+
+    fn with_components(
+        platform: WorkspacePlatform,
+        terminal: WorkspaceTerminal,
+        catalog: Box<dyn CatalogCoordinator>,
+        node_operations: Option<Arc<dyn NodeOperations>>,
+    ) -> Self {
         let (preview_sender, preview_results) = mpsc::channel();
         Self {
             platform,
-            ssh: None,
-            catalog: Box::new(SplitCatalog(WorkerCatalog)),
+            terminal,
+            catalog,
             catalog_state: CatalogState::new(),
             tree_focus: None,
             tree_scroll: gpui::ScrollHandle::new(),
@@ -508,9 +533,7 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             node_status: None,
-            node_operations: Some(Arc::new(NativeNodeOperations {
-                local_force_close: platform.local_force_close,
-            })),
+            node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
             force_close_notice: None,
@@ -534,9 +557,7 @@ impl LocalGui {
             clipboard_images: Default::default(),
             line_history: HashMap::new(),
             viewport: Default::default(),
-            preview_viewport: Default::default(),
             requested_size: None,
-            next_live_preview: Instant::now(),
             focused_row: TreeRow::Node(None),
             local_expanded: true,
             expanded_peers: Default::default(),
@@ -553,14 +574,6 @@ impl LocalGui {
             preview_results,
         }
     }
-    fn bind_ssh_workspace(&mut self, connection: &SshWorkspace) {
-        self.node_operations = connection
-            .node_operations
-            .then(|| Arc::new(connection.clone()) as Arc<dyn NodeOperations>);
-        self.ssh = Some(connection.clone());
-        self.catalog = Box::new(SplitCatalog(connection.clone()));
-    }
-
     fn cancel_preview_request(&mut self) {
         self.preview_generation = self
             .preview_generation
@@ -570,6 +583,7 @@ impl LocalGui {
     }
     fn clear_preview(&mut self) {
         self.cancel_preview_request();
+        self.terminal.clear_preview_retry();
         self.detach();
         self.live_notice = None;
         self.selection = None;
@@ -580,34 +594,6 @@ impl LocalGui {
         self.preview_failed = false;
         self.preview_failure = None;
     }
-    fn is_paired_browser(&self) -> bool {
-        #[cfg(target_os = "ios")]
-        {
-            self.catalog_state.paired.is_some()
-        }
-        #[cfg(not(target_os = "ios"))]
-        {
-            false
-        }
-    }
-
-    fn session_input(
-        &self,
-        selection: &Selection,
-        compose: bool,
-    ) -> std::io::Result<live_session::LiveSession> {
-        #[cfg(target_os = "ios")]
-        if let Some(transport) = self.paired_transport(selection) {
-            return live_session::LiveSession::paired(transport, selection, compose);
-        }
-        match &self.ssh {
-            Some(connection) => {
-                live_session::LiveSession::ssh(connection.clone(), selection, compose)
-            }
-            None => live_session::LiveSession::new(selection, compose),
-        }
-    }
-
     fn selection_state(&self, session: &Selection) -> SelectedSession {
         self.catalog_state.selection_state(session)
     }
@@ -727,7 +713,7 @@ impl LocalGui {
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
-        if self.is_paired_browser() && self.line_input.is_none() {
+        if self.platform.composer.drafts_without_connection() && self.line_input.is_none() {
             if let Some(selection) = self.selection.clone() {
                 self.stop_input_transport();
                 let history = self.line_history.entry(selection).or_default().clone();
@@ -741,9 +727,7 @@ impl LocalGui {
         }
         if self.line_input.is_some() {
             self.focus_terminal_input(window, cx);
-            if self.is_paired_browser() {
-                self.platform.request_keyboard(window);
-            }
+            self.platform.request_keyboard(window);
             cx.notify();
         } else {
             self.attach_input(window, cx, true);
@@ -759,7 +743,7 @@ impl LocalGui {
             .as_ref()
             .filter(|s| self.selection_current(s))
         {
-            let live = self.session_input(selection, compose);
+            let live = self.terminal.input(&self.catalog_state, selection, compose);
             match live {
                 Ok(live) => {
                     let history = compose.then(|| {
@@ -779,9 +763,9 @@ impl LocalGui {
                         )
                     });
                     self.live_notice = None;
-                    self.next_live_preview = Instant::now();
+                    self.terminal.start_preview(Instant::now());
                     self.focus_terminal_input(window, cx);
-                    if compose && self.is_paired_browser() {
+                    if compose {
                         self.platform.request_keyboard(window);
                     }
                 }
@@ -842,7 +826,7 @@ impl LocalGui {
             let Some(selection) = self.selection.as_ref() else {
                 return;
             };
-            match self.session_input(selection, true) {
+            match self.terminal.input(&self.catalog_state, selection, true) {
                 Ok(live) => self.live = Some(live),
                 Err(_) => {
                     self.live_notice = Some("Could not reconnect · draft retained");
@@ -902,7 +886,7 @@ impl LocalGui {
         use live_session::Submit;
         let Some(live) = &self.live else { return };
         self.live_notice = Some(
-            if self.ssh.is_some() || self.selection.as_ref().is_some_and(|s| s.peer.is_some()) {
+            if !self.terminal.device_clipboard(self.selection.as_ref()) {
                 "Clipboard images require a session on this device"
             } else {
                 match self.clipboard_images.paste(image, live) {
@@ -995,8 +979,6 @@ impl LocalGui {
         self.drain();
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
-        #[cfg(target_os = "ios")]
-        self.retry_paired_preview();
         let was_offline = self.selected_peer_offline();
         if let Some(status) = &self.node_status {
             self.catalog_state.peer_status = status.snapshot();
@@ -1036,7 +1018,7 @@ impl LocalGui {
         .into_iter()
         .flatten()
         .any(|focus| focus.contains_focused(window, cx));
-        if !self.is_paired_browser()
+        if self.platform.composer.detach_when_unfocused()
             && self.live.is_some()
             && !reading_document
             && !navigating_controls
@@ -1060,21 +1042,14 @@ impl LocalGui {
         if let Some(event) = self.live.as_ref().and_then(live_session::LiveSession::poll) {
             self.apply_live_event(event, window, cx);
         }
-        #[cfg(target_os = "ios")]
-        let waiting_retry = self
-            .catalog_state
-            .paired
-            .as_ref()
-            .is_some_and(|paired| paired.preview_retry.is_some());
-        #[cfg(not(target_os = "ios"))]
-        let waiting_retry = false;
-        if (self.live.is_some() || (self.is_paired_browser() && self.line_input.is_some()))
-            && Instant::now() >= self.next_live_preview
-            && !self.preview_busy
-            && !waiting_retry
+        let live_period = self
+            .platform
+            .composer
+            .preview_period(self.live.is_some(), self.line_input.is_some());
+        if self
+            .terminal
+            .preview_due(Instant::now(), self.preview_busy, live_period)
         {
-            self.next_live_preview = Instant::now()
-                + Duration::from_millis(if self.is_paired_browser() { 750 } else { 400 });
             self.schedule_preview();
         }
     }
@@ -1092,7 +1067,7 @@ impl LocalGui {
                     editor.acknowledge(&bytes, window, cx);
                 }
                 self.live_notice = None;
-                self.next_live_preview = Instant::now();
+                self.terminal.start_preview(Instant::now());
             }
             live_session::Event::PasteUnavailable => {
                 self.live_notice = Some("The terminal does not accept bracketed paste");
@@ -1116,15 +1091,11 @@ impl LocalGui {
             return;
         }
         let source = self
-            .ssh
-            .clone()
-            .map_or(preview::Source::Worker, preview::Source::Ssh);
-        #[cfg(target_os = "ios")]
-        let source = self
-            .paired_transport(&selection)
-            .map_or(source, preview::Source::Paired);
+            .terminal
+            .preview_source(&self.catalog_state, &selection);
         let resize = self
-            .preview_viewport
+            .terminal
+            .viewport
             .session_resize(self.viewport.get())
             .filter(|size| self.live.is_some() && self.requested_size != Some(*size));
         if resize.is_some() {
@@ -1347,10 +1318,7 @@ impl LocalGui {
             {
                 match result {
                     Ok(body) => {
-                        #[cfg(target_os = "ios")]
-                        if let Some(paired) = &mut self.catalog_state.paired {
-                            paired.preview_retry = None;
-                        }
+                        self.terminal.clear_preview_retry();
                         self.preview_received = Some(Instant::now());
                         if body.resize_refused && self.live.is_some() {
                             self.live_notice = Some("Terminal resize unavailable");
@@ -1360,27 +1328,23 @@ impl LocalGui {
                         self.preview_failure = None;
                     }
                     Err(error) => {
-                        #[cfg(target_os = "ios")]
-                        if let Some(paired) = &mut self.catalog_state.paired {
-                            use remuda_native::session_preview::CaptureFailure;
-                            if error == CaptureFailure::Replaced.into() {
+                        match self.terminal.preview_failed(
+                            error,
+                            self.preview_received,
+                            Instant::now(),
+                        ) {
+                            PreviewFailure::ReplaceSelection => {
                                 self.clear_preview();
                                 self.preview_failure = Some(error);
                                 self.preview_failed = true;
                                 self.refresh();
                                 continue;
                             }
-                            if error.is_transient() {
-                                paired.preview_retry =
-                                    Some(Instant::now() + Duration::from_secs(2));
-                                if self
-                                    .preview_received
-                                    .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
-                                {
-                                    self.preview_failure = Some(error);
-                                    continue;
-                                }
+                            PreviewFailure::KeepRecentFrame => {
+                                self.preview_failure = Some(error);
+                                continue;
                             }
+                            PreviewFailure::Unavailable => {}
                         }
                         self.helper_changed |= error == preview::Failure::StaleHelper;
                         self.preview_failure = Some(error);
@@ -1710,12 +1674,15 @@ fn open_workspace(
                 focus.focus(window, cx);
                 let window = window.window_handle();
                 cx.new(move |cx| {
-                    let mut gui = LocalGui::new();
+                    let mut gui = external
+                        .as_ref()
+                        .map_or_else(LocalGui::new, |(connection, _)| {
+                            LocalGui::with_ssh(connection)
+                        });
                     gui.tree_focus = Some(focus);
                     let live_focus = cx.focus_handle();
                     gui.live_focus = Some(live_focus.clone());
                     if let Some((connection, client)) = external {
-                        gui.bind_ssh_workspace(&connection);
                         gui.documents =
                             Some(cx.new(|cx| {
                                 browser::Browser::ssh(connection, client, live_focus, cx)
@@ -3091,12 +3058,21 @@ mod tests {
             gui.catalog_state.sessions.replace(vec![row("agent")]);
             gui.preview_busy = true;
             gui.select_session(None, gui.catalog_state.sessions[0].clone());
-            gui.line_input = Some(line_input::LineInput::with_history(
-                Default::default(),
-                gui.platform.composer,
-                window,
-                cx,
-            ));
+            assert_eq!(
+                gui.can_force_close(gui.selection.as_ref().unwrap()),
+                cfg!(target_os = "macos"),
+                "touch layout preserves the native host's session operations"
+            );
+            gui.catalog_state.loading = true;
+            gui.open_session_composer(window, cx);
+            let editor = gui
+                .line_input
+                .as_ref()
+                .expect("touch composer opens while reconnecting");
+            assert!(gui.live.is_none());
+            assert!(editor.insert("offline draft", window, cx));
+            gui.catalog_state.loading = false;
+            assert_eq!(editor.bytes(cx).unwrap(), b"offline draft\r");
             gui
         });
         assert!(cx.debug_bounds("line-composer").is_some());
