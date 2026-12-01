@@ -1,6 +1,6 @@
 use crate::{
-    terminal_view::Screen, CatalogCoordinator, CatalogTarget, LocalGui, Peer, PeerSessions,
-    Selection, Session,
+    terminal_view::Screen, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState,
+    CatalogTarget, LocalGui, Peer, PeerSessions, Selection, Session,
 };
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
@@ -93,17 +93,29 @@ pub(super) struct PairedWorkspace {
 struct PairedCatalog;
 
 impl CatalogCoordinator for PairedCatalog {
-    fn refresh(&self, gui: &mut LocalGui, target: CatalogTarget) {
+    fn refresh(
+        &self,
+        state: &mut CatalogState,
+        target: CatalogTarget,
+        _interest: CatalogInterest<'_>,
+        now: Instant,
+    ) -> Vec<CatalogEffect> {
         if matches!(
             target,
             CatalogTarget::Sessions | CatalogTarget::SessionsSoon
         ) {
-            gui.start_paired_catalog(Instant::now());
+            state.start_paired_catalog(now);
         }
+        Vec::new()
     }
 
-    fn tick(&self, gui: &mut LocalGui, now: Instant) {
-        gui.advance_paired_catalog(now);
+    fn tick(
+        &self,
+        state: &mut CatalogState,
+        _interest: CatalogInterest<'_>,
+        now: Instant,
+    ) -> Vec<CatalogEffect> {
+        state.advance_paired_catalog(now)
     }
 }
 
@@ -1244,13 +1256,13 @@ fn paired_browser(
 ) -> LocalGui {
     let mut gui = LocalGui::new();
     gui.preview_viewport = crate::preview::ViewportPolicy::Reflow;
-    gui.catalog = Arc::new(PairedCatalog);
+    gui.catalog = Box::new(PairedCatalog);
     let drive_standby = Arc::new(RwLock::new(profile.standby.clone()));
     let drive = PairedDrive {
         profile: profile.clone(),
         standby: drive_standby.clone(),
     };
-    gui.paired = Some(PairedWorkspace {
+    gui.catalog_state.paired = Some(PairedWorkspace {
         profile,
         drive_standby,
         issuer: String::new(),
@@ -1264,7 +1276,8 @@ fn paired_browser(
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents = Some(cx.new(|cx| crate::browser::Browser::paired(drive, focus, cx)));
-    gui.apply_paired_nodes(nodes);
+    let effects = gui.catalog_state.apply_paired_nodes(nodes);
+    gui.apply_catalog_effects(effects);
     let handle = window.window_handle();
     cx.spawn(async move |weak, cx| loop {
         cx.background_executor()
@@ -1284,11 +1297,12 @@ fn paired_browser(
     gui
 }
 
-impl LocalGui {
-    fn apply_paired_nodes(&mut self, nodes: Vec<ClientNodeSessions>) {
+impl CatalogState {
+    fn apply_paired_nodes(&mut self, nodes: Vec<ClientNodeSessions>) -> Vec<CatalogEffect> {
         let Some(workspace) = &mut self.paired else {
-            return;
+            return Vec::new();
         };
+        let mut effects = Vec::new();
         let previous_peers = std::mem::take(&mut self.peers);
         let mut previous_sessions = std::mem::take(&mut self.remote_sessions);
         self.peer_status.clear();
@@ -1360,7 +1374,7 @@ impl LocalGui {
                     .iter()
                     .any(|peer| peer.fingerprint == fingerprint)
                 {
-                    self.expanded_peers.insert(fingerprint.clone());
+                    effects.push(CatalogEffect::ExpandPeer(fingerprint.clone()));
                 }
                 let remote = match rows {
                     Some(rows) => PeerSessions {
@@ -1402,7 +1416,8 @@ impl LocalGui {
                 });
             }
         }
-        self.reconcile_selected_session();
+        effects.push(CatalogEffect::ReconcileSelection);
+        effects
     }
 
     fn start_paired_catalog(&mut self, now: Instant) {
@@ -1423,9 +1438,9 @@ impl LocalGui {
         });
     }
 
-    fn advance_paired_catalog(&mut self, now: Instant) {
+    fn advance_paired_catalog(&mut self, now: Instant) -> Vec<CatalogEffect> {
         let Some(workspace) = &mut self.paired else {
-            return;
+            return Vec::new();
         };
         if let Some(refresh) = &workspace.refresh {
             let result = refresh.try_recv().map(|(standby, nodes)| {
@@ -1440,7 +1455,7 @@ impl LocalGui {
             match result {
                 Ok(Ok(nodes)) => {
                     workspace.refresh = None;
-                    self.apply_paired_nodes(nodes);
+                    return self.apply_paired_nodes(nodes);
                 }
                 result @ (Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected)) => {
                     workspace.refresh = None;
@@ -1452,7 +1467,7 @@ impl LocalGui {
                         for peer in self.remote_sessions.values_mut() {
                             peer.error = true;
                         }
-                        self.suspend_input();
+                        return vec![CatalogEffect::SuspendInput];
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -1460,10 +1475,13 @@ impl LocalGui {
         } else if now >= workspace.next_refresh {
             self.start_paired_catalog(now);
         }
+        Vec::new()
     }
+}
 
+impl LocalGui {
     pub(super) fn retry_paired_preview(&mut self) {
-        let Some(workspace) = &mut self.paired else {
+        let Some(workspace) = &mut self.catalog_state.paired else {
             return;
         };
         if workspace
@@ -1477,7 +1495,7 @@ impl LocalGui {
     }
 
     pub(super) fn paired_transport(&self, selection: &Selection) -> Option<PairedTransport> {
-        let workspace = self.paired.as_ref()?;
+        let workspace = self.catalog_state.paired.as_ref()?;
         Some(PairedTransport {
             profile: workspace.profile.clone(),
             target: ClientTerminalTarget {

@@ -130,20 +130,22 @@ impl LocalGui {
         let query = self.search.as_deref().unwrap_or("").to_lowercase();
         let filtering = !query.is_empty() || self.attention_only;
         let mut entries = Vec::new();
-        let groups = std::iter::once(None).chain(self.peers.iter().enumerate().map(Some));
+        let groups =
+            std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
         for peer in groups {
             let (name, expanded, rows, loading, unavailable, flagged) =
                 if let Some((_, peer)) = peer {
-                    let remote = self.remote_sessions.get(&peer.fingerprint);
-                    let unreachable =
-                        self.peer_status
-                            .get(&peer.fingerprint)
-                            .is_some_and(|status| {
-                                matches!(
-                                    status.state,
-                                    Reachability::Connecting | Reachability::Offline
-                                )
-                            });
+                    let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
+                    let unreachable = self
+                        .catalog_state
+                        .peer_status
+                        .get(&peer.fingerprint)
+                        .is_some_and(|status| {
+                            matches!(
+                                status.state,
+                                Reachability::Connecting | Reachability::Offline
+                            )
+                        });
                     let unavailable = !self.peer_current(&peer.fingerprint)
                         || unreachable
                         || remote.is_some_and(|r| r.error);
@@ -159,10 +161,10 @@ impl LocalGui {
                     (
                         self.primary_node_name(),
                         self.local_expanded,
-                        self.sessions.as_slice(),
-                        self.loading,
-                        self.error,
-                        self.error,
+                        self.catalog_state.sessions.as_slice(),
+                        self.catalog_state.loading,
+                        self.catalog_state.error,
+                        self.catalog_state.error,
                     )
                 };
             let node_matches = name.to_lowercase().contains(&query);
@@ -221,12 +223,17 @@ impl LocalGui {
 
     fn refresh_filter_data(&mut self) {
         let missing: Vec<_> = self
+            .catalog_state
             .peers
             .iter()
             .filter(|p| {
                 self.peer_current(&p.fingerprint)
-                    && !self.remote_sessions.contains_key(&p.fingerprint)
                     && !self
+                        .catalog_state
+                        .remote_sessions
+                        .contains_key(&p.fingerprint)
+                    && !self
+                        .catalog_state
                         .peer_status
                         .get(&p.fingerprint)
                         .is_some_and(|s| s.state == Reachability::Offline)
@@ -358,11 +365,12 @@ impl LocalGui {
             ("enter", TreeRow::Session(peer, name, instance)) => {
                 let rows = match peer.as_deref() {
                     Some(fp) => self
+                        .catalog_state
                         .remote_sessions
                         .get(fp)
                         .map(|state| state.rows.as_slice())
                         .unwrap_or_default(),
-                    None => &self.sessions,
+                    None => &self.catalog_state.sessions,
                 };
                 if let Some(row) = rows
                     .iter()
@@ -387,7 +395,7 @@ impl LocalGui {
 
     fn primary_node_name(&self) -> &str {
         #[cfg(target_os = "ios")]
-        if let Some(paired) = &self.paired {
+        if let Some(paired) = &self.catalog_state.paired {
             return &paired.issuer_label;
         }
         self.ssh
@@ -413,15 +421,19 @@ impl LocalGui {
         let name = peer.as_ref().map_or_else(
             || self.primary_node_label(),
             |fp| {
-                self.peers
+                self.catalog_state
+                    .peers
                     .iter()
                     .find(|peer| peer.fingerprint == *fp)
                     .map_or_else(|| display_label(fp), |peer| display_label(&peer.label))
             },
         );
-        let peer_entry = peer
-            .as_ref()
-            .and_then(|fp| self.peers.iter().find(|p| &p.fingerprint == fp));
+        let peer_entry = peer.as_ref().and_then(|fp| {
+            self.catalog_state
+                .peers
+                .iter()
+                .find(|p| &p.fingerprint == fp)
+        });
         let details = self
             .selected_status_target()
             .map_or_else(remuda_native::node_status::Status::unavailable, |node| {
@@ -442,8 +454,12 @@ impl LocalGui {
             |age| format!("{caption} · updated {} ago", compact_age(age)),
         );
         let (rows, rows_unavailable, rows_loading) = match peer {
-            None => (self.sessions.as_slice(), self.error, self.loading),
-            Some(fp) => self.remote_sessions.get(fp).map_or(
+            None => (
+                self.catalog_state.sessions.as_slice(),
+                self.catalog_state.error,
+                self.catalog_state.loading,
+            ),
+            Some(fp) => self.catalog_state.remote_sessions.get(fp).map_or(
                 (&[][..], !self.peer_current(fp), false),
                 |state| {
                     (
@@ -537,9 +553,9 @@ impl LocalGui {
 
     fn node_status_label(&self, peer: Option<&Peer>) -> (String, u32) {
         let Some(peer) = peer else {
-            return if self.error {
+            return if self.catalog_state.error {
                 ("Offline".into(), 0xffad9f)
-            } else if self.loading {
+            } else if self.catalog_state.loading {
                 ("Connecting".into(), 0xe7c279)
             } else if self.ssh.is_some() {
                 ("Online".into(), 0x7bdda8)
@@ -550,12 +566,13 @@ impl LocalGui {
         if !peer.admitted {
             return ("Revoked".into(), 0xffad9f);
         }
-        let state = self.peer_status.get(&peer.fingerprint);
+        let state = self.catalog_state.peer_status.get(&peer.fingerprint);
         let (status, color) = match state.map(|s| s.state) {
             Some(Reachability::Reachable) => ("Online", 0x7bdda8),
             Some(Reachability::Connecting) => ("Connecting", 0xe7c279),
             Some(Reachability::Offline) => ("Offline", 0xffad9f),
             _ if self
+                .catalog_state
                 .remote_sessions
                 .get(&peer.fingerprint)
                 .is_some_and(|r| r.error) =>
@@ -836,7 +853,12 @@ impl Render for LocalGui {
             .selection
             .as_ref()
             .and_then(|s| s.peer.as_deref())
-            .and_then(|fp| self.peers.iter().find(|p| p.fingerprint == fp));
+            .and_then(|fp| {
+                self.catalog_state
+                    .peers
+                    .iter()
+                    .find(|p| p.fingerprint == fp)
+            });
         let node = peer.map_or_else(
             || self.primary_node_label(),
             |peer| display_label(&peer.label),
@@ -847,8 +869,8 @@ impl Render for LocalGui {
         );
         let detail = self.selection.as_ref().and_then(|selection| {
             let rows = match &selection.peer {
-                Some(peer) => &self.remote_sessions.get(peer)?.rows,
-                None => &self.sessions,
+                Some(peer) => &self.catalog_state.remote_sessions.get(peer)?.rows,
+                None => &self.catalog_state.sessions,
             };
             let row = rows.iter().find(|row| {
                 row.name == selection.name
@@ -877,19 +899,26 @@ impl Render for LocalGui {
         } else {
             "Select a session in the tree".into()
         };
-        let connected = usize::from(!self.error && !self.loading)
+        let connected = usize::from(!self.catalog_state.error && !self.catalog_state.loading)
             + self
+                .catalog_state
                 .peers
                 .iter()
                 .filter(|p| {
                     p.admitted
                         && self
+                            .catalog_state
                             .peer_status
                             .get(&p.fingerprint)
                             .is_some_and(|s| s.state == Reachability::Reachable)
                 })
                 .count();
-        let total = 1 + self.peers.iter().filter(|p| p.admitted).count();
+        let total = 1 + self
+            .catalog_state
+            .peers
+            .iter()
+            .filter(|p| p.admitted)
+            .count();
         let mut tree = div()
             .id("session-sidebar")
             .debug_selector(|| "session-sidebar".into())
@@ -1133,12 +1162,12 @@ impl Render for LocalGui {
                                     .flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(div().text_sm().child(if self.peers.is_empty() {
+                                    .child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
                                         "Sessions"
                                     } else {
                                         "Cluster"
                                     }))
-                                    .when(!self.peers.is_empty(), |d| {
+                                    .when(!self.catalog_state.peers.is_empty(), |d| {
                                         d.child(
                                             div()
                                                 .text_xs()
@@ -1237,8 +1266,8 @@ impl Render for LocalGui {
                                 .child(STALE_HELPER),
                         )
                     })
-                    .when(self.nodes_loading || self.nodes_error, |d| {
-                        d.child(div().text_xs().pb_1().child(if self.nodes_loading {
+                    .when(self.catalog_state.nodes_loading || self.catalog_state.nodes_error, |d| {
+                        d.child(div().text_xs().pb_1().child(if self.catalog_state.nodes_loading {
                             "Loading nodes…"
                         } else {
                             "Node list may be stale"
