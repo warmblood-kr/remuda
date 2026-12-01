@@ -401,6 +401,22 @@ impl SessionPort for RemotePort {
         })
     }
 
+    fn resize_instance(
+        &self,
+        name: &str,
+        instance: Option<&str>,
+        size: remuda_core::agent::Size,
+    ) -> io::Result<Response> {
+        let instance_id = instance
+            .filter(|instance| !instance.is_empty())
+            .ok_or_else(|| io::Error::other("peer did not provide a session instance"))?;
+        self.request(&Request::ResizeSession {
+            name: name.to_owned(),
+            instance_id: instance_id.to_owned(),
+            size,
+        })
+    }
+
     fn session_list_view(
         &self,
         width: u16,

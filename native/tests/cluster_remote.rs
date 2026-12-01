@@ -1514,6 +1514,75 @@ fn session_text(session: &remuda_native::cluster_remote::RemoteSessionSnapshot) 
         .unwrap_or_default()
 }
 
+#[test]
+fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gateway = Node::start("ssh-gw");
+    gateway.start_session("stty -echo; printf 'SSH_READY\\n'; while IFS= read -r line; do printf 'SSH_ACK:%s\\n' \"$line\"; done");
+    let bind = gateway
+        .command()
+        .args([
+            "-e",
+            "remuda.rebind('session.list.browse', 'session.compose', 'u')",
+        ])
+        .output()
+        .unwrap();
+    assert!(bind.status.success(), "gateway key binding: {bind:?}");
+    let client = gateway.root.join("client");
+    fs::create_dir(&client).unwrap();
+    let ssh = client.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+for last do :; done
+printf '%s\n' "$last" > "$FIXTURE_MODE"
+if [ "$last" = 'remuda _browser-workspace' ]; then
+    exec env REMUDA_RUNTIME_DIR="$FIXTURE_RUNTIME" XDG_STATE_HOME="$FIXTURE_STATE" \
+        "$FIXTURE_REMUDA" -s "$FIXTURE_NODE" _browser-workspace
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let mode = client.join("ssh-mode");
+    let runtime = client.join("runtime");
+    let mut command = portable_pty::CommandBuilder::new(&gateway.binary);
+    command.args(["browser", "fixture"]);
+    command.env(
+        "PATH",
+        std::env::join_paths([client.clone(), "/usr/bin".into(), "/bin".into()]).unwrap(),
+    );
+    command.env("HOME", &client);
+    command.env("XDG_CONFIG_HOME", client.join("config"));
+    command.env("XDG_STATE_HOME", client.join("state"));
+    command.env("REMUDA_RUNTIME_DIR", &runtime);
+    command.env("FIXTURE_MODE", &mode);
+    command.env("FIXTURE_RUNTIME", &gateway.runtime);
+    command.env("FIXTURE_STATE", &gateway.state);
+    command.env("FIXTURE_REMUDA", &gateway.binary);
+    command.env("FIXTURE_NODE", &gateway.name);
+    let mut tui = RemoteTui::spawn(command, 100, 24);
+    wait_for("SSH command", Duration::from_secs(8), || mode.exists());
+    assert_eq!(
+        fs::read_to_string(mode).unwrap().trim(),
+        "remuda _browser-workspace"
+    );
+    tui.wait_for("SSH_READY", Duration::from_secs(8));
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("✎ proof ›", Duration::from_secs(5));
+    tui.writer.write_all(b"client-side-line\r").unwrap();
+    tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
+    tui.writer.write_all(b"\x1cq").unwrap();
+    let mut exit = None;
+    wait_for("Browser terminal exit", Duration::from_secs(5), || {
+        exit = tui.child.try_wait().unwrap();
+        exit.is_some()
+    });
+    assert!(exit.unwrap().success());
+    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+}
+
 struct RemoteTui {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     pid: u32,
@@ -1544,14 +1613,6 @@ impl RemoteTui {
         cols: u16,
         rows: u16,
     ) -> Self {
-        let pty = portable_pty::native_pty_system()
-            .openpty(portable_pty::PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .unwrap();
         let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
         command.args(["-s", &node.name]);
         command.args(args);
@@ -1562,6 +1623,18 @@ impl RemoteTui {
         command.env("XDG_DATA_HOME", node.root.join("data"));
         command.env("XDG_CACHE_HOME", node.root.join("cache"));
         command.env("XDG_STATE_HOME", &node.state);
+        Self::spawn(command, cols, rows)
+    }
+
+    fn spawn(command: portable_pty::CommandBuilder, cols: u16, rows: u16) -> Self {
+        let pty = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
         let child = pty.slave.spawn_command(command).expect("spawn remote TUI");
         let pid = child.process_id().expect("remote TUI child PID");
         drop(pty.slave);

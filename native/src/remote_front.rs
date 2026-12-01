@@ -150,6 +150,7 @@ pub(crate) fn forward_request_with_timeout(
 /// Fixed remote command and greeting for an already authenticated SSH stream.
 pub const WORKSPACE_COMMAND: &str = "remuda _browser-workspace";
 pub const WORKSPACE_IDENTITY_REQUEST: &[u8] = b"\"BrowserSourceNode\"";
+pub(crate) const WORKSPACE_KEYMAP_REQUEST: &[u8] = b"\"BrowserKeymapSnapshot\"";
 pub const WORKSPACE_HELLO: &[u8] = b"remuda-browser-workspace-v1\n";
 pub const MAX_WORKSPACE_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -425,6 +426,8 @@ fn serve_workspace_stream(
                 None => Response::error("workspace cluster identity unavailable"),
             };
             serde_json::to_vec(&value).map_err(|error| error.to_string())
+        } else if frame == WORKSPACE_KEYMAP_REQUEST {
+            dispatch(crate::keybindings::snapshot_request()).map_err(str::to_owned)
         } else if let Ok(WorkspacePeerRequest::WorkspacePeer(operation)) =
             serde_json::from_slice(&frame)
         {

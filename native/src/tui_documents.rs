@@ -24,11 +24,19 @@ pub(crate) struct Subscription {
 
 impl Subscription {
     pub(crate) fn new(socket: &Path, scope: Scope) -> Self {
+        Self::subscribe(TerminalConnection::Daemon(socket.to_path_buf()), scope)
+    }
+
+    pub(crate) fn ssh(workspace: crate::ssh_workspace::SshWorkspace) -> Self {
+        Self::subscribe(TerminalConnection::Ssh(workspace), Scope::Local)
+    }
+
+    fn subscribe(connection: TerminalConnection, scope: Scope) -> Self {
         let (loaded, documents) = mpsc::sync_channel(1);
         let (receipts, results) = mpsc::channel();
         workspace_documents::subscribe(
             TerminalDocuments {
-                socket: socket.to_path_buf(),
+                connection,
                 peer: None,
                 scope,
             },
@@ -103,9 +111,37 @@ pub(crate) fn scroll(body: &str, offset: usize, key: KeyCode, rows: u16) -> usiz
 
 #[derive(Clone)]
 struct TerminalDocuments {
-    socket: PathBuf,
+    connection: TerminalConnection,
     peer: Option<String>,
     scope: Scope,
+}
+
+#[derive(Clone)]
+enum TerminalConnection {
+    Daemon(PathBuf),
+    Ssh(crate::ssh_workspace::SshWorkspace),
+}
+
+impl TerminalConnection {
+    fn request(&self, request: &Request) -> io::Result<remuda_core::protocol::Response> {
+        match self {
+            Self::Daemon(socket) => workspace_documents::daemon_request(socket, request),
+            Self::Ssh(workspace) => workspace.request(request),
+        }
+    }
+
+    fn owns_origin(&self, origin: &str) -> bool {
+        if origin == "local" {
+            return true;
+        }
+        match self {
+            Self::Daemon(_) => crate::cluster::nodes()
+                .ok()
+                .flatten()
+                .is_some_and(|(identity, _)| identity.node_fp == origin),
+            Self::Ssh(workspace) => workspace.source_node() == Some(origin),
+        }
+    }
 }
 
 impl TerminalDocuments {
@@ -117,10 +153,7 @@ impl TerminalDocuments {
             },
             None => Request::WorkspaceDocument(operation),
         };
-        workspace_documents::decode_reply(workspace_documents::daemon_request(
-            &self.socket,
-            &request,
-        )?)
+        workspace_documents::decode_reply(self.connection.request(&request)?)
     }
 
     fn read_file(&self, request: &DocumentRequest) -> Result<Vec<u8>, DriveReadError> {
@@ -139,12 +172,7 @@ impl TerminalDocuments {
                 MAX_TEXT_BYTES,
             );
         }
-        if origin.node != "local"
-            && !crate::cluster::nodes()
-                .ok()
-                .flatten()
-                .is_some_and(|(identity, _)| identity.node_fp == origin.node)
-        {
+        if !self.connection.owns_origin(&origin.node) {
             return Err(DriveReadError::Denied);
         }
         read_session_file_using_limit(
@@ -152,7 +180,7 @@ impl TerminalDocuments {
             &origin.instance_id,
             &request.uri,
             MAX_TEXT_BYTES,
-            |request| workspace_documents::daemon_request(&self.socket, &request),
+            |request| self.connection.request(&request),
         )
     }
 }
@@ -198,7 +226,7 @@ impl DocumentSource for TerminalDocuments {
 
     fn peer(&self, fingerprint: String) -> Option<Self> {
         Some(Self {
-            socket: self.socket.clone(),
+            connection: self.connection.clone(),
             peer: Some(fingerprint),
             scope: self.scope,
         })

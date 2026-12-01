@@ -58,6 +58,7 @@ pub mod session_job;
 pub mod session_preview;
 pub mod sqlite;
 pub(crate) mod sqlite_migrate;
+pub mod ssh_workspace;
 #[cfg(unix)]
 mod staged_socket;
 pub(crate) mod storage;

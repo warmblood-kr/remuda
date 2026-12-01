@@ -509,7 +509,7 @@ impl LocalGui {
             WorkspaceTerminal::ssh(connection.clone()),
             Box::new(SplitCatalog(connection.clone())),
             connection
-                .node_operations
+                .supports_node_operations()
                 .then(|| Arc::new(connection.clone()) as Arc<dyn NodeOperations>),
         )
     }

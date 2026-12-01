@@ -50,7 +50,7 @@ fn session_row_index(
     .index
 }
 
-const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
+pub(crate) const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
 
 fn unsupported_request_reason(request: &Request, response: &Response) -> Option<&'static str> {
     let Response::Error(reason) = response else {

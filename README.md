@@ -57,12 +57,13 @@ the local daemon responds. Otherwise they prompt for a remote host and
 connect without starting a local daemon. `remuda browser --gui HOST`
 selects a remote host directly.
 
-Use `remuda browser user@host` from a terminal to open Remuda on a remote
-machine. The client uses your SSH configuration and host verification. The
-remote login account needs `remuda` on its PATH. An SSH config alias also
-works, including aliases for hosts that use a custom SSH port. The client
-machine needs the Remuda CLI and an SSH client. It can launch Browser without
-a local daemon or cluster membership.
+Use `remuda browser user@host` to browse the gateway daemon’s sessions in
+your terminal. The client uses your SSH configuration and host verification,
+including SSH aliases that specify a custom port. The remote login account
+needs `remuda` on its PATH and a running daemon. The client needs the Remuda
+CLI and an SSH client and can connect without local daemon or cluster
+membership. If the remote Remuda predates the workspace helper, Browser opens
+the remote terminal interface.
 
 ### View a terminal and a document together
 

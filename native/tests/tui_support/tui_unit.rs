@@ -2957,7 +2957,7 @@ fn a_narrow_preview_does_not_send_a_resize_request() {
     let mut ui = make_ui(vec![row("background", true, false)]);
     let shown = Some(ShownTarget::Session("background".into()));
     let mut requests = Vec::new();
-    resize_shown_session_with(&mut ui, &shown, None, 36, 24, |name, size| {
+    resize_shown_session_with(&mut ui, &shown, None, 36, 24, |name, _, size| {
         requests.push((name.to_owned(), size));
         Ok(())
     });
@@ -2974,7 +2974,7 @@ fn a_focused_narrow_attach_still_sends_its_pane_resize() {
     let shown = Some(ShownTarget::Session("agent".into()));
 
     let mut requests = Vec::new();
-    resize_shown_session_with(&mut ui, &shown, Some("agent"), 36, 24, |name, size| {
+    resize_shown_session_with(&mut ui, &shown, Some("agent"), 36, 24, |name, _, size| {
         requests.push((name.to_owned(), size));
         Ok(())
     });
