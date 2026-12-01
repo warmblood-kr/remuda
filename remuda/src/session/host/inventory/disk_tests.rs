@@ -116,7 +116,7 @@ fn child(root: &Path) -> Process {
     command
         .args([
             "--exact",
-            "session_host::inventory::disk_tests::child_fixture",
+            crate::session::host::tests::fixture_name(concat!(module_path!(), "::child_fixture")),
             "--ignored",
             "--nocapture",
         ])
@@ -219,7 +219,7 @@ fn fresh_process_recovers_original_request_after_writer_dies_before_caller_ack()
     assert_eq!(recovered.key, key(1, 7));
     assert_eq!(recovered.intent, [7; 16]);
     assert!(
-        matches!(recovered.act,super::super::wire::InputAct::InputText(text) if text=="original private payload")
+        matches!(recovered.act,crate::session::host::endpoint::wire::InputAct::InputText(text) if text=="original private payload")
     );
 }
 #[test]

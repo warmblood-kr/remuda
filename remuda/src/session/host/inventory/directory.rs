@@ -37,7 +37,7 @@ impl Directory {
         #[cfg(unix)]
         {
             Ok(Self {
-                handle: super::super::unix::directory(path)?,
+                handle: crate::session::host::endpoint::unix::directory(path)?,
             })
         }
         #[cfg(windows)]

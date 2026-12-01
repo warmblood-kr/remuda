@@ -1,6 +1,6 @@
-use super::super::api::Identity;
-use super::super::result::Completion;
-use super::super::wire::InputAct;
+use crate::session::host::endpoint::api::Identity;
+use crate::session::host::endpoint::wire::InputAct;
+use crate::session::host::operations::result::Completion;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, VecDeque};
@@ -44,8 +44,8 @@ impl Fence {
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
-    pub fn writer(&self) -> crate::session::host::api::Writer {
-        crate::session::host::api::Writer {
+    pub fn writer(&self) -> crate::session::host::endpoint::api::Writer {
+        crate::session::host::endpoint::api::Writer {
             store: self.store,
             epoch: self.epoch,
         }

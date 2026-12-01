@@ -1,6 +1,6 @@
 //! Scoped host publications survive controller epoch replacement; no effects.
 use super::*;
-pub(super) const CAP: &str = crate::session::host::api::SCOPED_BIRTH;
+pub(super) const CAP: &str = crate::session::host::endpoint::api::SCOPED_BIRTH;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Lease {

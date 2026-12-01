@@ -1,7 +1,7 @@
-use super::super::api::Identity;
-use super::super::result::{Completion, Delivery, Reply};
-use super::super::wire::InputAct;
 use super::model::*;
+use crate::session::host::endpoint::api::Identity;
+use crate::session::host::endpoint::wire::InputAct;
+use crate::session::host::operations::result::{Completion, Delivery, Reply};
 
 pub(super) fn identity() -> Identity {
     Identity {
@@ -938,7 +938,7 @@ fn canceled_unspawned_launches_still_exhaust_lifetime_identity_budget() {
         },
     );
     let next = Entry::reserved(
-        super::super::api::Identity {
+        crate::session::host::endpoint::api::Identity {
             host: [9; 16],
             session: "next".into(),
             instance: "next".into(),

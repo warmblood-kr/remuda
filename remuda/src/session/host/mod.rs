@@ -1,68 +1,28 @@
-//! Experimental standalone session hosts for issue #713; opt-in daemon use.
-//! A host owns one complete Session, PTY/parser and admitted logical acts.
-//! The default spawn path, existing sessions and production rollout are separate.
+//! Session host lifecycle, input operations, terminal state, and local endpoints.
 #![allow(dead_code)]
-mod api;
+
+mod endpoint;
+mod inventory;
+mod lifecycle;
+mod operations;
+mod terminal;
+
+/// A host's answer to a reclaim, for the daemon's reload rollback.
 #[cfg(unix)]
-mod attachment;
+pub(crate) use endpoint::remote::Announced;
 #[cfg(unix)]
-mod birth;
-mod channel;
-#[cfg(unix)]
-mod child;
-mod control;
-mod coordinator;
-#[cfg(unix)]
-mod entry;
-#[cfg(target_os = "macos")]
-mod force_close;
-#[cfg(unix)]
-mod gate;
-#[cfg(unix)]
-mod host_build;
-#[cfg(unix)]
-pub(crate) mod hosted;
+pub(crate) use lifecycle::hosted;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use lifecycle::windows_process;
 
 /// True when a daemon in this process starts new sessions host-backed.
 pub fn hosting() -> bool {
     #[cfg(unix)]
-    return hosted::opted_in();
+    return lifecycle::hosted::opted_in();
     #[cfg(not(unix))]
     return false;
 }
-mod human;
-mod inventory;
-#[cfg(unix)]
-mod latest;
-mod ledger;
-#[cfg(unix)]
-mod owned;
-#[cfg(unix)]
-mod reaper;
-#[cfg(unix)]
-mod recovery;
-#[cfg(unix)]
-mod remote;
-/// A host's answer to a reclaim, for the daemon's reload rollback.
-#[cfg(unix)]
-pub(crate) use remote::Announced;
-mod result;
-#[cfg(unix)]
-mod server;
-mod strings;
-mod subscription;
-mod terminal;
-#[cfg(unix)]
-mod unix;
-mod view_budget;
-mod view_frames;
-mod viewport;
-#[cfg(windows)]
-pub(crate) mod windows;
-#[cfg(windows)]
-#[doc(hidden)]
-pub mod windows_process;
-mod wire;
 
 /// Set by the daemon on every host it starts, to the daemon's own build. A
 /// host of another build exits with [`BUILD_MISMATCH`] before it reads its
@@ -90,11 +50,11 @@ pub fn executable(operation: &str, path: &std::path::Path) -> std::io::Result<()
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if operation == "run" {
-            entry::run(path)
+            lifecycle::entry::run(path)
         } else if operation == "run-reserved" {
-            birth::run(path)
+            lifecycle::birth::run(path)
         } else {
-            entry::command(path, operation)
+            lifecycle::entry::command(path, operation)
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -104,5 +64,15 @@ pub fn executable(operation: &str, path: &std::path::Path) -> std::io::Result<()
             std::io::ErrorKind::Unsupported,
             "experimental standalone host backend is not implemented for this platform",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    pub(super) fn fixture_name(path: &str) -> &str {
+        // module_path! includes the crate name and the test harness omits it.
+        path.split_once("::")
+            .expect("test fixture path includes the crate name")
+            .1
     }
 }
