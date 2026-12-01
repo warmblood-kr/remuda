@@ -4,7 +4,7 @@
 use super::{frame, replay};
 use crate::cluster::{self, identity, join_token::JoinTokenStore, NodeState};
 use remuda_core::agent::Color;
-use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
+use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp, INVALID_REMOTE_REQUEST};
 use remuda_core::WallClock;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
@@ -1279,42 +1279,39 @@ fn serve_vfs(
     serde_json::to_vec(&response).map_err(|_| io::Error::other("vfs response encode failed"))
 }
 
-fn forward_workspace_document(
-    mut operation: remuda_core::protocol::WorkspaceDocumentOp,
-    peer_static: &[u8],
-    daemon_path: &Path,
-) -> io::Result<Vec<u8>> {
-    use remuda_core::protocol::WorkspaceDocumentOp;
-    // Prefix caller-controlled window IDs with the key authenticated
-    // by Noise, so another member cannot poll or acknowledge as it.
-    if let WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. } =
-        &mut operation
-    {
-        let principal: String = peer_static
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        *instance = format!("{principal}-{instance}");
-    }
-    crate::remote_front::forward_request_with_timeout(
-        daemon_path,
-        &Request::WorkspaceDocument(operation),
-        LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
-    )
-    .map_err(io::Error::other)
+/// Delivery verbs scoped to an admitted peer and forwarded to the local daemon.
+enum PeerDelivery {
+    Document(WorkspaceDocumentOp),
+    ButlerMail { envelope: String },
 }
 
-fn forward_butler_mail(
-    envelope: String,
-    peer_static: &[u8],
+fn forward_peer_delivery(
+    delivery: PeerDelivery,
+    authenticated_key: &[u8],
     daemon_path: &Path,
 ) -> io::Result<Vec<u8>> {
-    crate::remote_front::forward_request_with_timeout(
-        daemon_path,
-        &Request::LocalButlerMail {
-            source: cluster::encoding::fingerprint(peer_static),
+    let local_request = match delivery {
+        PeerDelivery::Document(mut operation) => {
+            // Scope caller-controlled window IDs to the key authenticated by Noise.
+            if let WorkspaceDocumentOp::Poll { instance }
+            | WorkspaceDocumentOp::Finish { instance, .. } = &mut operation
+            {
+                let principal: String = authenticated_key
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                *instance = format!("{principal}-{instance}");
+            }
+            Request::WorkspaceDocument(operation)
+        }
+        PeerDelivery::ButlerMail { envelope } => Request::LocalButlerMail {
+            source: cluster::encoding::fingerprint(authenticated_key),
             envelope,
         },
+    };
+    crate::remote_front::forward_request_with_timeout(
+        daemon_path,
+        &local_request,
         LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
     )
     .map_err(io::Error::other)
@@ -1374,9 +1371,11 @@ fn dispatch_payload(
     let request: Request = serde_json::from_slice(payload)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid cluster request"))?;
     match request {
-        Request::ClusterButlerMail { envelope } => {
-            forward_butler_mail(envelope, peer_static, daemon_path)
-        }
+        Request::ClusterButlerMail { envelope } => forward_peer_delivery(
+            PeerDelivery::ButlerMail { envelope },
+            peer_static,
+            daemon_path,
+        ),
         Request::ClusterOperatorGrant {
             audience,
             client,
@@ -1439,7 +1438,7 @@ fn dispatch_payload(
             }
         }
         Request::WorkspaceDocument(operation) => {
-            forward_workspace_document(operation, peer_static, daemon_path)
+            forward_peer_delivery(PeerDelivery::Document(operation), peer_static, daemon_path)
         }
         request @ (Request::ClusterVfsIndexSync { .. }
         | Request::ClusterVfsChanges { .. }
@@ -2983,6 +2982,105 @@ mod tests {
     use std::io;
     use std::io::Cursor;
     use std::sync::{mpsc, Arc};
+
+    #[cfg(unix)]
+    #[test]
+    fn admitted_peer_deliveries_keep_document_scope_and_mail_identity() {
+        use interprocess::local_socket::traits::ListenerExt;
+        use remuda_core::protocol::{
+            BrowserDocumentOutcome, BrowserDocumentRequest, WorkspaceDocumentOp,
+        };
+        use std::io::BufReader;
+
+        let path = Path::new("/tmp").join(format!(
+            "remuda-peer-delivery-{}-{}.sock",
+            std::process::id(),
+            LISTENER_ERROR_COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let listener = crate::ipc::listen(&path).unwrap();
+        let document = BrowserDocumentRequest {
+            id: "open-note".into(),
+            uri: "remuda:///notes/readme.md".into(),
+            origin: None,
+        };
+        let poll = |instance| Request::WorkspaceDocument(WorkspaceDocumentOp::Poll { instance });
+        let finish = |instance| {
+            Request::WorkspaceDocument(WorkspaceDocumentOp::Finish {
+                instance,
+                request: document.clone(),
+                outcome: BrowserDocumentOutcome::Displayed,
+            })
+        };
+        let read = Request::WorkspaceDocument(WorkspaceDocumentOp::ReadChunk {
+            uri: "remuda:///notes/readme.md".into(),
+            offset: 12,
+            revision: Some("revision".into()),
+        });
+        let mut cases = Vec::new();
+        for (key, hex_byte) in [([0x0a; 32], "0a"), ([0xb0; 32], "b0")] {
+            let remote_window = "same-window".to_owned();
+            let local_window = format!("{}-same-window", hex_byte.repeat(32));
+            cases.extend([
+                (
+                    key,
+                    poll(remote_window.clone()),
+                    poll(local_window.clone()),
+                    Response::Value("document reply".into()),
+                ),
+                (
+                    key,
+                    finish(remote_window),
+                    finish(local_window),
+                    Response::Ok,
+                ),
+                (key, read.clone(), read.clone(), Response::Busy),
+                (
+                    key,
+                    Request::ClusterButlerMail {
+                        envelope: "unchanged mail".into(),
+                    },
+                    Request::LocalButlerMail {
+                        source: cluster::encoding::fingerprint(&key),
+                        envelope: "unchanged mail".into(),
+                    },
+                    Response::Value("mail receipt".into()),
+                ),
+            ]);
+        }
+        let daemon_cases = cases.clone();
+        let daemon = std::thread::spawn(move || {
+            for (_, _, expected, response) in daemon_cases {
+                let stream = listener.incoming().next().unwrap().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut request = Vec::new();
+                reader.read_until(b'\n', &mut request).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Request>(&request).unwrap(),
+                    expected
+                );
+                serde_json::to_writer(reader.get_mut(), &response).unwrap();
+                reader.get_mut().write_all(b"\n").unwrap();
+            }
+        });
+        for (key, request, _, response) in cases {
+            assert_eq!(
+                authorize_remote_request_with_control(&request, false),
+                Ok(())
+            );
+            let reply = dispatch_payload(
+                &serde_json::to_vec(&request).unwrap(),
+                &key,
+                &path,
+                &RequestLimiter::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Response>(&reply).unwrap(),
+                response
+            );
+        }
+        daemon.join().unwrap();
+    }
 
     #[test]
     fn peer_prefix_masks_ipv6_and_normalizes_ipv4_mapped_addresses() {
