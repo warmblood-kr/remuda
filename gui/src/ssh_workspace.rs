@@ -46,6 +46,61 @@ impl Drop for Connection {
     }
 }
 
+// This is the entire unknown-command diagnostic emitted by Remuda versions
+// before _browser-workspace. The underscore makes it an anonymous command.
+const LEGACY_DIAGNOSTIC: &[u8] = b"remuda: no command or mod with that name.\nNext: if this is a mod, install it with remuda mod install OWNER/REPO; installed mods: remuda mod list.\n";
+const DIAGNOSTIC_LIMIT: u64 = 8192;
+
+pub(super) const AUTHENTICATED_SSH_OPTIONS: &[&str] = &[
+    "-S",
+    "none",
+    "-o",
+    "SendEnv=-*",
+    "-o",
+    "PermitLocalCommand=no",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "BatchMode=yes",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootstrapFailure {
+    LegacyHelperMissing,
+    SshClientUnavailable,
+    SshConnection,
+    InvalidHandshake,
+    DaemonUnavailable,
+    TimedOut,
+}
+
+impl BootstrapFailure {
+    fn exchange(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::TimedOut => Self::TimedOut,
+            io::ErrorKind::InvalidData => Self::InvalidHandshake,
+            _ => Self::DaemonUnavailable,
+        }
+    }
+}
+
+impl std::fmt::Display for BootstrapFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::LegacyHelperMissing => "The installed Remuda predates the workspace helper.",
+            Self::SshClientUnavailable => "Could not start the local SSH client.",
+            Self::SshConnection => {
+                "SSH could not connect. Check credentials, host key, and network."
+            }
+            Self::InvalidHandshake => {
+                "The remote command did not provide a valid Remuda workspace handshake."
+            }
+            Self::DaemonUnavailable => "The remote Remuda workspace could not reach its daemon.",
+            Self::TimedOut => "The remote Remuda workspace did not respond in time.",
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SshWorkspace {
     connection: Arc<Connection>,
@@ -56,64 +111,85 @@ pub(crate) struct SshWorkspace {
 }
 
 impl SshWorkspace {
-    pub(crate) fn connect(destination: &str) -> io::Result<Self> {
+    pub(crate) fn connect(destination: &str) -> Result<Self, BootstrapFailure> {
         if !valid_ssh_destination(destination) {
-            return Err(io::Error::other("invalid SSH destination"));
+            return Err(BootstrapFailure::SshConnection);
         }
         let mut command = Command::new("ssh");
         command
+            .args(AUTHENTICATED_SSH_OPTIONS)
             .args([
                 "-T",
                 "-a",
                 "-x",
-                "-S",
-                "none",
-                "-o",
-                "SendEnv=-*",
                 "-o",
                 "ClearAllForwardings=yes",
-                "-o",
-                "PermitLocalCommand=no",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "BatchMode=yes",
                 "--",
                 destination,
                 WORKSPACE_COMMAND,
             ])
-            .env_remove("REMUDA_BROWSER_CLIENT")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .env_remove("REMUDA_BROWSER_CLIENT");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         }
-        let mut child = command.spawn()?;
+        Self::connect_command(destination, command)
+    }
+
+    fn connect_command(destination: &str, mut command: Command) -> Result<Self, BootstrapFailure> {
+        use BootstrapFailure::SshClientUnavailable;
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| SshClientUnavailable)?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let stderr = child.stderr.take().expect("piped stderr");
         let child = Arc::new(Mutex::new(child));
         let (jobs, incoming) = mpsc::sync_channel::<Job>(3);
         let connection = Arc::new(Connection {
             child: child.clone(),
             jobs,
         });
-        std::thread::Builder::new()
+        let (diagnostics, received) = mpsc::sync_channel(1);
+        let (greeting, received_greeting) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + crate::provider::TIMEOUT;
+        let diagnostics_worker = std::thread::Builder::new()
+            .name("gui-ssh-diagnostics".into())
+            .spawn(move || {
+                let _ = diagnostics.send(read_ssh_diagnostics(stderr));
+            });
+        if diagnostics_worker.is_err() {
+            stop_child(&child);
+            return Err(SshClientUnavailable);
+        }
+        let process = child.clone();
+        let request_worker = std::thread::Builder::new()
             .name("gui-ssh-workspace".into())
             .spawn(move || {
-                if frame(&mut stdout, WORKSPACE_HELLO.len())
-                    .is_ok_and(|hello| hello == WORKSPACE_HELLO)
-                {
+                let opened = read_workspace_greeting(&mut stdout, &process, received, deadline);
+                let ready = opened.is_ok();
+                if greeting.send(opened).is_ok() && ready {
                     serve_jobs(incoming, |request| {
                         exchange(&mut stdin, &mut stdout, request)
                     });
                 }
-                let mut child = child.lock().unwrap();
-                let _ = child.kill();
-                let _ = child.wait();
-            })?;
+                stop_child(&process);
+            });
+        if request_worker.is_err() {
+            stop_child(&child);
+            return Err(SshClientUnavailable);
+        }
+        received_greeting
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => BootstrapFailure::TimedOut,
+                mpsc::RecvTimeoutError::Disconnected => SshClientUnavailable,
+            })??;
+
         let mut workspace = Self {
             connection,
             destination: destination.into(),
@@ -121,26 +197,36 @@ impl SshWorkspace {
             peer_control: false,
             node_operations: false,
         };
-        // Probe an existing daemon. A greeting alone only proves remote CLI support.
-        match workspace.request(&Request::List)? {
-            Response::Sessions(_) => {
-                if let Ok(Response::Value(node)) =
-                    workspace.dispatch_frame(WORKSPACE_IDENTITY_REQUEST.to_vec(), None)
-                {
-                    workspace.source_node = Some(node.into());
-                    workspace.peer_control = matches!(
-                        workspace.request_workspace_peer(WorkspacePeerOp::ControlSupport),
-                        Ok(Response::Ok)
-                    );
-                }
-                workspace.node_operations = matches!(
-                    workspace.request_workspace_peer(WorkspacePeerOp::NodeOperationsSupport)?,
-                    Response::Ok
-                );
-                Ok(workspace)
-            }
-            _ => Err(io::Error::other("SSH workspace session list unavailable")),
+        workspace.probe_daemon()?;
+        Ok(workspace)
+    }
+
+    fn probe_daemon(&mut self) -> Result<(), BootstrapFailure> {
+        match self
+            .request(&Request::List)
+            .map_err(BootstrapFailure::exchange)?
+        {
+            Response::Sessions(_) => {}
+            Response::Error(_) => return Err(BootstrapFailure::DaemonUnavailable),
+            _ => return Err(BootstrapFailure::InvalidHandshake),
         }
+        if let Response::Value(node) = self
+            .dispatch_frame(WORKSPACE_IDENTITY_REQUEST.to_vec(), None)
+            .map_err(BootstrapFailure::exchange)?
+        {
+            self.source_node = Some(node.into());
+            self.peer_control = matches!(
+                self.request_workspace_peer(WorkspacePeerOp::ControlSupport)
+                    .map_err(BootstrapFailure::exchange)?,
+                Response::Ok
+            );
+        }
+        self.node_operations = matches!(
+            self.request_workspace_peer(WorkspacePeerOp::NodeOperationsSupport)
+                .map_err(BootstrapFailure::exchange)?,
+            Response::Ok
+        );
+        Ok(())
     }
 
     pub(crate) fn destination(&self) -> &str {
@@ -342,6 +428,68 @@ impl SshWorkspace {
     }
 }
 
+fn stop_child(child: &Mutex<Child>) {
+    let mut child = child.lock().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn read_ssh_diagnostics(mut stderr: impl Read) -> io::Result<Vec<u8>> {
+    let mut captured = Vec::new();
+    (&mut stderr)
+        .take(DIAGNOSTIC_LIMIT + 1)
+        .read_to_end(&mut captured)?;
+    // Drain the pipe after the cap so a large remote diagnostic does not stall SSH.
+    io::copy(&mut stderr, &mut io::sink())?;
+    Ok(captured)
+}
+
+fn read_workspace_greeting(
+    stdout: &mut impl BufRead,
+    child: &Mutex<Child>,
+    diagnostics: mpsc::Receiver<io::Result<Vec<u8>>>,
+    deadline: Instant,
+) -> Result<(), BootstrapFailure> {
+    let mut hello = Vec::new();
+    stdout
+        .take((WORKSPACE_HELLO.len() + 1) as u64)
+        .read_until(b'\n', &mut hello)
+        .map_err(|_| BootstrapFailure::SshConnection)?;
+    if hello == WORKSPACE_HELLO {
+        return Ok(());
+    }
+    if !hello.is_empty() {
+        return Err(BootstrapFailure::InvalidHandshake);
+    }
+    // Empty stdout alone cannot distinguish old Remuda from a connection or
+    // authentication failure. Observe the process's normal exit separately.
+    let status = loop {
+        if let Some(status) = child
+            .lock()
+            .unwrap()
+            .try_wait()
+            .map_err(|_| BootstrapFailure::SshConnection)?
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            return Err(BootstrapFailure::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    if status.code() == Some(255) {
+        return Err(BootstrapFailure::SshConnection);
+    }
+    if status.code() == Some(1)
+        && diagnostics
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok_and(|result| result.is_ok_and(|stderr| stderr == LEGACY_DIAGNOSTIC))
+    {
+        return Err(BootstrapFailure::LegacyHelperMissing);
+    }
+    Err(BootstrapFailure::InvalidHandshake)
+}
+
 fn dispatch_job(
     jobs: &mpsc::SyncSender<Job>,
     request: Vec<u8>,
@@ -492,7 +640,10 @@ fn frame(input: &mut impl BufRead, limit: usize) -> io::Result<Vec<u8>> {
         .take((limit + 1) as u64)
         .read_until(b'\n', &mut bytes)?;
     if bytes.len() > limit || bytes.last() != Some(&b'\n') {
-        return Err(io::Error::other("invalid SSH workspace frame"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid SSH workspace frame",
+        ));
     }
     Ok(bytes)
 }
@@ -509,7 +660,7 @@ fn exchange(
     output.write_all(b"\n")?;
     output.flush()?;
     serde_json::from_slice(&frame(input, MAX_WORKSPACE_RESPONSE_BYTES + 1)?)
-        .map_err(|_| io::Error::other("invalid SSH workspace reply"))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid SSH workspace reply"))
 }
 
 #[cfg(test)]
@@ -552,6 +703,53 @@ mod tests {
             .unwrap();
         let mut input = StrictInput::new(transport, selection.name, selection.instance).unwrap();
         assert_eq!(input.send(b"x"), InputResult::Applied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_distinguishes_missing_helper_from_other_ssh_failures() {
+        const OLD_CLI: &str = "printf '%s\n'             'remuda: no command or mod with that name.'             'Next: if this is a mod, install it with remuda mod install OWNER/REPO; installed mods: remuda mod list.' >&2; exit 1";
+        let failure = |script: &str| {
+            let mut ssh = Command::new("/bin/sh");
+            ssh.args(["-c", script]);
+            SshWorkspace::connect_command("fixture", ssh)
+                .err()
+                .expect("probe failed")
+        };
+        let legacy = failure(OLD_CLI);
+        let denied = failure("printf 'Permission denied (publickey).\n' >&2; exit 255");
+        let malformed = failure("printf 'remuda-browser-workspace-v2\n'; exit 1");
+        assert_eq!(legacy, BootstrapFailure::LegacyHelperMissing);
+        assert_eq!(denied, BootstrapFailure::SshConnection);
+        assert_eq!(malformed, BootstrapFailure::InvalidHandshake);
+        assert_eq!(failure("exit 1"), BootstrapFailure::InvalidHandshake);
+        assert_eq!(
+            failure("printf 'remuda: command not found\n' >&2; exit 127"),
+            BootstrapFailure::InvalidHandshake
+        );
+        assert_eq!(
+            failure("printf 'remuda-browser-workspace-v1\n'; IFS= read -r request; printf '{\"Error\":\"daemon unavailable\"}\n'"),
+            BootstrapFailure::DaemonUnavailable
+        );
+
+        // A server can speak the v1 workspace protocol without any of the
+        // newer optional capability messages.
+        let mut v1_ssh = Command::new("/bin/sh");
+        v1_ssh.args([
+            "-c",
+            r#"
+            printf 'remuda-browser-workspace-v1\n'
+            while IFS= read -r request; do
+                case "$request" in
+                    '"List"') printf '{"Sessions":[]}\n' ;;
+                    *) printf '{"Error":"invalid workspace request"}\n' ;;
+                esac
+            done
+        "#,
+        ]);
+        let v1 = SshWorkspace::connect_command("fixture", v1_ssh).unwrap();
+        assert!(!v1.node_operations);
+        assert!(!v1.peer_control);
     }
 
     #[test]

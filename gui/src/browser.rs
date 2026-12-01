@@ -437,6 +437,11 @@ pub fn open(
     client: Option<Client>,
 ) {
     let mut command = CommandBuilder::new("ssh");
+    command.args(
+        crate::ssh_workspace::AUTHENTICATED_SSH_OPTIONS
+            .iter()
+            .copied(),
+    );
     command.args(ssh_arguments(&destination));
     command.env("TERM", "xterm-256color");
     command.env_remove("REMUDA_BROWSER_CLIENT");

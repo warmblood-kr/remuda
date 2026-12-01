@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 enum Connection {
     Native,
     Ssh(SshWorkspace),
+    Disconnected(String),
     #[cfg(target_os = "ios")]
     Paired,
 }
@@ -45,6 +46,14 @@ impl WorkspaceTerminal {
         )
     }
 
+    pub(super) fn disconnected(destination: String) -> Self {
+        Self::new(
+            Connection::Disconnected(destination),
+            ViewportPolicy::ResizeSession,
+            None,
+        )
+    }
+
     #[cfg(target_os = "ios")]
     pub(super) fn paired() -> Self {
         Self::new(
@@ -61,6 +70,7 @@ impl WorkspaceTerminal {
         match &self.connection {
             Connection::Native => "This device",
             Connection::Ssh(connection) => connection.destination(),
+            Connection::Disconnected(destination) => destination,
             #[cfg(target_os = "ios")]
             Connection::Paired => _catalog
                 .paired
@@ -72,13 +82,16 @@ impl WorkspaceTerminal {
     pub(super) fn primary_ready_label(&self) -> (&'static str, u32) {
         match &self.connection {
             Connection::Ssh(_) => ("Online", 0x7bdda8),
+            Connection::Disconnected(_) => ("Offline", 0xd1a163),
             _ => ("Local", 0x9bb0c6),
         }
     }
 
     pub(super) fn device_clipboard(&self, selection: Option<&Selection>) -> bool {
-        !matches!(&self.connection, Connection::Ssh(_))
-            && selection.is_none_or(|selection| selection.peer.is_none())
+        !matches!(
+            &self.connection,
+            Connection::Ssh(_) | Connection::Disconnected(_)
+        ) && selection.is_none_or(|selection| selection.peer.is_none())
     }
 
     pub(super) fn input(
@@ -90,6 +103,7 @@ impl WorkspaceTerminal {
         match &self.connection {
             Connection::Native => LiveSession::new(selection, compose),
             Connection::Ssh(connection) => LiveSession::ssh(connection.clone(), selection, compose),
+            Connection::Disconnected(_) => Err(io::Error::other("Terminal route unavailable")),
             #[cfg(target_os = "ios")]
             Connection::Paired => {
                 let transport = _catalog
@@ -110,6 +124,7 @@ impl WorkspaceTerminal {
         match &self.connection {
             Connection::Native => preview::Source::Worker,
             Connection::Ssh(connection) => preview::Source::Ssh(connection.clone()),
+            Connection::Disconnected(_) => preview::Source::Unavailable,
             #[cfg(target_os = "ios")]
             Connection::Paired => _catalog
                 .paired

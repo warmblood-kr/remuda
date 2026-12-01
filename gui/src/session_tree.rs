@@ -1345,6 +1345,17 @@ impl Render for LocalGui {
                     .min_h_0()
                     .min_w_0()
                     .when_some(content_tabs, |d, tabs| d.child(tabs))
+                    .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
+                        d.child(
+                            div()
+                                .id("ssh-startup-error")
+                                .debug_selector(|| "ssh-startup-error".into())
+                                .px_4()
+                                .py_3()
+                                .text_color(rgb(0xe7c279))
+                                .child(format!("Could not connect to {}. {failure}", display_label(destination)))
+                        )
+                    })
                     .when_some(node_panel, |d, panel| d.child(panel))
                     .child(
                         div()

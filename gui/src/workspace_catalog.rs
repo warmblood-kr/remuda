@@ -79,6 +79,30 @@ pub(super) trait CatalogCoordinator {
     }
 }
 
+/// A disconnected SSH workspace has no local or remote catalog to poll.
+pub(super) struct DisconnectedCatalog;
+
+impl CatalogCoordinator for DisconnectedCatalog {
+    fn refresh(
+        &self,
+        _state: &mut CatalogState,
+        _target: CatalogTarget,
+        _interest: CatalogInterest<'_>,
+        _now: Instant,
+    ) -> Vec<CatalogEffect> {
+        Vec::new()
+    }
+
+    fn tick(
+        &self,
+        _state: &mut CatalogState,
+        _interest: CatalogInterest<'_>,
+        _now: Instant,
+    ) -> Vec<CatalogEffect> {
+        Vec::new()
+    }
+}
+
 pub(super) struct SplitCatalog<T>(pub(super) T);
 
 impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCatalog<T> {
