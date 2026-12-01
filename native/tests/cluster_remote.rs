@@ -4750,9 +4750,17 @@ fn real_butler_launch_publishes_team_metadata_to_a_remote_list() {
     // Closing the leader reparents the child to the root; the exited instance
     // must not keep a leader relation in the next list.
     eval_node(&server_node, "return remuda.close('member')");
-    wait_for("member exit", Duration::from_secs(20), || {
-        !local_rows(&socket).iter().any(|row| row.name == "member")
-    });
+    wait_for(
+        "child adoption after member exit",
+        Duration::from_secs(20),
+        || {
+            let rows = local_rows(&socket);
+            !rows.iter().any(|row| row.name == "member")
+                && rows.iter().any(|row| {
+                    row.name == "child" && row.team.as_ref().is_some_and(|team| team.depth == 1)
+                })
+        },
+    );
     let rows = local_rows(&socket);
     assert!(
         !rows.iter().any(|row| row.name == "member"),
