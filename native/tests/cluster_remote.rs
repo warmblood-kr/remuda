@@ -3511,6 +3511,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     use remuda_native::cluster::join_line::OperatorJoinLine;
     use remuda_native::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
     use remuda_native::net::join::{self, ClientTerminalTarget};
+    use remuda_native::net::paired_workspace::{PairedConnection, PairedProfile};
 
     let mut primary = Node::start("ipad-primary");
     let standby = Node::start("ipad-standby");
@@ -3545,7 +3546,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     } else {
         ""
     };
-    session_node.start_session(&format!(
+    let script = format!(
         r#"printf 'standby proof\n'
         row=0
         while [ "$row" -lt 25 ]; do
@@ -3556,7 +3557,20 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             {dense_output}
             printf 'accepted:%s\n' "$line"
         done"#
-    ));
+    );
+    let workspace = session_node.root.join("workdir");
+    fs::create_dir(&workspace).unwrap();
+    let start = format!(
+        "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
+        serde_json::to_string(&script).unwrap(),
+        serde_json::to_string(&workspace).unwrap(),
+    );
+    let started = session_node
+        .command()
+        .args(["-e", &start])
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
 
     let decorated = session_node.command().args(["-e", r#"
         remuda.session_list_decorate = function()
@@ -3811,6 +3825,29 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         name: "proof".into(),
         instance_id: instance_id.clone(),
     };
+    let paired_file = documents.then(|| {
+        let path = workspace.join("multi-chunk.md");
+        let body = b"standby source file\n".repeat(2048);
+        fs::write(&path, &body).unwrap();
+        let uri = url::Url::from_file_path(path).unwrap();
+        let client_key = Zeroizing::new(key.to_vec());
+        let connection = PairedConnection::new(
+            PairedProfile {
+                address: primary_invite.issuer_addr,
+                issuer: primary_invite.issuer_fingerprint.clone(),
+                issuer_key: primary_invite.issuer_static_pubkey,
+                standby: Some(acknowledged.clone()),
+                standby_fingerprint: Some(standby.fingerprint()),
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(client_key.clone()),
+        );
+        let bound = connection
+            .bind(Some(&target.node), &target.name, &target.instance_id)
+            .unwrap();
+        assert_eq!(bound.read_session_file(uri.as_str()).unwrap(), body);
+        (connection, bound, uri, body)
+    });
     let screen = || {
         join::client_terminal_screen_with_standby(
             primary_invite.issuer_addr,
@@ -3900,6 +3937,25 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         &primary_invite.issuer_static_pubkey
     )
     .is_err());
+    if let Some((connection, bound, uri, body)) = paired_file {
+        use remuda_native::net::browser::DriveReadError;
+
+        assert_eq!(bound.read_session_file(uri.as_str()).unwrap(), body);
+        let stale = connection
+            .bind(Some(&target.node), &target.name, "replaced-instance")
+            .unwrap();
+        let stale_error = stale.read_session_file(uri.as_str()).unwrap_err();
+        let outside = standby.root.join("outside.md");
+        fs::write(&outside, b"outside the session workdir").unwrap();
+        let outside = url::Url::from_file_path(outside).unwrap();
+        let outside_error = bound.read_session_file(outside.as_str()).unwrap_err();
+        for error in [stale_error, outside_error] {
+            assert_eq!(
+                error.get_ref().and_then(|cause| cause.downcast_ref()),
+                Some(&DriveReadError::Denied),
+            );
+        }
+    }
     let recovered = join::client_cluster_sessions_with_standby(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey,
