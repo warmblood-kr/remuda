@@ -31,7 +31,7 @@ struct StoredListenerConfig {
 
 /// Read the listener configuration, returning `None` when it is not stored.
 pub fn read() -> io::Result<Option<ListenerConfig>> {
-    read_at(&super::storage::cluster_state_dir()?.join("cluster"))
+    read_at(&crate::cluster::storage::cluster_state_dir()?.join("cluster"))
 }
 
 /// Read the listener configuration from one cluster state directory.
@@ -42,7 +42,7 @@ pub fn read_at(dir: &Path) -> io::Result<Option<ListenerConfig>> {
     use std::io::Read;
 
     match fs::symlink_metadata(dir) {
-        Ok(_) => super::storage::verify_directory(dir)?,
+        Ok(_) => crate::cluster::storage::verify_directory(dir)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
@@ -63,12 +63,12 @@ pub fn read_at(dir: &Path) -> io::Result<Option<ListenerConfig>> {
         }
     };
     #[cfg(windows)]
-    let file = match super::windows_security::open_for_read(&path) {
+    let file = match crate::cluster::storage::windows::open_for_read(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    super::storage::check_private_file(&file, "cluster listener config", &path)?;
+    crate::cluster::storage::check_private_file(&file, "cluster listener config", &path)?;
     if file.metadata()?.len() > LISTENER_MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -104,22 +104,22 @@ pub fn read_at(dir: &Path) -> io::Result<Option<ListenerConfig>> {
 
 /// Persist the listener configuration after verifying the local identity.
 pub fn write(config: &ListenerConfig) -> io::Result<()> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
-    super::identity::load_identity_at(&dir)?;
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
+    crate::cluster::identity::load_identity_at(&dir)?;
     write_at(&dir, config)
 }
 
 /// Remove the persisted listener configuration after verifying the local identity.
 pub fn remove() -> io::Result<()> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
-    super::identity::load_identity_at(&dir)?;
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
+    crate::cluster::identity::load_identity_at(&dir)?;
     remove_at(&dir)
 }
 
 /// Persist the listener configuration in one cluster state directory.
 pub fn write_at(dir: &Path, config: &ListenerConfig) -> io::Result<()> {
-    super::storage::verify_directory(dir)?;
-    let _guard = super::storage::StateLock::acquire(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
+    let _guard = crate::cluster::storage::StateLock::acquire(dir)?;
     write_locked(dir, config)
 }
 
@@ -129,10 +129,10 @@ pub fn write_at(dir: &Path, config: &ListenerConfig) -> io::Result<()> {
 pub fn enable_for_join(
     config_observed: impl FnOnce(Option<ListenerConfig>, Option<ListenerConfig>),
 ) -> io::Result<Option<ListenerConfig>> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
-    super::identity::load_identity_at(&dir)?;
-    super::storage::verify_directory(&dir)?;
-    let _guard = super::storage::StateLock::acquire(&dir)?;
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
+    crate::cluster::identity::load_identity_at(&dir)?;
+    crate::cluster::storage::verify_directory(&dir)?;
+    let _guard = crate::cluster::storage::StateLock::acquire(&dir)?;
     let current = read_at(&dir)?;
     if current.as_ref().is_some_and(|config| !config.enabled) {
         config_observed(current.clone(), current);
@@ -153,8 +153,8 @@ pub fn restore_if_current(
     expected: Option<&ListenerConfig>,
     snapshot: Option<ListenerConfig>,
 ) -> io::Result<bool> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
-    super::identity::load_identity_at(&dir)?;
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
+    crate::cluster::identity::load_identity_at(&dir)?;
     restore_if_current_at(&dir, expected, snapshot)
 }
 
@@ -164,8 +164,8 @@ pub fn restore_if_current_at(
     expected: Option<&ListenerConfig>,
     snapshot: Option<ListenerConfig>,
 ) -> io::Result<bool> {
-    super::storage::verify_directory(dir)?;
-    let _guard = super::storage::StateLock::acquire(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
+    let _guard = crate::cluster::storage::StateLock::acquire(dir)?;
     if read_at(dir)?.as_ref() != expected {
         return Ok(false);
     }
@@ -178,8 +178,8 @@ pub fn restore_if_current_at(
 
 /// Remove the persisted listener configuration in one cluster state directory.
 pub fn remove_at(dir: &Path) -> io::Result<()> {
-    super::storage::verify_directory(dir)?;
-    let _guard = super::storage::StateLock::acquire(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
+    let _guard = crate::cluster::storage::StateLock::acquire(dir)?;
     remove_locked(dir)
 }
 
@@ -209,7 +209,7 @@ fn write_locked(dir: &Path, config: &ListenerConfig) -> io::Result<()> {
     })
     .map_err(io::Error::other)?;
     bytes.push(b'\n');
-    super::storage::atomic_write(&path, &bytes).map_err(|error| {
+    crate::cluster::storage::atomic_write(&path, &bytes).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!(
@@ -235,7 +235,7 @@ fn remove_locked(dir: &Path) -> io::Result<()> {
             "cluster listener config is not a regular file; refusing",
         ));
     }
-    super::storage::check_private_file(&file, "cluster listener config", &path)?;
+    crate::cluster::storage::check_private_file(&file, "cluster listener config", &path)?;
     fs::remove_file(path)
 }
 
@@ -253,7 +253,7 @@ fn open_listener_file(path: &Path) -> io::Result<std::fs::File> {
     }
     #[cfg(windows)]
     {
-        super::windows_security::open_for_read(path)
+        crate::cluster::storage::windows::open_for_read(path)
     }
 }
 

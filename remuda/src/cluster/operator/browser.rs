@@ -1,7 +1,7 @@
 //! Scoped document-open messages over the cluster's pinned Noise transport.
 
-use super::cluster_client::{ClientError, ClusterClient};
 use crate::cluster::encoding;
+use crate::cluster::remote::{ClientError, ClusterClient};
 use crate::document::delivery::{valid_id, Delivery};
 pub use crate::document::delivery::{
     BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL,
@@ -17,8 +17,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-#[path = "browser_drive.rs"]
-pub(super) mod drive;
+pub(in crate::cluster) mod drive;
 use drive::DriveGrant;
 pub use drive::{
     list_local_drive, read_local_drive, DriveChunk, DriveEntry, DriveListing, DriveReadError,
@@ -138,7 +137,7 @@ fn key(value: &str) -> io::Result<Vec<u8>> {
 }
 
 impl Service {
-    pub(super) fn configured(node: String) -> io::Result<Option<Self>> {
+    pub(in crate::cluster) fn configured(node: String) -> io::Result<Option<Self>> {
         let Some(path) = std::env::var_os("REMUDA_BROWSER_POLICY") else {
             return Ok(None);
         };
@@ -233,7 +232,12 @@ impl Service {
             )
     }
 
-    pub(super) fn authenticates(&self, payload: &[u8], peer: &[u8], admitted: bool) -> bool {
+    pub(in crate::cluster) fn authenticates(
+        &self,
+        payload: &[u8],
+        peer: &[u8],
+        admitted: bool,
+    ) -> bool {
         if payload.starts_with(SOURCE_ENVELOPE) {
             return admitted && self.drive.cluster_source_enabled();
         }
@@ -245,7 +249,12 @@ impl Service {
             }
     }
 
-    pub(super) fn dispatch(&self, payload: &[u8], peer: &[u8], admitted: bool) -> Option<Vec<u8>> {
+    pub(in crate::cluster) fn dispatch(
+        &self,
+        payload: &[u8],
+        peer: &[u8],
+        admitted: bool,
+    ) -> Option<Vec<u8>> {
         if !self.authenticates(payload, peer, admitted) {
             return None;
         }
@@ -266,7 +275,7 @@ impl Service {
             }
         };
         let bytes = serde_json::to_vec(&reply).ok()?;
-        if bytes.len() > super::frame::MAX_RESPONSE_PAYLOAD {
+        if bytes.len() > crate::cluster::transport::frame::MAX_RESPONSE_PAYLOAD {
             return serde_json::to_vec(&Reply::ReadFailed).ok();
         }
         Some(bytes)

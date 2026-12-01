@@ -1,7 +1,7 @@
 //! Per-node authorized membership entries, persistence, and merge semantics.
 
-use super::encoding;
-use super::storage;
+use crate::cluster::identity::encoding;
+use crate::cluster::storage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -394,29 +394,33 @@ const ALIAS_FIELD: &str = "alias";
 /// Last-writer-wins display alias for one node. `name: None` is a tombstone
 /// so that a clear propagates instead of being resurrected by older copies.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct AliasRecord {
+pub(in crate::cluster) struct AliasRecord {
     /// Milliseconds since the Unix epoch, forced above the prior record.
-    pub(super) at: u64,
+    pub(in crate::cluster) at: u64,
     /// Fingerprint of the node that wrote the record (deterministic tie-break).
-    pub(super) by: String,
+    pub(in crate::cluster) by: String,
     #[serde(default)]
-    pub(super) name: Option<String>,
+    pub(in crate::cluster) name: Option<String>,
 }
 
 impl AliasRecord {
     fn valid(&self) -> bool {
-        valid_fingerprint(&self.by) && self.name.as_deref().is_none_or(super::control::valid_alias)
+        valid_fingerprint(&self.by)
+            && self
+                .name
+                .as_deref()
+                .is_none_or(crate::cluster::configuration::valid_alias)
     }
 }
 
 /// Parse a valid alias record; malformed or unsafe records read as absent.
-pub(super) fn alias_record(fields: &BTreeMap<String, Value>) -> Option<AliasRecord> {
+pub(in crate::cluster) fn alias_record(fields: &BTreeMap<String, Value>) -> Option<AliasRecord> {
     let record: AliasRecord = serde_json::from_value(fields.get(ALIAS_FIELD)?.clone()).ok()?;
     record.valid().then_some(record)
 }
 
 /// Store a record as the node's alias field.
-pub(super) fn put_alias_record(entry: &mut AuthorizedNode, record: &AliasRecord) {
+pub(in crate::cluster) fn put_alias_record(entry: &mut AuthorizedNode, record: &AliasRecord) {
     entry.optional_fields.insert(
         ALIAS_FIELD.into(),
         serde_json::to_value(record).expect("alias record serializes"),
@@ -497,7 +501,7 @@ fn registry_too_large() -> io::Error {
     invalid_update(REGISTRY_TOO_LARGE)
 }
 
-pub(super) fn is_registry_too_large(error: &io::Error) -> bool {
+pub(in crate::cluster) fn is_registry_too_large(error: &io::Error) -> bool {
     error.to_string() == REGISTRY_TOO_LARGE
 }
 
@@ -572,7 +576,7 @@ fn validate_entry_core(entry: &AuthorizedNode, lenient_endpoint: bool) -> io::Re
         match endpoint.parse::<std::net::SocketAddr>() {
             Ok(parsed) => {
                 if parsed.to_string() != *endpoint
-                    || super::join_line::validate_endpoint(parsed).is_err()
+                    || crate::cluster::membership::invitation::validate_endpoint(parsed).is_err()
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -615,7 +619,7 @@ fn valid_fingerprint(value: &str) -> bool {
 
 /// Validate and merge one authenticated member's update into the local view.
 #[cfg_attr(windows, allow(dead_code))]
-pub(super) fn apply_update(
+pub(in crate::cluster) fn apply_update(
     registry: &mut Registry,
     update: &RegistryUpdate,
     authenticated_sender_pubkey: &[u8],
@@ -862,7 +866,7 @@ fn apply_join_bootstrap_at(
 ) -> io::Result<()> {
     let guard = storage::StateLock::acquire(dir)?;
     let mut registry = load_registry_at(dir)?;
-    let identity = super::identity::load_identity_at(dir)?;
+    let identity = crate::cluster::identity::load_identity_at(dir)?;
     let previous = registry.clone();
     apply_join_bootstrap_snapshot(
         &mut registry,
@@ -873,7 +877,7 @@ fn apply_join_bootstrap_at(
     if registry != previous {
         save_registry_at(dir, &registry)?;
         drop(guard);
-        super::replication::registry_changed();
+        crate::cluster::membership::replication::registry_changed();
     }
     Ok(())
 }
@@ -919,7 +923,7 @@ fn apply_update_at(
     }
     let guard = storage::StateLock::acquire(dir)?;
     let mut registry = load_registry_at(dir)?;
-    let receiver = super::identity::load_identity_at(dir)?;
+    let receiver = crate::cluster::identity::load_identity_at(dir)?;
     let outcome = apply_update(
         &mut registry,
         update,
@@ -930,7 +934,7 @@ fn apply_update_at(
         save_registry_at(dir, &registry)?;
     }
     if let Some(by_fp) = &outcome.self_revocation_notice_by {
-        super::control::save_revoked_notice_at(dir, by_fp)?;
+        crate::cluster::configuration::save_revoked_notice_at(dir, by_fp)?;
     }
     for alert in &outcome.alerts {
         eprintln!("remuda: cluster replication alert: {alert}");
@@ -961,7 +965,7 @@ fn apply_update_at(
     }
     drop(guard);
     if !outcome.applied.is_empty() {
-        super::replication::registry_changed();
+        crate::cluster::membership::replication::registry_changed();
     }
     Ok(outcome)
 }
@@ -985,7 +989,7 @@ pub fn registry_revision_token() -> io::Result<String> {
     registry_revision_token_at(&storage::cluster_state_dir()?.join("cluster"))
 }
 
-pub(super) fn registry_revision_token_at(dir: &Path) -> io::Result<String> {
+pub(in crate::cluster) fn registry_revision_token_at(dir: &Path) -> io::Result<String> {
     let path = dir.join(REGISTRY_FILE);
     // Windows std has no stable file-index API, and NTFS name tunneling can
     // carry the old creation time across an atomic replace, so metadata alone
@@ -994,7 +998,7 @@ pub(super) fn registry_revision_token_at(dir: &Path) -> io::Result<String> {
     {
         use sha2::{Digest, Sha256};
         use std::io::Read;
-        let file = match super::windows_security::open_for_read(&path) {
+        let file = match crate::cluster::storage::windows::open_for_read(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok("missing".to_owned());
@@ -1055,7 +1059,7 @@ pub fn save_registry(_registry: &Registry) -> io::Result<()> {
     }
 }
 
-pub(super) fn load_registry_at(dir: &Path) -> io::Result<Registry> {
+pub(in crate::cluster) fn load_registry_at(dir: &Path) -> io::Result<Registry> {
     let Some(bytes) = read_registry_bytes_at(dir)? else {
         return Ok(Registry::default());
     };
@@ -1068,7 +1072,7 @@ pub(super) fn load_registry_at(dir: &Path) -> io::Result<Registry> {
 /// Load membership for local discovery. Missing `state` reads as admitted and
 /// an empty endpoint reads as absent, so older registries stay discoverable;
 /// every other field still goes through the strict loader's validation.
-pub(super) fn load_registry_for_discovery_at(dir: &Path) -> io::Result<Registry> {
+pub(in crate::cluster) fn load_registry_for_discovery_at(dir: &Path) -> io::Result<Registry> {
     let Some(bytes) = read_registry_bytes_at(dir)? else {
         return Ok(Registry::default());
     };
@@ -1129,7 +1133,7 @@ fn read_registry_bytes_at(dir: &Path) -> io::Result<Option<Vec<u8>>> {
         }
     };
     #[cfg(windows)]
-    let file = match super::windows_security::open_for_read(&path) {
+    let file = match crate::cluster::storage::windows::open_for_read(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -1148,7 +1152,7 @@ fn read_registry_bytes_at(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-pub(super) fn save_registry_at(dir: &Path, registry: &Registry) -> io::Result<()> {
+pub(in crate::cluster) fn save_registry_at(dir: &Path, registry: &Registry) -> io::Result<()> {
     let mut validated = Registry::default();
     validated.merge(registry)?;
     let bytes = serde_json::to_vec_pretty(&validated).map_err(io::Error::other)?;
@@ -1724,7 +1728,7 @@ mod tests {
     #[test]
     fn authenticated_self_tombstone_persists_notice_without_revoking_local_entry() {
         let dir = temp_dir();
-        let (receiver, _) = super::super::identity::init_identity_at(&dir).unwrap();
+        let (receiver, _) = crate::cluster::identity::init_identity_at(&dir).unwrap();
         let sender = admitted_sender();
         let receiver_entry = AuthorizedNode {
             node_fp: receiver.node_fp.clone(),
@@ -1796,7 +1800,7 @@ mod tests {
     #[test]
     fn nonmember_sender_cannot_persist_self_revocation_notice() {
         let dir = temp_dir();
-        let (receiver, _) = super::super::identity::init_identity_at(&dir).unwrap();
+        let (receiver, _) = crate::cluster::identity::init_identity_at(&dir).unwrap();
         let sender = admitted_sender();
         let outsider = entry(
             "unadmitted-replication-sender",
@@ -2649,7 +2653,7 @@ mod tests {
         use std::thread;
 
         let dir = temp_dir();
-        let (receiver, _) = super::super::identity::init_identity_at(&dir).unwrap();
+        let (receiver, _) = crate::cluster::identity::init_identity_at(&dir).unwrap();
         let sender = admitted_sender();
         let mut initial = registry_with_sender(&sender);
         initial.authorized_nodes.push(AuthorizedNode {
@@ -3198,7 +3202,7 @@ mod windows_private_state_tests {
     // exactly when the bytes change.
     #[test]
     fn revision_token_reads_the_hardened_registry() {
-        use super::super::{storage, windows_security};
+        use crate::cluster::{storage, windows_security};
         let dir = std::env::temp_dir().join(format!(
             "remuda-registry-revision-{}-{}",
             std::process::id(),
@@ -3237,11 +3241,11 @@ mod windows_private_state_tests {
         let path = dir.join("settings.json");
         std::fs::write(&path, br#"{"allow_remote_control":false}"#).unwrap();
 
-        assert!(!super::super::control::enabled_at(&dir).unwrap());
-        let directory = super::super::windows_security::open_for_check(&dir, true, true).unwrap();
-        assert!(super::super::windows_security::is_owner_acl_conforming(&directory).unwrap());
-        let file = super::super::windows_security::open_for_check(&path, false, true).unwrap();
-        assert!(super::super::windows_security::is_owner_acl_conforming(&file).unwrap());
+        assert!(!crate::cluster::configuration::enabled_at(&dir).unwrap());
+        let directory = crate::cluster::storage::windows::open_for_check(&dir, true, true).unwrap();
+        assert!(crate::cluster::storage::windows::is_owner_acl_conforming(&directory).unwrap());
+        let file = crate::cluster::storage::windows::open_for_check(&path, false, true).unwrap();
+        assert!(crate::cluster::storage::windows::is_owner_acl_conforming(&file).unwrap());
         drop(file);
         std::fs::remove_dir_all(dir).unwrap();
     }

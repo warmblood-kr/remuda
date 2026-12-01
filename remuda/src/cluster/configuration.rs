@@ -44,25 +44,27 @@ impl Default for Settings {
 /// membership registry; legacy receiver-local settings fill in only nodes with
 /// no replicated record (including a replicated clear).
 pub fn node_aliases() -> io::Result<BTreeMap<String, String>> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
-    let registry = super::registry::load_registry_at(&dir)?;
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
+    let registry = crate::cluster::membership::registry::load_registry_at(&dir)?;
     Ok(merged_aliases(&registry, settings_at(&dir)?.node_aliases))
 }
 
 /// Merged aliases for an already-loaded registry; callers hold the state lock.
-pub(super) fn node_aliases_with(
-    registry: &super::Registry,
+pub(in crate::cluster) fn node_aliases_with(
+    registry: &crate::cluster::Registry,
 ) -> io::Result<BTreeMap<String, String>> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     Ok(merged_aliases(registry, settings_at(&dir)?.node_aliases))
 }
 
 fn merged_aliases(
-    registry: &super::Registry,
+    registry: &crate::cluster::Registry,
     mut aliases: BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     for node in &registry.authorized_nodes {
-        if let Some(record) = super::registry::alias_record(&node.optional_fields) {
+        if let Some(record) =
+            crate::cluster::membership::registry::alias_record(&node.optional_fields)
+        {
             match record.name {
                 Some(name) => aliases.insert(node.node_fp.clone(), name),
                 None => aliases.remove(&node.node_fp),
@@ -74,17 +76,20 @@ fn merged_aliases(
 
 /// Assign or clear a cluster-wide display alias using a node id or full
 /// fingerprint, then push it to peers before the short-lived CLI exits.
-pub fn set_node_alias(target: &str, alias: Option<&str>) -> io::Result<Vec<super::PeerPushResult>> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
+pub fn set_node_alias(
+    target: &str,
+    alias: Option<&str>,
+) -> io::Result<Vec<crate::cluster::PeerPushResult>> {
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     super::identity::load_identity_at(&dir)?;
-    super::storage::verify_directory(&dir)?;
+    crate::cluster::storage::verify_directory(&dir)?;
     {
-        let _guard = super::storage::StateLock::acquire(&dir)?;
-        let registry = super::registry::load_registry_at(&dir)?;
-        let node = super::resolve_node(&registry.authorized_nodes, target)?;
+        let _guard = crate::cluster::storage::StateLock::acquire(&dir)?;
+        let registry = crate::cluster::membership::registry::load_registry_at(&dir)?;
+        let node = crate::cluster::resolve_node(&registry.authorized_nodes, target)?;
         set_node_alias_at(&dir, &node.node_fp, alias, now_millis())?;
     }
-    Ok(super::replication::push_now())
+    Ok(crate::cluster::membership::replication::push_now())
 }
 
 fn now_millis() -> u64 {
@@ -93,12 +98,12 @@ fn now_millis() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-pub(super) fn valid_alias(alias: &str) -> bool {
+pub(in crate::cluster) fn valid_alias(alias: &str) -> bool {
     !alias.is_empty()
         && alias.len() <= 64
         && alias == alias.trim()
         && !alias.contains('/')
-        && super::super::text::strip_terminal_controls(alias) == alias
+        && crate::text::strip_terminal_controls(alias) == alias
 }
 
 /// Write an alias record into the registry (caller holds the state lock).
@@ -117,25 +122,23 @@ fn set_node_alias_at(
         ));
     }
     let me = super::identity::load_identity_at(dir)?.node_fp;
-    let mut registry = super::registry::load_registry_at(dir)?;
+    let mut registry = crate::cluster::membership::registry::load_registry_at(dir)?;
     let mut settings = settings_at(dir)?;
     let legacy = std::mem::take(&mut settings.node_aliases);
     for (fp, name) in legacy {
-        let Some(entry) = registry
-            .authorized_nodes
-            .iter_mut()
-            .find(|entry| entry.node_fp == fp && entry.state == super::NodeState::Admitted)
-        else {
+        let Some(entry) = registry.authorized_nodes.iter_mut().find(|entry| {
+            entry.node_fp == fp && entry.state == crate::cluster::NodeState::Admitted
+        }) else {
             settings.node_aliases.insert(fp, name);
             continue;
         };
-        if super::registry::alias_record(&entry.optional_fields).is_none() {
-            let record = super::registry::AliasRecord {
+        if crate::cluster::membership::registry::alias_record(&entry.optional_fields).is_none() {
+            let record = crate::cluster::membership::registry::AliasRecord {
                 at: 0,
                 by: me.clone(),
                 name: Some(name),
             };
-            super::registry::put_alias_record(entry, &record);
+            crate::cluster::membership::registry::put_alias_record(entry, &record);
         }
     }
     let entry = registry
@@ -143,26 +146,27 @@ fn set_node_alias_at(
         .iter_mut()
         .find(|entry| entry.node_fp == fingerprint)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown cluster node"))?;
-    let previous = super::registry::alias_record(&entry.optional_fields).map_or(0, |r| r.at);
-    let record = super::registry::AliasRecord {
+    let previous = crate::cluster::membership::registry::alias_record(&entry.optional_fields)
+        .map_or(0, |r| r.at);
+    let record = crate::cluster::membership::registry::AliasRecord {
         at: now_ms.max(previous.saturating_add(1)),
         by: me,
         name: alias.map(str::to_owned),
     };
-    super::registry::put_alias_record(entry, &record);
-    super::registry::save_registry_at(dir, &registry)?;
+    crate::cluster::membership::registry::put_alias_record(entry, &record);
+    crate::cluster::membership::registry::save_registry_at(dir, &registry)?;
     save_settings_at(dir, &settings)
 }
 
 /// Return whether this node accepts remote control requests. Missing settings
 /// use the owner-approved default: enabled.
 pub fn enabled() -> io::Result<bool> {
-    enabled_at(&super::storage::cluster_state_dir()?.join("cluster"))
+    enabled_at(&crate::cluster::storage::cluster_state_dir()?.join("cluster"))
 }
 
 /// Set whether this node accepts remote control requests.
 pub fn set_enabled(value: bool) -> io::Result<()> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     super::identity::load_identity_at(&dir)?;
     set_enabled_at(&dir, value)
 }
@@ -170,31 +174,31 @@ pub fn set_enabled(value: bool) -> io::Result<()> {
 /// Whether this node may originate remote sends. Retained for settings
 /// compatibility and diagnostics; `cluster_api::send` no longer consults it.
 pub fn remote_send_enabled() -> io::Result<bool> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     remote_send_enabled_at(&dir)
 }
 
 /// Persist the legacy sender setting. Nothing consults it; retained so
 /// existing settings files and diagnostics keep working.
 pub fn set_remote_send_enabled(value: bool) -> io::Result<()> {
-    let dir = super::storage::cluster_state_dir()?.join("cluster");
+    let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     super::identity::load_identity_at(&dir)?;
     set_remote_send_at(&dir, value)
 }
 
 /// Read this node's local revocation notice, if an admitted member has sent one.
 pub fn revoked_notice() -> io::Result<Option<RevokedNotice>> {
-    revoked_notice_at(&super::storage::cluster_state_dir()?.join("cluster"))
+    revoked_notice_at(&crate::cluster::storage::cluster_state_dir()?.join("cluster"))
 }
 
-pub(super) fn revoked_notice_at(dir: &Path) -> io::Result<Option<RevokedNotice>> {
+pub(in crate::cluster) fn revoked_notice_at(dir: &Path) -> io::Result<Option<RevokedNotice>> {
     use std::fs;
     #[cfg(not(windows))]
     use std::fs::OpenOptions;
     use std::io::Read;
 
     match fs::symlink_metadata(dir) {
-        Ok(_) => super::storage::verify_directory(dir)?,
+        Ok(_) => crate::cluster::storage::verify_directory(dir)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
@@ -215,12 +219,12 @@ pub(super) fn revoked_notice_at(dir: &Path) -> io::Result<Option<RevokedNotice>>
         }
     };
     #[cfg(windows)]
-    let file = match super::windows_security::open_for_read(&path) {
+    let file = match crate::cluster::storage::windows::open_for_read(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    super::storage::check_private_file(&file, "cluster revocation notice", &path)?;
+    crate::cluster::storage::check_private_file(&file, "cluster revocation notice", &path)?;
     if file.metadata()?.len() > SETTINGS_MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -246,8 +250,8 @@ pub(super) fn revoked_notice_at(dir: &Path) -> io::Result<Option<RevokedNotice>>
     Ok(Some(notice))
 }
 
-pub(super) fn save_revoked_notice_at(dir: &Path, by_fp: &str) -> io::Result<()> {
-    super::storage::verify_directory(dir)?;
+pub(in crate::cluster) fn save_revoked_notice_at(dir: &Path, by_fp: &str) -> io::Result<()> {
+    crate::cluster::storage::verify_directory(dir)?;
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -259,13 +263,13 @@ pub(super) fn save_revoked_notice_at(dir: &Path, by_fp: &str) -> io::Result<()> 
     })
     .map_err(io::Error::other)?;
     bytes.push(b'\n');
-    super::storage::atomic_write(&dir.join(REVOKED_NOTICE_FILE), &bytes)
+    crate::cluster::storage::atomic_write(&dir.join(REVOKED_NOTICE_FILE), &bytes)
 }
 
-pub(super) fn clear_revoked_notice_at(dir: &Path) -> io::Result<()> {
+pub(in crate::cluster) fn clear_revoked_notice_at(dir: &Path) -> io::Result<()> {
     use std::fs;
 
-    super::storage::verify_directory(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
     let path = dir.join(REVOKED_NOTICE_FILE);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -300,7 +304,7 @@ fn settings_at(dir: &Path) -> io::Result<Settings> {
     use std::io::Read;
 
     match fs::symlink_metadata(dir) {
-        Ok(_) => super::storage::verify_directory(dir)?,
+        Ok(_) => crate::cluster::storage::verify_directory(dir)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(error) => return Err(error),
     }
@@ -321,12 +325,12 @@ fn settings_at(dir: &Path) -> io::Result<Settings> {
         }
     };
     #[cfg(windows)]
-    let file = match super::windows_security::open_for_read(&path) {
+    let file = match crate::cluster::storage::windows::open_for_read(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(error) => return Err(error),
     };
-    super::storage::check_private_file(&file, "cluster settings", &path)?;
+    crate::cluster::storage::check_private_file(&file, "cluster settings", &path)?;
     if file.metadata()?.len() > SETTINGS_MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -358,8 +362,8 @@ fn settings_at(dir: &Path) -> io::Result<Settings> {
 
 /// Persist the setting in one cluster state directory.
 pub fn set_enabled_at(dir: &Path, value: bool) -> io::Result<()> {
-    super::storage::verify_directory(dir)?;
-    let _guard = super::storage::StateLock::acquire(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
+    let _guard = crate::cluster::storage::StateLock::acquire(dir)?;
     let mut settings = settings_at(dir)?;
     settings.allow_remote_control = value;
     save_settings_at(dir, &settings)
@@ -367,8 +371,8 @@ pub fn set_enabled_at(dir: &Path, value: bool) -> io::Result<()> {
 
 /// Persist the legacy sender setting in one cluster state directory.
 pub fn set_remote_send_at(dir: &Path, value: bool) -> io::Result<()> {
-    super::storage::verify_directory(dir)?;
-    let _guard = super::storage::StateLock::acquire(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
+    let _guard = crate::cluster::storage::StateLock::acquire(dir)?;
     let mut settings = settings_at(dir)?;
     settings.allow_remote_send = value;
     save_settings_at(dir, &settings)
@@ -377,7 +381,7 @@ pub fn set_remote_send_at(dir: &Path, value: bool) -> io::Result<()> {
 fn save_settings_at(dir: &Path, settings: &Settings) -> io::Result<()> {
     use std::fs;
 
-    super::storage::verify_directory(dir)?;
+    crate::cluster::storage::verify_directory(dir)?;
     let path = dir.join(SETTINGS_FILE);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -398,7 +402,7 @@ fn save_settings_at(dir: &Path, settings: &Settings) -> io::Result<()> {
             "cluster settings exceed byte cap",
         ));
     }
-    super::storage::atomic_write(&path, &bytes)
+    crate::cluster::storage::atomic_write(&path, &bytes)
 }
 
 #[cfg(all(test, not(windows)))]
@@ -475,7 +479,7 @@ mod tests {
     #[test]
     fn node_alias_settings_preserve_remote_control_preference() {
         let dir = cluster_dir();
-        super::super::storage::atomic_write(
+        crate::cluster::storage::atomic_write(
             &dir.join("settings.json"),
             br#"{"allow_remote_control":false,"node_aliases":{"SHA256:peer":"macbook"}}"#,
         )
@@ -489,7 +493,7 @@ mod tests {
     }
 
     fn alias_cluster() -> (PathBuf, String, String) {
-        use super::super::{encoding, registry, AuthorizedNode, NodeState, Registry};
+        use crate::cluster::{encoding, registry, AuthorizedNode, NodeState, Registry};
         let dir = cluster_dir().join("cluster");
         crate::cluster::storage::create_private_directory(&dir).unwrap();
         let (me, _) = crate::cluster::identity::init_identity_at(&dir).unwrap();
@@ -515,7 +519,7 @@ mod tests {
     }
 
     fn registry_aliases(dir: &Path) -> BTreeMap<String, String> {
-        let registry = super::super::registry::load_registry_at(dir).unwrap();
+        let registry = crate::cluster::membership::registry::load_registry_at(dir).unwrap();
         merged_aliases(&registry, settings_at(dir).unwrap().node_aliases)
     }
 
@@ -547,13 +551,14 @@ mod tests {
         let aliases = registry_aliases(&dir);
         assert!(!aliases.contains_key(&peer));
         assert_eq!(aliases[&me], "self");
-        let registry = super::super::registry::load_registry_at(&dir).unwrap();
+        let registry = crate::cluster::membership::registry::load_registry_at(&dir).unwrap();
         let entry = registry
             .authorized_nodes
             .iter()
             .find(|n| n.node_fp == peer)
             .unwrap();
-        let record = super::super::registry::alias_record(&entry.optional_fields).unwrap();
+        let record =
+            crate::cluster::membership::registry::alias_record(&entry.optional_fields).unwrap();
         assert_eq!((record.name, record.at), (None, 1_001));
         assert!(!enabled_at(&dir).unwrap());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
@@ -562,7 +567,7 @@ mod tests {
     #[test]
     fn legacy_local_aliases_are_read_and_migrated_without_overriding_replicated_ones() {
         let (dir, me, peer) = alias_cluster();
-        super::super::storage::atomic_write(
+        crate::cluster::storage::atomic_write(
             &dir.join("settings.json"),
             format!(
                 r#"{{"allow_remote_control":true,"node_aliases":{{"{peer}":"legacy","{me}":"mine","SHA256:unknown":"gone"}}}}"#

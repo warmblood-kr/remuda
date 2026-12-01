@@ -1,6 +1,6 @@
 //! Publish this node's routing hint without changing its membership authority.
 
-use super::{encoding, identity, join_line, registry, replication, storage, NodeState};
+use crate::cluster::{encoding, identity, join_line, registry, replication, storage, NodeState};
 use remuda_core::protocol::ListenerStatus;
 use std::{io, net::SocketAddr, path::Path};
 
@@ -8,7 +8,7 @@ use std::{io, net::SocketAddr, path::Path};
 /// No caller-supplied address is accepted by this repair operation.
 pub fn refresh(daemon_path: &Path) -> io::Result<(SocketAddr, bool)> {
     refresh_with(
-        || super::listener_control::status(daemon_path),
+        || crate::cluster::transport::listener_control::status(daemon_path),
         own_version,
         publish_bound_if_version,
     )
@@ -155,7 +155,7 @@ mod tests {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            super::super::init_at(&root).unwrap();
+            crate::cluster::init_at(&root).unwrap();
             Self(root)
         }
 

@@ -1,7 +1,7 @@
 //! One-shot HTTP/1.1 + Noise IK client for an authenticated cluster peer.
 #![allow(clippy::disallowed_types)]
 
-use super::frame;
+use crate::cluster::transport::frame;
 use remuda_core::clock::WallClock;
 use remuda_core::protocol::{Request, Response};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -152,7 +152,7 @@ impl ClusterClient {
         serde_json::from_slice(&response).map_err(|_| ClientError::BadResponse)
     }
 
-    pub(super) fn request_payload(
+    pub(in crate::cluster) fn request_payload(
         &self,
         peer: SocketAddr,
         pinned_peer_static: &[u8],
@@ -170,7 +170,7 @@ impl ClusterClient {
         )
     }
 
-    pub(super) fn request_payload_at(
+    pub(in crate::cluster) fn request_payload_at(
         &self,
         peer: SocketAddr,
         pinned_peer_static: &[u8],

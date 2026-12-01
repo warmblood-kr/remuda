@@ -6,7 +6,7 @@
 //! with a fresh random 24-byte nonce on every write. The daemon reads both
 //! files directly, so no read ever prompts. See docs/credential-encryption.md.
 
-use super::storage;
+use crate::cluster::storage;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use sha2::{Digest, Sha256};
@@ -17,8 +17,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-pub(super) const NODE_KEY_DIR: &str = "keys";
-pub(super) const NODE_KEY_FILE: &str = "node.key";
+pub(in crate::cluster) const NODE_KEY_DIR: &str = "keys";
+pub(in crate::cluster) const NODE_KEY_FILE: &str = "node.key";
 
 const NODE_KEY_MAGIC: &[u8; 8] = b"RMDNKEY1";
 const NODE_KEY_LEN: usize = 32;
@@ -32,13 +32,13 @@ const HEADER_LEN: usize = SEALED_MAGIC.len() + KEY_ID_LEN + NONCE_LEN;
 
 /// Whether a write found the node key or had to create it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NodeKeyState {
+pub(in crate::cluster) enum NodeKeyState {
     Existing,
     Created,
 }
 
 /// The per-node key that seals this node's credentials.
-pub(super) struct NodeKey {
+pub(in crate::cluster) struct NodeKey {
     key: Zeroizing<[u8; NODE_KEY_LEN]>,
     id: [u8; KEY_ID_LEN],
 }
@@ -60,7 +60,7 @@ impl NodeKey {
 }
 
 /// The node key file that belongs to the cluster directory `cluster_dir`.
-pub(super) fn node_key_path(cluster_dir: &Path) -> PathBuf {
+pub(in crate::cluster) fn node_key_path(cluster_dir: &Path) -> PathBuf {
     node_key_dir(cluster_dir).join(NODE_KEY_FILE)
 }
 
@@ -72,7 +72,7 @@ fn node_key_dir(cluster_dir: &Path) -> PathBuf {
 }
 
 /// Load the node key, or `None` when it has never been created.
-pub(super) fn load_node_key(cluster_dir: &Path) -> io::Result<Option<NodeKey>> {
+pub(in crate::cluster) fn load_node_key(cluster_dir: &Path) -> io::Result<Option<NodeKey>> {
     let dir = node_key_dir(cluster_dir);
     match fs::symlink_metadata(&dir) {
         Ok(_) => storage::verify_directory(&dir)?,
@@ -99,7 +99,9 @@ pub(super) fn load_node_key(cluster_dir: &Path) -> io::Result<Option<NodeKey>> {
 /// Load the node key, creating it first if it does not exist. The caller
 /// holds the cluster lock, so two writers never race to create it. Returns
 /// the key and whether this call created it.
-pub(super) fn load_or_create_node_key(cluster_dir: &Path) -> io::Result<(NodeKey, bool)> {
+pub(in crate::cluster) fn load_or_create_node_key(
+    cluster_dir: &Path,
+) -> io::Result<(NodeKey, bool)> {
     if let Some(key) = load_node_key(cluster_dir)? {
         return Ok((key, false));
     }
@@ -118,12 +120,12 @@ pub(super) fn load_or_create_node_key(cluster_dir: &Path) -> io::Result<(NodeKey
 }
 
 /// Whether `bytes` is in the sealed format, rather than legacy plaintext.
-pub(super) fn is_sealed(bytes: &[u8]) -> bool {
+pub(in crate::cluster) fn is_sealed(bytes: &[u8]) -> bool {
     bytes.starts_with(SEALED_MAGIC)
 }
 
 /// The size of a sealed file holding `plaintext_len` bytes.
-pub(super) const fn sealed_len(plaintext_len: usize) -> usize {
+pub(in crate::cluster) const fn sealed_len(plaintext_len: usize) -> usize {
     HEADER_LEN + plaintext_len + TAG_LEN
 }
 
@@ -136,7 +138,11 @@ fn associated_data(header: &[u8], label: &str) -> Vec<u8> {
 
 /// Encrypt `plaintext` for the credential slot `label` with a fresh nonce.
 /// The label is authenticated, so a sealed file cannot be moved to another slot.
-pub(super) fn seal(key: &NodeKey, label: &str, plaintext: &[u8]) -> io::Result<Vec<u8>> {
+pub(in crate::cluster) fn seal(
+    key: &NodeKey,
+    label: &str,
+    plaintext: &[u8],
+) -> io::Result<Vec<u8>> {
     let mut nonce = [0; NONCE_LEN];
     getrandom::fill(&mut nonce).map_err(|error| {
         io::Error::other(format!("secure nonce randomness unavailable: {error}"))
@@ -161,7 +167,7 @@ pub(super) fn seal(key: &NodeKey, label: &str, plaintext: &[u8]) -> io::Result<V
 }
 
 /// Decrypt and authenticate a sealed credential. Never returns unverified bytes.
-pub(super) fn open(
+pub(in crate::cluster) fn open(
     key: &NodeKey,
     label: &str,
     sealed: &[u8],
@@ -208,7 +214,7 @@ pub(super) fn open(
 
 /// Read an owner-only regular file of at most `max_len` bytes, refusing
 /// symlinks and loose permissions like every other cluster state file.
-pub(super) fn read_private_file(
+pub(in crate::cluster) fn read_private_file(
     path: &Path,
     description: &str,
     max_len: usize,
@@ -225,7 +231,7 @@ pub(super) fn read_private_file(
     };
     #[cfg(windows)]
     let file = {
-        let file = super::windows_security::open_for_read(path).map_err(not_found)?;
+        let file = crate::cluster::storage::windows::open_for_read(path).map_err(not_found)?;
         storage::check_private_file(&file, description, path)?;
         file
     };

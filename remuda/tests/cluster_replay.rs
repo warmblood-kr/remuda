@@ -1,5 +1,4 @@
-#[path = "../src/net/replay.rs"]
-mod replay;
+use remuda::cluster::transport::replay;
 
 #[test]
 fn replay_accepts_inclusive_sixty_second_boundaries() {

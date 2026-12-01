@@ -581,7 +581,7 @@ impl Client {
     }
 }
 
-pub(in crate::net) fn read_file_using(
+pub(in crate::cluster) fn read_file_using(
     uri: &str,
     send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {

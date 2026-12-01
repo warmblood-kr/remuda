@@ -36,7 +36,7 @@ pub fn serve(caller: &str) -> Response {
 
 fn check_and_revoke(caller: &str) -> Result<(), String> {
     let members = members().map_err(|error| error.to_string())?;
-    let label = super::node_label(caller);
+    let label = crate::cluster::node_label(caller);
     if caller == members.self_fp || !members.admitted.iter().any(|fp| fp == caller) {
         return Err(format!("{label} is not another admitted member"));
     }
@@ -49,7 +49,7 @@ fn check_and_revoke(caller: &str) -> Result<(), String> {
             copies.short.len()
         ));
     }
-    super::revoke(caller).map_err(|error| error.to_string())?;
+    crate::cluster::revoke(caller).map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -69,7 +69,7 @@ pub fn ask_peers() -> io::Result<Asked> {
     let members = members().map_err(io::Error::other)?;
     let mut refused = Vec::new();
     for peer in members.admitted.iter().filter(|fp| **fp != members.self_fp) {
-        let label = super::node_label(peer);
+        let label = crate::cluster::node_label(peer);
         match request_peer_within(peer, &Request::ClusterLeave, ASK_TIMEOUT) {
             Ok(Response::Ok) => return Ok(Asked::Revoked(label)),
             Ok(Response::Error(reason)) if OLD_BUILD_REFUSALS.contains(&reason.as_str()) => {
@@ -89,7 +89,7 @@ pub fn ask_peers() -> io::Result<Asked> {
 
 /// Where `forget_at` will move `<state>/cluster` today.
 pub fn left_dir() -> io::Result<PathBuf> {
-    let state = super::storage::cluster_state_dir()?;
+    let state = crate::cluster::storage::cluster_state_dir()?;
     Ok(free_left_dir(&state, &today()))
 }
 
@@ -145,7 +145,7 @@ fn free_left_dir(state: &Path, date: &str) -> PathBuf {
 /// Move `<state>/cluster` to `left` in one rename, then delete the key and
 /// membership files there. A failed rename leaves everything in place.
 pub fn forget(left: &Path) -> io::Result<()> {
-    let cluster = super::storage::cluster_state_dir()?.join("cluster");
+    let cluster = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     forget_at(&cluster, left)
 }
 
@@ -168,7 +168,7 @@ pub fn set_vfs_aside(cluster: &Path, left: &Path) -> io::Result<bool> {
     if vfs.symlink_metadata().is_err() {
         return Ok(false);
     }
-    super::storage::create_private_directory(left)?;
+    crate::cluster::storage::create_private_directory(left)?;
     std::fs::rename(vfs, left.join("vfs"))?;
     Ok(true)
 }

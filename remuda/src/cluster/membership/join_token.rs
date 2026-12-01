@@ -1,10 +1,10 @@
 //! Hash-only, single-use join tokens with persistent expiry.
 
-use super::encoding;
-use super::operator_grant::{
+use crate::cluster::identity::encoding;
+use crate::cluster::operator::grant::{
     OperatorGrantPermission, OperatorGrantUpdate, MAX_OPERATOR_READ_LEASE_SECONDS,
 };
-use super::storage;
+use crate::cluster::storage;
 use remuda_core::WallClock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -445,7 +445,7 @@ impl JoinTokenStore {
     }
 
     fn client_path(&self, peer_key: &[u8]) -> io::Result<PathBuf> {
-        let issuer = super::identity::load_identity_at(&self.directory)?;
+        let issuer = crate::cluster::identity::load_identity_at(&self.directory)?;
         let key_hash = hash_bytes(encoding::encode_base64(peer_key).as_bytes())?
             .replace('/', "_")
             .replace('+', "-");
@@ -573,7 +573,7 @@ fn observe_cache(cache: &mut TokenCache, now: u64) {
 }
 
 /// Remove all outstanding invite tokens while the caller holds the cluster lock.
-pub(super) fn clear_at(directory: &Path) -> io::Result<()> {
+pub(in crate::cluster) fn clear_at(directory: &Path) -> io::Result<()> {
     use std::fs;
 
     storage::verify_directory(directory)?;
@@ -645,7 +645,7 @@ fn load_state(directory: &Path, now: u64) -> io::Result<TokenState> {
         options.open(&path)?
     };
     #[cfg(windows)]
-    let mut file = super::windows_security::open_for_read(&path)?;
+    let mut file = crate::cluster::storage::windows::open_for_read(&path)?;
     storage::check_private_file(&file, "join token state", &path)?;
     let mut bytes = Vec::new();
     file.by_ref()
@@ -846,10 +846,10 @@ mod tests {
     #[test]
     fn terminal_operator_scope_requires_an_explicit_invite_and_survives_renewal() {
         let directory = TestDirectory::new();
-        super::super::identity::init_identity_at(&directory.0).unwrap();
+        crate::cluster::identity::init_identity_at(&directory.0).unwrap();
         let clock = Arc::new(ManualWallClock::new(100));
         let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
-        let standby = super::super::encoding::fingerprint(&[4; 32]);
+        let standby = crate::cluster::identity::encoding::fingerprint(&[4; 32]);
         let client = [7; 32];
 
         let read = store.mint_operator(&standby).unwrap();
@@ -901,7 +901,7 @@ mod tests {
     #[test]
     fn documents_operator_invitation_does_not_imply_terminal_access() {
         let directory = TestDirectory::new();
-        super::super::identity::init_identity_at(&directory.0).unwrap();
+        crate::cluster::identity::init_identity_at(&directory.0).unwrap();
         let clock = Arc::new(ManualWallClock::new(100));
         let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
         let standby = encoding::fingerprint(&[4; 32]);
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn operator_invite_is_bound_to_its_standby_and_survives_reopen() {
         let directory = TestDirectory::new();
-        super::super::identity::init_identity_at(&directory.0).unwrap();
+        crate::cluster::identity::init_identity_at(&directory.0).unwrap();
         let clock = Arc::new(ManualWallClock::new(100));
         let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
         let standby = encoding::fingerprint(&[9; 32]);
@@ -987,11 +987,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn operator_renewal_retries_and_revocation_survive_restart() {
-        use super::super::operator_grant::OperatorGrantStore;
+        use crate::cluster::operator::grant::OperatorGrantStore;
 
         let issuer = TestDirectory::new();
         let receiver = TestDirectory::new();
-        super::super::identity::init_identity_at(&issuer.0).unwrap();
+        crate::cluster::identity::init_identity_at(&issuer.0).unwrap();
         let clock = Arc::new(ManualWallClock::new(100));
         let store = JoinTokenStore::open_at(&issuer.0, clock.clone()).unwrap();
         let writer = [6; 32];
@@ -1053,7 +1053,7 @@ mod tests {
     #[test]
     fn client_connection_requires_the_paired_public_key() {
         let dir = TestDirectory::new();
-        super::super::identity::init_identity_at(&dir.0).unwrap();
+        crate::cluster::identity::init_identity_at(&dir.0).unwrap();
         let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
         let token = store.mint_client().unwrap();
         let peer = [7; 32];
@@ -1069,7 +1069,7 @@ mod tests {
     #[test]
     fn terminal_input_requires_a_new_client_invitation() {
         let dir = TestDirectory::new();
-        super::super::identity::init_identity_at(&dir.0).unwrap();
+        crate::cluster::identity::init_identity_at(&dir.0).unwrap();
         let store = JoinTokenStore::open_at(&dir.0, Arc::new(ManualWallClock::new(100))).unwrap();
         let peer = [7; 32];
         let old = store.mint_with_hash(client_token_hash).unwrap();

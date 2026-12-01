@@ -7,10 +7,10 @@ use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use super::cluster_client::{ClientError, ClusterClient};
+use crate::cluster::remote::{ClientError, ClusterClient};
 
-pub(super) const CLIENT_CONNECT: &[u8] = b"remuda-client-connect-v1";
-pub(super) const CLIENT_SESSIONS: &[u8] = b"remuda-client-sessions-v1";
+pub(in crate::cluster) const CLIENT_CONNECT: &[u8] = b"remuda-client-connect-v1";
+pub(in crate::cluster) const CLIENT_SESSIONS: &[u8] = b"remuda-client-sessions-v1";
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct ClientSession {
@@ -26,7 +26,7 @@ pub struct ClientSession {
     pub team: Option<remuda_core::session::registry::SessionTeam>,
 }
 
-pub(super) const CLIENT_TERMINAL_SCREEN: &[u8] = b"remuda-client-terminal-screen-v1\n";
+pub(in crate::cluster) const CLIENT_TERMINAL_SCREEN: &[u8] = b"remuda-client-terminal-screen-v1\n";
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -38,26 +38,26 @@ pub struct ClientTerminalTarget {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ClientTerminalCapture {
+pub(in crate::cluster) struct ClientTerminalCapture {
     pub target: ClientTerminalTarget,
     pub scrollback: usize,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ClientTerminalMouseState {
+pub(in crate::cluster) struct ClientTerminalMouseState {
     pub mouse_state: ClientTerminalTarget,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
-pub(super) enum ClientTerminalRead {
+pub(in crate::cluster) enum ClientTerminalRead {
     Capture(ClientTerminalCapture),
     MouseState(ClientTerminalMouseState),
     Sync(ClientTerminalTarget),
 }
 
-pub(super) const INVALID_TERMINAL_SELECTION: &str = "invalid terminal selection";
+pub(in crate::cluster) const INVALID_TERMINAL_SELECTION: &str = "invalid terminal selection";
 
 pub fn client_terminal_screen(
     address: SocketAddr,
@@ -254,11 +254,12 @@ fn is_screen_transport_failure(error: &io::Error) -> bool {
     }
 }
 
-pub(super) const CLIENT_WORKSPACE_DOCUMENT: &[u8] = b"remuda-operator-workspace-document-v1\n";
+pub(in crate::cluster) const CLIENT_WORKSPACE_DOCUMENT: &[u8] =
+    b"remuda-operator-workspace-document-v1\n";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct OperatorDocumentRequest {
+pub(in crate::cluster) struct OperatorDocumentRequest {
     pub source: Option<String>,
     pub operation: remuda_core::protocol::WorkspaceDocumentOp,
 }
@@ -310,15 +311,15 @@ pub fn operator_workspace_document(
     .map(|(reply, _)| reply)
 }
 
-pub(super) const CLIENT_DRIVE: &[u8] = b"remuda-client-drive-v1\n";
+pub(in crate::cluster) const CLIENT_DRIVE: &[u8] = b"remuda-client-drive-v1\n";
 
 pub fn client_drive(
     address: SocketAddr,
     issuer_public: &[u8; 32],
     initiator_private: &[u8],
     timestamp_seconds: i64,
-    operation: &super::browser::Operation,
-) -> io::Result<super::browser::Reply> {
+    operation: &crate::cluster::operator::browser::Operation,
+) -> io::Result<crate::cluster::operator::browser::Reply> {
     let mut payload = CLIENT_DRIVE.to_vec();
     serde_json::to_writer(&mut payload, operation).map_err(io::Error::other)?;
     let reply = workspace_exchange(
@@ -337,8 +338,8 @@ pub fn client_read_drive(
     initiator_private: &[u8],
     timestamp_seconds: i64,
     uri: &str,
-) -> Result<Vec<u8>, super::browser::DriveReadError> {
-    super::browser::drive::read_file_using(uri, |operation| {
+) -> Result<Vec<u8>, crate::cluster::operator::browser::DriveReadError> {
+    crate::cluster::operator::browser::drive::read_file_using(uri, |operation| {
         client_drive(
             address,
             issuer_public,
@@ -346,7 +347,7 @@ pub fn client_read_drive(
             timestamp_seconds,
             operation,
         )
-        .map_err(|_| super::cluster_client::ClientError::BadResponse)
+        .map_err(|_| crate::cluster::remote::ClientError::BadResponse)
     })
 }
 
@@ -356,9 +357,9 @@ pub fn client_drive_with_standby(
     issuer_public: &[u8; 32],
     initiator_private: &[u8],
     timestamp_seconds: i64,
-    operation: &super::browser::Operation,
+    operation: &crate::cluster::operator::browser::Operation,
     standby: Option<&OperatorGateway>,
-) -> io::Result<super::browser::Reply> {
+) -> io::Result<crate::cluster::operator::browser::Reply> {
     read_with_standby(
         timestamp_seconds,
         standby.filter(|route| route.documents),
@@ -379,8 +380,8 @@ pub fn client_read_drive_with_standby(
     timestamp_seconds: i64,
     uri: &str,
     standby: Option<&OperatorGateway>,
-) -> Result<Vec<u8>, super::browser::DriveReadError> {
-    super::browser::drive::read_file_using(uri, |operation| {
+) -> Result<Vec<u8>, crate::cluster::operator::browser::DriveReadError> {
+    crate::cluster::operator::browser::drive::read_file_using(uri, |operation| {
         client_drive_with_standby(
             address,
             issuer_public,
@@ -389,11 +390,11 @@ pub fn client_read_drive_with_standby(
             operation,
             standby,
         )
-        .map_err(|_| super::cluster_client::ClientError::BadResponse)
+        .map_err(|_| crate::cluster::remote::ClientError::BadResponse)
     })
 }
 
-pub(super) const CLIENT_SESSION_FILE: &[u8] = b"remuda-client-session-file-v1\n";
+pub(in crate::cluster) const CLIENT_SESSION_FILE: &[u8] = b"remuda-client-session-file-v1\n";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -446,7 +447,7 @@ pub fn client_session_file_with_standby(
     .map(|(reply, _)| reply)
 }
 
-pub(super) const CLIENT_TERMINAL_INPUT: &[u8] = b"remuda-client-terminal-input-v1\n";
+pub(in crate::cluster) const CLIENT_TERMINAL_INPUT: &[u8] = b"remuda-client-terminal-input-v1\n";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -537,7 +538,7 @@ pub fn client_terminal_input_via_ready_gateway(
 
 pub const CLIENT_SESSION_VIEW_WIDTH: u16 = 120;
 
-pub(super) const CLIENT_CLUSTER_SESSIONS: &[u8] = b"remuda-client-cluster-sessions-v1";
+pub(in crate::cluster) const CLIENT_CLUSTER_SESSIONS: &[u8] = b"remuda-client-cluster-sessions-v1";
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct ClientNodeSessions {
@@ -552,7 +553,7 @@ pub struct ClientNodeSessions {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ClientClusterSessionsReply {
+pub(in crate::cluster) enum ClientClusterSessionsReply {
     Nodes(Vec<ClientNodeSessions>),
     Denied,
     Unavailable,
@@ -585,7 +586,7 @@ pub fn client_cluster_sessions(
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ClientSessionsReply {
+pub(in crate::cluster) enum ClientSessionsReply {
     Sessions(Vec<ClientSession>),
     Denied,
     Unavailable,
@@ -689,7 +690,7 @@ pub struct OperatorGateway {
     pub documents: bool,
 }
 
-pub(super) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";
+pub(in crate::cluster) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";
 
 /// Recover an acknowledged standby lease using the original pinned issuer and client key.
 pub fn operator_standby_status(
@@ -718,7 +719,7 @@ fn validate_operator_gateway(
 ) -> io::Result<()> {
     if let Some(standby) = standby {
         crate::cluster::join_line::validate_endpoint(standby.address)?;
-        super::frame::validate_static_public_key(&standby.public_key)?;
+        crate::cluster::transport::frame::validate_static_public_key(&standby.public_key)?;
         if crate::cluster::encoding::fingerprint(&standby.public_key) != expected_standby
             || standby.expires_at <= timestamp_seconds.max(0) as u64
         {
@@ -866,8 +867,12 @@ fn enrollment_exchange(
     payload: &[u8],
 ) -> io::Result<Vec<u8>> {
     let timeout = Duration::from_secs(10);
-    let sealed =
-        super::frame::seal_request(initiator_private, issuer_public, timestamp_seconds, payload)?;
+    let sealed = crate::cluster::transport::frame::seal_request(
+        initiator_private,
+        issuer_public,
+        timestamp_seconds,
+        payload,
+    )?;
     let mut stream = TcpStream::connect_timeout(&address, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -893,7 +898,7 @@ fn enrollment_exchange(
     if status != 200 {
         return Err(join_http_refusal(status));
     }
-    super::frame::open_response(sealed, &response[split + 4..])
+    crate::cluster::transport::frame::open_response(sealed, &response[split + 4..])
 }
 
 fn workspace_exchange_error(error: ClientError) -> io::Error {

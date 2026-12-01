@@ -134,7 +134,7 @@ type FrameDispatcher = Arc<dyn Fn(&[u8], &[u8]) -> io::Result<Vec<u8>> + Send + 
 
 struct ListenerState {
     daemon_path: Option<std::path::PathBuf>,
-    browser: Option<Arc<super::browser::Service>>,
+    browser: Option<Arc<crate::cluster::operator::browser::Service>>,
     responder_private: Zeroizing<Vec<u8>>,
     replay: Arc<Mutex<replay::ReplayWindow>>,
     unknown_replay: Arc<Mutex<replay::ReplayWindow>>,
@@ -452,7 +452,8 @@ pub(crate) fn bind_with_security(
             join_tokens,
             admit_join: Arc::new(cluster::admit_join_locked),
             audit: Arc::new(cluster::audit::AuditSink::default_state_dir()),
-            browser: super::browser::Service::configured(identity_node.node_fp)?.map(Arc::new),
+            browser: crate::cluster::operator::browser::Service::configured(identity_node.node_fp)?
+                .map(Arc::new),
         }),
         authorize,
         dispatch,
@@ -467,7 +468,9 @@ pub fn serve(config: ListenerConfig, daemon_path: &Path) -> io::Result<()> {
 }
 
 impl Listener {
-    pub(crate) fn browser_service(&self) -> Option<Arc<super::browser::Service>> {
+    pub(crate) fn browser_service(
+        &self,
+    ) -> Option<Arc<crate::cluster::operator::browser::Service>> {
         self.state.browser.clone()
     }
 
@@ -1620,7 +1623,8 @@ fn operator_document_reply(
 ) -> io::Result<Response> {
     use remuda_core::protocol::WorkspaceDocumentOp;
     let operator_key = peer_static.try_into().map_err(io::Error::other)?;
-    let request: super::join::OperatorDocumentRequest = serde_json::from_slice(payload)?;
+    let request: crate::cluster::membership::join::OperatorDocumentRequest =
+        serde_json::from_slice(payload)?;
     let (local, registry) = cluster::nodes()?.ok_or_else(permission_denied)?;
     if request.operation == WorkspaceDocumentOp::Peers && request.source.is_none() {
         let nodes = registry
@@ -1634,7 +1638,7 @@ fn operator_document_reply(
             .map(|node| node.node_fp.clone())
             .collect();
         return Ok(Response::Value(serde_json::to_string(
-            &super::browser::Reply::WorkspacePeers(nodes),
+            &crate::cluster::operator::browser::Reply::WorkspacePeers(nodes),
         )?));
     }
     let source = request.source.ok_or_else(permission_denied)?;
@@ -1659,7 +1663,7 @@ fn operator_document_reply(
     }
     let peer = cluster::resolve_target(&source, None)?;
     let private = cluster::identity::load_static_private_key()?;
-    super::cluster_client::ClusterClient::system()
+    crate::cluster::remote::ClusterClient::system()
         .with_request_timeout(timeout)
         .request(peer.address, &peer.pinned_static_key, &private, &operation)
         .map_err(io::Error::other)
@@ -1778,7 +1782,7 @@ fn paired_operator_may_read_documents(state: &ListenerState, client: &[u8]) -> b
 }
 
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
-    use super::join;
+    use crate::cluster::membership::join;
     let payload = opened.payload.as_slice();
     if payload.starts_with(join::CLIENT_WORKSPACE_DOCUMENT) {
         return paired_operator_may_read_documents(state, &opened.peer_static);
@@ -1883,7 +1887,9 @@ fn paired_control_reply(
 ) -> Option<Vec<u8>> {
     let key = opened.peer_static.as_slice();
     let payload = opened.payload.as_slice();
-    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_WORKSPACE_DOCUMENT) {
+    if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_WORKSPACE_DOCUMENT)
+    {
         let mut response = Response::error("operator document access denied");
         if paired_operator_may_read_documents(state, key) {
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
@@ -1898,7 +1904,7 @@ fn paired_control_reply(
         }
         return serde_json::to_vec(&response).ok();
     }
-    if payload == super::join::OPERATOR_STANDBY_STATUS {
+    if payload == crate::cluster::membership::join::OPERATOR_STANDBY_STATUS {
         let standby = state
             .limiter
             .acquire_peer(peer_fp)
@@ -1906,21 +1912,21 @@ fn paired_control_reply(
         let response = serde_json::to_vec(&standby).unwrap_or_default();
         return Some(response);
     }
-    if payload == super::join::CLIENT_CONNECT {
+    if payload == crate::cluster::membership::join::CLIENT_CONNECT {
         let response: &[u8] = if state.join_tokens.client_is_paired(key) {
-            super::join::CLIENT_CONNECT
+            crate::cluster::membership::join::CLIENT_CONNECT
         } else {
             b"client not paired"
         };
         return Some(response.to_vec());
     }
-    if payload == super::join::CLIENT_SESSIONS {
+    if payload == crate::cluster::membership::join::CLIENT_SESSIONS {
         let response =
             client_sessions_reply(key, dispatch, || state.join_tokens.client_is_paired(key));
         let response = serde_json::to_vec(&response).unwrap_or_default();
         return Some(response);
     }
-    if payload == super::join::CLIENT_CLUSTER_SESSIONS {
+    if payload == crate::cluster::membership::join::CLIENT_CLUSTER_SESSIONS {
         let response = client_cluster_sessions_reply(state, key, peer_fp, dispatch);
         return Some(encode_client_cluster_sessions(response, opened.chunked));
     }
@@ -1934,19 +1940,27 @@ fn paired_workspace_reply(
     payload: &[u8],
     dispatch: &FrameDispatcher,
 ) -> Option<Vec<u8>> {
-    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_TERMINAL_INPUT) {
+    if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_TERMINAL_INPUT)
+    {
         let reply = client_terminal_input_reply(state, key, peer_fp, payload, dispatch);
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
         return Some(encoded);
     }
-    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_TERMINAL_SCREEN) {
+    if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_TERMINAL_SCREEN)
+    {
         let reply = client_terminal_read_reply(state, key, peer_fp, payload, dispatch);
         return Some(serde_json::to_vec(&reply).unwrap_or_default());
     }
-    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_SESSION_FILE) {
+    if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_SESSION_FILE)
+    {
         let reply = if !paired_client_may_read_documents(state, key) {
             Response::error("session file access denied")
-        } else if let Ok(file) = serde_json::from_slice::<super::join::ClientSessionFile>(payload) {
+        } else if let Ok(file) =
+            serde_json::from_slice::<crate::cluster::membership::join::ClientSessionFile>(payload)
+        {
             if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
                 let request = Request::ReadSessionFile {
                     name: file.name,
@@ -1970,15 +1984,15 @@ fn paired_workspace_reply(
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
         return Some(encoded);
     }
-    if let Some(payload) = payload.strip_prefix(super::join::CLIENT_DRIVE) {
-        use super::browser::Reply;
+    if let Some(payload) = payload.strip_prefix(crate::cluster::membership::join::CLIENT_DRIVE) {
+        use crate::cluster::operator::browser::Reply;
         let mut reply = Reply::Denied;
         if paired_client_may_read_documents(state, key) {
             if let (Some(_permit), Ok(operation)) = (
                 state.limiter.acquire_peer(peer_fp),
                 serde_json::from_slice(payload),
             ) {
-                reply = super::browser::paired_drive(operation);
+                reply = crate::cluster::operator::browser::paired_drive(operation);
                 if !paired_client_may_read_documents(state, key) {
                     reply = Reply::Denied;
                 }
@@ -1997,7 +2011,7 @@ fn client_terminal_read_reply(
     payload: &[u8],
     dispatch: &FrameDispatcher,
 ) -> Response {
-    use super::join::{ClientTerminalRead, INVALID_TERMINAL_SELECTION};
+    use crate::cluster::membership::join::{ClientTerminalRead, INVALID_TERMINAL_SELECTION};
     let can_read = || {
         state.join_tokens.client_may_send_terminal_input(key)
             || paired_operator_may_read(state, key)
@@ -2061,7 +2075,9 @@ fn client_terminal_input_reply(
     if !paired_client_may_send_terminal_input(state, key) {
         return Response::error("this client does not have terminal input permission");
     }
-    let Ok(input) = serde_json::from_slice::<super::join::ClientTerminalInput>(payload) else {
+    let Ok(input) =
+        serde_json::from_slice::<crate::cluster::membership::join::ClientTerminalInput>(payload)
+    else {
         return Response::error("invalid terminal input");
     };
     if input.client_id.len() != 32 || !input.client_id.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -2149,7 +2165,7 @@ fn client_workspace_request(
         let Ok(private) = cluster::identity::load_static_private_key() else {
             return Response::error("cluster identity is unavailable");
         };
-        super::cluster_client::ClusterClient::system()
+        crate::cluster::remote::ClusterClient::system()
             .request(peer.address, &peer.pinned_static_key, &private, request)
             .ok()
     };
@@ -2160,8 +2176,8 @@ fn client_sessions_reply(
     key: &[u8],
     dispatch: &FrameDispatcher,
     can_read: impl Fn() -> bool,
-) -> super::join::ClientSessionsReply {
-    use super::join::ClientSessionsReply;
+) -> crate::cluster::membership::join::ClientSessionsReply {
+    use crate::cluster::membership::join::ClientSessionsReply;
     if !can_read() {
         return ClientSessionsReply::Denied;
     }
@@ -2185,8 +2201,8 @@ fn client_cluster_sessions_reply(
     key: &[u8],
     peer_fp: &str,
     dispatch: &FrameDispatcher,
-) -> super::join::ClientClusterSessionsReply {
-    use super::join::{ClientClusterSessionsReply, ClientNodeSessions};
+) -> crate::cluster::membership::join::ClientClusterSessionsReply {
+    use crate::cluster::membership::join::{ClientClusterSessionsReply, ClientNodeSessions};
     let can_read =
         || state.join_tokens.client_is_paired(key) || paired_operator_may_read(state, key);
     if !can_read() {
@@ -2208,7 +2224,7 @@ fn client_cluster_sessions_reply(
     };
     let local_view = if can_read() {
         let request = Request::RenderedSessionList {
-            width: super::join::CLIENT_SESSION_VIEW_WIDTH,
+            width: crate::cluster::membership::join::CLIENT_SESSION_VIEW_WIDTH,
         };
         serde_json::to_vec(&request)
             .ok()
@@ -2221,9 +2237,13 @@ fn client_cluster_sessions_reply(
     let (sessions, view) = match local_view {
         Some((rows, view)) => (Some(rows), Some(view)),
         None => match client_sessions_reply(key, dispatch, can_read) {
-            super::join::ClientSessionsReply::Sessions(rows) => (Some(rows), None),
-            super::join::ClientSessionsReply::Denied => return ClientClusterSessionsReply::Denied,
-            super::join::ClientSessionsReply::Unavailable => (None, None),
+            crate::cluster::membership::join::ClientSessionsReply::Sessions(rows) => {
+                (Some(rows), None)
+            }
+            crate::cluster::membership::join::ClientSessionsReply::Denied => {
+                return ClientClusterSessionsReply::Denied
+            }
+            crate::cluster::membership::join::ClientSessionsReply::Unavailable => (None, None),
         },
     };
     let mut nodes = vec![ClientNodeSessions {
@@ -2273,10 +2293,10 @@ fn client_cluster_sessions_reply(
 const LEGACY_PAIRED_CATALOG_BUDGET: usize = 60 * 1024;
 
 fn encode_client_cluster_sessions(
-    response: super::join::ClientClusterSessionsReply,
+    response: crate::cluster::membership::join::ClientClusterSessionsReply,
     chunked: bool,
 ) -> Vec<u8> {
-    use super::join::ClientClusterSessionsReply;
+    use crate::cluster::membership::join::ClientClusterSessionsReply;
     let budget = if chunked {
         response_payload_limit(chunked)
     } else {
@@ -2303,8 +2323,10 @@ fn encode_client_cluster_sessions(
     serde_json::to_vec(&response).unwrap_or_default()
 }
 
-fn paired_session_row(row: &remuda_core::SessionSummary) -> super::join::ClientSession {
-    super::join::ClientSession {
+fn paired_session_row(
+    row: &remuda_core::SessionSummary,
+) -> crate::cluster::membership::join::ClientSession {
+    crate::cluster::membership::join::ClientSession {
         name: row.name.clone(),
         alive: row.alive,
         instance_id: row.instance_id.clone(),
@@ -2317,14 +2339,17 @@ fn paired_session_row(row: &remuda_core::SessionSummary) -> super::join::ClientS
 fn paired_session_view(
     response: Response,
 ) -> Option<(
-    Vec<super::join::ClientSession>,
+    Vec<crate::cluster::membership::join::ClientSession>,
     remuda_core::workspace::session_view::SessionView,
 )> {
     let Response::RenderedSessionList(view) = response else {
         return None;
     };
     let validated = view
-        .validate_for_display(None, super::join::CLIENT_SESSION_VIEW_WIDTH)
+        .validate_for_display(
+            None,
+            crate::cluster::membership::join::CLIENT_SESSION_VIEW_WIDTH,
+        )
         .ok()?;
     let rows = validated
         .sessions()
@@ -2334,7 +2359,9 @@ fn paired_session_view(
     Some((rows, view))
 }
 
-fn fetch_operator_peer_sessions(peers: &mut [(String, super::join::ClientNodeSessions)]) {
+fn fetch_operator_peer_sessions(
+    peers: &mut [(String, crate::cluster::membership::join::ClientNodeSessions)],
+) {
     let deadline = Instant::now() + Duration::from_secs(5);
     if let Ok(private) = cluster::identity::load_static_private_key() {
         for batch in peers.chunks_mut(8) {
@@ -2348,7 +2375,7 @@ fn fetch_operator_peer_sessions(peers: &mut [(String, super::join::ClientNodeSes
                         let Ok(peer) = cluster::resolve_target(fingerprint, None) else {
                             return;
                         };
-                        let client = super::cluster_client::ClusterClient::system()
+                        let client = crate::cluster::remote::ClusterClient::system()
                             .with_request_timeout(Duration::from_millis(1500));
                         let request = |request| {
                             client
@@ -2356,7 +2383,7 @@ fn fetch_operator_peer_sessions(peers: &mut [(String, super::join::ClientNodeSes
                                 .ok()
                         };
                         let rich = request(&Request::RenderedSessionList {
-                            width: super::join::CLIENT_SESSION_VIEW_WIDTH,
+                            width: crate::cluster::membership::join::CLIENT_SESSION_VIEW_WIDTH,
                         })
                         .and_then(paired_session_view);
                         let (sessions, view) = match rich {
@@ -2592,7 +2619,7 @@ fn acquire_member_permit(
 fn issue_operator_standby(
     store: &JoinTokenStore,
     client: &[u8],
-) -> io::Result<super::join::OperatorGateway> {
+) -> io::Result<crate::cluster::membership::join::OperatorGateway> {
     use cluster::operator_grant::OperatorGrantPermission;
     let (standby, update) = store
         .prepare_operator_read_grant(client)?
@@ -2608,7 +2635,7 @@ fn issue_operator_standby(
     if store.operator_standby(&client)?.as_deref() != Some(standby.as_str()) {
         return Err(permission_denied());
     }
-    Ok(super::join::OperatorGateway {
+    Ok(crate::cluster::membership::join::OperatorGateway {
         address,
         public_key,
         expires_at,
@@ -2644,7 +2671,7 @@ fn send_operator_grant(
         .map_err(io::Error::other)?;
     let update_json = serde_json::to_string(&update)?;
     let private = cluster::identity::load_static_private_key()?;
-    let response = super::cluster_client::ClusterClient::system()
+    let response = crate::cluster::remote::ClusterClient::system()
         .with_request_timeout(Duration::from_secs(2))
         .request(
             target.address,
@@ -3585,10 +3612,15 @@ mod tests {
         );
         cluster::identity::init_identity_at(&server.state_dir).unwrap();
         let issuer_public: [u8; 32] = server.responder_public.as_slice().try_into().unwrap();
-        let client_key = super::super::join::generate_client_key().unwrap();
+        let client_key = crate::cluster::membership::join::generate_client_key().unwrap();
         let now = crate::SystemWallClock::new().unix_seconds() as i64;
         let sessions = || {
-            super::super::join::client_sessions(server.address, &issuer_public, &client_key, now)
+            crate::cluster::membership::join::client_sessions(
+                server.address,
+                &issuer_public,
+                &client_key,
+                now,
+            )
         };
         assert_eq!(
             sessions().unwrap_err().kind(),
@@ -3600,8 +3632,13 @@ mod tests {
             issuer_static_pubkey: issuer_public,
             token: server.state.join_tokens.mint_client().unwrap().token,
         };
-        super::super::join::pair_client(&invite, &invite.issuer_fingerprint, &client_key, now)
-            .unwrap();
+        crate::cluster::membership::join::pair_client(
+            &invite,
+            &invite.issuer_fingerprint,
+            &client_key,
+            now,
+        )
+        .unwrap();
         assert!(sessions().unwrap().is_empty());
         assert_eq!(registry.lock().unwrap().authorized_nodes.len(), 1);
         for entry in std::fs::read_dir(&server.state_dir).unwrap() {
@@ -5427,7 +5464,7 @@ mod tests {
 
     #[test]
     fn paired_catalog_retains_rich_rows_with_the_chunked_budget() {
-        use super::super::join::{
+        use crate::cluster::membership::join::{
             ClientClusterSessionsReply, ClientNodeSessions, CLIENT_SESSION_VIEW_WIDTH,
         };
         use remuda_core::workspace::session_view::{SessionView, ViewEntry};
@@ -5552,9 +5589,9 @@ mod tests {
     fn chunked_header_round_trips_big_responses_through_the_real_client() {
         let size = Arc::new(AtomicUsize::new(0));
         let (server, peer) = big_payload_server(size.clone());
-        let client = super::super::cluster_client::ClusterClient::with_timeouts(
+        let client = crate::cluster::remote::ClusterClient::with_timeouts(
             Arc::new(crate::SystemWallClock::new()),
-            super::super::cluster_client::ClientTimeouts {
+            crate::cluster::remote::ClientTimeouts {
                 connect: Duration::from_secs(5),
                 read: Duration::from_secs(30),
                 total: Duration::from_secs(30),
@@ -5588,9 +5625,9 @@ mod tests {
             socket_server(move |_, _| Ok(dispatch_response.clone()), t, t, t, t);
         let peer_fp = crate::cluster::encoding::fingerprint(&peer.public);
         let held = server.state.limiter.acquire_large(&peer_fp).unwrap();
-        let client = super::super::cluster_client::ClusterClient::with_timeouts(
+        let client = crate::cluster::remote::ClusterClient::with_timeouts(
             Arc::new(crate::SystemWallClock::new()),
-            super::super::cluster_client::ClientTimeouts {
+            crate::cluster::remote::ClientTimeouts {
                 connect: Duration::from_secs(5),
                 read: Duration::from_secs(10),
                 total: Duration::from_secs(10),
@@ -5749,8 +5786,8 @@ mod tests {
     fn big_request(
         server: &SocketTestServer,
         peer: &snow::Keypair,
-    ) -> Result<Response, super::super::cluster_client::ClientError> {
-        super::super::cluster_client::ClusterClient::system().request(
+    ) -> Result<Response, crate::cluster::remote::ClientError> {
+        crate::cluster::remote::ClusterClient::system().request(
             server.address,
             &server.responder_public,
             &peer.private,

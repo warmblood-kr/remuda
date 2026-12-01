@@ -1,6 +1,6 @@
 //! Receiver-local read grants for authenticated operator clients.
 
-use super::storage;
+use crate::cluster::storage;
 use remuda_core::WallClock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

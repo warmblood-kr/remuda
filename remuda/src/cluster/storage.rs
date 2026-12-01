@@ -1,6 +1,9 @@
 //! Shared hardened local state-file operations used by cluster units.
 
 #[cfg(windows)]
+pub(in crate::cluster) mod windows;
+
+#[cfg(windows)]
 use std::fs::{self, File};
 #[cfg(not(windows))]
 use std::fs::{self, File, OpenOptions};
@@ -84,7 +87,7 @@ pub(crate) fn cluster_state_dir() -> io::Result<PathBuf> {
 /// changed here: only `cluster` inside it is private.
 #[cfg(windows)]
 pub(super) fn check_base_directory(dir: &Path) -> io::Result<()> {
-    super::windows_security::check_base_directory(dir)
+    windows::check_base_directory(dir)
 }
 
 #[cfg(windows)]
@@ -95,7 +98,7 @@ pub(crate) fn create_private_directory(dir: &Path) -> io::Result<()> {
             check_base_directory(parent)?;
         }
     }
-    match super::windows_security::create_directory(dir) {
+    match windows::create_directory(dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => verify_directory(dir),
         Err(error) => Err(error),
@@ -104,10 +107,10 @@ pub(crate) fn create_private_directory(dir: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn verify_directory(dir: &Path) -> io::Result<()> {
-    let file = super::windows_security::open_for_check(dir, true, true)?;
-    super::windows_security::validate_open_object(&file, dir, true)?;
+    let file = windows::open_for_check(dir, true, true)?;
+    windows::validate_open_object(&file, dir, true)?;
     secure_known_children(dir)?;
-    super::windows_security::secure_or_upgrade(&file, dir, true)?;
+    windows::secure_or_upgrade(&file, dir, true)?;
     Ok(())
 }
 
@@ -122,9 +125,9 @@ fn secure_known_children(dir: &Path) -> io::Result<()> {
         "node.key",
     ] {
         let path = dir.join(name);
-        match super::windows_security::open_for_check(&path, false, true) {
+        match windows::open_for_check(&path, false, true) {
             Ok(file) => {
-                super::windows_security::secure_or_upgrade(&file, &path, false)?;
+                windows::secure_or_upgrade(&file, &path, false)?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -140,7 +143,7 @@ pub(super) fn check_directory_type(dir: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn check_private_file(file: &File, description: &str, path: &Path) -> io::Result<()> {
-    super::windows_security::secure_or_upgrade(file, path, false)
+    windows::secure_or_upgrade(file, path, false)
         .map(|_| ())
         .map_err(|error| {
             io::Error::new(
@@ -154,7 +157,7 @@ pub(crate) fn check_private_file(file: &File, description: &str, path: &Path) ->
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => {
-            let file = super::windows_security::open_for_check(path, false, true)?;
+            let file = windows::open_for_check(path, false, true)?;
             check_private_file(&file, "cluster state", path)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -169,7 +172,7 @@ pub(crate) struct StateLock(File);
 impl StateLock {
     pub(crate) fn acquire(dir: &Path) -> io::Result<Self> {
         let path = dir.join("identity.lock");
-        let file = super::windows_security::create_or_open_lock(&path).map_err(|error| {
+        let file = windows::create_or_open_lock(&path).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("cannot open cluster lock at {}: {error}", path.display()),
@@ -182,7 +185,7 @@ impl StateLock {
 
     pub(super) fn lock_with_deadline(dir: &Path, timeout: Duration) -> io::Result<Self> {
         let path = dir.join("identity.lock");
-        let file = super::windows_security::create_or_open_lock(&path).map_err(|error| {
+        let file = windows::create_or_open_lock(&path).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("cannot open cluster lock at {}: {error}", path.display()),
@@ -361,7 +364,7 @@ pub(crate) fn check_existing_private_file(path: &Path) -> io::Result<()> {
 /// owner-only DACL. Never truncates, so it is safe on a live SQLite file.
 #[cfg(windows)]
 pub(crate) fn private_file(path: &Path) -> io::Result<()> {
-    match super::windows_security::create_new_file(path) {
+    match windows::create_new_file(path) {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
@@ -371,7 +374,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn check_existing_private_file(path: &Path) -> io::Result<()> {
-    let file = super::windows_security::open_for_check(path, false, true)?;
+    let file = windows::open_for_check(path, false, true)?;
     check_private_file(&file, "database file", path)
 }
 
@@ -405,7 +408,7 @@ pub(super) fn read_cluster_init_marker(state_dir: &Path) -> io::Result<Option<St
         options.open(&path)?
     };
     #[cfg(windows)]
-    let file = super::windows_security::open_for_read(&path)?;
+    let file = windows::open_for_read(&path)?;
     check_private_file(&file, "cluster initialization marker", &path)?;
     if !file.metadata()?.is_file() || file.metadata()?.len() != 50 {
         return Err(io::Error::new(

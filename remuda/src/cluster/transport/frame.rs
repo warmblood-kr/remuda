@@ -108,7 +108,10 @@ pub fn open_request(responder_private: &[u8], message: &[u8]) -> io::Result<Open
     })
 }
 
-pub(super) fn reject_low_order_dh(private_key: &[u8], public_key: &[u8]) -> io::Result<()> {
+pub(in crate::cluster) fn reject_low_order_dh(
+    private_key: &[u8],
+    public_key: &[u8],
+) -> io::Result<()> {
     if private_key.len() != 32 || public_key.len() != 32 {
         return Err(invalid_frame());
     }
@@ -134,7 +137,7 @@ pub fn validate_static_public_key(public_key: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub(super) fn request_with_low_order_key(
+pub(in crate::cluster) fn request_with_low_order_key(
     responder_static: &[u8],
     low_order_static: bool,
 ) -> io::Result<Vec<u8>> {

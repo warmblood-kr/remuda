@@ -1,6 +1,6 @@
 //! Bounded asynchronous registry replication over authenticated cluster peers.
 
-use super::{identity, registry, AuthorizedNode, NodeState, Registry};
+use crate::cluster::{identity, registry, AuthorizedNode, NodeState, Registry};
 use crate::net::cluster_client::ClusterClient;
 use remuda_core::protocol::{Request, Response};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -12,9 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
+pub const REGISTRY_REPLICATION_PAGE_ENTRIES: usize = 32;
+pub const REGISTRY_REPLICATION_PAGE_MAX_BYTES: usize = 48 * 1024;
+
 const WORKERS: usize = 4;
 const MAX_FETCH_PAGES: usize =
-    registry::MAX_REGISTRY_ENTRIES.div_ceil(crate::net::REGISTRY_REPLICATION_PAGE_ENTRIES) + 8;
+    registry::MAX_REGISTRY_ENTRIES.div_ceil(REGISTRY_REPLICATION_PAGE_ENTRIES) + 8;
 const REPLICATION_OPERATION_TIMEOUT: Duration = Duration::from_secs(90);
 const CLI_PUSH_TIMEOUT: Duration = Duration::from_secs(20);
 const CLI_PUSH_ATTEMPT_TIMEOUTS: [Duration; 3] = [
@@ -120,7 +123,7 @@ fn push_now_for_targets(
     excluded_peer: Option<&str>,
     revoked_peer: Option<&str>,
 ) -> Vec<PeerPushResult> {
-    let (identity, registry) = match super::nodes() {
+    let (identity, registry) = match crate::cluster::nodes() {
         Ok(Some(nodes)) => nodes,
         Ok(None) => {
             return vec![PeerPushResult {
@@ -253,7 +256,7 @@ fn retry_with_backoff<T>(
 }
 
 fn enqueue_all(push: bool) {
-    let Ok(Some((identity, registry))) = super::nodes() else {
+    let Ok(Some((identity, registry))) = crate::cluster::nodes() else {
         return;
     };
     let peers = registry
@@ -354,7 +357,7 @@ fn peer_material_for_revocation(
     peer_fp: &str,
     allow_revoked_target: bool,
 ) -> io::Result<PeerMaterial> {
-    let (_, registry) = super::nodes()?
+    let (_, registry) = crate::cluster::nodes()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let peer = registry
         .authorized_nodes
@@ -376,7 +379,7 @@ fn peer_material_for_revocation(
     let endpoint = endpoint
         .parse::<SocketAddr>()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "peer endpoint is invalid"))?;
-    let public = super::encoding::decode_base64(&peer.static_pubkey)?;
+    let public = crate::cluster::identity::encoding::decode_base64(&peer.static_pubkey)?;
     let private = identity::load_static_private_key()?;
     Ok(PeerMaterial {
         endpoint,
@@ -424,14 +427,14 @@ fn push_registry_snapshot(
     deadline: Instant,
     allow_revoked_target: bool,
 ) -> io::Result<()> {
-    let (identity, _) = super::nodes()?
+    let (identity, _) = crate::cluster::nodes()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let entries = if allow_revoked_target {
         revoked_target_snapshot_for_wire(&material.registry.authorized_nodes, peer_fp)
     } else {
         snapshot_for_wire(&material.registry.authorized_nodes)
     };
-    for chunk in entries.chunks(crate::net::REGISTRY_REPLICATION_PAGE_ENTRIES) {
+    for chunk in entries.chunks(REGISTRY_REPLICATION_PAGE_ENTRIES) {
         ensure_peer_pushable(peer_fp, allow_revoked_target)?;
         let update = registry::RegistryUpdate {
             sender_fp: identity.node_fp.clone(),
@@ -441,7 +444,7 @@ fn push_registry_snapshot(
         let update_json = String::from_utf8(encoded).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, "registry update is not UTF-8")
         })?;
-        if update_json.len() > crate::net::REGISTRY_REPLICATION_PAGE_MAX_BYTES {
+        if update_json.len() > REGISTRY_REPLICATION_PAGE_MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "registry update page exceeds byte cap",
@@ -473,7 +476,7 @@ fn push_registry_snapshot(
 }
 
 fn ensure_peer_admitted(peer_fp: &str) -> io::Result<()> {
-    let (_, registry) = super::nodes()?
+    let (_, registry) = crate::cluster::nodes()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     if registry.authorized_nodes.iter().any(|node| {
         node.node_fp == peer_fp && node.state == NodeState::Admitted && node.endpoint.is_some()
@@ -491,7 +494,7 @@ fn ensure_peer_pushable(peer_fp: &str, allow_revoked_target: bool) -> io::Result
     if !allow_revoked_target {
         return ensure_peer_admitted(peer_fp);
     }
-    let (_, registry) = super::nodes()?
+    let (_, registry) = crate::cluster::nodes()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     if registry.authorized_nodes.iter().any(|node| {
         node.node_fp == peer_fp && node.state == NodeState::Revoked && node.endpoint.is_some()
@@ -548,7 +551,7 @@ impl FetchAccumulator {
                 "unexpected sync response",
             ));
         };
-        if entries_json.len() > crate::net::REGISTRY_REPLICATION_PAGE_MAX_BYTES {
+        if entries_json.len() > REGISTRY_REPLICATION_PAGE_MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "sync page exceeds byte cap",
@@ -582,7 +585,7 @@ impl FetchAccumulator {
             return Ok(true);
         }
         let page_entries = registry::RegistryUpdate::decode_entries_json(&entries_json)?;
-        if page_entries.len() > crate::net::REGISTRY_REPLICATION_PAGE_ENTRIES {
+        if page_entries.len() > REGISTRY_REPLICATION_PAGE_ENTRIES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "sync page exceeds entry cap",
@@ -654,8 +657,8 @@ pub(crate) fn bootstrap_from_join_issuer(
     peer_key: &[u8],
     local_private: &[u8],
 ) -> io::Result<()> {
-    let peer_fp = super::encoding::fingerprint(peer_key);
-    let (_, local_registry) = super::nodes()?
+    let peer_fp = crate::cluster::identity::encoding::fingerprint(peer_key);
+    let (_, local_registry) = crate::cluster::nodes()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let issuer = local_registry
         .authorized_nodes
@@ -667,7 +670,7 @@ pub(crate) fn bootstrap_from_join_issuer(
                 "join issuer is not admitted",
             )
         })?;
-    if super::encoding::decode_base64(&issuer.static_pubkey)? != peer_key
+    if crate::cluster::identity::encoding::decode_base64(&issuer.static_pubkey)? != peer_key
         || issuer.endpoint.as_deref() != Some(endpoint.to_string().as_str())
     {
         return Err(io::Error::new(
@@ -885,8 +888,8 @@ mod tests {
         let relay_key = [43u8; 32];
         let origin_key = [44u8; 32];
         let mut entry = AuthorizedNode {
-            node_fp: super::super::encoding::fingerprint(&public_key),
-            static_pubkey: super::super::encoding::encode_base64(&public_key),
+            node_fp: crate::cluster::identity::encoding::fingerprint(&public_key),
+            static_pubkey: crate::cluster::identity::encoding::encode_base64(&public_key),
             endpoint: None,
             delivered_by: Some("SHA256:prior-relay".into()),
             format_major: registry::REGISTRY_FORMAT_MAJOR,
@@ -894,14 +897,14 @@ mod tests {
             optional_fields: std::collections::BTreeMap::new(),
             state: NodeState::Admitted,
             version: 1,
-            by: super::super::encoding::fingerprint(&origin_key),
+            by: crate::cluster::identity::encoding::fingerprint(&origin_key),
         };
         entry.optional_fields.insert(
             "future_signature".into(),
             serde_json::json!("opaque-signature"),
         );
         let wire = registry::RegistryUpdate {
-            sender_fp: super::super::encoding::fingerprint(&relay_key),
+            sender_fp: crate::cluster::identity::encoding::fingerprint(&relay_key),
             entries: snapshot_for_wire(&[entry]).to_vec(),
         }
         .encode()
@@ -909,7 +912,7 @@ mod tests {
         let decoded = registry::RegistryUpdate::decode(&wire).unwrap();
         assert_eq!(
             decoded.entries[0].by,
-            super::super::encoding::fingerprint(&origin_key)
+            crate::cluster::identity::encoding::fingerprint(&origin_key)
         );
         assert!(decoded.entries[0].delivered_by.is_none());
         assert!(decoded.entries[0]
@@ -945,8 +948,8 @@ mod tests {
         let public_key = [51u8; 32];
         let origin_key = [52u8; 32];
         let entry = AuthorizedNode {
-            node_fp: super::super::encoding::fingerprint(&public_key),
-            static_pubkey: super::super::encoding::encode_base64(&public_key),
+            node_fp: crate::cluster::identity::encoding::fingerprint(&public_key),
+            static_pubkey: crate::cluster::identity::encoding::encode_base64(&public_key),
             endpoint: None,
             delivered_by: None,
             format_major: 1,
@@ -954,7 +957,7 @@ mod tests {
             optional_fields: std::collections::BTreeMap::new(),
             state: NodeState::Admitted,
             version: 1,
-            by: super::super::encoding::fingerprint(&origin_key),
+            by: crate::cluster::identity::encoding::fingerprint(&origin_key),
         };
         for offset in 0..MAX_FETCH_PAGES {
             let response = Response::ClusterRegistryPage {
@@ -987,8 +990,8 @@ mod tests {
         let public_key = [61u8; 32];
         let origin_key = [62u8; 32];
         let mut entry = AuthorizedNode {
-            node_fp: super::super::encoding::fingerprint(&public_key),
-            static_pubkey: super::super::encoding::encode_base64(&public_key),
+            node_fp: crate::cluster::identity::encoding::fingerprint(&public_key),
+            static_pubkey: crate::cluster::identity::encoding::encode_base64(&public_key),
             endpoint: None,
             delivered_by: None,
             format_major: registry::REGISTRY_FORMAT_MAJOR,
@@ -996,7 +999,7 @@ mod tests {
             optional_fields: std::collections::BTreeMap::new(),
             state: NodeState::Admitted,
             version: 1,
-            by: super::super::encoding::fingerprint(&origin_key),
+            by: crate::cluster::identity::encoding::fingerprint(&origin_key),
         };
         for index in 0..9 {
             entry

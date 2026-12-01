@@ -1,6 +1,6 @@
 //! Strict one-line encoding and pin verification for cluster invitations.
 
-use super::encoding;
+use crate::cluster::identity::encoding;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;

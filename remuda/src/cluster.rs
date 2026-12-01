@@ -1,24 +1,26 @@
 //! Cluster vocabulary composed from identity and membership registry units.
 
-pub mod addressing;
 pub mod audit;
-pub mod control;
-pub mod encoding;
-pub mod endpoint;
+pub mod configuration;
 pub mod identity;
-pub mod join_line;
-pub mod join_token;
-pub mod leave;
-pub mod listener_config;
-pub mod listener_control;
-pub mod nodes;
-pub mod operator_grant;
-pub mod registry;
-pub mod replication;
-mod sealed;
+pub mod membership;
+pub mod operator;
+pub mod queries;
+#[allow(clippy::disallowed_types)]
+pub mod remote;
 pub(crate) mod storage;
+#[allow(clippy::disallowed_types)]
+pub mod transport;
+
+pub use configuration as control;
+pub use identity::encoding;
+pub use membership::{
+    addressing, invitation as join_line, join_token, leave, nodes, registry, replication,
+};
+pub use operator::grant as operator_grant;
 #[cfg(windows)]
-pub(crate) mod windows_security;
+pub(crate) use storage::windows as windows_security;
+pub use transport::{endpoint, listener_config, listener_control};
 
 pub use crate::drive::{
     replication::{self as vfs_sync, drain as vfs_drain},

@@ -2,12 +2,12 @@
 //!
 //! These resolvers are for *incoming user text* only. Identity, routing and
 //! authentication stay fingerprint-based: a resolved entry still has to pass
-//! [`super::resolve_target`] and its pinned-key check.
+//! [`crate::cluster::resolve_target`] and its pinned-key check.
 
 use std::collections::BTreeMap;
 use std::io;
 
-use super::{node_label, AuthorizedNode, ClusterSnapshot};
+use crate::cluster::{node_label, AuthorizedNode, ClusterSnapshot};
 
 /// Resolve user text by exact fingerprint, unique node id, then unique alias.
 /// A tier with several matches fails closed; lower tiers are not consulted.
@@ -26,9 +26,9 @@ pub fn resolve_user_target<'a>(
         return Ok(entry);
     }
     if let Some(entry) = unique_by(entries, target, "node alias", |entry| {
-        aliases
-            .get(&entry.node_fp)
-            .is_some_and(|alias| alias == target && super::control::valid_alias(alias))
+        aliases.get(&entry.node_fp).is_some_and(|alias| {
+            alias == target && crate::cluster::configuration::valid_alias(alias)
+        })
     })? {
         return Ok(entry);
     }

@@ -1,7 +1,7 @@
 //! Node identity: Snow key generation, secure local persistence, and fingerprints.
 
-use super::encoding;
-use super::sealed;
+pub mod encoding;
+pub(super) mod sealed;
 use super::storage;
 use std::fs;
 use std::io;

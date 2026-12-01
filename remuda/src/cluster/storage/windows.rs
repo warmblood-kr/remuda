@@ -151,11 +151,11 @@ fn token_information(token: HANDLE, class: i32) -> io::Result<Vec<usize>> {
     Ok(buffer)
 }
 
-pub(super) struct OwnerOnlySecurity {
+pub(in crate::cluster) struct OwnerOnlySecurity {
     descriptor: *mut c_void,
 }
 impl OwnerOnlySecurity {
-    pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(in crate::cluster) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.descriptor,
@@ -173,7 +173,7 @@ impl Drop for OwnerOnlySecurity {
     }
 }
 
-pub(super) fn create_directory(path: &Path) -> io::Result<()> {
+pub(in crate::cluster) fn create_directory(path: &Path) -> io::Result<()> {
     let user = UserSid::current()?;
     let security = user.security()?;
     let path = wide(path);
@@ -308,7 +308,11 @@ fn file_from_handle(handle: HANDLE) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-pub(super) fn open_for_check(path: &Path, directory: bool, write_dac: bool) -> io::Result<File> {
+pub(in crate::cluster) fn open_for_check(
+    path: &Path,
+    directory: bool,
+    write_dac: bool,
+) -> io::Result<File> {
     let path = wide(path);
     let access = windows_sys::Win32::Storage::FileSystem::READ_CONTROL
         | if write_dac {
@@ -362,7 +366,7 @@ fn open_for_owner_update(path: &Path, directory: bool) -> io::Result<File> {
 }
 
 /// Open state for reading only after any legacy ACL has been repaired through a metadata handle.
-pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+pub(in crate::cluster) fn open_for_read(path: &Path) -> io::Result<File> {
     let checked = open_for_check(path, false, true)?;
     secure_or_upgrade(&checked, path, false)?;
     drop(checked);
@@ -388,7 +392,11 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
 }
 
 /// Verify or migrate an opened object. Returns whether a legacy ACL was repaired.
-pub(super) fn secure_or_upgrade(file: &File, path: &Path, directory: bool) -> io::Result<bool> {
+pub(in crate::cluster) fn secure_or_upgrade(
+    file: &File,
+    path: &Path,
+    directory: bool,
+) -> io::Result<bool> {
     validate_open_object(file, path, directory)?;
     let user = UserSid::current()?;
     let handle = file.as_raw_handle();
@@ -489,7 +497,11 @@ pub(super) fn secure_or_upgrade(file: &File, path: &Path, directory: bool) -> io
     Ok(true)
 }
 
-pub(super) fn validate_open_object(file: &File, path: &Path, directory: bool) -> io::Result<()> {
+pub(in crate::cluster) fn validate_open_object(
+    file: &File,
+    path: &Path,
+    directory: bool,
+) -> io::Result<()> {
     let handle = file.as_raw_handle();
     let mut tag = FILE_ATTRIBUTE_TAG_INFO {
         FileAttributes: 0,
@@ -538,7 +550,7 @@ const BASE_WRITE_RIGHTS: [(u32, &str); 8] = [
 /// Check the base `remuda` directory without changing it: a directory, not a
 /// reparse point, owned and writable only by the user, SYSTEM and
 /// Administrators. Anyone else could plant, swap or rename `cluster` in it.
-pub(super) fn check_base_directory(path: &Path) -> io::Result<()> {
+pub(in crate::cluster) fn check_base_directory(path: &Path) -> io::Result<()> {
     let file = open_for_check(path, true, false)?;
     validate_open_object(&file, path, true)?;
     let user = UserSid::current()?;
@@ -898,12 +910,12 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        super::super::storage::create_private_directory(&dir).unwrap();
+        crate::cluster::storage::create_private_directory(&dir).unwrap();
         let directory = open_for_check(&dir, true, true).unwrap();
         assert!(is_owner_acl_conforming(&directory).unwrap());
 
         let path = dir.join("settings.json");
-        super::super::storage::atomic_write(&path, b"{}\n").unwrap();
+        crate::cluster::storage::atomic_write(&path, b"{}\n").unwrap();
         let file = open_for_check(&path, false, true).unwrap();
         assert!(is_owner_acl_conforming(&file).unwrap());
         drop(file);
@@ -1147,7 +1159,7 @@ mod tests {
     // cache: only `cluster` inside it is private state.
     #[test]
     fn creating_the_cluster_dir_leaves_a_plain_base_and_its_siblings_alone() {
-        use super::super::storage;
+        use crate::cluster::storage;
 
         let root = scratch("narrow");
         let base = root.join("remuda");
@@ -1186,7 +1198,7 @@ mod tests {
 
     #[test]
     fn base_directory_check_refuses_a_reparse_point_and_a_file() {
-        use super::super::storage::check_base_directory;
+        use crate::cluster::storage::check_base_directory;
         use std::os::windows::fs::symlink_dir;
 
         let root = scratch("base-type");
@@ -1216,7 +1228,7 @@ mod tests {
     // what plain `std::fs` creates in it afterwards must still be usable.
     #[test]
     fn an_already_protected_base_is_left_protected_and_new_children_work() {
-        use super::super::storage;
+        use crate::cluster::storage;
 
         let root = scratch("protected-base");
         let base = root.join("remuda");
@@ -1238,7 +1250,7 @@ mod tests {
     // A base dir made by an elevated installer is owned by Administrators.
     #[test]
     fn a_base_owned_by_administrators_or_system_is_accepted() {
-        use super::super::storage;
+        use crate::cluster::storage;
 
         let root = scratch("admin-base");
         let base = root.join("remuda");
@@ -1261,7 +1273,7 @@ mod tests {
     /// The refusal: one line that names the SID, then a `Next:` line; nothing
     /// is changed and nothing is created in the base.
     fn assert_base_refused(base: &Path, sid: &str, what: &str) {
-        use super::super::storage;
+        use crate::cluster::storage;
 
         let before = directory_sddl(base);
         let error = storage::check_base_directory(base).unwrap_err();
@@ -1367,7 +1379,7 @@ mod tests {
     // owner is checked on its own.
     #[test]
     fn a_write_entry_for_owner_rights_is_accepted() {
-        use super::super::storage;
+        use crate::cluster::storage;
 
         let root = scratch("owner-rights-base");
         let base = root.join("remuda");
@@ -1388,7 +1400,7 @@ mod tests {
     // execute, and inherit-only entries do not let anyone change the base.
     #[test]
     fn read_access_for_other_sids_does_not_block_the_cluster_dir() {
-        use super::super::storage;
+        use crate::cluster::storage;
 
         let root = scratch("readable-base");
         let base = root.join("remuda");
@@ -1439,7 +1451,7 @@ mod tests {
         std::fs::create_dir(&dir_target).unwrap();
         match symlink_dir(&dir_target, &dir_link) {
             Ok(()) => {
-                let error = super::super::storage::verify_directory(&dir_link).unwrap_err();
+                let error = crate::cluster::storage::verify_directory(&dir_link).unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             }
             Err(error) => eprintln!(

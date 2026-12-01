@@ -3,11 +3,11 @@
 //! Reads the local identity and membership registry only. It never opens a
 //! socket, starts a daemon, or mutates membership, aliases or endpoints.
 
-use super::control;
-use super::identity;
-use super::registry;
-use super::storage;
-use super::{AuthorizedNode, NodeIdentity, NodeState};
+use crate::cluster::configuration;
+use crate::cluster::identity;
+use crate::cluster::membership::registry;
+use crate::cluster::storage;
+use crate::cluster::{AuthorizedNode, NodeIdentity, NodeState};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -72,7 +72,7 @@ fn load_rows() -> Result<Vec<NodeRow>, NodesError> {
     let identity = identity::load_identity_at(&dir).map_err(identity_error)?;
     let registry = registry::load_registry_for_discovery_at(&dir).map_err(registry_error)?;
     let aliases =
-        control::node_aliases_with(&registry).map_err(|_| NodesError::RegistryUnreadable)?;
+        configuration::node_aliases_with(&registry).map_err(|_| NodesError::RegistryUnreadable)?;
     Ok(build_rows(&identity, &registry.authorized_nodes, &aliases))
 }
 
@@ -125,7 +125,7 @@ fn row_for(
     aliases: &BTreeMap<String, String>,
 ) -> NodeRow {
     NodeRow {
-        id: super::node_label(&entry.node_fp),
+        id: crate::cluster::node_label(&entry.node_fp),
         fingerprint: entry.node_fp.clone(),
         state: state_text(entry.state).to_string(),
         alias: alias_for(&entry.node_fp, aliases),
@@ -153,7 +153,7 @@ fn state_text(state: NodeState) -> &'static str {
 fn alias_for(fingerprint: &str, aliases: &BTreeMap<String, String>) -> String {
     aliases
         .get(fingerprint)
-        .filter(|alias| control::valid_alias(alias))
+        .filter(|alias| configuration::valid_alias(alias))
         .cloned()
         .unwrap_or_default()
 }

@@ -1,12 +1,12 @@
 //! A paired client's authenticated workspace. Enrollment and secure key
 //! storage are provided by the host. All adapters share one live gateway lease.
 
-use super::browser::{self, Operation, Reply};
-use super::cluster_client::ClientError;
-use super::join::{
+use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
+use crate::cluster::membership::join::{
     self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
 };
-use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
+use crate::cluster::operator::browser::{self, Operation, Reply};
+use crate::cluster::remote::ClientError;
 use crate::session::input::InputTransport;
 use remuda_core::protocol::{BrowserDocumentOrigin, Request, Response, WorkspaceDocumentOp};
 use remuda_core::WallClock;

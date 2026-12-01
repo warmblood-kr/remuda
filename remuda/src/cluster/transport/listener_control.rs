@@ -1,6 +1,6 @@
 //! Callable operations over the daemon-owned cluster listener.
 
-use super::listener_config::{self, ListenerBind, ListenerConfig};
+use crate::cluster::transport::listener_config::{self, ListenerBind, ListenerConfig};
 use remuda_core::protocol::{ListenerOp, ListenerStatus, Request, Response};
 use std::io;
 use std::path::Path;

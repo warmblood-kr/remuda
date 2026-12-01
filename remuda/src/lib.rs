@@ -10,7 +10,7 @@ pub mod cli_parse;
 pub mod cli_spec_check;
 pub mod client;
 pub mod cluster;
-pub mod cluster_api;
+pub use cluster::queries as cluster_api;
 mod cluster_lua;
 pub mod cluster_remote;
 pub mod cluster_tui;
@@ -39,7 +39,7 @@ pub mod native_permissions;
 pub mod net;
 pub mod node_status;
 #[doc(hidden)]
-pub mod noise;
+pub use cluster::transport::noise;
 pub mod packages;
 pub mod pending;
 pub mod permission_overlay;
