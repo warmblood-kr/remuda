@@ -20,4 +20,7 @@ case "$out" in
 esac
 
 cd "$repo_root"
+if [ -n "${REMUDA_DEPENDENCY_GRAPH_BIN:-}" ]; then
+    exec "$REMUDA_DEPENDENCY_GRAPH_BIN" "$out" --combined "$@"
+fi
 exec cargo run --locked --manifest-path tools/dependency-graph/Cargo.toml -- "$out" --combined "$@"

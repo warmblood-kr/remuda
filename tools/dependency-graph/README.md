@@ -25,6 +25,20 @@ generate both views in one command. The default output is
 `target/dependency-graph/combined`. Append `--data-only` after the output
 directory to produce DOT and TSV without Graphviz.
 
+The scanner is a standalone Cargo package. Its build compiles the scanner
+and its parsing and serialization libraries. To reuse a prebuilt executable,
+set `REMUDA_DEPENDENCY_GRAPH_BIN` to its absolute path before running the
+script:
+
+```sh
+cargo build --locked --manifest-path tools/dependency-graph/Cargo.toml
+REMUDA_DEPENDENCY_GRAPH_BIN="$PWD/tools/dependency-graph/target/debug/remuda-dependency-graph" \
+  scripts/render-dependencies.sh /tmp/remuda-combined-dependencies
+```
+
+The scanner runs `cargo metadata --no-deps` to read the Remuda manifests.
+Graphviz renders the images. Both operations run without a product build.
+
 - `file-dependencies.{dot,svg,png,tsv}` shows files inside their containing Rust
   modules. Single-file modules appear in their parent cluster.
 - `module-dependencies.{dot,svg,png,tsv}` aggregates references between
