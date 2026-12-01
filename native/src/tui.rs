@@ -3196,6 +3196,14 @@ fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String
     }
 }
 
+fn observe_node_catalog<P: SessionPort + ?Sized>(path: &P, ui: &mut Ui) -> Result<(), String> {
+    let result = ui
+        .catalog_refresh
+        .collect(|| list(path))
+        .expect("synchronous TUI owns the catalog refresh lane");
+    ui.sessions.observe(result)
+}
+
 /// The one expensive act of a frame: relist the herd, take or release the
 /// focus hold, capture the focused screen and repaint if that changed
 /// anything. `skip_list` skips the relist for a `Type`-forced wake. See steps/022.
@@ -3223,11 +3231,7 @@ fn refresh<P: SessionPort + ?Sized>(
         // attached pane) onto its new neighbour.
         let selected_name = ui.selected().map(|session| session.name.clone());
         let previous_instance = ui.selected().and_then(|s| s.instance_id.clone());
-        let result = ui
-            .catalog_refresh
-            .collect(|| list(path))
-            .expect("synchronous TUI owns the catalog refresh lane");
-        match ui.sessions.observe(result) {
+        match observe_node_catalog(path, ui) {
             Ok(()) => {
                 if ui.daemon_gone.take().is_some() {
                     ui.notice = None;
@@ -3943,9 +3947,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
         ui.node_header = true;
     }
     let remote = port.remote_node();
-    if remote.is_some() {
-        ui.node_header_label = "Remote node";
-    }
+    ui.node_header_label = remote
+        .as_ref()
+        .map_or(ui.node_header_label, |_| "Remote node");
     let mut painted = String::new();
     let mut documents = receive_documents.then(|| HerdDocuments::new(endpoint.documents()));
     // The exclusive hold on the focused session, and the name it was taken on.
