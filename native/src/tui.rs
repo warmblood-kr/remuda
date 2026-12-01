@@ -48,7 +48,6 @@ use crossterm::event::{
 mod port;
 mod remote_port;
 pub use port::{KeyStream, SessionPort};
-pub(crate) use remote_port::PeerLink;
 pub use remote_port::RemotePort;
 /// An idle herd is relisted and recaptured at this cadence.
 const TICK: Duration = Duration::from_millis(250);
@@ -5039,8 +5038,7 @@ fn serve_in_scratch(dir: &std::path::Path, path: &std::path::Path) -> test_hosts
 }
 
 #[cfg(test)]
-#[path = "../tests/tui_support/tui_unit.rs"]
-mod tui_unit;
+mod tests;
 
 #[cfg(test)]
 mod key_bytes_tests {
@@ -5594,7 +5592,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn ambiguous_peer_name_never_selects_a_name_only_preview() {
         struct Peer;
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, _: &Request, _: Duration) -> std::io::Result<Response> {
                 Ok(Response::Sessions(vec![]))
             }
@@ -5613,7 +5611,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn confirmed_close_sends_the_confirmed_instance_without_name_lookup() {
         struct Peer(std::sync::Mutex<Vec<Request>>);
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 self.0.lock().unwrap().push(request.clone());
                 match request {
@@ -5645,7 +5643,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn malicious_peer_styled_screen_cannot_emit_osc_or_c1_controls() {
         struct Peer;
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 match request {
                     Request::List => Ok(Response::Sessions(vec![session("proof", "i")])),
@@ -5689,7 +5687,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn ui_hold_never_retargets_a_recreated_same_name_session() {
         struct Peer(std::sync::Mutex<Vec<Request>>);
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 self.0.lock().unwrap().push(request.clone());
                 match request {
@@ -5727,7 +5725,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn wire_keys_keep_the_displayed_instance_when_peer_restarts_after_hold() {
         struct Peer(std::sync::Mutex<Vec<Request>>);
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 self.0.lock().unwrap().push(request.clone());
                 match request {
@@ -5757,7 +5755,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn peer_preview_remains_readable_when_remote_input_is_disabled() {
         struct Peer;
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 match request {
                     Request::List => {
@@ -5790,7 +5788,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn peer_preview_rejects_recreated_instance_and_missing_proof() {
         struct Peer(Option<String>);
-        impl super::remote_port::PeerLink for Peer {
+        impl crate::net::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 match request {
                     Request::List => Ok(Response::Sessions(vec![session("proof", "old")])),

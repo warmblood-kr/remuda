@@ -2,6 +2,7 @@
 
 use crate::{
     net::browser::valid_ssh_destination,
+    net::peer_link::PeerLink,
     remote_front::{
         WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
@@ -9,7 +10,7 @@ use crate::{
     },
     strict_input::InputTransport,
 };
-use remuda_core::protocol::{Request, Response};
+use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
@@ -381,7 +382,7 @@ impl SshWorkspace {
 
 /// Adapt the gateway to the same cached read, exact-instance capture and
 /// ordered-input port as an admitted cluster node.
-impl crate::tui::PeerLink for SshWorkspace {
+impl PeerLink for SshWorkspace {
     fn send(&self, request: &Request, timeout: Duration) -> io::Result<Response> {
         let guarded_line = guarded_ssh_line(request);
         let request = guarded_line.as_ref().unwrap_or(request);
@@ -411,7 +412,7 @@ pub(crate) fn ssh_input_reply(request: &Request, result: io::Result<Response>) -
             if matches!(request, Request::RemoteInputLine { .. })
                 && reason == "request is not available to the workspace" =>
         {
-            Response::error(crate::cluster_tui::INVALID_REMOTE_REQUEST)
+            Response::error(INVALID_REMOTE_REQUEST)
         }
         Err(error) if is_queue_refusal(&error) => Response::Busy,
         // Any other answer could have been lost after the write reached the
@@ -747,8 +748,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ssh_line_losing_its_reply_is_uncertain() {
-        use crate::tui::PeerLink;
-
         let mut ssh = Command::new("/bin/sh");
         ssh.args([
             "-c",

@@ -9,6 +9,7 @@ pub mod http_client;
 pub mod join;
 pub mod listener;
 pub mod paired_workspace;
+pub(crate) mod peer_link;
 pub mod replay;
 pub mod workspace_documents;
 

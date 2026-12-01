@@ -17,7 +17,7 @@ use queue::{InputQueue, PendingBatch, QueueEvent, QueueState};
 use remote_calls::{RemoteCall, RemoteDispatcher, RemotePort};
 use remuda_core::agent::StyledCell;
 use remuda_core::clock::Clock;
-use remuda_core::protocol::{Request, Response};
+use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
 use remuda_core::registry::SessionSummary;
 use remuda_core::session_identity::{
     observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
@@ -50,8 +50,6 @@ fn session_row_index(
     )
     .index
 }
-
-pub(crate) const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
 
 fn unsupported_request_reason(request: &Request, response: &Response) -> Option<&'static str> {
     let Response::Error(reason) = response else {
@@ -477,7 +475,7 @@ impl RemoteViewLoader {
 }
 
 fn view_unsupported(reason: &str) -> bool {
-    reason.contains("invalid remote request") || reason.contains("refuses RenderedSessionList")
+    reason.contains(INVALID_REMOTE_REQUEST) || reason.contains("refuses RenderedSessionList")
 }
 
 /// The last local `RenderedSessionList` snapshot and the identity order it
