@@ -1578,6 +1578,20 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("PEER_ACK:peer-line", Duration::from_secs(5));
     tui.writer.write_all(b"\x1c").unwrap();
+    check_ssh_peer_document(&gateway, &peer, &mut tui, uri);
+    tui.writer.write_all(b"q").unwrap();
+    tui.wait_for("SSH_READY", Duration::from_secs(5));
+    tui.writer.write_all(b"q").unwrap();
+    let mut exit = None;
+    wait_for("Browser terminal exit", Duration::from_secs(5), || {
+        exit = tui.child.try_wait().unwrap();
+        exit.is_some()
+    });
+    assert!(exit.unwrap().success());
+    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
+}
+
+fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri: &str) {
     let receipt = peer.root.join("ssh-tree-receipt.json");
     peer.start_named_session(
         "doc-writer",
@@ -1612,16 +1626,6 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     wait_for("peer document dismissed", Duration::from_secs(5), || {
         !tui.screen_text().contains("ssh-tree-document.md")
     });
-    tui.writer.write_all(b"q").unwrap();
-    tui.wait_for("SSH_READY", Duration::from_secs(5));
-    tui.writer.write_all(b"q").unwrap();
-    let mut exit = None;
-    wait_for("Browser terminal exit", Duration::from_secs(5), || {
-        exit = tui.child.try_wait().unwrap();
-        exit.is_some()
-    });
-    assert!(exit.unwrap().success());
-    assert!(!remuda_native::daemon::socket_path_in(&runtime, "default").exists());
 }
 
 fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
