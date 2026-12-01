@@ -4,9 +4,9 @@ pub mod cluster;
 pub(crate) mod documents;
 pub mod local;
 pub mod permissions;
+use self::{cluster as cluster_tui, documents as tui_documents, local as tui};
+use crate::connection::ssh::SshWorkspace;
 use crate::session::port::RemotePort;
-use crate::ssh_workspace::SshWorkspace;
-use crate::{cluster_tui, tui, tui_documents};
 use std::sync::Arc;
 
 /// Open the normal session workspace over an authenticated connection to its daemon.

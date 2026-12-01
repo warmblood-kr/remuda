@@ -130,7 +130,7 @@ impl<T: LocalIo> Channel<T> {
     ) -> io::Result<Self> {
         io.prepare()?;
         let mut io = Deadline { inner: io, until };
-        let builder = crate::noise::builder(
+        let builder = crate::cluster::transport::noise::builder(
             "Noise_NNpsk0_25519_ChaChaPoly_SHA256"
                 .parse()
                 .map_err(error)?,

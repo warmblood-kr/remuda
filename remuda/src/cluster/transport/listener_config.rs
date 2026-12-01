@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn listener_config_write_requires_existing_identity() {
-        let _lock = crate::PROCESS_ENV_TEST_LOCK
+        let _lock = crate::platform::PROCESS_ENV_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state_home = cluster_dir();

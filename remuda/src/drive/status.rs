@@ -102,7 +102,7 @@ pub fn status(copies: bool, deadline: Duration) -> VfsResult<StatusReport> {
         .map(|(fp, (last_pull, unpulled))| {
             let stale = last_pull.is_some_and(|seen| seen < stale_before);
             PeerStatus {
-                node: crate::cluster::node_label(fp),
+                node: crate::cluster::membership::addressing::node_label(fp),
                 down_secs: down_for(fp).map(|down| down.as_secs()),
                 last_pull: *last_pull,
                 stale,
@@ -123,7 +123,7 @@ pub fn status(copies: bool, deadline: Duration) -> VfsResult<StatusReport> {
         None
     };
     Ok(StatusReport {
-        node: crate::cluster::node_label(&members.self_fp),
+        node: crate::cluster::membership::addressing::node_label(&members.self_fp),
         live: index.counts.live,
         entries: index.counts.total,
         conflict_paths: index.conflict_paths,
@@ -194,7 +194,9 @@ pub(crate) fn copy_status(
             }
         }
         if !answered {
-            report.unanswered.push(crate::cluster::node_label(&node));
+            report
+                .unanswered
+                .push(crate::cluster::membership::addressing::node_label(&node));
         }
         held.insert(node, confirmed);
     }

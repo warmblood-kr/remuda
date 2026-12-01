@@ -5,14 +5,70 @@
 
 use crate::cluster::configuration;
 use crate::cluster::identity;
+use crate::cluster::identity::NodeIdentity;
 use crate::cluster::membership::registry;
+use crate::cluster::membership::registry::AuthorizedNode;
+use crate::cluster::membership::registry::{NodeState, Registry};
 use crate::cluster::storage;
-use crate::cluster::{AuthorizedNode, NodeIdentity, NodeState};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+
+pub fn load() -> io::Result<Option<(NodeIdentity, Registry)>> {
+    let dir = storage::cluster_state_dir()?.join("cluster");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(_) => storage::verify_directory(&dir)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let _guard = storage::StateLock::acquire(&dir)?;
+    let node = match identity::load_identity_at(&dir) {
+        Ok(node) => node,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let registry = registry::load_registry_at(&dir)?;
+    Ok(Some((node, registry)))
+}
+
+/// One consistent read of identity, membership and merged display aliases.
+pub struct ClusterSnapshot {
+    pub identity: NodeIdentity,
+    pub registry: Registry,
+    pub aliases: BTreeMap<String, String>,
+}
+
+impl ClusterSnapshot {
+    /// Admitted and revoked membership entries, in registry order.
+    pub fn entries(&self) -> &[AuthorizedNode] {
+        &self.registry.authorized_nodes
+    }
+}
+
+/// Load a snapshot under the cluster state lock, or `None` before init.
+pub fn snapshot() -> io::Result<Option<ClusterSnapshot>> {
+    let dir = storage::cluster_state_dir()?.join("cluster");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(_) => storage::verify_directory(&dir)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let _guard = storage::StateLock::acquire(&dir)?;
+    let identity = match identity::load_identity_at(&dir) {
+        Ok(node) => node,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let registry = registry::load_registry_at(&dir)?;
+    let aliases = configuration::node_aliases_with(&registry)?;
+    Ok(Some(ClusterSnapshot {
+        identity,
+        registry,
+        aliases,
+    }))
+}
 
 /// At most this many node lines are emitted.
 const MAX_LINES: usize = 256;
@@ -125,7 +181,7 @@ fn row_for(
     aliases: &BTreeMap<String, String>,
 ) -> NodeRow {
     NodeRow {
-        id: crate::cluster::node_label(&entry.node_fp),
+        id: crate::cluster::membership::addressing::node_label(&entry.node_fp),
         fingerprint: entry.node_fp.clone(),
         state: state_text(entry.state).to_string(),
         alias: alias_for(&entry.node_fp, aliases),

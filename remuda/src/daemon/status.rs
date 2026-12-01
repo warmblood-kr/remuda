@@ -1,6 +1,6 @@
 //! Bounded daemon sampling and asynchronous status for the selected tree node.
 
-use crate::cluster_api::{resolve_call, ResolvedCall};
+use crate::cluster::queries::{resolve_call, ResolvedCall};
 use remuda_core::protocol::{NodeMetrics, Request, ResourceUsage, Response};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -272,7 +272,7 @@ pub(crate) fn request_peer(
     };
     let (address, pinned_key) = resolve()?;
     let private_key = crate::cluster::identity::load_static_private_key()?;
-    let response = crate::net::cluster_client::ClusterClient::system()
+    let response = crate::cluster::remote::ClusterClient::system()
         .with_request_timeout(timeout)
         .request(address, &pinned_key, &private_key, request)
         .map_err(io::Error::other)

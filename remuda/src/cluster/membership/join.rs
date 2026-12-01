@@ -203,7 +203,7 @@ pub fn client_cluster_sessions_with_standby(
         client_cluster_sessions(address, key, initiator_private, now)
     })?;
     if route == TerminalScreenRoute::Standby {
-        let issuer = crate::cluster::encoding::fingerprint(issuer_public);
+        let issuer = crate::cluster::identity::encoding::fingerprint(issuer_public);
         for node in &mut nodes {
             node.issuer = node.fingerprint == issuer;
         }
@@ -644,7 +644,7 @@ pub fn join(
         invitation.issuer_addr,
         endpoint,
     )?;
-    crate::cluster::replication::bootstrap_from_join_issuer(
+    crate::cluster::membership::replication::bootstrap_from_join_issuer(
         invitation.issuer_addr,
         &invitation.issuer_static_pubkey,
         initiator_private,
@@ -657,7 +657,7 @@ pub fn generate_client_key() -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     let params = "Noise_NN_25519_ChaChaPoly_SHA256"
         .parse()
         .map_err(io::Error::other)?;
-    let key = crate::noise::builder(params)
+    let key = crate::cluster::transport::noise::builder(params)
         .generate_keypair()
         .map_err(io::Error::other)?;
     Ok(zeroize::Zeroizing::new(key.private))
@@ -716,9 +716,9 @@ fn validate_operator_gateway(
     timestamp_seconds: i64,
 ) -> io::Result<()> {
     if let Some(standby) = standby {
-        crate::cluster::join_line::validate_endpoint(standby.address)?;
+        crate::cluster::membership::invitation::validate_endpoint(standby.address)?;
         crate::cluster::transport::frame::validate_static_public_key(&standby.public_key)?;
-        if crate::cluster::encoding::fingerprint(&standby.public_key) != expected_standby
+        if crate::cluster::identity::encoding::fingerprint(&standby.public_key) != expected_standby
             || standby.expires_at <= timestamp_seconds.max(0) as u64
         {
             return Err(invalid_join_response());
@@ -955,13 +955,15 @@ mod tests {
 
     #[test]
     fn paired_catalog_accepts_a_chunked_reply() {
-        use crate::net::frame;
+        use crate::cluster::transport::frame;
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
 
-        let gateway = crate::noise::builder("Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let gateway = crate::cluster::transport::noise::builder(
+            "Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let public: [u8; 32] = gateway.public.try_into().unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
@@ -1021,16 +1023,18 @@ mod tests {
 
     #[test]
     fn paired_capture_keeps_the_latest_frame_on_a_legacy_gateway() {
-        use crate::net::frame;
+        use crate::cluster::transport::frame;
         use remuda_core::{
             protocol::{Response, StyledScreen},
             session::agent::Cursor,
         };
         use std::net::TcpListener;
 
-        let gateway = crate::noise::builder("Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let gateway = crate::cluster::transport::noise::builder(
+            "Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let public: [u8; 32] = gateway.public.try_into().unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();

@@ -1162,7 +1162,7 @@ fn serve(args: &[&str], input: &[u8], out: &mut Out) -> u8 {
 }
 
 fn writer() -> Result<String, VfsError> {
-    match crate::cluster::nodes()? {
+    match crate::cluster::membership::nodes::load()? {
         Some((identity, _)) => Ok(identity.node_fp),
         None => Err(VfsError::new(
             VfsErrorKind::NoCluster,
@@ -1881,7 +1881,7 @@ fn say_conflicts(out: &mut Out, store: &VfsStore, entry: &VfsEntry) {
             out,
             "  conflict v{} by {}  {what}",
             conflict.version,
-            crate::cluster::node_label(&conflict.writer)
+            crate::cluster::membership::addressing::node_label(&conflict.writer)
         );
     }
 }
@@ -1970,7 +1970,7 @@ fn stat(store: &VfsStore, values: &Map<String, Value>, out: &mut Out) -> u8 {
     say!(
         out,
         "writer    {}",
-        crate::cluster::node_label(&entry.writer)
+        crate::cluster::membership::addressing::node_label(&entry.writer)
     );
     say!(
         out,
@@ -1986,7 +1986,7 @@ fn stat(store: &VfsStore, values: &Map<String, Value>, out: &mut Out) -> u8 {
         "placed on {}",
         holders
             .iter()
-            .map(|fp| crate::cluster::node_label(fp))
+            .map(|fp| crate::cluster::membership::addressing::node_label(fp))
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -2364,7 +2364,7 @@ fn say_conflict_entry(store: &VfsStore, out: &mut Out, entry: &VfsEntry) {
         "{}  v{} by {}{}",
         entry.path,
         entry.version,
-        crate::cluster::node_label(&entry.writer),
+        crate::cluster::membership::addressing::node_label(&entry.writer),
         if entry.deleted { "  (deleted)" } else { "" }
     );
     say_conflicts(out, store, entry);

@@ -159,7 +159,7 @@ fn deliver_adopted_checked_with<F, I>(
     identity: I,
 ) -> (&'static str, &'static str)
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::connection::http::HttpResponse, String>,
     I: Fn(u32) -> Option<ProcessIdentity>,
 {
     if let Err(reason) = adopt::validate_manifest(&request.nonce, &request.session, manifest) {
@@ -368,7 +368,7 @@ fn deliver_with<F>(
     http: F,
 ) -> Result<(&'static str, &'static str), &'static str>
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::connection::http::HttpResponse, String>,
 {
     deliver_target_with(request, &owned_target(manifest), http, || Ok(()))
 }
@@ -380,7 +380,7 @@ fn deliver_adopted_with<F, I>(
     identity: I,
 ) -> Result<(&'static str, &'static str), &'static str>
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::connection::http::HttpResponse, String>,
     I: Fn(u32) -> Option<ProcessIdentity>,
 {
     let pre_post = || adopt::check_process(manifest, &identity);
@@ -394,7 +394,7 @@ fn deliver_target_with<F, G>(
     mut pre_post: G,
 ) -> Result<(&'static str, &'static str), &'static str>
 where
-    F: FnMut(&str, String, &str, String) -> Result<remuda::net::HttpResponse, String>,
+    F: FnMut(&str, String, &str, String) -> Result<remuda::connection::http::HttpResponse, String>,
     G: FnMut() -> Result<(), &'static str>,
 {
     let auth = basic(target.password);
@@ -446,7 +446,7 @@ fn server_identity(body: &[u8], target: &Target<'_>) -> bool {
             .is_some_and(|urls| urls.iter().any(|url| url.as_str() == Some(target.endpoint)))
 }
 
-fn target_matches(response: &remuda::net::HttpResponse, conversation: &str) -> bool {
+fn target_matches(response: &remuda::connection::http::HttpResponse, conversation: &str) -> bool {
     if response.status != 200 {
         return false;
     }
@@ -463,7 +463,7 @@ fn target_matches(response: &remuda::net::HttpResponse, conversation: &str) -> b
 }
 
 fn classify_response(
-    response: &remuda::net::HttpResponse,
+    response: &remuda::connection::http::HttpResponse,
     request: &Request,
     conversation: &str,
 ) -> (&'static str, &'static str) {
@@ -506,7 +506,7 @@ pub(crate) fn http(
     url: String,
     auth: &str,
     body: String,
-) -> Result<remuda::net::HttpResponse, String> {
+) -> Result<remuda::connection::http::HttpResponse, String> {
     perform(
         HttpRequest {
             method: method.into(),
@@ -541,7 +541,7 @@ fn emit(outcome: &str, reason: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda::net::HttpResponse;
+    use remuda::connection::http::HttpResponse;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;

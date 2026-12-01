@@ -18,8 +18,8 @@
 //! require it to be running already. `-s` names one. See `USAGE`.
 
 use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
+use remuda::cluster::transport::advertise_addr::CLUSTER_DEFAULT_PORT;
 use remuda::connection::local::Left;
-use remuda::net::advertise_addr::CLUSTER_DEFAULT_PORT;
 use remuda::{daemon, dist, terminal_size, BUSY_RETRY_MESSAGE};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::registry::SessionSummary;
@@ -1319,7 +1319,7 @@ enum ClusterCommand {
     },
     Join {
         fingerprint: Option<String>,
-        invitation: remuda::cluster::join_line::JoinLine,
+        invitation: remuda::cluster::membership::invitation::JoinLine,
         bind_addr: Option<std::net::SocketAddr>,
     },
     Nodes,
@@ -1556,7 +1556,8 @@ fn parse_cluster_values(
             bind_addr: cluster_option_addr(values, "bind")?,
             advertised_addr: cluster_option_addr(values, "addr")?
                 .map(|address| {
-                    remuda::cluster::join_line::validate_endpoint(address).map(|_| address)
+                    remuda::cluster::membership::invitation::validate_endpoint(address)
+                        .map(|_| address)
                 })
                 .transpose()
                 .map_err(|_| "invalid advertised address".to_string())?,
@@ -1630,8 +1631,8 @@ fn parse_cluster_join(
         (Some(fingerprint), Some(line)) => (Some(fingerprint.to_owned()), line),
         _ => return Err(join_syntax_hint().into()),
     };
-    let invitation =
-        remuda::cluster::join_line::JoinLine::decode(line).map_err(|_| join_syntax_hint())?;
+    let invitation = remuda::cluster::membership::invitation::JoinLine::decode(line)
+        .map_err(|_| join_syntax_hint())?;
     let bind_addr = cluster_value(values, "bind")
         .map(parse_join_bind)
         .transpose()?;
@@ -1673,10 +1674,10 @@ fn parse_cluster_call(
 fn parse_join_bind(value: &str) -> Result<std::net::SocketAddr, String> {
     let address = parse_addr_default_port(value)?;
     if address.port() == 0 {
-        remuda::net::listener::validate_bind_address(address, false)
+        remuda::cluster::transport::listener::validate_bind_address(address, false)
             .map_err(|_| "invalid client bind address")?;
     } else {
-        remuda::cluster::join_line::validate_endpoint(address)
+        remuda::cluster::membership::invitation::validate_endpoint(address)
             .map_err(|_| "invalid client bind address")?;
     }
     Ok(address)
@@ -1759,13 +1760,15 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Revoke { target, yes } => cluster_revoke(&target, yes),
         ClusterCommand::Leave { yes } => cluster_leave(path, yes),
         ClusterCommand::Alias { target, alias } => cluster_alias(&target, alias.as_deref()),
-        ClusterCommand::Control(enabled) => match remuda::cluster::control::set_enabled(enabled) {
-            Ok(()) => {
-                println!("Remote resize and close {}.", remote_control_label(enabled));
-                ExitCode::SUCCESS
+        ClusterCommand::Control(enabled) => {
+            match remuda::cluster::configuration::set_enabled(enabled) {
+                Ok(()) => {
+                    println!("Remote resize and close {}.", remote_control_label(enabled));
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(format!("cluster control: {error}")),
             }
-            Err(error) => fail(format!("cluster control: {error}")),
-        },
+        }
         ClusterCommand::Remote(target) => {
             let node = remote_node_label(remuda::platform::hostname::hostname);
             cluster_remote(server, path, &node, target.as_deref())
@@ -1916,11 +1919,11 @@ fn cluster_listen_foreground(
             Ok(lock) => lock,
             Err(reason) => return fail(reason),
         };
-        let config = remuda::net::listener::ListenerConfig {
+        let config = remuda::cluster::transport::listener::ListenerConfig {
             bind_addr,
             allow_unspecified: allow_public,
         };
-        match remuda::net::listener::bind(config, daemon_path) {
+        match remuda::cluster::transport::listener::bind(config, daemon_path) {
             Ok(listener) => {
                 let address = listener.local_addr().unwrap_or(bind_addr);
                 for line in render_listener_addresses(address, false, Some(address), &[address]) {
@@ -2013,7 +2016,7 @@ fn cluster_status(server: &str, path: &Path) -> ExitCode {
             println!("Fingerprint: {}", identity.node_fp);
             println!("Members: {members}");
             println!("Authority: Any admitted member can admit new keys and revoke any member cluster-wide (see #282).");
-            match remuda::cluster::control::revoked_notice() {
+            match remuda::cluster::configuration::revoked_notice() {
                 Ok(Some(notice)) => {
                     let mut stdout = std::io::stdout().lock();
                     if let Err(error) = write_revocation_notice(&mut stdout, &notice) {
@@ -2026,7 +2029,7 @@ fn cluster_status(server: &str, path: &Path) -> ExitCode {
                 Ok(None) => {}
                 Err(error) => return fail(format!("cluster status: {error}")),
             }
-            match remuda::cluster::control::enabled() {
+            match remuda::cluster::configuration::enabled() {
                 Ok(enabled) => {
                     let (setting, trust) = remote_control_status_lines(enabled);
                     println!("{setting}");
@@ -2225,7 +2228,7 @@ fn listener_address_reachability(address: std::net::IpAddr) -> &'static str {
         "loopback only"
     } else if address.is_unspecified() {
         "all interfaces"
-    } else if remuda::net::advertise_addr::is_private_lan(address) {
+    } else if remuda::cluster::transport::advertise_addr::is_private_lan(address) {
         "reachable from your LAN"
     } else if is_public_listener_address(address) {
         "public address"
@@ -2295,7 +2298,7 @@ fn is_public_listener_address(address: std::net::IpAddr) -> bool {
     if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
         return false;
     }
-    if remuda::net::advertise_addr::is_private_lan(address) {
+    if remuda::cluster::transport::advertise_addr::is_private_lan(address) {
         return false;
     }
     match address {
@@ -2364,7 +2367,7 @@ fn cluster_listener_status_lines(
 }
 
 fn cluster_nodes() -> ExitCode {
-    match remuda::cluster::nodes() {
+    match remuda::cluster::membership::nodes::load() {
         Ok(Some((identity, registry))) => {
             let mut stdout = std::io::stdout().lock();
             match write_nodes_table(&mut stdout, &identity, &registry) {
@@ -2378,14 +2381,14 @@ fn cluster_nodes() -> ExitCode {
 }
 
 fn cluster_revoke_operator(key: &str) -> ExitCode {
-    let client: [u8; 32] = match remuda::cluster::encoding::decode_base64(key)
+    let client: [u8; 32] = match remuda::cluster::identity::encoding::decode_base64(key)
         .ok()
         .and_then(|key| key.try_into().ok())
     {
         Some(key) => key,
         None => return fail("invalid operator device public key"),
     };
-    match remuda::net::listener::revoke_operator_client(client) {
+    match remuda::cluster::transport::listener::revoke_operator_client(client) {
         Ok(()) => {
             println!("Operator revoked on the issuer and standby.");
             ExitCode::SUCCESS
@@ -2509,7 +2512,7 @@ fn cluster_join_command(
     server: &str,
     path: &Path,
     fingerprint: Option<&str>,
-    invitation: &remuda::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
 ) -> ExitCode {
     let fingerprint = match fingerprint {
@@ -2547,20 +2550,22 @@ fn cluster_join_command(
     }
     // A pasted-twice join line: the issuer is already in our registry, so
     // there is nothing to send (its member reply is not a join response).
-    if let Ok(Some((identity, registry))) = remuda::cluster::nodes() {
+    if let Ok(Some((identity, registry))) = remuda::cluster::membership::nodes::load() {
         if registry.authorized_nodes.iter().any(|entry| {
             entry.node_fp == invitation.issuer_fingerprint
                 && entry.node_fp != identity.node_fp
-                && entry.state == remuda::cluster::NodeState::Admitted
+                && entry.state == remuda::cluster::membership::registry::NodeState::Admitted
         }) {
             // A revoked node keeps no tombstone of itself: the notice is the
             // only local sign (none yet if revoked while offline). An
             // unreadable notice falls through to the network path.
-            match remuda::cluster::control::revoked_notice() {
+            match remuda::cluster::configuration::revoked_notice() {
                 Ok(None) => {
                     println!(
                         "Already a member of {}'s cluster.\nNext: remuda cluster nodes",
-                        remuda::cluster::node_label(&invitation.issuer_fingerprint)
+                        remuda::cluster::membership::addressing::node_label(
+                            &invitation.issuer_fingerprint
+                        )
                     );
                     return ExitCode::SUCCESS;
                 }
@@ -2574,7 +2579,7 @@ fn cluster_join_command(
         if registry.authorized_nodes.iter().any(|entry| {
             entry.node_fp != identity.node_fp
                 && entry.node_fp != invitation.issuer_fingerprint
-                && entry.state == remuda::cluster::NodeState::Admitted
+                && entry.state == remuda::cluster::membership::registry::NodeState::Admitted
         }) {
             return fail(
                 "cluster join: this identity already belongs to a different cluster\nNext: run `remuda cluster init --new-identity`, then join with a new invite",
@@ -2608,7 +2613,7 @@ fn with_prepared_join_identity<T>(operation: impl FnOnce() -> T) -> std::io::Res
 fn cluster_join_with_listener(
     daemon_path: &Path,
     fingerprint: &str,
-    invitation: &remuda::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
 ) -> ExitCode {
     let listener_snapshot = match remuda::cluster::listener_config::read() {
@@ -3063,7 +3068,7 @@ fn render_join_listener_changed_during_join() -> String {
 #[derive(Clone, Copy)]
 enum ClusterErrorContext<'a> {
     Address(std::net::SocketAddr),
-    Join(&'a remuda::cluster::join_line::JoinLine),
+    Join(&'a remuda::cluster::membership::invitation::JoinLine),
 }
 
 impl ClusterErrorContext<'_> {
@@ -3154,7 +3159,7 @@ fn describe_cluster_error(
 
 fn describe_fingerprint_mismatch(
     detail: &str,
-    invitation: &remuda::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
 ) -> String {
     let expected = detail
         .strip_prefix("issuer fingerprint mismatch: expected ")
@@ -3163,7 +3168,7 @@ fn describe_fingerprint_mismatch(
     let token = invitation.token.as_str();
     let expected = safe_fingerprint_field(expected, token);
     let received = safe_fingerprint_field(
-        &remuda::cluster::encoding::fingerprint(&invitation.issuer_static_pubkey),
+        &remuda::cluster::identity::encoding::fingerprint(&invitation.issuer_static_pubkey),
         token,
     );
     let declared = safe_fingerprint_field(&invitation.issuer_fingerprint, token);
@@ -3189,7 +3194,7 @@ fn safe_fingerprint_field(value: &str, token: &str) -> String {
 
 fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) -> ExitCode {
     loop {
-        let clustered = match remuda::cluster::snapshot() {
+        let clustered = match remuda::cluster::membership::nodes::snapshot() {
             Ok(snapshot) => snapshot.is_some(),
             Err(error) => {
                 if notice.is_none() {
@@ -3213,14 +3218,16 @@ fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) ->
 }
 
 fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -> ExitCode {
-    let snapshot = match remuda::cluster::snapshot() {
+    let snapshot = match remuda::cluster::membership::nodes::snapshot() {
         Ok(snapshot) => snapshot,
         Err(error) => return fail(format!("cluster remote: {error}")),
     };
     // Canonicalize user text once, before any UI, peer choice or action.
     let canonical = match (target, snapshot.as_ref()) {
         (Some(target), Some(snapshot)) => {
-            match remuda::cluster::addressing::canonicalize_remote_target(target, snapshot, node) {
+            match remuda::cluster::membership::addressing::canonicalize_remote_target(
+                target, snapshot, node,
+            ) {
                 Ok(address) => Some(address),
                 Err(error) => return fail(format!("cluster remote: {error}")),
             }
@@ -3229,7 +3236,9 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
     };
     if let Some(address) = canonical.as_ref().filter(|address| address.peer) {
         // Transport policy before the tree waits: admitted, endpoint, pinned key.
-        if let Err(error) = remuda::cluster::resolve_target(&address.node_fp, None) {
+        if let Err(error) =
+            remuda::cluster::membership::addressing::resolve_target(&address.node_fp, None)
+        {
             let missing_endpoint = error.kind() == std::io::ErrorKind::InvalidInput
                 && snapshot.as_ref().is_some_and(|snapshot| {
                     snapshot
@@ -3299,7 +3308,7 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
 fn cluster_remote_node_screen(
     server: &str,
     path: &Path,
-    target: &remuda::cluster::addressing::RemoteTargetAddress,
+    target: &remuda::cluster::membership::addressing::RemoteTargetAddress,
 ) -> ExitCode {
     if !target.peer {
         return with_daemon(server, path, |path| {
@@ -3352,8 +3361,8 @@ fn cluster_call(
     action: CallAction,
     json: bool,
 ) -> ExitCode {
+    use remuda::cluster::queries::{resolve_call, ResolvedCall};
     use remuda::cluster::remote::ClusterClient;
-    use remuda::cluster_api::{resolve_call, ResolvedCall};
     let (address, pinned_static_key) = match resolve_call(target, address) {
         Ok(ResolvedCall::Local) => return cluster_call_local_target(target),
         Ok(ResolvedCall::Remote {
@@ -3647,17 +3656,18 @@ fn sanitize_peer_response(
 /// cluster folder aside. Exits 75 with nothing changed while a peer refuses.
 fn cluster_leave(path: &Path, yes: bool) -> ExitCode {
     use remuda::cluster::leave::{self, Asked};
-    let (identity, registry) = match remuda::cluster::nodes() {
+    let (identity, registry) = match remuda::cluster::membership::nodes::load() {
         Ok(Some(nodes)) => nodes,
         Ok(None) => return fail("cluster is not initialized; nothing to leave"),
         Err(error) => return fail(format!("cluster leave: {error}")),
     };
-    let label = remuda::cluster::node_label(&identity.node_fp);
+    let label = remuda::cluster::membership::addressing::node_label(&identity.node_fp);
     let peers = registry
         .authorized_nodes
         .iter()
         .filter(|node| {
-            node.node_fp != identity.node_fp && node.state == remuda::cluster::NodeState::Admitted
+            node.node_fp != identity.node_fp
+                && node.state == remuda::cluster::membership::registry::NodeState::Admitted
         })
         .count();
     let left = match leave::left_dir() {
@@ -3745,7 +3755,7 @@ fn confirm_leave(prompt: bool) -> std::io::Result<bool> {
 }
 
 fn cluster_alias(target: &str, alias: Option<&str>) -> ExitCode {
-    let fingerprint = match remuda::cluster::snapshot() {
+    let fingerprint = match remuda::cluster::membership::nodes::snapshot() {
         Ok(Some(snapshot)) => match snapshot.resolve_user_target(target) {
             Ok(entry) => entry.node_fp.clone(),
             Err(error) => return fail(format!("cluster alias: {error}")),
@@ -3753,7 +3763,7 @@ fn cluster_alias(target: &str, alias: Option<&str>) -> ExitCode {
         Ok(None) => target.to_owned(),
         Err(error) => return fail(format!("cluster alias: {error}")),
     };
-    match remuda::cluster::control::set_node_alias(&fingerprint, alias) {
+    match remuda::cluster::configuration::set_node_alias(&fingerprint, alias) {
         Ok(pushes) => {
             println!("Node alias updated and shared with the cluster.");
             report_cluster_push_results(pushes);
@@ -3764,7 +3774,7 @@ fn cluster_alias(target: &str, alias: Option<&str>) -> ExitCode {
 }
 
 fn cluster_revoke(target: &str, yes: bool) -> ExitCode {
-    let snapshot = match remuda::cluster::snapshot() {
+    let snapshot = match remuda::cluster::membership::nodes::snapshot() {
         Ok(Some(snapshot)) => snapshot,
         Ok(None) => return fail("cluster is not initialized; run `remuda cluster init`"),
         Err(error) => return fail(format!("cluster revoke: {error}")),
@@ -3776,15 +3786,15 @@ fn cluster_revoke(target: &str, yes: bool) -> ExitCode {
     if entry.node_fp == snapshot.identity.node_fp {
         return fail("cluster revoke: cannot revoke self");
     }
-    if entry.state == remuda::cluster::NodeState::Revoked {
+    if entry.state == remuda::cluster::membership::registry::NodeState::Revoked {
         println!(
             "Node {} is already revoked.",
-            remuda::cluster::node_label(&entry.node_fp)
+            remuda::cluster::membership::addressing::node_label(&entry.node_fp)
         );
         return ExitCode::SUCCESS;
     }
     let fingerprint = entry.node_fp.clone();
-    let label = remuda::cluster::node_label(&entry.node_fp);
+    let label = remuda::cluster::membership::addressing::node_label(&entry.node_fp);
     let prompt = match revoke_confirmation(
         yes,
         std::io::stdin().is_terminal(),
@@ -3847,7 +3857,7 @@ fn report_cluster_push_results(peers: Vec<remuda::cluster::PeerPushResult>) {
 
 fn cluster_join(
     shown_fingerprint: &str,
-    invitation: &remuda::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
 ) -> std::io::Result<()> {
     cluster_join_with_private_loader(shown_fingerprint, invitation, bind_addr, || {
@@ -3857,7 +3867,7 @@ fn cluster_join(
 
 fn cluster_join_with_private_loader(
     shown_fingerprint: &str,
-    invitation: &remuda::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
     bind_addr: Option<std::net::SocketAddr>,
     load_private: impl FnOnce() -> std::io::Result<zeroize::Zeroizing<Vec<u8>>>,
 ) -> std::io::Result<()> {
@@ -3867,7 +3877,7 @@ fn cluster_join_with_private_loader(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(std::io::Error::other)?
         .as_secs() as i64;
-    remuda::net::join::join(invitation, &private, now, bind_addr)
+    remuda::cluster::membership::join::join(invitation, &private, now, bind_addr)
 }
 
 fn revoke_confirmation(yes: bool, stdin_tty: bool, stderr_tty: bool) -> Result<bool, &'static str> {
@@ -3912,8 +3922,8 @@ pub fn join_confirmation(stdin_tty: bool, stderr_tty: bool) -> Result<bool, &'st
     }
 }
 
-pub fn join_prompt(invitation: &remuda::cluster::join_line::JoinLine) -> String {
-    let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
+pub fn join_prompt(invitation: &remuda::cluster::membership::invitation::JoinLine) -> String {
+    let node = remuda::cluster::membership::addressing::node_label(&invitation.issuer_fingerprint);
     format!(
         "Joining {node} at {}\nFingerprint: {}\nCheck the inviting machine shows this fingerprint (run remuda cluster there). Continue? [y/N]",
         invitation.issuer_addr, invitation.issuer_fingerprint
@@ -3921,14 +3931,16 @@ pub fn join_prompt(invitation: &remuda::cluster::join_line::JoinLine) -> String 
 }
 
 pub fn join_success_message(
-    invitation: &remuda::cluster::join_line::JoinLine,
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
     pinned_fingerprint: &str,
 ) -> String {
-    let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
+    let node = remuda::cluster::membership::addressing::node_label(&invitation.issuer_fingerprint);
     format!("Joined {node} (fingerprint {pinned_fingerprint}).")
 }
 
-fn confirm_join(invitation: &remuda::cluster::join_line::JoinLine) -> std::io::Result<bool> {
+fn confirm_join(
+    invitation: &remuda::cluster::membership::invitation::JoinLine,
+) -> std::io::Result<bool> {
     use std::io::{self, Write};
     let mut stderr = io::stderr().lock();
     write!(stderr, "{} ", join_prompt(invitation))?;
@@ -3957,15 +3969,15 @@ fn confirmation_answer_is_yes(answer: &str) -> bool {
 
 fn write_nodes_table<W: Write>(
     writer: &mut W,
-    identity: &remuda::cluster::NodeIdentity,
-    registry: &remuda::cluster::Registry,
+    identity: &remuda::cluster::identity::NodeIdentity,
+    registry: &remuda::cluster::membership::registry::Registry,
 ) -> std::io::Result<()> {
-    let aliases = remuda::cluster::control::node_aliases()?;
+    let aliases = remuda::cluster::configuration::node_aliases()?;
     let table = remuda::cluster::format_nodes_table_with_aliases(identity, registry, &aliases);
     match writer.write_all(table.as_bytes()) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(error) => Err(error),
-        Ok(()) => match remuda::cluster::control::revoked_notice()? {
+        Ok(()) => match remuda::cluster::configuration::revoked_notice()? {
             Some(notice) => write_revocation_notice(writer, &notice),
             None => Ok(()),
         },
@@ -3974,11 +3986,11 @@ fn write_nodes_table<W: Write>(
 
 fn write_revocation_notice<W: Write>(
     writer: &mut W,
-    notice: &remuda::cluster::control::RevokedNotice,
+    notice: &remuda::cluster::configuration::RevokedNotice,
 ) -> std::io::Result<()> {
     let text = format!(
         "This node was revoked by {} at {}.\nNext: run `remuda cluster init --new-identity`, then ask an admitted machine for a new invite.\n",
-        remuda::cluster::node_label(&notice.by_fp),
+        remuda::cluster::membership::addressing::node_label(&notice.by_fp),
         format_revocation_time(&notice.at)
     );
     match writer.write_all(text.as_bytes()) {
@@ -4064,7 +4076,9 @@ fn cluster_init_message(created: bool) -> &'static str {
     }
 }
 
-fn invite_message(line: &remuda::cluster::join_line::JoinLine) -> std::io::Result<String> {
+fn invite_message(
+    line: &remuda::cluster::membership::invitation::JoinLine,
+) -> std::io::Result<String> {
     let encoded = line.encode()?;
     Ok(format!(
         "Invitation for one machine, valid 10 minutes. Run this on the other machine:\n\n  remuda cluster join '{}' '{}'\n\nFingerprint of this machine: {} (the other machine must show the same one)\n\nNext: after it joins, run `remuda cluster nodes` here to see it.",
@@ -4130,9 +4144,9 @@ mod cluster_cli_tests {
         JoinListenerStartOutcome, JoinRun, JOIN_INTERRUPTED, JOIN_INTERRUPT_SIGNAL,
     };
     #[cfg(unix)]
-    use remuda::cluster::join_line::JoinLine;
-    #[cfg(unix)]
     use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};
+    #[cfg(unix)]
+    use remuda::cluster::membership::invitation::JoinLine;
     #[cfg(unix)]
     use std::io::{Read, Write};
     #[cfg(unix)]
@@ -4939,7 +4953,7 @@ mod cluster_cli_tests {
         let address = parse_addr_default_port("192.168.1.20").unwrap();
         assert_eq!(
             address.port(),
-            remuda::net::advertise_addr::CLUSTER_DEFAULT_PORT
+            remuda::cluster::transport::advertise_addr::CLUSTER_DEFAULT_PORT
         );
     }
 
@@ -4972,12 +4986,14 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_join_address_without_port_uses_default() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let line = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let line = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         }
         .encode()
         .unwrap();
@@ -5002,7 +5018,7 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_unquoted_join_line_has_quote_hint() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
         let bearer = "BEARER_TOKEN_MUST_NOT_APPEAR_71d9";
         let actual = invalid_reason(&[
             "join",
@@ -5198,12 +5214,14 @@ mod cluster_cli_tests {
             }
         );
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let line = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let line = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         }
         .encode()
         .unwrap();
@@ -5220,12 +5238,14 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_join_accepts_optional_client_endpoint() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let line = invitation.encode().unwrap();
         assert!(matches!(
@@ -5261,12 +5281,14 @@ mod cluster_cli_tests {
     #[test]
     fn cluster_join_accepts_line_without_fingerprint() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let line = invitation.encode().unwrap();
         assert!(matches!(
@@ -5282,12 +5304,14 @@ mod cluster_cli_tests {
     #[test]
     fn invite_message_prints_a_shell_parseable_join_command_and_next_step() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
             issuer_fingerprint: fingerprint.clone(),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let output = invite_message(&invitation).unwrap();
         let command = output
@@ -5319,14 +5343,17 @@ mod cluster_cli_tests {
     #[test]
     fn join_prompt_shows_fingerprint_and_address_without_token() {
         let key = [7; 32];
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
-            issuer_fingerprint: remuda::cluster::encoding::fingerprint(&key),
+            issuer_fingerprint: remuda::cluster::identity::encoding::fingerprint(&key),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let prompt = join_prompt(&invitation);
-        let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
+        let node =
+            remuda::cluster::membership::addressing::node_label(&invitation.issuer_fingerprint);
         assert!(prompt.contains(&format!("Joining {node} at 192.0.2.4:9443")));
         assert!(prompt.contains(&invitation.issuer_fingerprint));
         assert!(prompt.contains(
@@ -5338,13 +5365,16 @@ mod cluster_cli_tests {
     #[test]
     fn join_success_message_identifies_the_pinned_issuer_without_the_token() {
         let key = [7; 32];
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.4:9443".parse().unwrap(),
-            issuer_fingerprint: remuda::cluster::encoding::fingerprint(&key),
+            issuer_fingerprint: remuda::cluster::identity::encoding::fingerprint(&key),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
-        let node = remuda::cluster::node_label(&invitation.issuer_fingerprint);
+        let node =
+            remuda::cluster::membership::addressing::node_label(&invitation.issuer_fingerprint);
         let message = join_success_message(&invitation, &invitation.issuer_fingerprint);
         assert_eq!(
             message,
@@ -5420,7 +5450,7 @@ mod cluster_cli_tests {
 
     #[test]
     fn revoked_notice_keeps_local_time_and_recovery_next_step() {
-        let notice = remuda::cluster::control::RevokedNotice {
+        let notice = remuda::cluster::configuration::RevokedNotice {
             by_fp: "SHA256:issuer".into(),
             at: "1790743860".into(),
         };
@@ -5465,15 +5495,17 @@ mod cluster_cli_tests {
     #[test]
     #[allow(clippy::disallowed_types)]
     fn mismatched_join_pin_fails_before_connecting() {
-        let keypair = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let expected = remuda::cluster::encoding::fingerprint(&keypair.public);
+        let keypair = remuda::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let expected = remuda::cluster::identity::encoding::fingerprint(&keypair.public);
         let invitation = JoinLine {
             issuer_addr: "127.0.0.1:9".parse().unwrap(),
             issuer_fingerprint: expected.clone(),
             issuer_static_pubkey: keypair.public.as_slice().try_into().unwrap(),
-            token: Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(&[9; 32])),
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -5888,7 +5920,7 @@ mod cluster_cli_tests {
                 Ok(())
             }
         }
-        let identity = remuda::cluster::NodeIdentity {
+        let identity = remuda::cluster::identity::NodeIdentity {
             node_name: "node-local".into(),
             node_fp: "SHA256:local".into(),
             static_pubkey: vec![],
@@ -5896,7 +5928,7 @@ mod cluster_cli_tests {
         assert!(write_nodes_table(
             &mut BrokenPipe,
             &identity,
-            &remuda::cluster::Registry::default()
+            &remuda::cluster::membership::registry::Registry::default()
         )
         .is_ok());
     }
@@ -7711,8 +7743,8 @@ fn eval_request(path: &Path, code: &str, name: Option<&str>, mod_command: bool) 
         }) => {
             use std::io::Write;
             let (Ok(stdout), Ok(stderr)) = (
-                remuda::cluster::encoding::decode_base64(&stdout_base64),
-                remuda::cluster::encoding::decode_base64(&stderr_base64),
+                remuda::cluster::identity::encoding::decode_base64(&stdout_base64),
+                remuda::cluster::identity::encoding::decode_base64(&stderr_base64),
             ) else {
                 return fail("invalid deferred command output encoding");
             };
@@ -9386,11 +9418,13 @@ mod tests {
     #[test]
     fn join_permission_denied_explains_network_permission_without_leaking_invite() {
         let key = [7; 32];
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.8:7441".parse().unwrap(),
-            issuer_fingerprint: remuda::cluster::encoding::fingerprint(&key),
+            issuer_fingerprint: remuda::cluster::identity::encoding::fingerprint(&key),
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let line = invitation.encode().unwrap();
         let error = std::io::Error::from_raw_os_error(1);
@@ -9421,12 +9455,14 @@ mod tests {
     #[test]
     fn fingerprint_mismatch_explains_how_to_check_the_pin() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.8:7441".parse().unwrap(),
             issuer_fingerprint: fingerprint,
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let error = invitation.verify_pin("SHA256:wrong").unwrap_err();
         let message =
@@ -9440,12 +9476,14 @@ mod tests {
     #[test]
     fn join_error_messages_never_include_invitation_line_or_token() {
         let key = [7; 32];
-        let fingerprint = remuda::cluster::encoding::fingerprint(&key);
-        let invitation = remuda::cluster::join_line::JoinLine {
+        let fingerprint = remuda::cluster::identity::encoding::fingerprint(&key);
+        let invitation = remuda::cluster::membership::invitation::JoinLine {
             issuer_addr: "192.0.2.8:7441".parse().unwrap(),
             issuer_fingerprint: fingerprint,
             issuer_static_pubkey: key,
-            token: zeroize::Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+            token: zeroize::Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(
+                &[9; 32],
+            )),
         };
         let line = invitation.encode().unwrap();
         let error = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");

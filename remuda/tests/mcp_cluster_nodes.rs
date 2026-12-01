@@ -7,7 +7,7 @@
 
 #![cfg(unix)]
 
-use remuda::cluster::NodeIdentity;
+use remuda::cluster::identity::NodeIdentity;
 use remuda::script::mcp;
 use serde_json::{json, Value};
 use std::io;
@@ -254,19 +254,19 @@ impl Node {
         let params: snow::params::NoiseParams = "Noise_NN_25519_ChaChaPoly_SHA256"
             .parse()
             .expect("static Noise pattern");
-        let keypair = remuda::noise::builder(params)
+        let keypair = remuda::cluster::transport::noise::builder(params)
             .generate_keypair()
             .expect("generate a node keypair");
         Self {
-            fingerprint: remuda::cluster::encoding::fingerprint(&keypair.public),
-            public_key: remuda::cluster::encoding::encode_base64(&keypair.public),
+            fingerprint: remuda::cluster::identity::encoding::fingerprint(&keypair.public),
+            public_key: remuda::cluster::identity::encoding::encode_base64(&keypair.public),
         }
     }
 
     fn from_identity(identity: &NodeIdentity) -> Self {
         Self {
             fingerprint: identity.node_fp.clone(),
-            public_key: remuda::cluster::encoding::encode_base64(&identity.static_pubkey),
+            public_key: remuda::cluster::identity::encoding::encode_base64(&identity.static_pubkey),
         }
     }
 }
@@ -425,7 +425,7 @@ fn self_alias_endpoint_and_order_are_reported() {
         .iter()
         .find(|line| field(line, "self=") == "true")
         .expect("self row");
-    let self_id = remuda::cluster::node_label(&identity.node_fp);
+    let self_id = remuda::cluster::membership::addressing::node_label(&identity.node_fp);
     assert!(
         self_row.starts_with(&format!("id={self_id}\t")),
         "{self_row}"
@@ -508,7 +508,7 @@ fn generated_fixtures_pass_the_strict_registry_loader() {
         ),
         entry(&revoked, &by, Some("revoked"), None, Some("10.1.2.3:7441")),
     ]);
-    let snapshot = remuda::cluster::snapshot()
+    let snapshot = remuda::cluster::membership::nodes::snapshot()
         .expect("the strict loader reads the fixture")
         .expect("the cluster directory exists");
     assert_eq!(snapshot.registry.authorized_nodes.len(), 3);
@@ -517,13 +517,13 @@ fn generated_fixtures_pass_the_strict_registry_loader() {
         .authorized_nodes
         .iter()
         .any(|entry| entry.node_fp == admitted.fingerprint
-            && entry.state == remuda::cluster::NodeState::Admitted));
+            && entry.state == remuda::cluster::membership::registry::NodeState::Admitted));
     assert!(snapshot
         .registry
         .authorized_nodes
         .iter()
         .any(|entry| entry.node_fp == revoked.fingerprint
-            && entry.state == remuda::cluster::NodeState::Revoked));
+            && entry.state == remuda::cluster::membership::registry::NodeState::Revoked));
     fixture.assert_no_socket();
 }
 

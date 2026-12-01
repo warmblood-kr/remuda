@@ -1,5 +1,7 @@
-use remuda::net::browser::{ssh_arguments, valid_ssh_destination as valid_destination};
-use remuda::ssh_workspace::{BootstrapFailure, SshWorkspace};
+use remuda::cluster::operator::browser::{
+    ssh_arguments, valid_ssh_destination as valid_destination,
+};
+use remuda::connection::ssh::{BootstrapFailure, SshWorkspace};
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode};
 
@@ -115,7 +117,7 @@ fn launch_gui(_: &[&str]) -> ExitCode {
 }
 
 fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
-    use remuda::net::browser::{
+    use remuda::cluster::operator::browser::{
         Client, DocumentRequest, DriveReadError, Operation, Outcome, Reply, DELIVERY_TTL,
     };
     use remuda_core::protocol::{Request, Response};

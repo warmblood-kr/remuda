@@ -1,6 +1,6 @@
 //! A rendered list and the exact session snapshot it describes.
 //! Callers must validate before displaying or acting on a peer response.
-use crate::SessionSummary;
+use crate::session::registry::SessionSummary;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 

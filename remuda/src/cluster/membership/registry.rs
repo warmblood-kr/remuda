@@ -550,7 +550,7 @@ fn validate_entry_core(entry: &AuthorizedNode, lenient_endpoint: bool) -> io::Re
             "registry pinned key does not match its fingerprint",
         ));
     }
-    crate::net::frame::validate_static_public_key(&public_key).map_err(|_| {
+    crate::cluster::transport::frame::validate_static_public_key(&public_key).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "registry static public key is a low-order X25519 point",
@@ -3202,7 +3202,8 @@ mod windows_private_state_tests {
     // exactly when the bytes change.
     #[test]
     fn revision_token_reads_the_hardened_registry() {
-        use crate::cluster::{storage, windows_security};
+        use crate::cluster::storage;
+        use crate::cluster::storage::windows as windows_security;
         let dir = std::env::temp_dir().join(format!(
             "remuda-registry-revision-{}-{}",
             std::process::id(),

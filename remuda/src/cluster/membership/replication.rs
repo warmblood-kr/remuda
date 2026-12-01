@@ -1,7 +1,11 @@
 //! Bounded asynchronous registry replication over authenticated cluster peers.
 
-use crate::cluster::{identity, registry, AuthorizedNode, NodeState, Registry};
-use crate::net::cluster_client::ClusterClient;
+use crate::cluster::identity;
+use crate::cluster::membership::registry;
+use crate::cluster::membership::registry::AuthorizedNode;
+use crate::cluster::membership::registry::NodeState;
+use crate::cluster::membership::registry::Registry;
+use crate::cluster::remote::ClusterClient;
 use remuda_core::protocol::{Request, Response};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -123,7 +127,7 @@ fn push_now_for_targets(
     excluded_peer: Option<&str>,
     revoked_peer: Option<&str>,
 ) -> Vec<PeerPushResult> {
-    let (identity, registry) = match crate::cluster::nodes() {
+    let (identity, registry) = match crate::cluster::membership::nodes::load() {
         Ok(Some(nodes)) => nodes,
         Ok(None) => {
             return vec![PeerPushResult {
@@ -256,7 +260,7 @@ fn retry_with_backoff<T>(
 }
 
 fn enqueue_all(push: bool) {
-    let Ok(Some((identity, registry))) = crate::cluster::nodes() else {
+    let Ok(Some((identity, registry))) = crate::cluster::membership::nodes::load() else {
         return;
     };
     let peers = registry
@@ -357,7 +361,7 @@ fn peer_material_for_revocation(
     peer_fp: &str,
     allow_revoked_target: bool,
 ) -> io::Result<PeerMaterial> {
-    let (_, registry) = crate::cluster::nodes()?
+    let (_, registry) = crate::cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let peer = registry
         .authorized_nodes
@@ -427,7 +431,7 @@ fn push_registry_snapshot(
     deadline: Instant,
     allow_revoked_target: bool,
 ) -> io::Result<()> {
-    let (identity, _) = crate::cluster::nodes()?
+    let (identity, _) = crate::cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let entries = if allow_revoked_target {
         revoked_target_snapshot_for_wire(&material.registry.authorized_nodes, peer_fp)
@@ -476,7 +480,7 @@ fn push_registry_snapshot(
 }
 
 fn ensure_peer_admitted(peer_fp: &str) -> io::Result<()> {
-    let (_, registry) = crate::cluster::nodes()?
+    let (_, registry) = crate::cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     if registry.authorized_nodes.iter().any(|node| {
         node.node_fp == peer_fp && node.state == NodeState::Admitted && node.endpoint.is_some()
@@ -494,7 +498,7 @@ fn ensure_peer_pushable(peer_fp: &str, allow_revoked_target: bool) -> io::Result
     if !allow_revoked_target {
         return ensure_peer_admitted(peer_fp);
     }
-    let (_, registry) = crate::cluster::nodes()?
+    let (_, registry) = crate::cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     if registry.authorized_nodes.iter().any(|node| {
         node.node_fp == peer_fp && node.state == NodeState::Revoked && node.endpoint.is_some()
@@ -658,7 +662,7 @@ pub(crate) fn bootstrap_from_join_issuer(
     local_private: &[u8],
 ) -> io::Result<()> {
     let peer_fp = crate::cluster::identity::encoding::fingerprint(peer_key);
-    let (_, local_registry) = crate::cluster::nodes()?
+    let (_, local_registry) = crate::cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let issuer = local_registry
         .authorized_nodes
@@ -751,15 +755,15 @@ fn request_with_rate_retry(
     local_private: &[u8],
     request: &Request,
     deadline: Instant,
-) -> Result<Response, crate::net::cluster_client::ClientError> {
+) -> Result<Response, crate::cluster::remote::ClientError> {
     for _ in 0..60 {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(crate::net::cluster_client::ClientError::Timeout);
+            return Err(crate::cluster::remote::ClientError::Timeout);
         }
         let client = ClusterClient::with_timeouts(
-            Arc::new(crate::SystemWallClock::new()),
-            crate::net::cluster_client::ClientTimeouts {
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
+            crate::cluster::remote::ClientTimeouts {
                 connect: remaining.min(Duration::from_secs(5)),
                 read: remaining.min(Duration::from_secs(5)),
                 total: remaining,
@@ -777,7 +781,7 @@ fn request_with_rate_retry(
         }
         return Ok(response);
     }
-    Err(crate::net::cluster_client::ClientError::Timeout)
+    Err(crate::cluster::remote::ClientError::Timeout)
 }
 
 fn snapshot_for_wire(entries: &[AuthorizedNode]) -> Vec<AuthorizedNode> {
@@ -1066,7 +1070,7 @@ mod tests {
         );
         assert_eq!(
             result.unwrap_err(),
-            crate::net::cluster_client::ClientError::Timeout
+            crate::cluster::remote::ClientError::Timeout
         );
     }
 }

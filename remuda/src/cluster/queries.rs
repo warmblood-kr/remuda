@@ -5,8 +5,9 @@
 //! peer, never opens a remote shell, and never treats a peer response as a
 //! trusted instruction.
 
-use crate::cluster::{self, NodeState};
-use crate::net::cluster_client::{ClientError, ClusterClient};
+use crate::cluster;
+use crate::cluster::membership::registry::NodeState;
+use crate::cluster::remote::{ClientError, ClusterClient};
 use crate::terminal::text::{is_terminal_control, strip_terminal_controls};
 use remuda_core::protocol::{Request, Response, StyledRun};
 use std::collections::BTreeMap;
@@ -46,7 +47,7 @@ pub enum Capture {
 /// Resolve a user-supplied node target. Aliases are display metadata; the
 /// returned fingerprint is what authenticates the peer.
 pub fn resolve(target: &str) -> Result<ResolvedCall, String> {
-    let snapshot = cluster::snapshot()
+    let snapshot = cluster::membership::nodes::snapshot()
         .map_err(|_| "cluster state is unreadable".to_owned())?
         .ok_or_else(|| "no cluster is initialized; run `remuda cluster init`".to_owned())?;
     match resolve_name(
@@ -58,12 +59,13 @@ pub fn resolve(target: &str) -> Result<ResolvedCall, String> {
     )? {
         NameResolution::Local => Ok(ResolvedCall::Local),
         NameResolution::Remote(fingerprint) => {
-            let resolved = cluster::resolve_target(&fingerprint, None).map_err(|error| {
-                sanitize(format!(
-                    "cluster node {}: {error}",
-                    cluster::node_label(&fingerprint)
-                ))
-            })?;
+            let resolved = cluster::membership::addressing::resolve_target(&fingerprint, None)
+                .map_err(|error| {
+                    sanitize(format!(
+                        "cluster node {}: {error}",
+                        cluster::membership::addressing::node_label(&fingerprint)
+                    ))
+                })?;
             Ok(ResolvedCall::Remote {
                 fingerprint,
                 address: resolved.address,
@@ -126,15 +128,15 @@ fn capture_remote(
         Response::StyledScreen { rows, .. } => Ok(Capture::Remote(render_rows(&rows))),
         Response::Error(message) => Err(sanitize(format!(
             "capture on {}: {message}",
-            cluster::node_label(fingerprint)
+            cluster::membership::addressing::node_label(fingerprint)
         ))),
         Response::RemoteControlDisabled => Err(format!(
             "capture on {}: remote control is disabled there",
-            cluster::node_label(fingerprint)
+            cluster::membership::addressing::node_label(fingerprint)
         )),
         _ => Err(format!(
             "capture on {}: peer returned an unexpected response",
-            cluster::node_label(fingerprint)
+            cluster::membership::addressing::node_label(fingerprint)
         )),
     }
 }
@@ -243,7 +245,7 @@ fn send_remote(
     text: &str,
     call: &mut impl FnMut(SocketAddr, &[u8], &Request) -> Result<Response, ClientError>,
 ) -> Result<Send, SendFailure> {
-    let label = cluster::node_label(fingerprint);
+    let label = cluster::membership::addressing::node_label(fingerprint);
     match call(address, pinned_static_key, &Request::RemoteInputSupport)
         .map_err(|error| preflight_error(fingerprint, error))?
     {
@@ -355,12 +357,12 @@ fn new_client_id() -> Result<String, SendFailure> {
 /// A failed probe or list cannot have written input, so it is reported as not
 /// sent rather than uncertain. Only the line request itself can be uncertain.
 fn preflight_error(fingerprint: &str, error: ClientError) -> SendFailure {
-    let label = cluster::node_label(fingerprint);
+    let label = cluster::membership::addressing::node_label(fingerprint);
     SendFailure::Refused(format!("send on {label}: not sent: {error}"))
 }
 
 fn send_transport_error(fingerprint: &str, error: ClientError) -> SendFailure {
-    let label = cluster::node_label(fingerprint);
+    let label = cluster::membership::addressing::node_label(fingerprint);
     let not_written = matches!(
         error,
         ClientError::Unreachable
@@ -402,7 +404,7 @@ fn remote_error(fingerprint: &str, error: ClientError) -> String {
     };
     format!(
         "capture on {}: {code}: {error}",
-        cluster::node_label(fingerprint)
+        cluster::membership::addressing::node_label(fingerprint)
     )
 }
 
@@ -453,7 +455,7 @@ fn render_rows(rows: &[Vec<StyledRun>]) -> String {
 /// error kind so the CLI maps typed failures instead of parsing text. The
 /// pinned identity always comes from the registry entry, never the override.
 pub fn resolve_call(target: &str, addr_override: Option<SocketAddr>) -> io::Result<ResolvedCall> {
-    let snapshot = cluster::snapshot()?.ok_or_else(|| {
+    let snapshot = cluster::membership::nodes::snapshot()?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "no cluster is initialized; run `remuda cluster init`",
@@ -476,7 +478,10 @@ pub fn resolve_call(target: &str, addr_override: Option<SocketAddr>) -> io::Resu
     if entry.state != NodeState::Admitted {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("node {} is revoked", cluster::node_label(&entry.node_fp)),
+            format!(
+                "node {} is revoked",
+                cluster::membership::addressing::node_label(&entry.node_fp)
+            ),
         ));
     }
     if snapshot.identity.node_name == target && entry.node_fp != snapshot.identity.node_fp {
@@ -490,7 +495,7 @@ pub fn resolve_call(target: &str, addr_override: Option<SocketAddr>) -> io::Resu
     if entry.node_fp == snapshot.identity.node_fp {
         return Ok(ResolvedCall::Local);
     }
-    let resolved = cluster::resolve_target(&entry.node_fp, addr_override)?;
+    let resolved = cluster::membership::addressing::resolve_target(&entry.node_fp, addr_override)?;
     Ok(ResolvedCall::Remote {
         fingerprint: entry.node_fp.clone(),
         address: resolved.address,
@@ -534,15 +539,15 @@ pub fn list(target: &str) -> Result<List, String> {
         Response::Sessions(rows) => Ok(List::Remote(remote_sessions_text(&rows))),
         Response::Error(message) => Err(sanitize(format!(
             "list on {}: {message}",
-            cluster::node_label(&fingerprint)
+            cluster::membership::addressing::node_label(&fingerprint)
         ))),
         Response::RemoteControlDisabled => Err(format!(
             "list on {}: remote control is disabled there",
-            cluster::node_label(&fingerprint)
+            cluster::membership::addressing::node_label(&fingerprint)
         )),
         _ => Err(format!(
             "list on {}: peer returned an unexpected response",
-            cluster::node_label(&fingerprint)
+            cluster::membership::addressing::node_label(&fingerprint)
         )),
     }
 }
@@ -562,7 +567,7 @@ fn list_remote_error(fingerprint: &str, error: ClientError) -> String {
     };
     format!(
         "list on {}: {code}: {error}",
-        cluster::node_label(fingerprint)
+        cluster::membership::addressing::node_label(fingerprint)
     )
 }
 
@@ -683,7 +688,7 @@ fn resolve_name(
     if entry.state != NodeState::Admitted {
         return Err(format!(
             "cluster node {} is revoked",
-            cluster::node_label(&entry.node_fp)
+            cluster::membership::addressing::node_label(&entry.node_fp)
         ));
     }
     // The registry wins. A peer alias or label equal to this node's hostname
@@ -702,7 +707,7 @@ fn resolve_name(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::registry::AuthorizedNode;
+    use crate::cluster::membership::registry::AuthorizedNode;
     use std::time::Duration;
 
     fn entry(fingerprint: &str, state: NodeState) -> AuthorizedNode {

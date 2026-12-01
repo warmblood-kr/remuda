@@ -242,7 +242,7 @@ enum JobKind {
     },
     HttpComplete {
         id: u64,
-        result: Result<crate::net::HttpResponse, String>,
+        result: Result<crate::connection::http::HttpResponse, String>,
     },
     PeerCertificateComplete {
         id: u64,
@@ -416,7 +416,7 @@ pub struct Image {
     jobs: Sender<Job>,
     user_config: Arc<Mutex<Option<Result<(), String>>>>,
     pending: crate::daemon::pending::PendingReplies,
-    http: crate::net::HttpClient,
+    http: crate::connection::http::HttpClient,
     session_outputs: Arc<Mutex<HashMap<String, SessionOutputNotifier>>>,
     /// This daemon's opt-in host-backed sessions (#713); opened lazily.
     #[cfg(unix)]
@@ -446,7 +446,7 @@ impl Image {
             jobs,
             user_config: Arc::new(Mutex::new(None)),
             pending: crate::daemon::pending::PendingReplies::default(),
-            http: crate::net::HttpClient::default(),
+            http: crate::connection::http::HttpClient::default(),
             session_outputs: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(unix)]
             session_hosts: Arc::new(crate::session::host::hosted::Hosting::for_socket(&socket)),
@@ -738,7 +738,10 @@ impl Image {
         }
     }
 
-    pub fn start_http(&self, request: crate::net::HttpRequest) -> crate::net::HttpTask {
+    pub fn start_http(
+        &self,
+        request: crate::connection::http::HttpRequest,
+    ) -> crate::connection::http::HttpTask {
         let jobs = self.jobs.clone();
         self.http.start(request, move |id, result| {
             let _ = jobs.send(Job {
@@ -748,7 +751,10 @@ impl Image {
         })
     }
 
-    pub fn start_peer_certificate(&self, request: crate::net::HttpRequest) -> crate::net::HttpTask {
+    pub fn start_peer_certificate(
+        &self,
+        request: crate::connection::http::HttpRequest,
+    ) -> crate::connection::http::HttpTask {
         let jobs = self.jobs.clone();
         self.http
             .start_peer_certificate(request, move |id, result| {
@@ -1157,7 +1163,7 @@ fn deliver_peer_certificate(
 fn deliver_http(
     lua: &Lua,
     id: u64,
-    result: Result<crate::net::HttpResponse, String>,
+    result: Result<crate::connection::http::HttpResponse, String>,
 ) -> mlua::Result<()> {
     let key = format!("remuda.http.callback.{id}");
     let callback: mlua::Function = lua.named_registry_value(&key)?;

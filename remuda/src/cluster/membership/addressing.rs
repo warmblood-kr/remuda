@@ -2,12 +2,116 @@
 //!
 //! These resolvers are for *incoming user text* only. Identity, routing and
 //! authentication stay fingerprint-based: a resolved entry still has to pass
-//! [`crate::cluster::resolve_target`] and its pinned-key check.
+//! [`crate::cluster::membership::addressing::resolve_target`] and its pinned-key check.
 
 use std::collections::BTreeMap;
 use std::io;
 
-use crate::cluster::{node_label, AuthorizedNode, ClusterSnapshot};
+use super::nodes::{load, ClusterSnapshot};
+use super::registry::{NodeState, Registry};
+use crate::cluster::identity::{self, encoding};
+use crate::cluster::membership::registry::AuthorizedNode;
+use std::net::SocketAddr;
+
+pub fn node_label(fingerprint: &str) -> String {
+    identity::node_name(fingerprint)
+}
+
+/// Resolve an exact fingerprint or deterministic node label in a registry.
+pub fn resolve_node<'a>(
+    entries: &'a [AuthorizedNode],
+    target: &str,
+) -> io::Result<&'a AuthorizedNode> {
+    if let Some(entry) = entries.iter().find(|entry| entry.node_fp == target) {
+        return Ok(entry);
+    }
+    let mut matches = entries
+        .iter()
+        .filter(|entry| node_label(&entry.node_fp) == target);
+    let entry = matches.next().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no cluster node matches {target}"),
+        )
+    })?;
+    if matches.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("node label {target} is ambiguous; use the fingerprint"),
+        ));
+    }
+    Ok(entry)
+}
+
+/// A node's authenticated transport target, resolved from local membership.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedTarget {
+    pub address: SocketAddr,
+    pub pinned_static_key: Vec<u8>,
+}
+
+/// Resolve a node label to its admitted pin and routing address.
+/// An address override controls routing only; authentication always uses
+/// the key pinned in the local registry.
+pub fn resolve_target(
+    target: &str,
+    addr_override: Option<SocketAddr>,
+) -> io::Result<ResolvedTarget> {
+    let (_, registry) = load()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "cluster is not initialized; run `remuda cluster init`",
+        )
+    })?;
+    resolve_target_in_registry(&registry, target, addr_override)
+}
+
+pub(in crate::cluster) fn resolve_target_in_registry(
+    registry: &Registry,
+    target: &str,
+    addr_override: Option<SocketAddr>,
+) -> io::Result<ResolvedTarget> {
+    let entry = resolve_node(&registry.authorized_nodes, target)?;
+    if entry.state != NodeState::Admitted {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("node {} is revoked", entry.node_fp),
+        ));
+    }
+    let address = match addr_override {
+        Some(address) => address,
+        None => entry
+            .endpoint
+            .as_deref()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "node {} has no registry endpoint; supply --addr HOST:PORT",
+                        entry.node_fp
+                    ),
+                )
+            })?
+            .parse()
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid endpoint in cluster registry",
+                )
+            })?,
+    };
+    let pinned_static_key = encoding::decode_base64(&entry.static_pubkey)?;
+    if pinned_static_key.len() != 32 || encoding::fingerprint(&pinned_static_key) != entry.node_fp {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid pinned key in registry",
+        ));
+    }
+    Ok(ResolvedTarget {
+        address,
+        pinned_static_key,
+    })
+}
 
 /// Resolve user text by exact fingerprint, unique node id, then unique alias.
 /// A tier with several matches fails closed; lower tiers are not consulted.
@@ -177,7 +281,9 @@ fn is_canonical_fingerprint(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::{NodeIdentity, NodeState, Registry};
+    use crate::cluster::identity::NodeIdentity;
+    use crate::cluster::membership::registry::NodeState;
+    use crate::cluster::membership::registry::Registry;
     use std::collections::BTreeMap;
 
     fn entry(fingerprint: &str, state: NodeState) -> AuthorizedNode {

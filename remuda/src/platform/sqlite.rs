@@ -241,7 +241,7 @@ mod tests {
         for file in files(db) {
             let handle = fs::File::open(&file).unwrap();
             assert!(
-                crate::cluster::windows_security::is_owner_acl_conforming(&handle).unwrap(),
+                crate::cluster::storage::windows::is_owner_acl_conforming(&handle).unwrap(),
                 "{} lacks the owner-only DACL",
                 file.display()
             );

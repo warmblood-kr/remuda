@@ -50,7 +50,7 @@ impl CaptureFailure {
     }
 
     pub fn from_io(error: &io::Error) -> Self {
-        use crate::net::cluster_client::ClientError;
+        use crate::cluster::remote::ClientError;
         let source = error.get_ref();
         if let Some(error) = source.and_then(|error| error.downcast_ref::<Arc<io::Error>>()) {
             return Self::from_io(error);
@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn cached_transport_failures_keep_their_kind() {
-        use crate::net::cluster_client::ClientError;
+        use crate::cluster::remote::ClientError;
 
         for (cause, expected) in [
             (ClientError::Timeout, CaptureFailure::TimedOut),

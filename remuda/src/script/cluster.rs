@@ -1,7 +1,9 @@
 //! Lua cluster discovery and typed Butler cluster operations.
 
-use crate::cluster::{self, ClusterSnapshot, NodeState};
-use crate::cluster_api::{pinned_instance, resolve_call, ResolvedCall};
+use crate::cluster;
+use crate::cluster::membership::nodes::ClusterSnapshot;
+use crate::cluster::membership::registry::NodeState;
+use crate::cluster::queries::{pinned_instance, resolve_call, ResolvedCall};
 use crate::terminal::text::{is_terminal_control, strip_terminal_controls};
 use mlua::{Lua, Table, Value};
 use remuda_core::protocol::{Request, Response};
@@ -135,7 +137,7 @@ fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
             if serde_json::to_vec(&request)
                 .map_err(mlua::Error::external)?
                 .len()
-                > crate::net::listener::MAX_CLUSTER_REQUEST_BYTES
+                > crate::cluster::transport::listener::MAX_CLUSTER_REQUEST_BYTES
             {
                 return Err(mlua::Error::runtime(
                     "Butler message exceeds the cluster frame limit",
@@ -253,7 +255,7 @@ pub fn rows(snapshot: &ClusterSnapshot) -> Vec<NodeRow> {
                 .map(|alias| strip_terminal_controls(alias).into_owned())
                 .filter(|alias| !alias.is_empty());
             NodeRow {
-                id: cluster::node_label(&entry.node_fp),
+                id: cluster::membership::addressing::node_label(&entry.node_fp),
                 fingerprint: entry.node_fp.clone(),
                 alias,
                 state: "admitted",
@@ -269,7 +271,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     cluster_table.set(
         "nodes",
         lua.create_function(|lua, ()| -> mlua::Result<(Value, Option<String>)> {
-            let snapshot = match cluster::snapshot() {
+            let snapshot = match cluster::membership::nodes::snapshot() {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => return Ok((Value::Nil, Some("no_cluster".to_owned()))),
                 Err(_) => return Ok((Value::Nil, Some("cluster_state_unreadable".to_owned()))),
@@ -297,8 +299,8 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::registry::{AuthorizedNode, Registry};
-    use crate::cluster::NodeIdentity;
+    use crate::cluster::identity::NodeIdentity;
+    use crate::cluster::membership::registry::{AuthorizedNode, Registry};
     use std::collections::BTreeMap;
 
     fn entry(fingerprint: &str, state: NodeState) -> AuthorizedNode {
@@ -344,7 +346,10 @@ mod tests {
         );
         let rows = rows(&snapshot);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].id, cluster::node_label("SHA256:self"));
+        assert_eq!(
+            rows[0].id,
+            cluster::membership::addressing::node_label("SHA256:self")
+        );
         assert!(rows[0].self_node);
         assert_eq!(rows[0].alias, None);
         assert_eq!(rows[1].alias.as_deref(), Some("studio"));

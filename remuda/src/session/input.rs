@@ -11,6 +11,9 @@ use remuda_core::{
 };
 use std::{io, path::PathBuf, time::Duration};
 
+/// Shared guidance for input writes refused because the session is busy.
+pub const BUSY_RETRY_MESSAGE: &str = "session input is busy; nothing was written, retry\nNext: wait for the previous write to finish (see it with remuda capture NAME), then run the command again.";
+
 pub const MAX_BATCH: usize = crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
 
 /// A transport must make exactly one attempt and must not log input bytes.
@@ -39,7 +42,7 @@ impl PeerInput {
 }
 impl InputTransport for PeerInput {
     fn send(&mut self, request: &Request) -> io::Result<Response> {
-        use crate::cluster_api::{resolve_call, ResolvedCall};
+        use crate::cluster::queries::{resolve_call, ResolvedCall};
         let ResolvedCall::Remote {
             fingerprint,
             address,
@@ -52,7 +55,7 @@ impl InputTransport for PeerInput {
             return Err(io::Error::other("peer identity changed"));
         }
         let private = crate::cluster::identity::load_static_private_key()?;
-        crate::net::cluster_client::ClusterClient::system()
+        crate::cluster::remote::ClusterClient::system()
             .request(address, &pinned_static_key, &private, request)
             .map_err(io::Error::other)
     }

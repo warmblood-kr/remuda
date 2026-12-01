@@ -295,12 +295,16 @@ fn gui_peer_list_worker_reads_pinned_peer_and_reports_offline() {
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda::cluster::{encoding, AuthorizedNode, NodeState, Registry, ResolvedTarget};
+use remuda::cluster::identity::encoding;
+use remuda::cluster::membership::addressing::ResolvedTarget;
+use remuda::cluster::membership::registry::AuthorizedNode;
+use remuda::cluster::membership::registry::NodeState;
+use remuda::cluster::membership::registry::Registry;
+use remuda::cluster::remote::{ClientTimeouts, ClusterClient};
 use remuda::cluster_remote::{
     ClusterRemoteTransport, RemotePoller, RemoteSource, RemoteState, RemoteTarget,
 };
-use remuda::net::cluster_client::{ClientTimeouts, ClusterClient};
-use remuda::SystemWallClock;
+use remuda::platform::clock::SystemWallClock;
 use remuda_core::protocol::{Request, Response};
 use std::fs;
 use std::io::{Read, Write};
@@ -724,7 +728,9 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     assert!(!state.join("remuda/cluster").exists());
 }
 
-use remuda::net::browser::{Client as BrowserClient, DocumentRequest, Operation, Outcome, Reply};
+use remuda::cluster::operator::browser::{
+    Client as BrowserClient, DocumentRequest, Operation, Outcome, Reply,
+};
 
 const LIVE_SOURCE_URI: &str = "remuda:///source/live.md";
 const RELAY_DOCUMENT: &str = "remuda:///pilot/design.md";
@@ -733,7 +739,9 @@ const RELAY_SOURCE: &str = "# Isolated design
 
 fn browser_test_key() -> snow::Keypair {
     let params = "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    remuda::noise::builder(params).generate_keypair().unwrap()
+    remuda::cluster::transport::noise::builder(params)
+        .generate_keypair()
+        .unwrap()
 }
 
 fn set_browser_policy(node: &mut Node, policy: serde_json::Value) {
@@ -984,7 +992,7 @@ impl BrowserRelayFixture {
         assert!(matches!(
             self.sink
                 .read_source(&self.ingress.fingerprint(), linked.as_str()),
-            Err(remuda::net::browser::DriveReadError::Denied)
+            Err(remuda::cluster::operator::browser::DriveReadError::Denied)
         ));
         fs::write(self.egress.root.join("live.md"), "updated source bytes").unwrap();
         assert_eq!(
@@ -993,7 +1001,7 @@ impl BrowserRelayFixture {
         );
         assert!(matches!(
             self.direct.read_file(LIVE_SOURCE_URI),
-            Err(remuda::net::browser::DriveReadError::Denied)
+            Err(remuda::cluster::operator::browser::DriveReadError::Denied)
         ));
         assert!(self.unauthorized.read_file(LIVE_SOURCE_URI).is_err());
     }
@@ -1113,7 +1121,7 @@ impl BrowserRelayFixture {
 #[test]
 #[ignore = "run by the isolated two-node file-link fixture"]
 fn linked_source_fixture_client() {
-    use remuda::net::browser::{read_cluster_source, DriveReadError};
+    use remuda::cluster::operator::browser::{read_cluster_source, DriveReadError};
     let node = std::env::var("REMUDA_LINK_FIXTURE_NODE").unwrap();
     let file = PathBuf::from(std::env::var_os("REMUDA_LINK_FIXTURE_FILE").unwrap());
     let uri = url::Url::from_file_path(&file).unwrap();
@@ -1373,7 +1381,7 @@ fn workdir_document_publication_reaches_the_browser_with_its_verified_origin() {
         }
         remote.request(address, &source.public, &fixture.egress.private, &operation)
     };
-    let bytes = remuda::net::browser::read_session_file_using(
+    let bytes = remuda::cluster::operator::browser::read_session_file_using(
         &origin.session,
         &origin.instance_id,
         &request.uri,
@@ -1546,7 +1554,7 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     let herd_subscriber = ssh_document_subscriber(&requests, 0);
     tui.writer.write_all(b"\x1b[17~").unwrap();
     tui.wait_for(
-        &remuda::cluster::node_label(&peer.fingerprint()),
+        &remuda::cluster::membership::addressing::node_label(&peer.fingerprint()),
         Duration::from_secs(6),
     );
     let cluster_subscriber =
@@ -2121,7 +2129,7 @@ fn remote_tui_click_opens_new_session_workdir_file_then_honors_opt_out() {
         output.read_line(&mut line).unwrap();
         serde_json::from_str::<Response>(&line)
     };
-    use remuda::net::browser::{read_session_file_using, DriveReadError};
+    use remuda::cluster::operator::browser::{read_session_file_using, DriveReadError};
     let uri = file.as_str();
     let outside = fixture.egress.root.join("outside.md");
     fs::write(&outside, b"private").unwrap();
@@ -2204,7 +2212,8 @@ fn real_remote_tui_paints_the_selected_remote_session_screen() {
     )
     .unwrap();
 
-    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let server_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2345,7 +2354,8 @@ fn real_remote_tui_frames_start_each_row_at_column_zero_at_wide_and_narrow_sizes
     )
     .unwrap();
 
-    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let server_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     for cols in [80, 40] {
         let mut tui = RemoteTui::start_at_size(&client_node, None, cols, 24);
         tui.wait_for(&server_label, Duration::from_secs(10));
@@ -2385,7 +2395,8 @@ fn real_ctrl_backslash_byte_returns_from_remote_composer_to_tree() {
     )
     .unwrap();
 
-    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let server_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2440,7 +2451,8 @@ fn real_remote_keys_mode_forwards_character_escape_and_ctrl_c() {
     )
     .unwrap();
 
-    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let server_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2507,7 +2519,8 @@ fn real_remote_keys_mode_holds_multiline_paste_until_its_end() {
     )
     .unwrap();
 
-    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let server_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2595,7 +2608,8 @@ fn real_remote_keys_mode_allows_input_when_cluster_control_off() {
     )
     .unwrap();
 
-    let server_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let server_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     let mut tui = RemoteTui::start(&client_node, None);
     tui.wait_for(&server_label, Duration::from_secs(10));
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
@@ -2788,7 +2802,7 @@ fn selected_remote_sync_keeps_last_screen_offline_and_resumes_after_listener_res
             })
         },
     ));
-    let label = remuda::cluster::node_label(&server_node.fingerprint());
+    let label = remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     let target = RemoteTarget {
         name: label.clone(),
         registry_key: server_node.fingerprint(),
@@ -2915,7 +2929,7 @@ fn hosted_remote_reconnect_preserves_instance_and_rejects_stale_close() {
     ));
     let fingerprint = server_node.fingerprint();
     let target = RemoteTarget {
-        name: remuda::cluster::node_label(&fingerprint),
+        name: remuda::cluster::membership::addressing::node_label(&fingerprint),
         registry_key: fingerprint.clone(),
         addr_override: Some(address),
     };
@@ -3181,7 +3195,7 @@ fn selected_remote_session_with_hangul_text_syncs_within_the_frame_limit() {
         },
     ));
     let target = RemoteTarget {
-        name: remuda::cluster::node_label(&server_node.fingerprint()),
+        name: remuda::cluster::membership::addressing::node_label(&server_node.fingerprint()),
         registry_key: server_node.fingerprint(),
         addr_override: Some(address),
     };
@@ -3243,7 +3257,7 @@ fn selected_remote_session_shows_a_change_soon_after_the_previous_one() {
         },
     ));
     let target = RemoteTarget {
-        name: remuda::cluster::node_label(&server_node.fingerprint()),
+        name: remuda::cluster::membership::addressing::node_label(&server_node.fingerprint()),
         registry_key: server_node.fingerprint(),
         addr_override: Some(address),
     };
@@ -3305,7 +3319,7 @@ fn switching_away_from_a_quiet_selected_session_does_not_wait_out_its_sync() {
         },
     ));
     let target = RemoteTarget {
-        name: remuda::cluster::node_label(&server_node.fingerprint()),
+        name: remuda::cluster::membership::addressing::node_label(&server_node.fingerprint()),
         registry_key: server_node.fingerprint(),
         addr_override: Some(address),
     };
@@ -3504,10 +3518,10 @@ fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
 // Keep issuance, outage, the selected operation and the final revocation in one fixture.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 fn ipad_operator_standby_case(terminal: bool, documents: bool) {
-    use remuda::cluster::join_line::OperatorJoinLine;
+    use remuda::cluster::membership::invitation::OperatorJoinLine;
+    use remuda::cluster::membership::join::{self, ClientTerminalTarget};
+    use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
     use remuda::cluster::operator_grant::{OperatorGrantPermission, OperatorGrantUpdate};
-    use remuda::net::join::{self, ClientTerminalTarget};
-    use remuda::net::paired_workspace::{PairedConnection, PairedProfile};
     use remuda_core::WallClock;
 
     let mut primary = Node::start("ipad-primary");
@@ -3935,7 +3949,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     )
     .is_err());
     if let Some((connection, bound, uri, body)) = &paired_file {
-        use remuda::net::browser::DriveReadError;
+        use remuda::cluster::operator::browser::DriveReadError;
 
         assert_eq!(
             bound.read_session_file(uri.as_str()).unwrap(),
@@ -4035,7 +4049,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert!(matches!(submit(&input), Response::Error(_)));
     }
     {
-        use remuda::net::browser::{DriveReadError, Operation, Reply};
+        use remuda::cluster::operator::browser::{DriveReadError, Operation, Reply};
         use std::os::unix::fs::OpenOptionsExt;
         let file = standby.root.join("drive.md");
         let drive_body = b"# Standby document\n".repeat(2048);
@@ -4098,9 +4112,10 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             outcome: Outcome::Displayed,
         };
         assert_eq!(
-            remuda::net::browser::read_workspace_open_document(open_uri, |operation| {
-                open_request(primary_invite.issuer_addr, &operation)
-            })
+            remuda::cluster::operator::browser::read_workspace_open_document(
+                open_uri,
+                |operation| { open_request(primary_invite.issuer_addr, &operation) }
+            )
             .unwrap(),
             b"# Operator document",
         );
@@ -4155,9 +4170,9 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 #[test]
 #[allow(clippy::too_many_lines)] // Legacy connection, terminal and document share the fixture.
 fn ipad_pairing_can_open_peer_terminal_and_document() {
-    use remuda::cluster::join_line::JoinLine;
-    use remuda::net::join;
-    use remuda::net::paired_workspace::{PairedConnection, PairedProfile};
+    use remuda::cluster::membership::invitation::JoinLine;
+    use remuda::cluster::membership::join;
+    use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
     use remuda_core::WallClock;
 
     let gateway = Node::start("ipad-gateway");
@@ -4247,7 +4262,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
-    use remuda::net::browser::Reply;
+    use remuda::cluster::operator::browser::Reply;
     let listing = |directory| connection.list_drive(directory, None).unwrap();
     assert!(matches!(listing(None), Reply::Denied));
     let file_path = gateway.root.join("drive.md");
@@ -4303,9 +4318,9 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
 }
 
 fn check_paired_session(
-    connection: &remuda::net::paired_workspace::PairedConnection,
+    connection: &remuda::cluster::operator::pairing::PairedConnection,
     fingerprint: &str,
-    session: &remuda::net::join::ClientSession,
+    session: &remuda::cluster::membership::join::ClientSession,
     url: &url::Url,
 ) {
     use remuda::strict_input::InputTransport;
@@ -4657,8 +4672,10 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
     );
     let target = format!("{}/proof", server_node.fingerprint());
     let tui = RemoteTui::start_at_size(&client_node, Some(&target), 58, 34);
-    let client_node_label = remuda::cluster::node_label(&client_node.fingerprint());
-    let server_node_label = remuda::cluster::node_label(&server_node.fingerprint());
+    let client_node_label =
+        remuda::cluster::membership::addressing::node_label(&client_node.fingerprint());
+    let server_node_label =
+        remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
     tui.wait_for(
         &format!("Led by {client_node_label} / remote-lead"),
         Duration::from_secs(8),
@@ -5329,7 +5346,8 @@ fn malicious_duplicate_names_never_close_or_focus_an_ambiguous_instance() {
             if reader.read_exact(&mut body).is_err() {
                 continue;
             }
-            let Ok(opened) = remuda::net::frame::open_request(&peer_private, &body) else {
+            let Ok(opened) = remuda::cluster::transport::frame::open_request(&peer_private, &body)
+            else {
                 continue;
             };
             let Ok(request) = serde_json::from_slice::<Request>(&opened.payload) else {
@@ -5373,9 +5391,11 @@ fn malicious_duplicate_names_never_close_or_focus_an_ambiguous_instance() {
                 Request::RenderedSessionList { .. } => Response::Error("unsupported".into()),
                 _ => Response::Ok,
             };
-            let body =
-                remuda::net::frame::seal_response(opened, &serde_json::to_vec(&response).unwrap())
-                    .unwrap();
+            let body = remuda::cluster::transport::frame::seal_response(
+                opened,
+                &serde_json::to_vec(&response).unwrap(),
+            )
+            .unwrap();
             let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
             let _ = stream.write_all(header.as_bytes());
             let _ = stream.write_all(&body);
@@ -5687,10 +5707,10 @@ fn strict_input_peer_process() {
     let instance = std::env::var("STRICT_TEST_INSTANCE").unwrap();
     let expected = std::env::var("STRICT_TEST_EXPECT").unwrap();
     if expected == "revoked" {
-        assert!(remuda::cluster_api::resolve_call(&fp, None).is_err());
+        assert!(remuda::cluster::queries::resolve_call(&fp, None).is_err());
     } else {
         assert!(
-            matches!(remuda::cluster_api::resolve_call(&fp, None), Ok(remuda::cluster_api::ResolvedCall::Remote { fingerprint, .. }) if fingerprint == fp)
+            matches!(remuda::cluster::queries::resolve_call(&fp, None), Ok(remuda::cluster::queries::ResolvedCall::Remote { fingerprint, .. }) if fingerprint == fp)
         );
     }
     let mut input =
@@ -5771,7 +5791,7 @@ fn verify_rejected_peers(
     // Keep fingerprint/key consistent, but point this valid different pin at
     // the real server endpoint: authenticated Noise must reject the mismatch.
     let params = "Noise_KK_25519_ChaChaPoly_SHA256".parse().unwrap();
-    let wrong_key = remuda::noise::builder(params)
+    let wrong_key = remuda::cluster::transport::noise::builder(params)
         .generate_keypair()
         .unwrap()
         .public;
@@ -6312,7 +6332,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         assert_eq!(request.origin.as_ref().unwrap().session, "writer");
         assert_eq!(request.uri, uri);
         let mut renewed = Instant::now();
-        let bytes = remuda::net::browser::read_workspace_open_document(uri, |op| {
+        let bytes = remuda::cluster::operator::browser::read_workspace_open_document(uri, |op| {
             if renewed.elapsed() >= Duration::from_secs(1) {
                 assert!(matches!(send(poll()), Reply::Event(Some(event)) if event == request));
                 renewed = Instant::now();
@@ -6726,7 +6746,8 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
             .unwrap()
             .success());
         let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
-        let receiver_label = remuda::cluster::node_label(&receiver.fingerprint());
+        let receiver_label =
+            remuda::cluster::membership::addressing::node_label(&receiver.fingerprint());
         let script = format!(
             "while read -r action; do case \"$action\" in send) {command} send 'butler@{receiver_label}' '안녕하세요 from fixture' > '{}'/result 2>&1;; inbox) {command} inbox >> '{}'/inbox 2>&1;; esac; done",
             node.root.display(), node.root.display()

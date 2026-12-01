@@ -71,7 +71,7 @@ fn list(lua: &Lua, prefix: &str) -> Result<Table, mlua::Result<VfsError>> {
 }
 
 fn writer() -> Result<String, VfsError> {
-    match crate::cluster::nodes()? {
+    match crate::cluster::membership::nodes::load()? {
         Some((identity, _)) => Ok(identity.node_fp),
         None => Err(VfsError::new(
             VfsErrorKind::NoCluster,

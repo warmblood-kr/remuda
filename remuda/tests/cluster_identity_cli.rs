@@ -116,8 +116,9 @@ fn init_and_status_never_print_private_key_material() {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     assert!(!String::from_utf8_lossy(&transcript).contains(&hex));
-    assert!(!String::from_utf8_lossy(&transcript)
-        .contains(&remuda::cluster::encoding::encode_base64(&key[..32])));
+    assert!(!String::from_utf8_lossy(&transcript).contains(
+        &remuda::cluster::identity::encoding::encode_base64(&key[..32])
+    ));
     drop(daemon);
     let _ = fs::remove_dir_all(root);
 }

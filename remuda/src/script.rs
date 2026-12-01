@@ -1047,7 +1047,7 @@ fn new_request(
     Request::NewWithInstance {
         name,
         command: argv.unwrap_or_default(),
-        size: crate::terminal_size(),
+        size: crate::terminal::terminal_size(),
         cwd,
         env,
         remote_input_disabled,
@@ -2826,7 +2826,9 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
         Response::WrongInstance => Err(mlua::Error::runtime("session instance changed")),
         Response::RateLimited => Err(mlua::Error::runtime("session input rate limit exceeded")),
         Response::SyncAtCapacity => Err(mlua::Error::runtime("Sync is at capacity; retry shortly")),
-        Response::Busy => Err(mlua::Error::runtime(crate::BUSY_RETRY_MESSAGE)),
+        Response::Busy => Err(mlua::Error::runtime(
+            crate::session::input::BUSY_RETRY_MESSAGE,
+        )),
         Response::WriteTimeout => Err(mlua::Error::runtime(
             "session PTY write timed out; delivery may be partial or late",
         )),

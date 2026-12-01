@@ -1,7 +1,7 @@
 //! A paired client's authenticated workspace. Enrollment and secure key
 //! storage are provided by the host. All adapters share one live gateway lease.
 
-use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
+use crate::cluster::membership::invitation::{JoinLine, OperatorJoinLine};
 use crate::cluster::membership::join::{
     self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
 };
@@ -214,7 +214,7 @@ impl PairedConnection {
         let expected = self.0.profile.standby_fingerprint.clone().or_else(|| {
             standby
                 .as_ref()
-                .map(|gateway| crate::cluster::encoding::fingerprint(&gateway.public_key))
+                .map(|gateway| crate::cluster::identity::encoding::fingerprint(&gateway.public_key))
         })?;
         let now = self.0.clock.unix_seconds();
         if standby.is_some_and(|gateway| gateway.expires_at > now.saturating_add(90)) {
@@ -501,7 +501,7 @@ fn timestamp(clock: &dyn WallClock) -> io::Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::encoding::encode_base64;
+    use crate::cluster::identity::encoding::encode_base64;
     use crate::drive::store::sha256_hex;
     use remuda_core::clock::ManualWallClock;
     use std::sync::atomic::AtomicUsize;

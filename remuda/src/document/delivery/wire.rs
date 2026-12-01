@@ -1,7 +1,7 @@
 //! IPC compatibility for workspace document requests and replies.
 
 use super::{valid_id, Delivery, DocumentRequest, Receipt};
-use crate::net::browser::{self, Operation, Reply};
+use crate::cluster::operator::browser::{self, Operation, Reply};
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
 use std::io;
 use std::path::Path;
@@ -70,22 +70,23 @@ pub(crate) fn respond_operator(
 fn respond(delivery: &Mutex<Delivery>, operation: WorkspaceDocumentOp) -> Response {
     let answer = match operation {
         WorkspaceDocumentOp::Peers => {
-            let peers = crate::cluster::nodes().ok().flatten().map_or_else(
-                Vec::new,
-                |(local, registry)| {
+            let peers = crate::cluster::membership::nodes::load()
+                .ok()
+                .flatten()
+                .map_or_else(Vec::new, |(local, registry)| {
                     registry
                         .authorized_nodes
                         .into_iter()
                         .filter(|peer| {
                             peer.node_fp != local.node_fp
                                 && peer.endpoint.is_some()
-                                && peer.state == crate::cluster::registry::NodeState::Admitted
+                                && peer.state
+                                    == crate::cluster::membership::registry::NodeState::Admitted
                         })
                         .take(16)
                         .map(|peer| peer.node_fp)
                         .collect()
-                },
-            );
+                });
             Reply::WorkspacePeers(peers)
         }
         WorkspaceDocumentOp::List { directory, after } => {

@@ -1,6 +1,6 @@
-use remuda::cluster::join_line::JoinLine;
+use remuda::cluster::membership::invitation::JoinLine;
 #[cfg(not(windows))]
-use remuda::cluster::join_token::JoinTokenStore;
+use remuda::cluster::membership::join_token::JoinTokenStore;
 #[cfg(not(windows))]
 use remuda_core::{ManualWallClock, WallClock};
 #[cfg(not(windows))]
@@ -53,7 +53,7 @@ fn fingerprint(public_key: &[u8]) -> String {
     hash.result(&mut digest);
     format!(
         "SHA256:{}",
-        remuda::cluster::encoding::encode_base64(&digest).trim_end_matches('=')
+        remuda::cluster::identity::encoding::encode_base64(&digest).trim_end_matches('=')
     )
 }
 
@@ -134,7 +134,7 @@ fn join_token_rejects_expired_and_unknown_values() {
     let store = JoinTokenStore::open_at(&dir, clock.clone()).unwrap();
     let minted = store.mint().unwrap();
     assert!(store.verify_and_consume("unknown").is_err());
-    let well_formed_but_unknown = remuda::cluster::encoding::encode_base64(&[9; 32]);
+    let well_formed_but_unknown = remuda::cluster::identity::encoding::encode_base64(&[9; 32]);
     assert!(store.verify_and_consume(&well_formed_but_unknown).is_err());
     clock.advance(Duration::from_secs(600));
     assert!(store.verify_and_consume(&minted.token).is_err());
@@ -302,7 +302,7 @@ fn join_line_round_trips_ipv4_and_ipv6() {
         issuer_addr: "[fd00::1]:443".parse().unwrap(),
         issuer_fingerprint: fingerprint(&[7; 32]),
         issuer_static_pubkey: [7; 32],
-        token: Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+        token: Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(&[9; 32])),
     };
     assert_eq!(JoinLine::decode(&line.encode().unwrap()).unwrap(), line);
     assert!(!format!("{line:?}").contains(line.token.as_str()));
@@ -310,7 +310,7 @@ fn join_line_round_trips_ipv4_and_ipv6() {
         issuer_addr: "10.0.0.1:443".parse().unwrap(),
         issuer_fingerprint: fingerprint(&[7; 32]),
         issuer_static_pubkey: [7; 32],
-        token: Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+        token: Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(&[9; 32])),
     };
     assert_eq!(JoinLine::decode(&ipv4.encode().unwrap()).unwrap(), ipv4);
 }
@@ -320,8 +320,8 @@ fn join_line_rejects_bad_fields_and_noncanonical_keys() {
     let valid = format!(
         "remuda-join-v1 10.0.0.1:443 {} {} {}",
         fingerprint(&[7; 32]),
-        remuda::cluster::encoding::encode_base64(&[7; 32]),
-        remuda::cluster::encoding::encode_base64(&[9; 32])
+        remuda::cluster::identity::encoding::encode_base64(&[7; 32]),
+        remuda::cluster::identity::encoding::encode_base64(&[9; 32])
     );
     for invalid in [
         "remuda-join-v1 10.0.0.1:443",
@@ -339,8 +339,8 @@ fn join_line_rejects_bad_fields_and_noncanonical_keys() {
 
 #[test]
 fn join_line_rejects_noncanonical_or_nonunicast_endpoints() {
-    let key = remuda::cluster::encoding::encode_base64(&[7; 32]);
-    let token = remuda::cluster::encoding::encode_base64(&[9; 32]);
+    let key = remuda::cluster::identity::encoding::encode_base64(&[7; 32]);
+    let token = remuda::cluster::identity::encoding::encode_base64(&[9; 32]);
     for address in [
         "10.0.0.1:0443",
         "224.0.0.1:443",
@@ -361,8 +361,8 @@ fn join_line_rejects_all_zero_static_key() {
     let invalid = format!(
         "remuda-join-v1 10.0.0.1:443 {} {} {}",
         fingerprint(&[0; 32]),
-        remuda::cluster::encoding::encode_base64(&[0; 32]),
-        remuda::cluster::encoding::encode_base64(&[9; 32])
+        remuda::cluster::identity::encoding::encode_base64(&[0; 32]),
+        remuda::cluster::identity::encoding::encode_base64(&[9; 32])
     );
     assert!(JoinLine::decode(&invalid).is_err());
 }
@@ -374,23 +374,25 @@ fn join_line_rejects_known_low_order_static_key() {
     let invalid = format!(
         "remuda-join-v1 10.0.0.1:443 {} {} {}",
         fingerprint(&low_order),
-        remuda::cluster::encoding::encode_base64(&low_order),
-        remuda::cluster::encoding::encode_base64(&[9; 32])
+        remuda::cluster::identity::encoding::encode_base64(&low_order),
+        remuda::cluster::identity::encoding::encode_base64(&[9; 32])
     );
     assert!(JoinLine::decode(&invalid).is_err());
 }
 
 #[test]
 fn join_line_pin_check_matches_and_rejects_mismatch() {
-    let keypair = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let keypair = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let expected_fp = fingerprint(&keypair.public);
     let line = JoinLine {
         issuer_addr: "10.0.0.1:443".parse().unwrap(),
         issuer_fingerprint: expected_fp.clone(),
         issuer_static_pubkey: keypair.public.as_slice().try_into().unwrap(),
-        token: Zeroizing::new(remuda::cluster::encoding::encode_base64(&[9; 32])),
+        token: Zeroizing::new(remuda::cluster::identity::encoding::encode_base64(&[9; 32])),
     };
     assert!(line.verify_pin(&expected_fp).is_ok());
     let error = line.verify_pin("SHA256:wrong").unwrap_err();
@@ -405,8 +407,8 @@ fn join_line_rejects_fingerprint_that_does_not_match_key() {
     let line = format!(
         "remuda-join-v1 10.0.0.1:443 {} {} {}",
         fingerprint(&[8; 32]),
-        remuda::cluster::encoding::encode_base64(&[7; 32]),
-        remuda::cluster::encoding::encode_base64(&[9; 32])
+        remuda::cluster::identity::encoding::encode_base64(&[7; 32]),
+        remuda::cluster::identity::encoding::encode_base64(&[9; 32])
     );
     let error = JoinLine::decode(&line).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);

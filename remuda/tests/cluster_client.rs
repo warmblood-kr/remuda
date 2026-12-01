@@ -3,8 +3,11 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda::cluster::{encoding, AuthorizedNode, NodeState, Registry};
-use remuda::net::cluster_client::{ClientError, ClientTimeouts, ClusterClient};
+use remuda::cluster::identity::encoding;
+use remuda::cluster::membership::registry::AuthorizedNode;
+use remuda::cluster::membership::registry::NodeState;
+use remuda::cluster::membership::registry::Registry;
+use remuda::cluster::remote::{ClientError, ClientTimeouts, ClusterClient};
 use remuda_core::clock::ManualWallClock;
 use remuda_core::protocol::{Request, Response};
 use std::fs;
@@ -142,8 +145,8 @@ fn pair() -> (PrivateNode, PrivateNode) {
             node_fp: node.fingerprint(),
             static_pubkey: encoding::encode_base64(&node.public),
             delivered_by: None,
-            format_major: remuda::cluster::registry::REGISTRY_FORMAT_MAJOR,
-            format_minor: remuda::cluster::registry::REGISTRY_FORMAT_MINOR,
+            format_major: remuda::cluster::membership::registry::REGISTRY_FORMAT_MAJOR,
+            format_minor: remuda::cluster::membership::registry::REGISTRY_FORMAT_MINOR,
             optional_fields: std::collections::BTreeMap::new(),
             endpoint: None,
             state: NodeState::Admitted,
@@ -225,9 +228,11 @@ fn client_wrong_pinned_key_fails_as_crypto() {
     let (client_node, server) = pair();
     let (_listener, address) = start_listener(&server);
     let (proxy_address, captured) = capture_proxy(address);
-    let wrong = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let wrong = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let input = Request::Input {
         name: "dev".into(),
         instance_id: "instance".into(),
@@ -275,9 +280,11 @@ fn test_server(
 ) -> (SocketAddr, snow::Keypair, std::thread::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
@@ -365,9 +372,11 @@ fn response_test_client() -> ClusterClient {
 #[test]
 fn client_obeys_total_timeout() {
     let (address, responder, task) = test_server(Vec::new(), Duration::from_millis(400));
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let started = Instant::now();
     let result = short_client().request(
         address,
@@ -388,9 +397,11 @@ fn client_obeys_total_timeout() {
 fn client_rejects_plaintext_200_as_crypto() {
     let (address, responder, task) =
         test_server(http_response(br#"{"Sessions":[]}"#), Duration::ZERO);
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -405,22 +416,26 @@ fn client_rejects_plaintext_200_as_crypto() {
 fn client_rejects_a_tampered_noise_message_two() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let request = read_request_body(&stream);
-        let opened = remuda::net::frame::open_request(&private, &request).unwrap();
+        let opened = remuda::cluster::transport::frame::open_request(&private, &request).unwrap();
         let payload = serde_json::to_vec(&Response::Sessions(Vec::new())).unwrap();
-        let mut body = remuda::net::frame::seal_response(opened, &payload).unwrap();
+        let mut body = remuda::cluster::transport::frame::seal_response(opened, &payload).unwrap();
         *body.last_mut().unwrap() ^= 1;
         stream.write_all(&http_response(&body)).unwrap();
     });
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -433,9 +448,11 @@ fn client_rejects_a_tampered_noise_message_two() {
 
 #[test]
 fn client_rejects_a_low_order_pinned_key_before_connecting() {
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let address = "127.0.0.1:9".parse().unwrap();
     let result = short_client().request(address, &[0; 32], &initiator.private, &Request::List);
     assert!(matches!(result, Err(ClientError::Crypto)), "{result:?}");
@@ -446,12 +463,16 @@ fn client_reports_a_peer_that_is_not_listening() {
     let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
-    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let result = short_client().request(
         address,
         &responder.public,
@@ -465,9 +486,11 @@ fn client_reports_a_peer_that_is_not_listening() {
 fn client_uses_the_injected_wall_clock_for_msg1() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let responder_private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -489,10 +512,12 @@ fn client_uses_the_injected_wall_clock_for_msg1() {
         }
         let mut body = vec![0; content_length];
         reader.read_exact(&mut body).unwrap();
-        let opened = remuda::net::frame::open_request(&responder_private, &body).unwrap();
+        let opened =
+            remuda::cluster::transport::frame::open_request(&responder_private, &body).unwrap();
         let timestamp = opened.timestamp_seconds;
         let response = serde_json::to_vec(&Response::Sessions(Vec::new())).unwrap();
-        let encrypted = remuda::net::frame::seal_response(opened, &response).unwrap();
+        let encrypted =
+            remuda::cluster::transport::frame::seal_response(opened, &response).unwrap();
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -504,9 +529,11 @@ fn client_uses_the_injected_wall_clock_for_msg1() {
     });
     let clock = std::sync::Arc::new(ManualWallClock::new(123_456));
     let client = ClusterClient::new(clock);
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let result = client.request(
         address,
         &responder.public,
@@ -526,9 +553,11 @@ fn client_rejects_oversized_response() {
         b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n".to_vec(),
         Duration::ZERO,
     );
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -548,9 +577,11 @@ fn client_rejects_a_real_oversized_response_body_before_reading_it() {
         b"HTTP/1.1 200 OK\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n".to_vec();
     response.extend(std::iter::repeat_n(b'x', 70_000));
     let (address, responder, task) = test_server(response, Duration::ZERO);
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let result = response_test_client().request(
         address,
         &responder.public,
@@ -568,9 +599,11 @@ fn client_rejects_a_real_oversized_response_body_before_reading_it() {
 fn client_total_deadline_wins_over_a_slow_drip_below_the_read_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
@@ -582,9 +615,11 @@ fn client_total_deadline_wins_over_a_slow_drip_below_the_read_timeout() {
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let client = ClusterClient::with_timeouts(
         std::sync::Arc::new(ManualWallClock::new(1_800_000_000)),
         ClientTimeouts {
@@ -612,13 +647,15 @@ fn client_total_deadline_wins_over_a_slow_drip_below_the_read_timeout() {
 /// Fake peer: reads the request (returned for header checks), then streams `respond(opened)` in small pieces.
 fn streaming_server(
     pace: Duration,
-    respond: impl FnOnce(remuda::net::frame::OpenedRequest) -> Vec<u8> + Send + 'static,
+    respond: impl FnOnce(remuda::cluster::transport::frame::OpenedRequest) -> Vec<u8> + Send + 'static,
 ) -> (SocketAddr, snow::Keypair, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let responder = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let responder = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     let private = responder.private.clone();
     let task = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -640,7 +677,7 @@ fn streaming_server(
         }
         raw.resize(length, 0);
         reader.read_exact(&mut raw).unwrap();
-        let opened = remuda::net::frame::open_request(&private, &raw).unwrap();
+        let opened = remuda::cluster::transport::frame::open_request(&private, &raw).unwrap();
         let body = respond(opened);
         let _ = stream.write_all(&http_response_head(body.len()));
         for piece in body.chunks(7_000) {
@@ -665,9 +702,11 @@ fn call(
     address: SocketAddr,
     responder: &snow::Keypair,
 ) -> Result<Response, ClientError> {
-    let initiator = remuda::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-        .generate_keypair()
-        .unwrap();
+    let initiator = remuda::cluster::transport::noise::builder(
+        "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+    )
+    .generate_keypair()
+    .unwrap();
     client.request(
         address,
         &responder.public,
@@ -686,7 +725,7 @@ fn big_sessions_json(min_len: usize) -> Vec<u8> {
 #[test]
 fn client_sends_chunked_header_and_decodes_v1_reply() {
     let (address, responder, task) = streaming_server(Duration::ZERO, |opened| {
-        remuda::net::frame::seal_response(opened, br#"{"Sessions":[]}"#).unwrap()
+        remuda::cluster::transport::frame::seal_response(opened, br#"{"Sessions":[]}"#).unwrap()
     });
     let result = call(&response_test_client(), address, &responder);
     let head = task.join().unwrap();
@@ -698,7 +737,11 @@ fn client_sends_chunked_header_and_decodes_v1_reply() {
 fn client_reads_v2_replies_of_1mib_and_4mib_streamed_in_pieces() {
     for len in [1 << 20, 4 << 20] {
         let (address, responder, task) = streaming_server(Duration::ZERO, move |opened| {
-            remuda::net::frame::seal_response_chunked(opened, &big_sessions_json(len - 2)).unwrap()
+            remuda::cluster::transport::frame::seal_response_chunked(
+                opened,
+                &big_sessions_json(len - 2),
+            )
+            .unwrap()
         });
         let result = call(&response_test_client(), address, &responder);
         task.join().unwrap();
@@ -713,7 +756,11 @@ fn client_reads_v2_replies_of_1mib_and_4mib_streamed_in_pieces() {
 #[test]
 fn client_v2_slow_loris_body_hits_the_total_deadline() {
     let (address, responder, task) = streaming_server(Duration::from_millis(100), |opened| {
-        remuda::net::frame::seal_response_chunked(opened, &big_sessions_json(1 << 20)).unwrap()
+        remuda::cluster::transport::frame::seal_response_chunked(
+            opened,
+            &big_sessions_json(1 << 20),
+        )
+        .unwrap()
     });
     let client = ClusterClient::with_timeouts(
         std::sync::Arc::new(ManualWallClock::new(1_800_000_000)),

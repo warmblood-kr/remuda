@@ -10,8 +10,8 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 
-pub(crate) use remuda::ssh_workspace::{BootstrapFailure, AUTHENTICATED_SSH_OPTIONS};
-use remuda::ssh_workspace::{SshInput, SshWorkspace as Workspace};
+pub(crate) use remuda::connection::ssh::{BootstrapFailure, AUTHENTICATED_SSH_OPTIONS};
+use remuda::connection::ssh::{SshInput, SshWorkspace as Workspace};
 
 #[derive(Clone)]
 pub(crate) struct SshWorkspace(Workspace);

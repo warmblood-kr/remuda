@@ -85,8 +85,9 @@ impl PtyInputWriter {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = sync_channel::<WriteTask>(1);
         let state = Arc::new(Mutex::new(WriterState::default()));
-        let clock: Arc<Mutex<Arc<dyn remuda_core::Clock>>> =
-            Arc::new(Mutex::new(Arc::new(crate::SystemClock::new())));
+        let clock: Arc<Mutex<Arc<dyn remuda_core::Clock>>> = Arc::new(Mutex::new(Arc::new(
+            crate::platform::clock::SystemClock::new(),
+        )));
         let worker_state = Arc::clone(&state);
         let worker_clock = Arc::clone(&clock);
         std::thread::Builder::new()

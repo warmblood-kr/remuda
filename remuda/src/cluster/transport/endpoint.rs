@@ -1,6 +1,12 @@
 //! Publish this node's routing hint without changing its membership authority.
 
-use crate::cluster::{encoding, identity, join_line, registry, replication, storage, NodeState};
+use crate::cluster::identity;
+use crate::cluster::identity::encoding;
+use crate::cluster::membership::invitation as join_line;
+use crate::cluster::membership::registry;
+use crate::cluster::membership::registry::NodeState;
+use crate::cluster::membership::replication;
+use crate::cluster::storage;
 use remuda_core::protocol::ListenerStatus;
 use std::{io, net::SocketAddr, path::Path};
 

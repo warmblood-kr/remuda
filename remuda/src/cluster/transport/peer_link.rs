@@ -1,7 +1,7 @@
 //! Executes one request against a peer through an authenticated connection.
 
-use crate::cluster::ResolvedTarget;
-use crate::net::cluster_client::{ClientTimeouts, ClusterClient};
+use crate::cluster::membership::addressing::ResolvedTarget;
+use crate::cluster::remote::{ClientTimeouts, ClusterClient};
 use remuda_core::protocol::{Request, Response};
 use std::io;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ impl NoiseLink {
 impl PeerLink for NoiseLink {
     fn send(&self, request: &Request, timeout: Duration) -> io::Result<Response> {
         ClusterClient::with_timeouts(
-            Arc::new(crate::SystemWallClock::new()),
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
             ClientTimeouts {
                 connect: Duration::from_secs(3),
                 read: timeout,

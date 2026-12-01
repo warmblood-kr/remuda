@@ -2,7 +2,7 @@
 //! remote front over the pinned Noise channel, whose allowlist decides.
 //! Peer I/O runs on background threads so a slow peer never stalls the screen.
 use super::{KeyStream, SessionPort};
-use crate::net::peer_link::{NoiseLink, PeerLink};
+use crate::cluster::transport::peer_link::{NoiseLink, PeerLink};
 use crate::session::preview::CaptureFailure;
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::identity::{
@@ -103,7 +103,7 @@ pub struct RemotePort {
 impl RemotePort {
     /// Resolve NODE (label or fingerprint) to its admitted pin and address.
     pub fn system(node: &str) -> io::Result<Self> {
-        let target = crate::cluster::resolve_target(node, None)?;
+        let target = crate::cluster::membership::addressing::resolve_target(node, None)?;
         let local_static_private = crate::cluster::identity::load_static_private_key()?;
         Ok(Self::with_link(
             node,
@@ -334,7 +334,8 @@ impl SessionPort for RemotePort {
         let Response::Sessions(rows) = self.request(&Request::List)? else {
             return Err(io::Error::other("peer did not return a session list"));
         };
-        let current = crate::cluster_api::pinned_instance(&rows, name).map_err(io::Error::other)?;
+        let current =
+            crate::cluster::queries::pinned_instance(&rows, name).map_err(io::Error::other)?;
         if current != expected {
             return Err(io::Error::other("session instance changed; select again"));
         }

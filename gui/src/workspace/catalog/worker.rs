@@ -141,10 +141,12 @@ pub(crate) fn discover_peers() -> std::io::Result<Vec<Peer>> {
 }
 
 fn discover_directory() -> std::io::Result<CatalogDirectory> {
-    remuda::cluster::snapshot().map(directory_from_snapshot)
+    remuda::cluster::membership::nodes::snapshot().map(directory_from_snapshot)
 }
 
-fn directory_from_snapshot(snapshot: Option<remuda::cluster::ClusterSnapshot>) -> CatalogDirectory {
+fn directory_from_snapshot(
+    snapshot: Option<remuda::cluster::membership::nodes::ClusterSnapshot>,
+) -> CatalogDirectory {
     snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
         primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
         peers: Peer::from_snapshot(snapshot),
@@ -166,7 +168,9 @@ mod tests {
 
     #[test]
     fn node_snapshot_keeps_membership_states_and_local_only_is_empty() {
-        use remuda::cluster::{ClusterSnapshot, NodeIdentity, Registry};
+        use remuda::cluster::identity::NodeIdentity;
+        use remuda::cluster::membership::nodes::ClusterSnapshot;
+        use remuda::cluster::membership::registry::Registry;
         assert!(directory_from_snapshot(None).peers.is_empty());
         let entries = serde_json::json!([
             {"node_fp":"self","static_pubkey":"x","state":"admitted","version":1,"by":"self"},

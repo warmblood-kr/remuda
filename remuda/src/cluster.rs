@@ -14,6 +14,8 @@ pub mod transport;
 
 pub use configuration as control;
 pub use identity::encoding;
+pub use membership::addressing::{node_label, resolve_node, resolve_target, ResolvedTarget};
+pub use membership::nodes::{load as nodes, snapshot, ClusterSnapshot};
 pub use membership::{
     addressing, invitation as join_line, join_token, leave, nodes, registry, replication,
 };
@@ -33,7 +35,6 @@ pub use replication::{
     push_now, push_now_excluding, push_now_with_revoked_target, registry_changed, PeerPushResult,
 };
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
@@ -453,7 +454,7 @@ fn mint_invitation(
         let node = identity::load_identity_at(&dir)?;
         let token_store = join_token::JoinTokenStore::open_at(
             &dir,
-            std::sync::Arc::new(crate::SystemWallClock::new()),
+            std::sync::Arc::new(crate::platform::clock::SystemWallClock::new()),
         )?;
         let token = mint(&token_store)?;
         Ok(join_line::JoinLine {
@@ -513,156 +514,6 @@ fn admit_join_locked_at(
 }
 
 /// Load the local identity and complete local membership registry.
-pub fn nodes() -> io::Result<Option<(NodeIdentity, Registry)>> {
-    let dir = storage::cluster_state_dir()?.join("cluster");
-    match std::fs::symlink_metadata(&dir) {
-        Ok(_) => storage::verify_directory(&dir)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    let _guard = storage::StateLock::acquire(&dir)?;
-    let node = match identity::load_identity_at(&dir) {
-        Ok(node) => node,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let registry = registry::load_registry_at(&dir)?;
-    Ok(Some((node, registry)))
-}
-
-/// One consistent read of identity, membership and merged display aliases.
-pub struct ClusterSnapshot {
-    pub identity: NodeIdentity,
-    pub registry: Registry,
-    pub aliases: BTreeMap<String, String>,
-}
-
-impl ClusterSnapshot {
-    /// Admitted and revoked membership entries, in registry order.
-    pub fn entries(&self) -> &[AuthorizedNode] {
-        &self.registry.authorized_nodes
-    }
-}
-
-/// Load a snapshot under the cluster state lock, or `None` before init.
-pub fn snapshot() -> io::Result<Option<ClusterSnapshot>> {
-    let dir = storage::cluster_state_dir()?.join("cluster");
-    match std::fs::symlink_metadata(&dir) {
-        Ok(_) => storage::verify_directory(&dir)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    let _guard = storage::StateLock::acquire(&dir)?;
-    let identity = match identity::load_identity_at(&dir) {
-        Ok(node) => node,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let registry = registry::load_registry_at(&dir)?;
-    let aliases = control::node_aliases_with(&registry)?;
-    Ok(Some(ClusterSnapshot {
-        identity,
-        registry,
-        aliases,
-    }))
-}
-
-/// Resolve an exact fingerprint or deterministic node label in a registry.
-pub fn resolve_node<'a>(
-    entries: &'a [AuthorizedNode],
-    target: &str,
-) -> io::Result<&'a AuthorizedNode> {
-    if let Some(entry) = entries.iter().find(|entry| entry.node_fp == target) {
-        return Ok(entry);
-    }
-    let mut matches = entries
-        .iter()
-        .filter(|entry| node_label(&entry.node_fp) == target);
-    let entry = matches.next().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("no cluster node matches {target}"),
-        )
-    })?;
-    if matches.next().is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("node label {target} is ambiguous; use the fingerprint"),
-        ));
-    }
-    Ok(entry)
-}
-
-/// A node's authenticated transport target, resolved from local membership.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedTarget {
-    pub address: SocketAddr,
-    pub pinned_static_key: Vec<u8>,
-}
-
-/// Resolve a node label to its admitted pin and routing address.
-/// An address override controls routing only; authentication always uses
-/// the key pinned in the local registry.
-pub fn resolve_target(
-    target: &str,
-    addr_override: Option<SocketAddr>,
-) -> io::Result<ResolvedTarget> {
-    let (_, registry) = nodes()?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "cluster is not initialized; run `remuda cluster init`",
-        )
-    })?;
-    resolve_target_in_registry(&registry, target, addr_override)
-}
-
-fn resolve_target_in_registry(
-    registry: &Registry,
-    target: &str,
-    addr_override: Option<SocketAddr>,
-) -> io::Result<ResolvedTarget> {
-    let entry = resolve_node(&registry.authorized_nodes, target)?;
-    if entry.state != NodeState::Admitted {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("node {} is revoked", entry.node_fp),
-        ));
-    }
-    let address = match addr_override {
-        Some(address) => address,
-        None => entry
-            .endpoint
-            .as_deref()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "node {} has no registry endpoint; supply --addr HOST:PORT",
-                        entry.node_fp
-                    ),
-                )
-            })?
-            .parse()
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid endpoint in cluster registry",
-                )
-            })?,
-    };
-    let pinned_static_key = encoding::decode_base64(&entry.static_pubkey)?;
-    if pinned_static_key.len() != 32 || encoding::fingerprint(&pinned_static_key) != entry.node_fp {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid pinned key in registry",
-        ));
-    }
-    Ok(ResolvedTarget {
-        address,
-        pinned_static_key,
-    })
-}
-
 /// Format the local registry with an asterisk on this node's row.
 pub fn format_nodes_table(identity: &NodeIdentity, registry: &Registry) -> String {
     format_nodes_table_with_aliases(identity, registry, &std::collections::BTreeMap::new())
@@ -824,10 +675,6 @@ fn cluster_not_initialized_error() -> io::Error {
         io::ErrorKind::NotFound,
         "cluster is not initialized; run `remuda cluster init`",
     )
-}
-
-pub fn node_label(fingerprint: &str) -> String {
-    identity::node_name(fingerprint)
 }
 
 #[cfg(test)]
@@ -1071,18 +918,29 @@ mod nodes_revoke_tests {
             }],
         };
 
-        let resolved = resolve_target_in_registry(&registry, &node.node_fp, None).unwrap();
+        let resolved =
+            membership::addressing::resolve_target_in_registry(&registry, &node.node_fp, None)
+                .unwrap();
         assert_eq!(resolved.address, "127.0.0.1:48402".parse().unwrap());
         assert_eq!(resolved.pinned_static_key, node.static_pubkey);
 
         let override_address = "127.0.0.1:48403".parse().unwrap();
-        let overridden =
-            resolve_target_in_registry(&registry, &node.node_fp, Some(override_address)).unwrap();
+        let overridden = membership::addressing::resolve_target_in_registry(
+            &registry,
+            &node.node_fp,
+            Some(override_address),
+        )
+        .unwrap();
         assert_eq!(overridden.address, override_address);
 
         let mut revoked_registry = registry.clone();
         revoked_registry.authorized_nodes[0].state = NodeState::Revoked;
-        let error = resolve_target_in_registry(&revoked_registry, &node.node_fp, None).unwrap_err();
+        let error = membership::addressing::resolve_target_in_registry(
+            &revoked_registry,
+            &node.node_fp,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }

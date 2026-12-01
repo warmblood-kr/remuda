@@ -149,7 +149,7 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
 
 #[cfg(windows)]
 fn open_lock_file(path: &Path) -> io::Result<File> {
-    crate::cluster::windows_security::create_or_open_lock(path)
+    crate::cluster::storage::windows::create_or_open_lock(path)
 }
 
 #[cfg(not(windows))]

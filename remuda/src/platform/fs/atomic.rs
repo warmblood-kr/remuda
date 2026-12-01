@@ -121,7 +121,7 @@ fn write_atomic_inner(
 /// Cluster state replacement using a Windows security descriptor at temp-file creation.
 #[cfg(windows)]
 pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::cluster::windows_security::write_atomic(path, bytes)
+    crate::cluster::storage::windows::write_atomic(path, bytes)
 }
 
 #[cfg(test)]

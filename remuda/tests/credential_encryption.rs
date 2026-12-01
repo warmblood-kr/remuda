@@ -5,7 +5,7 @@
 
 #[path = "daemon_support/hosts.rs"]
 mod hosts;
-use remuda::cluster::encoding;
+use remuda::cluster::identity::encoding;
 use remuda::cluster::identity::load_keypair_at;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

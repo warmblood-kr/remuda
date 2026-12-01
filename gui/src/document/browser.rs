@@ -6,9 +6,9 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
+use remuda::cluster::operator::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
 use remuda::document::delivery::wire;
 use remuda::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
-use remuda::net::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
 use remuda::{CommandBuilder, PtyAgent};
 use remuda_core::session::agent::{AgentProcess, Size};
 use std::collections::{HashMap, HashSet};
@@ -43,7 +43,7 @@ struct Document {
 
 enum DriveSource {
     #[cfg(target_os = "ios")]
-    Paired(remuda::net::paired_workspace::PairedConnection),
+    Paired(remuda::cluster::operator::pairing::PairedConnection),
     Remote(Arc<Client>),
     Local,
     Workspace(DeliveryConnection),
@@ -53,14 +53,14 @@ impl DriveSource {
     fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
         match self {
             Self::Workspace(connection) => {
-                remuda::net::browser::read_workspace_document(uri, |op| {
+                remuda::cluster::operator::browser::read_workspace_document(uri, |op| {
                     connection.workspace_request(op)
                 })
             }
             #[cfg(target_os = "ios")]
             Self::Paired(drive) => return drive.read_drive(uri).map_err(|error| error.to_string()),
             Self::Remote(client) => client.read_file(uri),
-            Self::Local => remuda::net::browser::read_local_drive(uri),
+            Self::Local => remuda::cluster::operator::browser::read_local_drive(uri),
         }
         .map_err(|error| error.to_string())
     }
@@ -93,10 +93,11 @@ impl DriveSource {
                     None => Operation::List { directory },
                 },
             ),
-            Self::Local => {
-                remuda::net::browser::list_local_drive(directory.as_deref(), after.as_deref())
-                    .map_err(|error| error.to_string())
-            }
+            Self::Local => remuda::cluster::operator::browser::list_local_drive(
+                directory.as_deref(),
+                after.as_deref(),
+            )
+            .map_err(|error| error.to_string()),
         }
     }
 }
@@ -104,7 +105,7 @@ impl DriveSource {
 #[derive(Clone)]
 enum FileLinkOrigin {
     #[cfg(target_os = "ios")]
-    Paired(remuda::net::paired_workspace::BoundPairedSession),
+    Paired(remuda::cluster::operator::pairing::BoundPairedSession),
     Local,
     ClusterPeer {
         peer: String,
@@ -255,12 +256,22 @@ impl Drive {
         self.send(DriveAction::Refresh(directories));
     }
 
-    fn rows(&self) -> Vec<(Option<String>, usize, remuda::net::browser::DriveEntry)> {
+    fn rows(
+        &self,
+    ) -> Vec<(
+        Option<String>,
+        usize,
+        remuda::cluster::operator::browser::DriveEntry,
+    )> {
         fn append(
             drive: &Drive,
             directory: Option<String>,
             depth: usize,
-            rows: &mut Vec<(Option<String>, usize, remuda::net::browser::DriveEntry)>,
+            rows: &mut Vec<(
+                Option<String>,
+                usize,
+                remuda::cluster::operator::browser::DriveEntry,
+            )>,
         ) {
             if depth >= 64 {
                 return;
@@ -569,7 +580,7 @@ impl Browser {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn paired(
-        drive: remuda::net::paired_workspace::PairedConnection,
+        drive: remuda::cluster::operator::pairing::PairedConnection,
         focus: FocusHandle,
         cx: &mut App,
     ) -> Self {
@@ -848,7 +859,7 @@ impl Browser {
                 #[cfg(any(target_os = "macos", windows))]
                 if tab.native_html.selected {
                     tab.native_html.receipt_deadline =
-                        Some(Instant::now() + remuda::net::browser::DELIVERY_TTL);
+                        Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
                 }
             }
         } else {
@@ -867,7 +878,7 @@ impl Browser {
             let native_html = NativeHtml {
                 selected: document.html.is_some() && native_enabled,
                 receipt_deadline: (document.html.is_some() && native_enabled && request.is_some())
-                    .then(|| Instant::now() + remuda::net::browser::DELIVERY_TTL),
+                    .then(|| Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL),
                 ..NativeHtml::default()
             };
             let tab = DocumentTab {
@@ -1967,7 +1978,7 @@ impl Drop for Browser {
 #[derive(Clone)]
 enum DeliveryConnection {
     #[cfg(target_os = "ios")]
-    Paired(remuda::net::paired_workspace::PairedConnection),
+    Paired(remuda::cluster::operator::pairing::PairedConnection),
     Unsupported,
     Local,
     Ssh(crate::connection::ssh::SshWorkspace),
@@ -1985,7 +1996,9 @@ struct OpenReadError {
 
 impl From<String> for OpenReadError {
     fn from(message: String) -> Self {
-        let outcome = if message == remuda::net::browser::DriveReadError::TooLarge.to_string() {
+        let outcome = if message
+            == remuda::cluster::operator::browser::DriveReadError::TooLarge.to_string()
+        {
             Outcome::TooLarge
         } else {
             Outcome::ReadFailed
@@ -2045,7 +2058,9 @@ impl DeliveryConnection {
         request: DocumentRequest,
     ) -> Result<Document, OpenReadError> {
         if !request.uri.starts_with("file://") {
-            use remuda::net::browser::{read_workspace_open_document, DriveReadError};
+            use remuda::cluster::operator::browser::{
+                read_workspace_open_document, DriveReadError,
+            };
             let bytes = match client {
                 Some(client) => client.read_open_document(&request.uri),
                 None => read_workspace_open_document(&request.uri, |op| self.workspace_request(op)),
@@ -2068,7 +2083,7 @@ impl DeliveryConnection {
         let origin = match self {
             Self::Local
                 if origin.node == "local"
-                    || remuda::cluster::nodes()
+                    || remuda::cluster::membership::nodes::load()
                         .ok()
                         .flatten()
                         .is_some_and(|(local, _)| local.node_fp == origin.node) =>
@@ -2322,7 +2337,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             instance,
         } => {
             let socket = remuda::daemon::socket_path("default");
-            let bytes = remuda::net::browser::read_session_file_using(
+            let bytes = remuda::cluster::operator::browser::read_session_file_using(
                 &session,
                 &instance,
                 url.as_str(),
@@ -2336,7 +2351,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             session,
             instance,
         } => {
-            let bytes = remuda::net::browser::read_cluster_session_file(
+            let bytes = remuda::cluster::operator::browser::read_cluster_session_file(
                 &peer,
                 &session,
                 &instance,
@@ -2350,7 +2365,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             session,
             instance,
         } => {
-            let bytes = remuda::net::browser::read_session_file_using(
+            let bytes = remuda::cluster::operator::browser::read_session_file_using(
                 &session,
                 &instance,
                 url.as_str(),
@@ -2372,7 +2387,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             let DeliveryConnection::Peer { via, .. } = connection else {
                 return Err(String::from("Document source is not connected.").into());
             };
-            let bytes = remuda::net::browser::read_session_file_using(
+            let bytes = remuda::cluster::operator::browser::read_session_file_using(
                 &session,
                 &instance,
                 url.as_str(),
@@ -2582,7 +2597,7 @@ fn styled_action_button(button: Button) -> Button {
         })
 }
 
-fn drive_icon(entry: &remuda::net::browser::DriveEntry) -> IconName {
+fn drive_icon(entry: &remuda::cluster::operator::browser::DriveEntry) -> IconName {
     if entry.is_directory {
         return IconName::Folder;
     }
@@ -2808,7 +2823,7 @@ mod tests {
 
     #[test]
     fn refresh_reloads_visible_folders_and_uses_fresh_pagination() {
-        use remuda::net::browser::DriveEntry;
+        use remuda::cluster::operator::browser::DriveEntry;
 
         let folder = "remuda:///folder".to_owned();
         let removed = "remuda:///gone".to_owned();
@@ -3154,7 +3169,7 @@ mod tests {
                 None,
                 DriveListing {
                     directory: Some("remuda:///pilot".into()),
-                    entries: vec![remuda::net::browser::DriveEntry {
+                    entries: vec![remuda::cluster::operator::browser::DriveEntry {
                         name: "sub".into(),
                         uri: folder.clone(),
                         is_directory: true,
@@ -3199,7 +3214,7 @@ mod tests {
                 Ok(DriveResult::Directory(
                     DriveListing {
                         directory: Some(folder.clone()),
-                        entries: vec![remuda::net::browser::DriveEntry {
+                        entries: vec![remuda::cluster::operator::browser::DriveEntry {
                             name: "plan.md".into(),
                             uri: format!("{folder}/plan.md"),
                             is_directory: false,

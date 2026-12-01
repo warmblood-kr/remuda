@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use remuda::cluster::encoding::encode_base64 as base64;
+use remuda::cluster::identity::encoding::encode_base64 as base64;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::collections::{HashMap, HashSet};

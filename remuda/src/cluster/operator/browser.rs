@@ -1,6 +1,6 @@
 //! Scoped document-open messages over the cluster's pinned Noise transport.
 
-use crate::cluster::encoding;
+use crate::cluster::identity::encoding;
 use crate::cluster::remote::{ClientError, ClusterClient};
 use crate::document::delivery::{valid_id, Delivery};
 pub use crate::document::delivery::{
@@ -418,7 +418,7 @@ impl Service {
 }
 
 fn relay(target: &str, request: DocumentRequest) -> Reply {
-    use crate::cluster_api::{resolve_call, ResolvedCall};
+    use crate::cluster::queries::{resolve_call, ResolvedCall};
 
     // Re-resolve membership and the pinned endpoint for every publish or
     // result poll. Revocation also prevents receiving a previous receipt.
@@ -506,7 +506,7 @@ fn read_reply(result: Result<Reply, DriveReadError>) -> Reply {
 
 /// Read only the exact source file explicitly shared with the admitted cluster.
 pub fn read_cluster_source(fingerprint: &str, uri: &str) -> Result<Vec<u8>, DriveReadError> {
-    use crate::cluster_api::{resolve_call, ResolvedCall};
+    use crate::cluster::queries::{resolve_call, ResolvedCall};
     let ResolvedCall::Remote {
         fingerprint: peer,
         address,
@@ -729,7 +729,7 @@ pub(crate) fn read_cluster_session_file_limit(
     uri: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, DriveReadError> {
-    use crate::cluster_api::{resolve_call, ResolvedCall};
+    use crate::cluster::queries::{resolve_call, ResolvedCall};
     let ResolvedCall::Remote {
         fingerprint: peer,
         address,

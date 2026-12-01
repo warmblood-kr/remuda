@@ -62,7 +62,7 @@ fn drain_step(store: &VfsStore) -> VfsResult<DrainReport> {
         }
     }
     let mut report = DrainReport {
-        node: crate::cluster::node_label(&members.self_fp),
+        node: crate::cluster::membership::addressing::node_label(&members.self_fp),
         files: files.len(),
         remaining: others.len(),
         ..DrainReport::default()
@@ -80,7 +80,9 @@ fn drain_step(store: &VfsStore) -> VfsResult<DrainReport> {
                     let _ = request_peer(node, &Request::ClusterVfsTake { hashes });
                 }
             }
-            Some(false) => report.too_old.push(crate::cluster::node_label(node)),
+            Some(false) => report
+                .too_old
+                .push(crate::cluster::membership::addressing::node_label(node)),
             None => {} // unreachable now; asked again on the next round
         }
         lacking.extend(missing);

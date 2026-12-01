@@ -14,7 +14,7 @@ enum Connection {
     Ssh(SshWorkspace),
     Disconnected(String),
     #[cfg(target_os = "ios")]
-    Paired(remuda::net::paired_workspace::PairedConnection),
+    Paired(remuda::cluster::operator::pairing::PairedConnection),
 }
 
 pub(crate) struct WorkspaceTerminal {
@@ -57,7 +57,7 @@ impl WorkspaceTerminal {
     }
 
     #[cfg(target_os = "ios")]
-    pub(crate) fn paired(connection: remuda::net::paired_workspace::PairedConnection) -> Self {
+    pub(crate) fn paired(connection: remuda::cluster::operator::pairing::PairedConnection) -> Self {
         Self::new(
             Connection::Paired(connection),
             ViewportPolicy::Reflow,

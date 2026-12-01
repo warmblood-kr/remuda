@@ -326,36 +326,36 @@ fn invite_command_args(output: &str) -> (&str, &str) {
 }
 
 fn identity_fingerprint(material: &[u8]) -> String {
-    remuda::cluster::encoding::fingerprint(&material[32..])
+    remuda::cluster::identity::encoding::fingerprint(&material[32..])
 }
 
 fn authorized_node(
     material: &[u8],
     by: &str,
     endpoint: Option<&str>,
-) -> remuda::cluster::AuthorizedNode {
+) -> remuda::cluster::membership::registry::AuthorizedNode {
     let public = &material[32..];
-    let node_fp = remuda::cluster::encoding::fingerprint(public);
-    remuda::cluster::AuthorizedNode {
+    let node_fp = remuda::cluster::identity::encoding::fingerprint(public);
+    remuda::cluster::membership::registry::AuthorizedNode {
         node_fp,
-        static_pubkey: remuda::cluster::encoding::encode_base64(public),
+        static_pubkey: remuda::cluster::identity::encoding::encode_base64(public),
         endpoint: endpoint.map(str::to_owned),
         delivered_by: None,
         format_major: 1,
         format_minor: 0,
         optional_fields: std::collections::BTreeMap::new(),
-        state: remuda::cluster::NodeState::Admitted,
+        state: remuda::cluster::membership::registry::NodeState::Admitted,
         version: 1,
         by: by.to_owned(),
     }
 }
 
-fn write_registry(node: &PrivateNode, registry: &remuda::cluster::Registry) {
+fn write_registry(node: &PrivateNode, registry: &remuda::cluster::membership::registry::Registry) {
     let path = node.root.join("state/remuda/cluster/authorized_nodes.json");
     std::fs::write(path, serde_json::to_vec(registry).unwrap()).unwrap();
 }
 
-fn read_registry(node: &PrivateNode) -> remuda::cluster::Registry {
+fn read_registry(node: &PrivateNode) -> remuda::cluster::membership::registry::Registry {
     serde_json::from_slice(
         &std::fs::read(node.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
@@ -376,7 +376,7 @@ fn request_from(
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let sealed = remuda::net::frame::seal_request(
+    let sealed = remuda::cluster::transport::frame::seal_request(
         &peer_material[..32],
         &server_material[32..],
         now,
@@ -405,7 +405,7 @@ fn request_from(
         return Response::error(String::from_utf8_lossy(&response[split + 4..]));
     }
     assert!(status.lines().next().unwrap().contains(" 200 "), "{status}");
-    let payload = remuda::net::frame::open_response(sealed, &response[split + 4..])
+    let payload = remuda::cluster::transport::frame::open_response(sealed, &response[split + 4..])
         .expect("encrypted cluster response");
     serde_json::from_slice(&payload).unwrap()
 }
@@ -828,7 +828,7 @@ fn joiner_succeeds_when_an_existing_peer_stalls() {
         &c_listener.address.to_string(),
     ]);
     let output = successful(joined, "join C while existing peer B is stalled");
-    let joined_node = remuda::cluster::node_label(invite_fingerprint);
+    let joined_node = remuda::cluster::membership::addressing::node_label(invite_fingerprint);
     assert!(
         output.contains(&format!(
             "Joined {joined_node} (fingerprint {invite_fingerprint})."
@@ -875,7 +875,7 @@ fn assert_joiner_stores_issuer(
     issuer_identity: &[u8],
     issuer_address: SocketAddr,
 ) {
-    let registry: remuda::cluster::Registry = serde_json::from_slice(
+    let registry: remuda::cluster::membership::registry::Registry = serde_json::from_slice(
         &std::fs::read(
             joiner
                 .root
@@ -889,7 +889,10 @@ fn assert_joiner_stores_issuer(
         .iter()
         .find(|entry| entry.node_fp == identity_fingerprint(issuer_identity))
         .expect("joiner stores the pinned issuer");
-    assert_eq!(issuer.state, remuda::cluster::NodeState::Admitted);
+    assert_eq!(
+        issuer.state,
+        remuda::cluster::membership::registry::NodeState::Admitted
+    );
     assert_eq!(
         issuer.endpoint.as_deref(),
         Some(issuer_address.to_string().as_str())
@@ -951,14 +954,26 @@ fn join_via_non_founder_bootstraps_full_view_including_revoked_origins() {
             .find(|entry| entry.node_fp == fingerprint)
             .unwrap_or_else(|| panic!("bootstrapped registry lacks {fingerprint}"))
     };
-    assert_eq!(lookup(&a_fp).state, remuda::cluster::NodeState::Admitted);
-    assert_eq!(lookup(&b_fp).state, remuda::cluster::NodeState::Revoked);
-    assert_eq!(lookup(&x_fp).state, remuda::cluster::NodeState::Admitted);
+    assert_eq!(
+        lookup(&a_fp).state,
+        remuda::cluster::membership::registry::NodeState::Admitted
+    );
+    assert_eq!(
+        lookup(&b_fp).state,
+        remuda::cluster::membership::registry::NodeState::Revoked
+    );
+    assert_eq!(
+        lookup(&x_fp).state,
+        remuda::cluster::membership::registry::NodeState::Admitted
+    );
     assert_eq!(lookup(&x_fp).by, b_fp);
-    assert_eq!(lookup(&c_fp).state, remuda::cluster::NodeState::Admitted);
+    assert_eq!(
+        lookup(&c_fp).state,
+        remuda::cluster::membership::registry::NodeState::Admitted
+    );
     assert_eq!(
         lookup(&identity_fingerprint(&d.identity())).state,
-        remuda::cluster::NodeState::Admitted
+        remuda::cluster::membership::registry::NodeState::Admitted
     );
 }
 
@@ -1273,7 +1288,7 @@ fn revoke_then_new_admission_converges_after_revoked_member_admitted_a_peer() {
     let y_registry = read_registry(&y);
     assert!(y_registry.authorized_nodes.iter().any(|entry| {
         entry.node_fp == x_fp
-            && entry.state == remuda::cluster::NodeState::Admitted
+            && entry.state == remuda::cluster::membership::registry::NodeState::Admitted
             && entry.by == b_fp
     }));
 }
@@ -1415,11 +1430,11 @@ fn relayed_push_preserves_origin_and_converges_registry_digests() {
         .unwrap();
     b_entry.version += 1;
     b_entry.by = b_fp.clone();
-    let update = remuda::cluster::registry::RegistryUpdate {
+    let update = remuda::cluster::membership::registry::RegistryUpdate {
         sender_fp: b_fp.clone(),
         entries: vec![b_entry],
     };
-    let response = remuda::net::cluster_client::ClusterClient::system()
+    let response = remuda::cluster::remote::ClusterClient::system()
         .request(
             b_listener.address,
             &b_id[32..],
@@ -1569,14 +1584,14 @@ fn revoke_survives_an_endpoint_mismatch_in_the_same_update() {
     let b_fp = identity_fingerprint(&b_identity);
     let c_fp = identity_fingerprint(&c_identity);
 
-    let a_registry = remuda::cluster::Registry {
+    let a_registry = remuda::cluster::membership::registry::Registry {
         authorized_nodes: vec![
             authorized_node(&a_identity, &a_fp, Some("127.0.0.1:43001")),
             authorized_node(&b_identity, &a_fp, Some("127.0.0.1:43002")),
             authorized_node(&c_identity, &a_fp, Some("127.0.0.1:43003")),
         ],
     };
-    let b_registry = remuda::cluster::Registry {
+    let b_registry = remuda::cluster::membership::registry::Registry {
         authorized_nodes: vec![
             authorized_node(&a_identity, &a_fp, Some("127.0.0.1:43001")),
             authorized_node(&b_identity, &a_fp, Some("127.0.0.1:43002")),
@@ -1592,7 +1607,7 @@ fn revoke_survives_an_endpoint_mismatch_in_the_same_update() {
         a.run(&["cluster", "revoke", &c_fp, "--yes"]),
         "revoke node C on A",
     );
-    let a_registry: remuda::cluster::Registry = serde_json::from_slice(
+    let a_registry: remuda::cluster::membership::registry::Registry = serde_json::from_slice(
         &std::fs::read(a.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
     .unwrap();
@@ -1601,7 +1616,10 @@ fn revoke_survives_an_endpoint_mismatch_in_the_same_update() {
         .into_iter()
         .find(|entry| entry.node_fp == c_fp)
         .expect("node C tombstone on A");
-    assert_eq!(c_tombstone.state, remuda::cluster::NodeState::Revoked);
+    assert_eq!(
+        c_tombstone.state,
+        remuda::cluster::membership::registry::NodeState::Revoked
+    );
     assert_eq!(c_tombstone.endpoint.as_deref(), Some("127.0.0.1:43003"));
     assert_eq!(
         b_registry
@@ -1612,12 +1630,12 @@ fn revoke_survives_an_endpoint_mismatch_in_the_same_update() {
         Some("127.0.0.1:43004")
     );
 
-    let update = remuda::cluster::registry::RegistryUpdate {
+    let update = remuda::cluster::membership::registry::RegistryUpdate {
         sender_fp: a_fp,
         entries: vec![c_tombstone],
     };
     let update_json = String::from_utf8(update.encode().unwrap()).unwrap();
-    let response = remuda::net::cluster_client::ClusterClient::system()
+    let response = remuda::cluster::remote::ClusterClient::system()
         .request(
             b_listener.address,
             &b_identity[32..],
@@ -1632,19 +1650,20 @@ fn revoke_survives_an_endpoint_mismatch_in_the_same_update() {
 
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let registry: remuda::cluster::Registry = serde_json::from_slice(
+        let registry: remuda::cluster::membership::registry::Registry = serde_json::from_slice(
             &std::fs::read(b.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
         )
         .unwrap();
         if registry.authorized_nodes.iter().any(|entry| {
-            entry.node_fp == c_fp && entry.state == remuda::cluster::NodeState::Revoked
+            entry.node_fp == c_fp
+                && entry.state == remuda::cluster::membership::registry::NodeState::Revoked
         }) {
             break;
         }
         assert!(Instant::now() < deadline, "B did not apply C's tombstone");
         thread::sleep(Duration::from_millis(20));
     }
-    let b_registry: remuda::cluster::Registry = serde_json::from_slice(
+    let b_registry: remuda::cluster::membership::registry::Registry = serde_json::from_slice(
         &std::fs::read(b.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
     .unwrap();
@@ -1653,5 +1672,8 @@ fn revoke_survives_an_endpoint_mismatch_in_the_same_update() {
         .iter()
         .find(|entry| entry.node_fp == c_fp)
         .expect("node C entry on B");
-    assert_eq!(c_entry.state, remuda::cluster::NodeState::Revoked);
+    assert_eq!(
+        c_entry.state,
+        remuda::cluster::membership::registry::NodeState::Revoked
+    );
 }

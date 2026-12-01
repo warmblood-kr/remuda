@@ -123,7 +123,7 @@ impl ClusterClient {
 
     /// Construct a client using the host wall clock.
     pub fn system() -> Self {
-        Self::new(Arc::new(crate::SystemWallClock::new()))
+        Self::new(Arc::new(crate::platform::clock::SystemWallClock::new()))
     }
 
     pub(crate) fn with_request_timeout(&self, timeout: Duration) -> Self {
@@ -479,7 +479,7 @@ mod tests {
     use super::{
         map_io, read_http_head, read_response, read_response_limited, ClientError, V2_BODY_BOUND,
     };
-    use crate::net::frame;
+    use crate::cluster::transport::frame;
     use std::io::{BufReader, Cursor, Read};
 
     struct CountedReader {
@@ -498,10 +498,10 @@ mod tests {
     const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_SHA256";
 
     fn pair() -> (frame::SealedRequest, frame::OpenedRequest) {
-        let initiator = crate::noise::builder(PATTERN.parse().unwrap())
+        let initiator = crate::cluster::transport::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = crate::noise::builder(PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed =
@@ -723,16 +723,16 @@ mod tests {
 
     #[test]
     fn newer_format_version_is_peer_too_new() {
-        let initiator = crate::noise::builder(PATTERN.parse().unwrap())
+        let initiator = crate::cluster::transport::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = crate::noise::builder(PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed =
             frame::seal_request(&initiator.private, &responder.public, 1_800_000_000, b"{}")
                 .unwrap();
-        let mut server = crate::noise::builder(PATTERN.parse().unwrap())
+        let mut server = crate::cluster::transport::noise::builder(PATTERN.parse().unwrap())
             .prologue(b"remuda-cluster-v1")
             .unwrap()
             .local_private_key(&responder.private)

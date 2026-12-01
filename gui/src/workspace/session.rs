@@ -112,4 +112,5 @@ pub(crate) fn session_rows(
         .collect()
 }
 
-pub(crate) const SESSION_VIEW_WIDTH: u16 = remuda::net::join::CLIENT_SESSION_VIEW_WIDTH;
+pub(crate) const SESSION_VIEW_WIDTH: u16 =
+    remuda::cluster::membership::join::CLIENT_SESSION_VIEW_WIDTH;

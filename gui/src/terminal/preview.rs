@@ -78,7 +78,7 @@ pub(crate) enum Source {
     Worker,
     Ssh(crate::connection::ssh::SshWorkspace),
     #[cfg(target_os = "ios")]
-    Paired(remuda::net::paired_workspace::BoundPairedSession),
+    Paired(remuda::cluster::operator::pairing::BoundPairedSession),
     Unavailable,
 }
 
@@ -179,10 +179,10 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
             ) {
                 return Err(CaptureFailure::Unavailable);
             }
-            match remuda::cluster_api::resolve_call(fp, None)
+            match remuda::cluster::queries::resolve_call(fp, None)
                 .map_err(|error| CaptureFailure::from_io(&error))?
             {
-                remuda::cluster_api::ResolvedCall::Remote { fingerprint, .. }
+                remuda::cluster::queries::ResolvedCall::Remote { fingerprint, .. }
                     if fingerprint == *fp => {}
                 _ => return Err(CaptureFailure::Unavailable),
             }

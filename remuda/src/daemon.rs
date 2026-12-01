@@ -48,7 +48,7 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::SystemClock;
+use crate::platform::clock::SystemClock;
 use portable_pty::CommandBuilder;
 
 /// Each protocol connection carries one request; cap all simultaneous long
@@ -501,8 +501,8 @@ impl AntiEntropyTask {
         let interval = anti_entropy_interval();
         Self::start_with(
             interval,
-            crate::cluster::replication::startup_sync,
-            crate::cluster::replication::anti_entropy_sync,
+            crate::cluster::membership::replication::startup_sync,
+            crate::cluster::membership::replication::anti_entropy_sync,
         )
     }
 
@@ -581,7 +581,7 @@ fn anti_entropy_interval() -> Duration {
 
 const LISTENER_HOST_LOCK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
-type BrowserServiceSlot = Arc<Mutex<Option<Arc<crate::net::browser::Service>>>>;
+type BrowserServiceSlot = Arc<Mutex<Option<Arc<crate::cluster::operator::browser::Service>>>>;
 
 pub struct ListenerTask {
     daemon_path: PathBuf,
@@ -600,7 +600,7 @@ impl ListenerTask {
         Self::start_with_retry_interval_and_detector(
             daemon_path,
             retry_interval,
-            Arc::new(crate::net::advertise_addr::auto_advertise_addr),
+            Arc::new(crate::cluster::transport::advertise_addr::auto_advertise_addr),
         )
     }
 
@@ -706,19 +706,30 @@ impl Drop for ListenerTask {
 }
 
 fn auto_listener_addresses(
-    detect: impl FnOnce() -> Result<std::net::SocketAddr, crate::net::advertise_addr::NoLanAddr>,
-) -> Result<(std::net::SocketAddr, std::net::SocketAddr), crate::net::advertise_addr::NoLanAddr> {
+    detect: impl FnOnce() -> Result<
+        std::net::SocketAddr,
+        crate::cluster::transport::advertise_addr::NoLanAddr,
+    >,
+) -> Result<
+    (std::net::SocketAddr, std::net::SocketAddr),
+    crate::cluster::transport::advertise_addr::NoLanAddr,
+> {
     let advertise_addr = detect()?;
     Ok((advertise_addr, advertise_addr))
 }
 
 type AutoAddressDetector = Arc<
-    dyn Fn() -> Result<std::net::SocketAddr, crate::net::advertise_addr::NoLanAddr> + Send + Sync,
+    dyn Fn() -> Result<std::net::SocketAddr, crate::cluster::transport::advertise_addr::NoLanAddr>
+        + Send
+        + Sync,
 >;
 
 fn auto_listener_ip_changed(
     current: std::net::IpAddr,
-    detect: impl FnOnce() -> Result<std::net::SocketAddr, crate::net::advertise_addr::NoLanAddr>,
+    detect: impl FnOnce() -> Result<
+        std::net::SocketAddr,
+        crate::cluster::transport::advertise_addr::NoLanAddr,
+    >,
 ) -> bool {
     match detect() {
         Ok(address) => address.ip() != current,
@@ -760,7 +771,7 @@ impl DaemonListenerControl {
             .status()
     }
 
-    fn browser_service(&self) -> Option<Arc<crate::net::browser::Service>> {
+    fn browser_service(&self) -> Option<Arc<crate::cluster::operator::browser::Service>> {
         self.task
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -811,13 +822,13 @@ fn wait_for_auto_listener_retry(
         stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .recv_timeout(crate::net::listener::OBSERVE_INTERVAL),
+            .recv_timeout(crate::cluster::transport::listener::OBSERVE_INTERVAL),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     )
 }
 
 fn serve_bound_listener(
-    listener: crate::net::listener::Listener,
+    listener: crate::cluster::transport::listener::Listener,
     host_lock: std::fs::File,
     auto: bool,
     status: &Arc<Mutex<ListenerStatus>>,
@@ -902,7 +913,7 @@ fn start_listener(
     browser: &BrowserServiceSlot,
 ) -> Result<(), String> {
     let stopped = Arc::new(Mutex::new(stopped));
-    let security = crate::net::listener::ListenerSecurityResources::new();
+    let security = crate::cluster::transport::listener::ListenerSecurityResources::new();
     loop {
         let config = match crate::cluster::listener_config::read() {
             Ok(Some(config)) if config.enabled => config,
@@ -927,7 +938,7 @@ fn start_listener(
             Err(reason) => return Err(reason),
         };
         let allow_public = !auto && config.allow_public;
-        crate::net::listener::validate_bind_address(address, allow_public)
+        crate::cluster::transport::listener::validate_bind_address(address, allow_public)
             .map_err(|error| format!("validate cluster listener bind: {error}"))?;
         let host_lock = match crate::cluster::try_acquire_listener_host_lock() {
             Ok(lock) => lock,
@@ -948,8 +959,8 @@ fn start_listener(
             }
             Err(error) => return Err(format!("lock cluster listener: {error}")),
         };
-        let listener = crate::net::listener::bind_with_security(
-            crate::net::listener::ListenerConfig {
+        let listener = crate::cluster::transport::listener::bind_with_security(
+            crate::cluster::transport::listener::ListenerConfig {
                 bind_addr: address,
                 allow_unspecified: allow_public,
             },
@@ -2571,7 +2582,7 @@ fn handle_request(
             revision,
         } => {
             let response = match registry.launch_workdir(&name, &instance_id) {
-                Some(root) => crate::net::browser::read_session_file_chunk(
+                Some(root) => crate::cluster::operator::browser::read_session_file_chunk(
                     &name,
                     &root,
                     &uri,
@@ -2819,7 +2830,9 @@ fn publish_browser_document(
         let Some(root) = registry.launch_workdir(&session, &instance_id) else {
             return Response::error("session file access denied");
         };
-        if let Err(error) = crate::net::browser::check_workdir_file(&session, &root, &uri) {
+        if let Err(error) =
+            crate::cluster::operator::browser::check_workdir_file(&session, &root, &uri)
+        {
             return Response::error(error);
         }
     }
@@ -2841,7 +2854,7 @@ fn publish_browser_document(
         };
     }
     let origin = remuda_core::protocol::BrowserDocumentOrigin {
-        node: crate::cluster::nodes()
+        node: crate::cluster::membership::nodes::load()
             .ok()
             .flatten()
             .map_or_else(|| "local".into(), |(node, _)| node.node_fp),
@@ -3224,8 +3237,12 @@ fn deferred_reply(
                 Ok(crate::daemon::pending::Completion::Result(result)) => {
                     Some(Response::CommandResult {
                         exit_code: result.exit_code,
-                        stdout_base64: crate::cluster::encoding::encode_base64(&result.stdout),
-                        stderr_base64: crate::cluster::encoding::encode_base64(&result.stderr),
+                        stdout_base64: crate::cluster::identity::encoding::encode_base64(
+                            &result.stdout,
+                        ),
+                        stderr_base64: crate::cluster::identity::encoding::encode_base64(
+                            &result.stderr,
+                        ),
                     })
                 }
                 Ok(crate::daemon::pending::Completion::Failure(error)) => {
@@ -5632,7 +5649,7 @@ mod tests {
             "192.168.1.20:7441".parse().unwrap()
         )));
         assert!(!auto_listener_ip_changed(current, || {
-            Err(crate::net::advertise_addr::NoLanAddr { candidate: None })
+            Err(crate::cluster::transport::advertise_addr::NoLanAddr { candidate: None })
         }));
     }
 
@@ -5640,18 +5657,21 @@ mod tests {
     #[test]
     fn listener_keeps_serving_and_retries_after_endpoint_publication_failure() {
         let environment = ListenerTaskEnvironment::new(Some(listener_config("127.0.0.1:0")));
-        let mut registry = crate::cluster::load_registry().unwrap();
+        let mut registry = crate::cluster::membership::registry::load_registry().unwrap();
         registry.authorized_nodes[0].version = u64::MAX;
-        crate::cluster::save_registry(&registry).unwrap();
+        crate::cluster::membership::registry::save_registry(&registry).unwrap();
         let task = ListenerTask::start(&environment.socket_path());
         let address = bound_listener_status(&task);
         let _connection = connect_listener(address, Duration::from_secs(5)).unwrap();
-        assert_eq!(crate::cluster::load_registry().unwrap(), registry);
+        assert_eq!(
+            crate::cluster::membership::registry::load_registry().unwrap(),
+            registry
+        );
         registry.authorized_nodes[0].version = 1;
-        crate::cluster::save_registry(&registry).unwrap();
+        crate::cluster::membership::registry::save_registry(&registry).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
-            let current = crate::cluster::load_registry().unwrap();
+            let current = crate::cluster::membership::registry::load_registry().unwrap();
             if current.authorized_nodes[0].endpoint == Some(address.to_string()) {
                 assert_eq!(current.authorized_nodes[0].version, 2);
                 break;
@@ -5677,7 +5697,7 @@ mod tests {
             if detector_available.load(Ordering::Acquire) {
                 Ok(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))
             } else {
-                Err(crate::net::advertise_addr::NoLanAddr { candidate: None })
+                Err(crate::cluster::transport::advertise_addr::NoLanAddr { candidate: None })
             }
         });
         let task = ListenerTask::start_with_detector(&environment.socket_path(), detector);
@@ -5726,7 +5746,7 @@ mod tests {
             detector_call_count.fetch_add(1, Ordering::AcqRel);
             match detector_phase.load(Ordering::Acquire) {
                 0 => Ok(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)),
-                1 => Err(crate::net::advertise_addr::NoLanAddr { candidate: None }),
+                1 => Err(crate::cluster::transport::advertise_addr::NoLanAddr { candidate: None }),
                 _ => Ok(SocketAddr::new(
                     IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
                     0,
@@ -5792,8 +5812,9 @@ mod tests {
         ];
         for candidate in candidates {
             let environment = ListenerTaskEnvironment::new(Some(auto_listener_config()));
-            let detector: AutoAddressDetector =
-                Arc::new(move || Err(crate::net::advertise_addr::NoLanAddr { candidate }));
+            let detector: AutoAddressDetector = Arc::new(move || {
+                Err(crate::cluster::transport::advertise_addr::NoLanAddr { candidate })
+            });
             let task = ListenerTask::start_with_detector(&environment.socket_path(), detector);
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
@@ -5828,7 +5849,7 @@ mod tests {
     impl ListenerTaskEnvironment {
         fn new(config: Option<crate::cluster::listener_config::ListenerConfig>) -> Self {
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let lock = crate::PROCESS_ENV_TEST_LOCK
+            let lock = crate::platform::PROCESS_ENV_TEST_LOCK
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let root = std::env::temp_dir().join(format!(
@@ -5963,7 +5984,7 @@ mod tests {
         let old_address = bound_auto_listener_status(&task);
         assert_eq!(old_address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
 
-        let (identity, before) = crate::cluster::nodes().unwrap().unwrap();
+        let (identity, before) = crate::cluster::membership::nodes::load().unwrap().unwrap();
         let own_before = before
             .authorized_nodes
             .iter()
@@ -5990,7 +6011,7 @@ mod tests {
         assert!(connect_listener(old_address, Duration::from_millis(200)).is_err());
         let _connection = connect_listener(new_address, Duration::from_secs(15))
             .expect("rebound listener accepts TCP");
-        let (_, after) = crate::cluster::nodes().unwrap().unwrap();
+        let (_, after) = crate::cluster::membership::nodes::load().unwrap().unwrap();
         let mut expected = own_before;
         expected.endpoint = Some(new_address.to_string());
         expected.version += 1;
@@ -6042,17 +6063,19 @@ mod tests {
         });
         let task = ListenerTask::start_with_detector(&environment.socket_path(), detector);
         let old_address = bound_auto_listener_status(&task);
-        let (identity, _) = crate::cluster::nodes()
+        let (identity, _) = crate::cluster::membership::nodes::load()
             .unwrap()
             .expect("initialized local cluster identity");
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let payload = br#"{"join":{"token":"invalid"}}"#;
-        let sealed = crate::net::frame::seal_request(
+        let sealed = crate::cluster::transport::frame::seal_request(
             &peer.private,
             &identity.static_pubkey,
-            crate::SystemWallClock::new().unix_seconds() as i64,
+            crate::platform::clock::SystemWallClock::new().unix_seconds() as i64,
             payload,
         )
         .unwrap();

@@ -1,6 +1,6 @@
+use crate::connection::ssh::SshWorkspace;
 use crate::daemon::status::{Node, Status};
 use crate::session::port::{RemotePort, SessionPort};
-use crate::ssh_workspace::SshWorkspace;
 use crate::workspace::tui::documents::TerminalConnection;
 use remuda_core::protocol::{Request, Response};
 use std::io;
@@ -63,14 +63,16 @@ impl Endpoint {
 
     pub(super) fn local_identity(&self) -> io::Result<Option<String>> {
         match self {
-            Self::Daemon(_) => Ok(crate::cluster::nodes()?.map(|(identity, _)| identity.node_fp)),
+            Self::Daemon(_) => Ok(
+                crate::cluster::membership::nodes::load()?.map(|(identity, _)| identity.node_fp)
+            ),
             Self::Ssh { workspace, .. } => Ok(workspace.source_node().map(ToOwned::to_owned)),
         }
     }
 
     pub(super) fn node_aliases(&self) -> io::Result<std::collections::BTreeMap<String, String>> {
         match self {
-            Self::Daemon(_) => crate::cluster::control::node_aliases(),
+            Self::Daemon(_) => crate::cluster::configuration::node_aliases(),
             // The SSH peer directory already supplies the gateway's aliases.
             Self::Ssh { .. } => Ok(Default::default()),
         }

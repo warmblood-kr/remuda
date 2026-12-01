@@ -36,7 +36,7 @@ pub fn serve(caller: &str) -> Response {
 
 fn check_and_revoke(caller: &str) -> Result<(), String> {
     let members = members().map_err(|error| error.to_string())?;
-    let label = crate::cluster::node_label(caller);
+    let label = crate::cluster::membership::addressing::node_label(caller);
     if caller == members.self_fp || !members.admitted.iter().any(|fp| fp == caller) {
         return Err(format!("{label} is not another admitted member"));
     }
@@ -69,7 +69,7 @@ pub fn ask_peers() -> io::Result<Asked> {
     let members = members().map_err(io::Error::other)?;
     let mut refused = Vec::new();
     for peer in members.admitted.iter().filter(|fp| **fp != members.self_fp) {
-        let label = crate::cluster::node_label(peer);
+        let label = crate::cluster::membership::addressing::node_label(peer);
         match request_peer_within(peer, &Request::ClusterLeave, ASK_TIMEOUT) {
             Ok(Response::Ok) => return Ok(Asked::Revoked(label)),
             Ok(Response::Error(reason)) if OLD_BUILD_REFUSALS.contains(&reason.as_str()) => {

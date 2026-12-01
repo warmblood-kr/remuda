@@ -72,7 +72,7 @@ impl LiveSession {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn paired(
-        transport: remuda::net::paired_workspace::BoundPairedSession,
+        transport: remuda::cluster::operator::pairing::BoundPairedSession,
         selection: &Selection,
         compose: bool,
     ) -> io::Result<Self> {

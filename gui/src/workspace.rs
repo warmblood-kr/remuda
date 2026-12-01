@@ -1112,7 +1112,9 @@ pub(super) fn run() {
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
-            Some(host) if remuda::net::browser::valid_ssh_destination(&host) => Some(host),
+            Some(host) if remuda::cluster::operator::browser::valid_ssh_destination(&host) => {
+                Some(host)
+            }
             _ => {
                 eprintln!("Expected a Browser SSH hostname, IP address or config alias");
                 std::process::exit(2);
@@ -1123,7 +1125,7 @@ fn open_app() {
     };
     let browser = match destination
         .as_ref()
-        .map(|_| remuda::net::browser::Client::from_env())
+        .map(|_| remuda::cluster::operator::browser::Client::from_env())
         .transpose()
     {
         Ok(client) => client,
@@ -1249,7 +1251,10 @@ fn open_local_window(cx: &mut App, bounds: Bounds<gpui::Pixels>) -> gpui::AnyWin
 enum WorkspaceEntry {
     #[cfg(not(target_os = "ios"))]
     Local,
-    Connected(SshWorkspace, Option<remuda::net::browser::Client>),
+    Connected(
+        SshWorkspace,
+        Option<remuda::cluster::operator::browser::Client>,
+    ),
     Failed(String, BootstrapFailure),
 }
 
@@ -1307,13 +1312,14 @@ fn open_workspace(
                         WorkspaceEntry::Failed(..) => {}
                         #[cfg(not(target_os = "ios"))]
                         WorkspaceEntry::Local => {
-                            let client = match remuda::net::browser::Client::from_env() {
-                                Ok(client) => client,
-                                Err(error) => {
-                                    eprintln!("Remuda Drive credentials: {error}");
-                                    None
-                                }
-                            };
+                            let client =
+                                match remuda::cluster::operator::browser::Client::from_env() {
+                                    Ok(client) => client,
+                                    Err(error) => {
+                                        eprintln!("Remuda Drive credentials: {error}");
+                                        None
+                                    }
+                                };
                             gui.documents =
                                 Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
                         }

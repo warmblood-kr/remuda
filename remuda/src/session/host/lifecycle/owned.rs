@@ -39,7 +39,7 @@ impl Owned {
             name,
             command,
             size,
-            Arc::new(crate::SystemClock::new()),
+            Arc::new(crate::platform::clock::SystemClock::new()),
         )
     }
     fn spawn_with_clock(
@@ -69,7 +69,7 @@ impl Owned {
             name,
             command,
             size,
-            Arc::new(crate::SystemClock::new()),
+            Arc::new(crate::platform::clock::SystemClock::new()),
             Some(start),
         )
     }
@@ -585,7 +585,7 @@ mod tests {
         }
     }
     struct PausingClock {
-        real: crate::SystemClock,
+        real: crate::platform::clock::SystemClock,
         entered: std::sync::mpsc::SyncSender<()>,
         resumed: Mutex<std::sync::mpsc::Receiver<()>>,
     }
@@ -618,7 +618,7 @@ mod tests {
         let (entered, paused) = std::sync::mpsc::sync_channel(1);
         let (resume, resumed) = std::sync::mpsc::sync_channel(1);
         let clock = Arc::new(PausingClock {
-            real: crate::SystemClock::new(),
+            real: crate::platform::clock::SystemClock::new(),
             entered,
             resumed: Mutex::new(resumed),
         });

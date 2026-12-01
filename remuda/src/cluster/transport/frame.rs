@@ -42,7 +42,7 @@ pub fn seal_request(
     payload: &[u8],
 ) -> io::Result<SealedRequest> {
     let params = parse_pattern()?;
-    let mut handshake = crate::noise::builder(params)
+    let mut handshake = crate::cluster::transport::noise::builder(params)
         .prologue(NOISE_PROLOGUE)
         .map_err(frame_error)?
         .local_private_key(initiator_private)
@@ -74,7 +74,7 @@ pub fn open_request(responder_private: &[u8], message: &[u8]) -> io::Result<Open
     let mut ephemeral = [0; 32];
     ephemeral.copy_from_slice(&message[..32]);
     reject_low_order_dh(responder_private, &ephemeral)?;
-    let mut handshake = crate::noise::builder(parse_pattern()?)
+    let mut handshake = crate::cluster::transport::noise::builder(parse_pattern()?)
         .prologue(NOISE_PROLOGUE)
         .map_err(frame_error)?
         .local_private_key(responder_private)
@@ -117,7 +117,7 @@ pub(in crate::cluster) fn reject_low_order_dh(
     }
     use snow::resolvers::CryptoResolver;
     let params = parse_pattern()?;
-    let resolver = crate::noise::Resolver;
+    let resolver = crate::cluster::transport::noise::Resolver;
     let mut dh = resolver.resolve_dh(&params.dh).ok_or_else(invalid_frame)?;
     dh.set(private_key);
     let mut shared = Zeroizing::new([0; 32]);
@@ -141,7 +141,7 @@ pub(in crate::cluster) fn request_with_low_order_key(
     responder_static: &[u8],
     low_order_static: bool,
 ) -> io::Result<Vec<u8>> {
-    use crate::noise::Resolver;
+    use crate::cluster::transport::noise::Resolver;
     use snow::resolvers::CryptoResolver;
     use snow::types::{Cipher, Dh, Hash, Random};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -216,7 +216,7 @@ pub(in crate::cluster) fn request_with_low_order_key(
         }
     }
 
-    let initiator = crate::noise::builder(parse_pattern()?)
+    let initiator = crate::cluster::transport::noise::builder(parse_pattern()?)
         .generate_keypair()
         .map_err(frame_error)?;
     let resolver = LowOrderResolver {
@@ -587,10 +587,10 @@ mod tests {
 
     #[test]
     fn request_payload_limit_is_exactly_what_msg1_can_carry() {
-        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         for (size, accepted) in [
@@ -604,10 +604,10 @@ mod tests {
 
     #[test]
     fn v1_response_payload_limit_includes_the_msg2_ephemeral_key() {
-        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         for (size, accepted) in [(65_486, true), (65_487, true), (65_488, false)] {
@@ -626,7 +626,7 @@ mod tests {
     fn rejects_low_order_dh_result() {
         let private = [7; 32];
         assert!(reject_low_order_dh(&private, &[0; 32]).is_err());
-        let peer = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let peer = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         assert!(reject_low_order_dh(&private, &peer.public).is_ok());
@@ -634,10 +634,10 @@ mod tests {
 
     #[test]
     fn open_response_rejects_low_order_responder_ephemeral() {
-        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed = seal_request(&initiator.private, &responder.public, 1000, b"request").unwrap();
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn open_request_identifies_low_order_ephemeral_and_static_keys() {
-        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         for low_order_static in [false, true] {
@@ -662,16 +662,16 @@ mod tests {
 
     #[test]
     fn request_prologue_is_part_of_the_noise_handshake() {
-        let initiator = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let initiator = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
-        let responder = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let responder = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap();
         let sealed = seal_request(&initiator.private, &responder.public, 1000, b"request").unwrap();
         assert!(open_request(&responder.private, &sealed.message).is_ok());
 
-        let mut legacy = crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        let mut legacy = crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .local_private_key(&initiator.private)
             .unwrap()
             .remote_public_key(&responder.public)
@@ -689,7 +689,7 @@ mod tests {
     }
 
     fn keypair() -> snow::Keypair {
-        crate::noise::builder(NOISE_PATTERN.parse().unwrap())
+        crate::cluster::transport::noise::builder(NOISE_PATTERN.parse().unwrap())
             .generate_keypair()
             .unwrap()
     }

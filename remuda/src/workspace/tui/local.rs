@@ -15,10 +15,10 @@
 //! is typing. [`render`] and [`Ui::on_key`] stay pure, so the state machine is
 //! testable on a machine with no tty; everything needing one lives in [`run`].
 
+use crate::cluster::operator::browser::DocumentRequest;
 #[cfg(test)]
 use crate::connection::local as client;
 use crate::connection::local::RawMode;
-use crate::net::browser::DocumentRequest;
 use crate::script::mcp;
 use crate::terminal::input::{
     composer::{ComposerAction, LineComposer},
@@ -3627,7 +3627,7 @@ pub fn run_local_browser(
 }
 
 pub(crate) fn run_ssh(
-    workspace: &crate::ssh_workspace::SshWorkspace,
+    workspace: &crate::connection::ssh::SshWorkspace,
     root: &RemotePort,
     documents: &tui_documents::Subscription,
 ) -> std::io::Result<bool> {
@@ -3644,7 +3644,7 @@ pub(crate) fn run_ssh(
 #[derive(Clone, Copy)]
 enum NodeEndpoint<'a> {
     Daemon(&'a Path),
-    Ssh(&'a crate::ssh_workspace::SshWorkspace),
+    Ssh(&'a crate::connection::ssh::SshWorkspace),
 }
 
 impl NodeEndpoint<'_> {
@@ -4678,7 +4678,7 @@ struct ScratchEnv {
 #[cfg(all(test, unix))]
 impl ScratchEnv {
     fn new(dir: &std::path::Path) -> Self {
-        let lock = crate::PROCESS_ENV_TEST_LOCK
+        let lock = crate::platform::PROCESS_ENV_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = ["HOME", "XDG_STATE_HOME"].map(|key| (key, std::env::var_os(key)));
@@ -5292,7 +5292,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn ambiguous_peer_name_never_selects_a_name_only_preview() {
         struct Peer;
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, _: &Request, _: Duration) -> std::io::Result<Response> {
                 Ok(Response::Sessions(vec![]))
             }
@@ -5311,7 +5311,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn confirmed_close_sends_the_confirmed_instance_without_name_lookup() {
         struct Peer(std::sync::Mutex<Vec<Request>>);
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 self.0.lock().unwrap().push(request.clone());
                 match request {
@@ -5343,7 +5343,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn malicious_peer_styled_screen_cannot_emit_osc_or_c1_controls() {
         struct Peer;
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 match request {
                     Request::List => Ok(Response::Sessions(vec![session("proof", "i")])),
@@ -5386,7 +5386,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn ui_hold_never_retargets_a_recreated_same_name_session() {
         struct Peer(std::sync::Mutex<Vec<Request>>);
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 self.0.lock().unwrap().push(request.clone());
                 match request {
@@ -5424,7 +5424,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn wire_keys_keep_the_displayed_instance_when_peer_restarts_after_hold() {
         struct Peer(std::sync::Mutex<Vec<Request>>);
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 self.0.lock().unwrap().push(request.clone());
                 match request {
@@ -5454,7 +5454,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn peer_preview_remains_readable_when_remote_input_is_disabled() {
         struct Peer;
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 match request {
                     Request::List => {
@@ -5487,7 +5487,7 @@ mod peer_view_fit_acceptance {
     #[test]
     fn peer_preview_rejects_recreated_instance_and_missing_proof() {
         struct Peer(Option<String>);
-        impl crate::net::peer_link::PeerLink for Peer {
+        impl crate::cluster::transport::peer_link::PeerLink for Peer {
             fn send(&self, request: &Request, _: Duration) -> std::io::Result<Response> {
                 match request {
                     Request::List => Ok(Response::Sessions(vec![session("proof", "old")])),

@@ -857,7 +857,7 @@ mod tests {
                 .list_index(&index, Some(&dir), cursor.as_deref())
                 .unwrap();
             let response = serde_json::to_vec(&Reply::Directory(page.clone())).unwrap();
-            assert!(response.len() <= crate::net::frame::MAX_RESPONSE_PAYLOAD);
+            assert!(response.len() <= crate::cluster::transport::frame::MAX_RESPONSE_PAYLOAD);
             names.extend(page.entries.into_iter().map(|item| item.name));
             if page.complete {
                 break;
@@ -915,7 +915,7 @@ mod tests {
             let revision = state.descriptor.as_ref().map(|(rev, _)| rev.as_str());
             let chunk = read_store_chunk(&store, &uri, state.bytes.len() as u64, revision).unwrap();
             let response = serde_json::to_vec(&Reply::Chunk(chunk.clone())).unwrap();
-            assert!(response.len() <= crate::net::frame::MAX_RESPONSE_PAYLOAD);
+            assert!(response.len() <= crate::cluster::transport::frame::MAX_RESPONSE_PAYLOAD);
             if state.accept(chunk).unwrap() {
                 break;
             }

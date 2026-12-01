@@ -692,7 +692,7 @@ fn secret_answer_frame_round_trips_at_four_kib_and_reports_too_long() {
         } => {
             assert_eq!(exit_code, 0);
             assert_eq!(
-                remuda::cluster::encoding::decode_base64(&stdout_base64).unwrap(),
+                remuda::cluster::identity::encoding::decode_base64(&stdout_base64).unwrap(),
                 b"exact 4 KiB"
             );
             assert!(stderr_base64.is_empty());
@@ -1177,7 +1177,7 @@ fn prompt_line_value_round_trips_over_the_daemon_socket() {
             } => {
                 assert_eq!(exit_code, 0);
                 assert!(stderr_base64.is_empty());
-                remuda::cluster::encoding::decode_base64(&stdout_base64).unwrap()
+                remuda::cluster::identity::encoding::decode_base64(&stdout_base64).unwrap()
             }
             response => panic!("expected successful line callback, got {response:?}"),
         }
@@ -1249,7 +1249,7 @@ fn prompt_line_sanitizes_raw_socket_answer() {
             assert_eq!(exit_code, 0);
             assert!(stderr_base64.is_empty());
             assert_eq!(
-                remuda::cluster::encoding::decode_base64(&stdout_base64).unwrap(),
+                remuda::cluster::identity::encoding::decode_base64(&stdout_base64).unwrap(),
                 b"oktxt.exe"
             );
         }

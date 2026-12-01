@@ -189,7 +189,7 @@ impl Node {
         let key =
             remuda::cluster::identity::load_keypair_at(&self.root.join("state/remuda/cluster"))
                 .unwrap();
-        remuda::cluster::encoding::fingerprint(&key[32..])
+        remuda::cluster::identity::encoding::fingerprint(&key[32..])
     }
 
     fn has_blob(&self, sha256: &str) -> bool {
@@ -261,7 +261,7 @@ fn join(issuer: &Node, joiner: &Node) {
 }
 
 fn registry_endpoints(node: &Node) -> usize {
-    let registry: remuda::cluster::Registry = serde_json::from_slice(
+    let registry: remuda::cluster::membership::registry::Registry = serde_json::from_slice(
         &std::fs::read(node.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
     .unwrap();
@@ -847,7 +847,7 @@ fn status_reports_files_peers_and_copies() {
     assert!(said.contains("Files: 1 live of 10000"), "{said}");
     assert!(said.contains("Conflicts: none"), "{said}");
     for node in [&b, &c] {
-        let name = remuda::cluster::node_label(&node.fingerprint());
+        let name = remuda::cluster::membership::addressing::node_label(&node.fingerprint());
         assert!(
             said.lines()
                 .any(|line| line.contains(&name) && line.contains(" up")),
@@ -1024,12 +1024,13 @@ fn a_new_identity_rejoins_with_an_empty_store() {
 
 /// Whether `node`'s registry lists `fingerprint` as revoked.
 fn revoked(node: &Node, fingerprint: &str) -> bool {
-    let registry: remuda::cluster::Registry = serde_json::from_slice(
+    let registry: remuda::cluster::membership::registry::Registry = serde_json::from_slice(
         &std::fs::read(node.root.join("state/remuda/cluster/authorized_nodes.json")).unwrap(),
     )
     .unwrap();
     registry.authorized_nodes.iter().any(|entry| {
-        entry.node_fp == fingerprint && entry.state == remuda::cluster::NodeState::Revoked
+        entry.node_fp == fingerprint
+            && entry.state == remuda::cluster::membership::registry::NodeState::Revoked
     })
 }
 
@@ -1826,7 +1827,8 @@ fn a_reader_can_release_copies_it_fetched_and_keeps_what_matters() {
         .lines()
         .find(|line| line.starts_with("placed on "))
         .unwrap_or_else(|| panic!("no placement line in {stat}"));
-    let label = |node: &Node| remuda::cluster::node_label(&node.fingerprint());
+    let label =
+        |node: &Node| remuda::cluster::membership::addressing::node_label(&node.fingerprint());
     let viewer = [&b, &c]
         .into_iter()
         .find(|node| !placed.contains(&label(node)))
@@ -1919,7 +1921,8 @@ fn a_resolved_copy_is_kept_until_release_asks_for_it() {
         .lines()
         .find(|line| line.starts_with("placed on "))
         .unwrap_or_else(|| panic!("no placement line in {stat}"));
-    let label = |node: &Node| remuda::cluster::node_label(&node.fingerprint());
+    let label =
+        |node: &Node| remuda::cluster::membership::addressing::node_label(&node.fingerprint());
     let viewer = [&b, &c]
         .into_iter()
         .find(|node| !placed.contains(&label(node)))

@@ -519,7 +519,7 @@ fn request(
     method: &str,
     password: &str,
     body: String,
-) -> Result<remuda::net::HttpResponse, String> {
+) -> Result<remuda::connection::http::HttpResponse, String> {
     let auth = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
     perform(
         HttpRequest {

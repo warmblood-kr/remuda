@@ -162,8 +162,11 @@ pub struct WorkspacePeerInfo {
 }
 
 impl WorkspacePeerInfo {
-    pub fn from_snapshot(snapshot: crate::cluster::ClusterSnapshot) -> Vec<Self> {
-        use crate::cluster::{self, NodeState};
+    pub fn from_snapshot(
+        snapshot: crate::cluster::membership::nodes::ClusterSnapshot,
+    ) -> Vec<Self> {
+        use crate::cluster;
+        use crate::cluster::membership::registry::NodeState;
         snapshot
             .registry
             .authorized_nodes
@@ -174,7 +177,7 @@ impl WorkspacePeerInfo {
                     .aliases
                     .get(&node.node_fp)
                     .cloned()
-                    .unwrap_or_else(|| cluster::node_label(&node.node_fp)),
+                    .unwrap_or_else(|| cluster::membership::addressing::node_label(&node.node_fp)),
                 fingerprint: node.node_fp,
                 admitted: node.state == NodeState::Admitted,
             })
@@ -245,7 +248,7 @@ pub enum WorkspacePeerSessionOp {
 fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
     let (peer, operation) = match operation {
         WorkspacePeerOp::Directory => {
-            let peers: Vec<_> = crate::cluster::snapshot()
+            let peers: Vec<_> = crate::cluster::membership::nodes::snapshot()
                 .map_err(|error| error.to_string())?
                 .map(WorkspacePeerInfo::from_snapshot)
                 .unwrap_or_default()
@@ -390,14 +393,14 @@ fn workspace_peer_request(
 pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
-    let identity = crate::cluster::nodes()
+    let identity = crate::cluster::membership::nodes::load()
         .ok()
         .flatten()
         .map(|(node, _)| node.node_fp);
     serve_workspace_stream(&mut input, &mut output, identity.as_deref(), |request| {
         let close = matches!(request, Request::Close { .. } | Request::ForceClose { .. });
         if close || matches!(request, Request::ResizeSession { .. }) {
-            match crate::cluster::control::enabled() {
+            match crate::cluster::configuration::enabled() {
                 Ok(true) => (),
                 Ok(false) => {
                     return serde_json::to_vec(

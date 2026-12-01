@@ -1,8 +1,8 @@
 //! Cluster tree for local sessions and read-only remote snapshots. Kept
 //! separate from the herd TUI so its navigation cannot change that workflow.
 
+use crate::cluster::operator::browser::DocumentRequest;
 use crate::connection::local::RawMode;
-use crate::net::browser::DocumentRequest;
 use crate::terminal::input::{
     paste_input, to_bytes, unsupported_request_reason, BracketedPasteCapture,
 };
@@ -3501,11 +3501,9 @@ impl ClusterUi {
         {
             return Ok(exact);
         }
-        let mut matches = self
-            .remote_snapshot
-            .nodes
-            .iter()
-            .filter(|snapshot| crate::cluster::node_label(&snapshot.registry_key) == node);
+        let mut matches = self.remote_snapshot.nodes.iter().filter(|snapshot| {
+            crate::cluster::membership::addressing::node_label(&snapshot.registry_key) == node
+        });
         let remote = matches
             .next()
             .ok_or_else(|| io::Error::other(format!("node {node} was not found")))?;
@@ -3591,13 +3589,13 @@ impl ClusterUi {
         self.local_fingerprint = Some(fingerprint.into());
         self.local_targets = vec![
             hostname.clone(),
-            crate::cluster::node_label(fingerprint),
+            crate::cluster::membership::addressing::node_label(fingerprint),
             fingerprint.into(),
         ];
         self.node = aliases
             .get(fingerprint)
             .cloned()
-            .unwrap_or_else(|| crate::cluster::node_label(fingerprint));
+            .unwrap_or_else(|| crate::cluster::membership::addressing::node_label(fingerprint));
     }
 }
 
@@ -4544,7 +4542,7 @@ pub fn run_with_remote_selection_and_input(
 }
 
 pub(crate) fn run_ssh(
-    workspace: &crate::ssh_workspace::SshWorkspace,
+    workspace: &crate::connection::ssh::SshWorkspace,
     root: Arc<crate::session::port::RemotePort>,
     documents: &tui_documents::Subscription,
 ) -> io::Result<()> {
@@ -4580,7 +4578,7 @@ fn run_endpoint(
     let terminal_mode = RawMode::enable()?;
     let sync_reset = SyncReset(io::stdout());
     let mut paste_capture = BracketedPasteCapture::new(io::stdout());
-    let clock = crate::SystemClock::new();
+    let clock = crate::platform::clock::SystemClock::new();
     let result = {
         let mut runtime = ClusterTuiRuntime {
             clock: &clock,
@@ -4611,7 +4609,7 @@ pub fn read_frame(
     cols: u16,
     rows: u16,
 ) -> io::Result<String> {
-    let clock = crate::SystemClock::new();
+    let clock = crate::platform::clock::SystemClock::new();
     let endpoint = Endpoint::daemon(path);
     let mut ui = ClusterUi::new(node, list(&endpoint)?, clock.now());
     ui.set_keymap(
@@ -4780,7 +4778,7 @@ impl DocumentPreview {
                     &wire_name,
                     &instance_id,
                     &uri,
-                    crate::net::browser::OPEN_DOCUMENT_MAX_BYTES,
+                    crate::cluster::operator::browser::OPEN_DOCUMENT_MAX_BYTES,
                 )
                 .map_err(|error| error.to_string())
         })
@@ -6845,7 +6843,7 @@ mod tests {
     fn aliased_remote_node_still_accepts_its_original_id_and_fingerprint() {
         let clock = ManualClock::new();
         let mut ui = selected_remote_ui(&clock, remote_screen("body"));
-        let node_id = crate::cluster::node_label("fp-laptop");
+        let node_id = crate::cluster::membership::addressing::node_label("fp-laptop");
         ui.remote_snapshot.nodes[0].name = format!("macbook ({node_id})");
         ui.select_target(Some(&format!("{node_id}/build"))).unwrap();
         ui.select_target(Some("fp-laptop/build")).unwrap();
@@ -6862,7 +6860,7 @@ mod tests {
         let clock = ManualClock::new();
         let mut ui = make_ui("studio", sessions(), clock.now());
         let fingerprint = "SHA256:local/identity";
-        let node_id = crate::cluster::node_label(fingerprint);
+        let node_id = crate::cluster::membership::addressing::node_label(fingerprint);
         for alias in [Some("macbook"), Some("renamed"), None] {
             let aliases = alias
                 .map(|label| std::collections::BTreeMap::from([(fingerprint.into(), label.into())]))

@@ -1,9 +1,9 @@
-use crate::document::delivery::wire;
-use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
-use crate::net::browser::{
+use crate::cluster::operator::browser::{
     read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
     DriveListing, DriveReadError, Reply,
 };
+use crate::document::delivery::wire;
+use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
 use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
@@ -127,13 +127,13 @@ struct TerminalDocuments {
 pub(crate) enum TerminalConnection {
     Daemon(PathBuf),
     Ssh {
-        workspace: crate::ssh_workspace::SshWorkspace,
+        workspace: crate::connection::ssh::SshWorkspace,
         peer_poll: Arc<Mutex<()>>,
     },
 }
 
 impl TerminalConnection {
-    pub(crate) fn ssh(workspace: crate::ssh_workspace::SshWorkspace) -> Self {
+    pub(crate) fn ssh(workspace: crate::connection::ssh::SshWorkspace) -> Self {
         Self::Ssh {
             workspace,
             peer_poll: Arc::new(Mutex::new(())),
@@ -159,7 +159,7 @@ impl TerminalConnection {
             None => Request::WorkspaceDocument(operation),
         };
         match self.request(&request) {
-            Err(error) if polling && crate::ssh_workspace::is_queue_refusal(&error) => {
+            Err(error) if polling && crate::connection::ssh::is_queue_refusal(&error) => {
                 // The peer was never contacted. Keep the ordinary poll cadence
                 // so local contention cannot expire the live subscription.
                 Ok(Reply::Event(None))
@@ -174,7 +174,9 @@ impl TerminalConnection {
         after: Option<&str>,
     ) -> Result<DriveListing, DriveReadError> {
         match self {
-            Self::Daemon(_) => crate::net::browser::list_local_drive(directory, after),
+            Self::Daemon(_) => {
+                crate::cluster::operator::browser::list_local_drive(directory, after)
+            }
             Self::Ssh { .. } => match self.workspace(
                 None,
                 WorkspaceDocumentOp::List {
@@ -191,7 +193,7 @@ impl TerminalConnection {
 
     pub(crate) fn read_drive(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
         match self {
-            Self::Daemon(_) => crate::net::browser::read_local_drive(uri),
+            Self::Daemon(_) => crate::cluster::operator::browser::read_local_drive(uri),
             Self::Ssh { .. } => read_workspace_document_using(uri, MAX_TEXT_BYTES, |operation| {
                 self.workspace(None, operation)
             }),
@@ -243,7 +245,7 @@ impl TerminalConnection {
                 loop {
                     match workspace.request(request) {
                         Err(error)
-                            if crate::ssh_workspace::is_queue_refusal(&error)
+                            if crate::connection::ssh::is_queue_refusal(&error)
                                 && Instant::now() < deadline =>
                         {
                             std::thread::sleep(Duration::from_millis(20));
@@ -260,7 +262,7 @@ impl TerminalConnection {
             return true;
         }
         match self {
-            Self::Daemon(_) => crate::cluster::nodes()
+            Self::Daemon(_) => crate::cluster::membership::nodes::load()
                 .ok()
                 .flatten()
                 .is_some_and(|(identity, _)| identity.node_fp == origin),

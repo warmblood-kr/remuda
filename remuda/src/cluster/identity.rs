@@ -99,10 +99,11 @@ pub(super) fn init_identity_locked(dir: &Path) -> io::Result<(NodeIdentity, bool
                 ))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let keypair =
-                    crate::noise::builder(NOISE_PATTERN.parse().expect("static Noise pattern"))
-                        .generate_keypair()
-                        .map_err(io::Error::other)?;
+                let keypair = crate::cluster::transport::noise::builder(
+                    NOISE_PATTERN.parse().expect("static Noise pattern"),
+                )
+                .generate_keypair()
+                .map_err(io::Error::other)?;
                 let private = Zeroizing::new(keypair.private);
                 let mut material = Zeroizing::new(Vec::with_capacity(IDENTITY_LEN));
                 material.extend_from_slice(&private);
@@ -132,9 +133,11 @@ pub(super) fn rotate_identity_locked(dir: &Path) -> io::Result<NodeIdentity> {
         }
         Err(error) => return Err(error),
     }
-    let keypair = crate::noise::builder(NOISE_PATTERN.parse().expect("static Noise pattern"))
-        .generate_keypair()
-        .map_err(io::Error::other)?;
+    let keypair = crate::cluster::transport::noise::builder(
+        NOISE_PATTERN.parse().expect("static Noise pattern"),
+    )
+    .generate_keypair()
+    .map_err(io::Error::other)?;
     let private = Zeroizing::new(keypair.private);
     let mut material = Zeroizing::new(Vec::with_capacity(IDENTITY_LEN));
     material.extend_from_slice(&private);
@@ -273,7 +276,7 @@ fn identity_from_parts(bytes: &[u8]) -> io::Result<NodeIdentity> {
     }
     use snow::resolvers::CryptoResolver;
     let params: snow::params::NoiseParams = NOISE_PATTERN.parse().expect("static Noise pattern");
-    let resolver = crate::noise::Resolver;
+    let resolver = crate::cluster::transport::noise::Resolver;
     let mut dh = resolver
         .resolve_dh(&params.dh)
         .expect("Snow Curve25519 provider");

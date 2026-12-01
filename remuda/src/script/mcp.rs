@@ -141,26 +141,26 @@ fn explicit_node_reply(id: &Value, name: &str, args: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     if name == "capture" {
-        match crate::cluster_api::capture(node, session) {
-            Ok(crate::cluster_api::Capture::Local) => None,
-            Ok(crate::cluster_api::Capture::Remote(screen)) => {
+        match crate::cluster::queries::capture(node, session) {
+            Ok(crate::cluster::queries::Capture::Local) => None,
+            Ok(crate::cluster::queries::Capture::Remote(screen)) => {
                 Some(ok_reply(id.clone(), tool_text(&screen)))
             }
             Err(error) => Some(ok_reply(id.clone(), tool_error(&error))),
         }
     } else if name == "ls" {
-        match crate::cluster_api::list(node) {
-            Ok(crate::cluster_api::List::Local) => None,
-            Ok(crate::cluster_api::List::Remote(text)) => {
+        match crate::cluster::queries::list(node) {
+            Ok(crate::cluster::queries::List::Local) => None,
+            Ok(crate::cluster::queries::List::Remote(text)) => {
                 Some(ok_reply(id.clone(), tool_text(&text)))
             }
             Err(error) => Some(ok_reply(id.clone(), tool_error(&error))),
         }
     } else if name == "send" {
         let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
-        match crate::cluster_api::send(node, session, text) {
-            Ok(crate::cluster_api::Send::Local) => None,
-            Ok(crate::cluster_api::Send::Remote { duplicate }) => Some(ok_reply(
+        match crate::cluster::queries::send(node, session, text) {
+            Ok(crate::cluster::queries::Send::Local) => None,
+            Ok(crate::cluster::queries::Send::Remote { duplicate }) => Some(ok_reply(
                 id.clone(),
                 tool_text(if duplicate {
                     "already applied"
@@ -169,7 +169,7 @@ fn explicit_node_reply(id: &Value, name: &str, args: &Value) -> Option<String> {
                 }),
             )),
             Err(error) => {
-                let reply = if matches!(error, crate::cluster_api::SendFailure::Uncertain(_)) {
+                let reply = if matches!(error, crate::cluster::queries::SendFailure::Uncertain(_)) {
                     tool_uncertain(&error.to_string())
                 } else {
                     tool_error(&error.to_string())
@@ -239,7 +239,7 @@ fn call(socket: &Path, id: Value, params: &Value, capability: Option<&str>) -> S
                         .collect()
                 })
                 .unwrap_or_default(),
-            size: crate::terminal_size(),
+            size: crate::terminal::terminal_size(),
             cwd: args.get("cwd").and_then(Value::as_str).map(str::to_string),
             env: args.get("env").and_then(Value::as_object).map(|map| {
                 map.iter()
@@ -350,10 +350,10 @@ fn call_response(id: Value, response: Response) -> String {
             stdout_base64,
             stderr_base64,
         } => {
-            let stdout = crate::cluster::encoding::decode_base64(&stdout_base64)
+            let stdout = crate::cluster::identity::encoding::decode_base64(&stdout_base64)
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default();
-            let stderr = crate::cluster::encoding::decode_base64(&stderr_base64)
+            let stderr = crate::cluster::identity::encoding::decode_base64(&stderr_base64)
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default();
             if exit_code == 0 {
@@ -418,7 +418,7 @@ fn input_error_message(response: &Response) -> &'static str {
         Response::Uncertain => "input outcome is uncertain; bytes may be partial or late",
         Response::WrongInstance => "session instance changed",
         Response::RateLimited => "session input rate limit exceeded",
-        Response::Busy => crate::BUSY_RETRY_MESSAGE,
+        Response::Busy => crate::session::input::BUSY_RETRY_MESSAGE,
         Response::WriteTimeout => "session PTY write timed out; delivery may be partial or late",
         Response::RemoteControlDisabled => "the target refused the remote write",
         _ => "input was refused",

@@ -343,7 +343,10 @@ fn invitation_command_args(output: &Output) -> (String, String) {
 }
 
 fn add_peer_for_revoke(local: &Scratch, peer: &Scratch) -> String {
-    use remuda::cluster::{encoding, AuthorizedNode, NodeState, Registry};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::membership::registry::AuthorizedNode;
+    use remuda::cluster::membership::registry::NodeState;
+    use remuda::cluster::membership::registry::Registry;
 
     let state = local.root.join("state/remuda/cluster");
     let mut registry: Registry = serde_json::from_slice(
@@ -362,8 +365,8 @@ fn add_peer_for_revoke(local: &Scratch, peer: &Scratch) -> String {
     registry.authorized_nodes.push(AuthorizedNode {
         node_fp: peer_fp.clone(),
         static_pubkey: encoding::encode_base64(peer_public),
-        format_major: remuda::cluster::registry::REGISTRY_FORMAT_MAJOR,
-        format_minor: remuda::cluster::registry::REGISTRY_FORMAT_MINOR,
+        format_major: remuda::cluster::membership::registry::REGISTRY_FORMAT_MAJOR,
+        format_minor: remuda::cluster::membership::registry::REGISTRY_FORMAT_MINOR,
         endpoint: None,
         delivered_by: None,
         state: NodeState::Admitted,
@@ -376,7 +379,7 @@ fn add_peer_for_revoke(local: &Scratch, peer: &Scratch) -> String {
         serde_json::to_vec_pretty(&registry).expect("encode registry"),
     )
     .expect("save peer registry entry");
-    remuda::cluster::node_label(&peer_fp)
+    remuda::cluster::membership::addressing::node_label(&peer_fp)
 }
 
 fn run_tty_cancel_revoke(scratch: &Scratch, node: &str) -> Output {
@@ -869,7 +872,7 @@ fn golden_remaining_verb_errors(scratch: &Scratch) {
 
 #[test]
 fn cluster_join_and_peer_call_outputs_match_goldens() {
-    use remuda::cluster::Registry;
+    use remuda::cluster::membership::registry::Registry;
 
     let inviter = Scratch::new();
     let _daemon = start_daemon(&inviter);
@@ -897,7 +900,7 @@ fn cluster_join_and_peer_call_outputs_match_goldens() {
     let joined = joiner.run(&["cluster", "join", &fingerprint, &join_line]);
     golden("join_success", &joined, &joiner.root);
 
-    let label = remuda::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::membership::addressing::node_label(&fingerprint);
     let unreachable = joiner.run(&["cluster", "call", &label, "list", "--addr", "127.0.0.1:9"]);
     golden("call_error_3", &unreachable, &joiner.root);
 
@@ -910,7 +913,7 @@ fn cluster_join_and_peer_call_outputs_match_goldens() {
     let joiner_key =
         remuda::cluster::identity::load_keypair_at(&joiner.root.join("state/remuda/cluster"))
             .expect("joiner identity key");
-    let wrong_pin = remuda::cluster::encoding::encode_base64(&joiner_key[32..]);
+    let wrong_pin = remuda::cluster::identity::encoding::encode_base64(&joiner_key[32..]);
     registry
         .authorized_nodes
         .iter_mut()
@@ -990,7 +993,7 @@ fn rerunning_a_join_line_on_a_member_says_already_a_member_without_network() {
     let stdout = String::from_utf8_lossy(&again.stdout);
     let stderr = String::from_utf8_lossy(&again.stderr);
     assert!(again.status.success(), "rerun should be a no-op: {again:?}");
-    let label = remuda::cluster::node_label(&fingerprint);
+    let label = remuda::cluster::membership::addressing::node_label(&fingerprint);
     assert!(
         stdout.contains(&format!("Already a member of {label}'s cluster."))
             && stdout.contains("Next: remuda cluster nodes"),
@@ -1049,7 +1052,8 @@ fn rerunning_a_join_line_on_a_revoked_node_prints_the_revocation_notice() {
 
 #[test]
 fn a_revoked_issuer_entry_is_not_treated_as_membership() {
-    use remuda::cluster::{NodeState, Registry};
+    use remuda::cluster::membership::registry::NodeState;
+    use remuda::cluster::membership::registry::Registry;
 
     let inviter = Scratch::new();
     let inviter_daemon = initialized_node(&inviter);
@@ -1147,7 +1151,9 @@ fn failed_join_restores_the_exact_saved_listener_config() {
 
 #[test]
 fn failed_join_preserves_listener_change_made_while_join_is_blocked() {
-    use remuda::cluster::{encoding, join_line::JoinLine, listener_config};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::listener_config;
+    use remuda::cluster::membership::invitation::JoinLine;
     use std::process::Stdio;
     use zeroize::Zeroizing;
 
@@ -1367,7 +1373,7 @@ fn explicit_listener_address(scratch: &Scratch) -> SocketAddr {
 
 #[test]
 fn d4_invite_without_flags_uses_the_daemon_bound_address() {
-    use remuda::cluster::join_line::JoinLine;
+    use remuda::cluster::membership::invitation::JoinLine;
 
     let scratch = Scratch::new();
     let _daemon = initialized_node(&scratch);
@@ -1384,7 +1390,7 @@ fn d4_invite_without_flags_uses_the_daemon_bound_address() {
 
 #[test]
 fn d4_invite_addr_overrides_only_the_advertised_address() {
-    use remuda::cluster::join_line::JoinLine;
+    use remuda::cluster::membership::invitation::JoinLine;
 
     let scratch = Scratch::new();
     let _daemon = initialized_node(&scratch);
@@ -1446,7 +1452,8 @@ fn d4_invite_refuses_a_failed_listener_without_printing_a_join_line() {
 
 #[test]
 fn explicit_join_sends_the_joiners_advertised_address_to_the_issuer_registry() {
-    use remuda::cluster::{encoding, Registry};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::membership::registry::Registry;
 
     let inviter = Scratch::new();
     let _inviter_daemon = initialized_node(&inviter);
@@ -1509,7 +1516,8 @@ fn explicit_join_sends_the_joiners_advertised_address_to_the_issuer_registry() {
 
 #[test]
 fn d4_join_sends_the_joiners_bound_address_to_the_issuer_registry() {
-    use remuda::cluster::{encoding, Registry};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::membership::registry::Registry;
 
     let inviter = Scratch::new();
     let _inviter_daemon = initialized_node(&inviter);
@@ -1834,7 +1842,8 @@ fn listen_public_opt_in_persists_but_off_and_plain_bind_clear_it() {
 
 #[test]
 fn d4_failed_join_turns_off_a_listener_enabled_by_the_join_command() {
-    use remuda::cluster::{encoding, join_line::JoinLine};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::membership::invitation::JoinLine;
     use remuda_core::protocol::ListenerStatus;
     use std::net::TcpListener;
     use std::process::Stdio;
@@ -1932,7 +1941,9 @@ fn d4_sighup_during_join_restores_listener_config_and_exits_129() {
 }
 
 fn assert_join_signal_restores_listener_config(signal: libc::c_int, expected_exit: i32) {
-    use remuda::cluster::{encoding, join_line::JoinLine, listener_config};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::listener_config;
+    use remuda::cluster::membership::invitation::JoinLine;
     use remuda_core::protocol::ListenerStatus;
     use std::process::Stdio;
     use zeroize::Zeroizing;
@@ -2038,7 +2049,8 @@ fn assert_join_signal_restores_listener_config(signal: libc::c_int, expected_exi
 
 #[test]
 fn d4_failed_join_keeps_a_preexisting_listener_on() {
-    use remuda::cluster::{encoding, join_line::JoinLine};
+    use remuda::cluster::identity::encoding;
+    use remuda::cluster::membership::invitation::JoinLine;
     use remuda_core::protocol::ListenerStatus;
     use zeroize::Zeroizing;
 

@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One-shot Noise client used by the remote composer.
-type RemoteTargetResolver =
-    dyn Fn(&str) -> io::Result<crate::cluster::ResolvedTarget> + Send + Sync;
+type RemoteTargetResolver = dyn Fn(&str) -> io::Result<crate::cluster::membership::addressing::ResolvedTarget>
+    + Send
+    + Sync;
 
 pub struct ClusterRemoteInput {
     client: super::client::ClusterClient,
@@ -26,7 +27,7 @@ impl ClusterRemoteInput {
         let local_static_private = crate::cluster::identity::load_static_private_key()?;
         let timeout = Duration::from_secs(1);
         let client = super::client::ClusterClient::with_timeouts(
-            std::sync::Arc::new(crate::SystemWallClock::new()),
+            std::sync::Arc::new(crate::platform::clock::SystemWallClock::new()),
             super::client::ClientTimeouts {
                 connect: timeout,
                 read: timeout,
@@ -34,14 +35,17 @@ impl ClusterRemoteInput {
             },
         );
         Ok(Self::with_client(local_static_private, client, |node| {
-            crate::cluster::resolve_target(node, None)
+            crate::cluster::membership::addressing::resolve_target(node, None)
         }))
     }
 
     pub fn with_client(
         local_static_private: zeroize::Zeroizing<Vec<u8>>,
         client: super::client::ClusterClient,
-        resolve: impl Fn(&str) -> io::Result<crate::cluster::ResolvedTarget> + Send + Sync + 'static,
+        resolve: impl Fn(&str) -> io::Result<crate::cluster::membership::addressing::ResolvedTarget>
+            + Send
+            + Sync
+            + 'static,
     ) -> Self {
         Self {
             client,
@@ -88,14 +92,14 @@ impl RemoteInputTransport for ClusterRemoteInput {
 /// Build poll targets from admitted registry entries. The shared target resolver
 /// uses each entry's endpoint for routing and its pinned key for authentication.
 pub fn registry_targets(
-    registry: &crate::cluster::Registry,
+    registry: &crate::cluster::membership::registry::Registry,
     local_fingerprint: &str,
 ) -> Vec<RemoteTarget> {
     registry_targets_with_aliases(registry, local_fingerprint, &BTreeMap::new())
 }
 
 fn registry_targets_with_aliases(
-    registry: &crate::cluster::Registry,
+    registry: &crate::cluster::membership::registry::Registry,
     local_fingerprint: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Vec<RemoteTarget> {
@@ -103,13 +107,13 @@ fn registry_targets_with_aliases(
         .authorized_nodes
         .iter()
         .filter(|entry| {
-            entry.state == crate::cluster::NodeState::Admitted && entry.node_fp != local_fingerprint
+            entry.state == crate::cluster::membership::registry::NodeState::Admitted
+                && entry.node_fp != local_fingerprint
         })
         .map(|entry| RemoteTarget {
-            name: aliases
-                .get(&entry.node_fp)
-                .cloned()
-                .unwrap_or_else(|| crate::cluster::node_label(&entry.node_fp)),
+            name: aliases.get(&entry.node_fp).cloned().unwrap_or_else(|| {
+                crate::cluster::membership::addressing::node_label(&entry.node_fp)
+            }),
             registry_key: entry.node_fp.clone(),
             addr_override: None,
         })
@@ -118,8 +122,9 @@ fn registry_targets_with_aliases(
 
 /// Remote protocol implementation using the cluster's shared target resolver
 /// and pinned one-shot Noise client.
-type TargetResolver =
-    dyn Fn(&RemoteTarget) -> io::Result<crate::cluster::ResolvedTarget> + Send + Sync;
+type TargetResolver = dyn Fn(&RemoteTarget) -> io::Result<crate::cluster::membership::addressing::ResolvedTarget>
+    + Send
+    + Sync;
 
 pub struct ClusterRemoteTransport {
     client: super::client::ClusterClient,
@@ -132,7 +137,7 @@ impl ClusterRemoteTransport {
         let local_static_private = crate::cluster::identity::load_static_private_key()?;
         let timeout = REMOTE_SYNC_TIMEOUT + Duration::from_secs(5);
         let client = super::client::ClusterClient::with_timeouts(
-            Arc::new(crate::SystemWallClock::new()),
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
             super::client::ClientTimeouts {
                 connect: Duration::from_secs(5),
                 read: timeout,
@@ -140,7 +145,10 @@ impl ClusterRemoteTransport {
             },
         );
         Ok(Self::with_client(local_static_private, client, |target| {
-            crate::cluster::resolve_target(&target.registry_key, target.addr_override)
+            crate::cluster::membership::addressing::resolve_target(
+                &target.registry_key,
+                target.addr_override,
+            )
         }))
     }
 
@@ -149,7 +157,7 @@ impl ClusterRemoteTransport {
     pub fn with_client(
         local_static_private: zeroize::Zeroizing<Vec<u8>>,
         client: super::client::ClusterClient,
-        resolve: impl Fn(&RemoteTarget) -> io::Result<crate::cluster::ResolvedTarget>
+        resolve: impl Fn(&RemoteTarget) -> io::Result<crate::cluster::membership::addressing::ResolvedTarget>
             + Send
             + Sync
             + 'static,
@@ -163,7 +171,7 @@ impl ClusterRemoteTransport {
 
     fn request(
         &self,
-        target: &crate::cluster::ResolvedTarget,
+        target: &crate::cluster::membership::addressing::ResolvedTarget,
         request: &Request,
     ) -> io::Result<Response> {
         self.client
@@ -178,7 +186,7 @@ impl ClusterRemoteTransport {
 
     fn list_sessions(
         &self,
-        target: &crate::cluster::ResolvedTarget,
+        target: &crate::cluster::membership::addressing::ResolvedTarget,
     ) -> io::Result<Vec<remuda_core::session::registry::SessionSummary>> {
         match self.request(target, &Request::List)? {
             Response::Sessions(sessions) => Ok(sessions),
@@ -194,7 +202,7 @@ impl ClusterRemoteTransport {
     /// captured prior, else a capture. The next Sync refreshes bracketed paste.
     fn selected_session_snapshot(
         &self,
-        target: &crate::cluster::ResolvedTarget,
+        target: &crate::cluster::membership::addressing::ResolvedTarget,
         session: &remuda_core::session::registry::SessionSummary,
         prior: Option<&RemoteSessionSnapshot>,
     ) -> io::Result<RemoteSessionSnapshot> {
@@ -272,7 +280,7 @@ impl RemoteTransport for UnavailableRemoteTransport {
 
 impl RemotePoller {
     pub fn from_registry(
-        registry: &crate::cluster::Registry,
+        registry: &crate::cluster::membership::registry::Registry,
         local_fingerprint: &str,
     ) -> io::Result<Self> {
         let aliases = crate::cluster::configuration::node_aliases()?;
@@ -285,7 +293,7 @@ impl RemotePoller {
         };
         let local_fingerprint = local_fingerprint.to_owned();
         Ok(Self::new(targets, transport).with_directory(move || {
-            let Some((_, registry)) = crate::cluster::nodes()? else {
+            let Some((_, registry)) = crate::cluster::membership::nodes::load()? else {
                 return Err(io::Error::other("cluster identity unavailable"));
             };
             let aliases = crate::cluster::configuration::node_aliases()?;
@@ -304,9 +312,9 @@ mod tests {
 
     #[test]
     fn registry_targets_exclude_revoked_members() {
-        let registry = crate::cluster::Registry {
+        let registry = crate::cluster::membership::registry::Registry {
             authorized_nodes: vec![
-                crate::cluster::AuthorizedNode {
+                crate::cluster::membership::registry::AuthorizedNode {
                     node_fp: "admitted-fingerprint".into(),
                     static_pubkey: String::new(),
                     format_major: 1,
@@ -314,11 +322,11 @@ mod tests {
                     endpoint: None,
                     delivered_by: None,
                     optional_fields: Default::default(),
-                    state: crate::cluster::NodeState::Admitted,
+                    state: crate::cluster::membership::registry::NodeState::Admitted,
                     version: 1,
                     by: "local".into(),
                 },
-                crate::cluster::AuthorizedNode {
+                crate::cluster::membership::registry::AuthorizedNode {
                     node_fp: "revoked-fingerprint".into(),
                     static_pubkey: String::new(),
                     format_major: 1,
@@ -326,7 +334,7 @@ mod tests {
                     endpoint: None,
                     delivered_by: None,
                     optional_fields: Default::default(),
-                    state: crate::cluster::NodeState::Revoked,
+                    state: crate::cluster::membership::registry::NodeState::Revoked,
                     version: 1,
                     by: "local".into(),
                 },
@@ -339,7 +347,7 @@ mod tests {
         assert_eq!(aliased[0].name, "macbook");
         assert_eq!(
             targets[0].name,
-            crate::cluster::node_label("admitted-fingerprint")
+            crate::cluster::membership::addressing::node_label("admitted-fingerprint")
         );
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].registry_key, "admitted-fingerprint");

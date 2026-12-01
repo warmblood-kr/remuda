@@ -9,8 +9,10 @@ mod repair;
 use super::store::{
     unix_now, VfsError, VfsErrorKind, VfsIndex, VfsResult, VfsStore, MAX_BLOB_BYTES,
 };
-use crate::cluster::{self, NodeState, Registry};
-use crate::net::cluster_client::{ClientTimeouts, ClusterClient};
+use crate::cluster;
+use crate::cluster::membership::registry::NodeState;
+use crate::cluster::membership::registry::Registry;
+use crate::cluster::remote::{ClientTimeouts, ClusterClient};
 use base64::Engine;
 use remuda_core::drive::{self as rules, VfsEntry};
 use remuda_core::protocol::{Request, Response};
@@ -311,7 +313,7 @@ pub(super) fn members_for_test(self_fp: &str, admitted: &[&str], reachable: &[&s
 }
 
 pub(crate) fn members() -> VfsResult<Members> {
-    let (identity, registry) = cluster::nodes()?
+    let (identity, registry) = cluster::membership::nodes::load()?
         .ok_or_else(|| VfsError::new(VfsErrorKind::NoCluster, "this node has no cluster"))?;
     Ok(members_of(&identity.node_fp, &registry))
 }
@@ -384,7 +386,7 @@ pub(crate) fn request_peer_within(
     let material =
         cluster::replication::peer_material(peer_fp).map_err(|error| error.to_string())?;
     let client = ClusterClient::with_timeouts(
-        Arc::new(crate::SystemWallClock::new()),
+        Arc::new(crate::platform::clock::SystemWallClock::new()),
         ClientTimeouts {
             connect: Duration::from_secs(3),
             read: timeout,
@@ -401,7 +403,9 @@ pub(crate) fn request_peer_within(
             )
             .map_err(|error| error.to_string())?;
         match response {
-            Response::Error(reason) if reason == crate::net::listener::VFS_RATE_LIMITED => {
+            Response::Error(reason)
+                if reason == crate::cluster::transport::listener::VFS_RATE_LIMITED =>
+            {
                 std::thread::sleep(Duration::from_millis(50 * (attempt + 1)));
             }
             response => return Ok(response),
@@ -462,7 +466,7 @@ fn batch_fits(entries: &[&VfsEntry]) -> bool {
     let escaped = serde_json::to_string(&encoded).unwrap_or_default();
     entries.len() <= INDEX_PAGE_ENTRIES
         && encoded.len() <= MAX_UPDATE_JSON_BYTES
-        && escaped.len() + 128 <= crate::net::frame::MAX_REQUEST_PAYLOAD
+        && escaped.len() + 128 <= crate::cluster::transport::frame::MAX_REQUEST_PAYLOAD
 }
 
 fn batch_entries(entries: &[VfsEntry]) -> Vec<String> {
@@ -566,7 +570,7 @@ pub fn pull_changes(
                     .map_err(|e| e.to_string())?;
                 eprintln!(
                     "remuda: vfs: {} says this node was away longer than the stale horizon; dropped {dropped} index rows to pull them again",
-                    cluster::node_label(peer)
+                    cluster::membership::addressing::node_label(peer)
                 );
             } else {
                 store.reset_cursor(peer).map_err(|e| e.to_string())?;
@@ -696,7 +700,10 @@ pub fn fetch_blob(store: &VfsStore, entry: &VfsEntry) -> VfsResult<Vec<u8>> {
                 store.import_blob(&entry.sha256, &bytes)?;
                 return Ok(bytes);
             }
-            Err(reason) => tried.push(format!("{} ({reason})", cluster::node_label(peer))),
+            Err(reason) => tried.push(format!(
+                "{} ({reason})",
+                cluster::membership::addressing::node_label(peer)
+            )),
         }
     }
     Err(VfsError::new(
@@ -1039,7 +1046,7 @@ pub fn background_pass() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::AuthorizedNode;
+    use crate::cluster::membership::registry::AuthorizedNode;
 
     fn node(fp: &str, state: NodeState, endpoint: Option<&str>) -> AuthorizedNode {
         AuthorizedNode {
@@ -1387,7 +1394,7 @@ mod tests {
                 entries_json: batch.clone(),
             })
             .unwrap();
-            assert!(request.len() <= crate::net::frame::MAX_REQUEST_PAYLOAD);
+            assert!(request.len() <= crate::cluster::transport::frame::MAX_REQUEST_PAYLOAD);
         }
         // Quote-heavy paths double in size when escaped.
         let quoted: Vec<VfsEntry> = (0..100)
@@ -1398,7 +1405,7 @@ mod tests {
                 entries_json: batch,
             })
             .unwrap();
-            assert!(request.len() <= crate::net::frame::MAX_REQUEST_PAYLOAD);
+            assert!(request.len() <= crate::cluster::transport::frame::MAX_REQUEST_PAYLOAD);
         }
         let total: usize = batches
             .iter()

@@ -3,7 +3,7 @@
 use crate::{
     cluster::operator::browser::valid_ssh_destination,
     cluster::transport::peer_link::PeerLink,
-    remote_front::{
+    connection::gateway::{
         WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
         WORKSPACE_IDENTITY_REQUEST, WORKSPACE_KEYMAP_REQUEST,

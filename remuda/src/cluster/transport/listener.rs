@@ -2,7 +2,10 @@
 #![allow(clippy::disallowed_types)]
 
 use super::{frame, replay};
-use crate::cluster::{self, identity, join_token::JoinTokenStore, NodeState};
+use crate::cluster;
+use crate::cluster::identity;
+use crate::cluster::membership::join_token::JoinTokenStore;
+use crate::cluster::membership::registry::NodeState;
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp, INVALID_REMOTE_REQUEST};
 use remuda_core::session::agent::Color;
 use remuda_core::WallClock;
@@ -387,7 +390,7 @@ pub fn validate_bind_address(address: SocketAddr, allow_public: bool) -> io::Res
     }
     if !allow_public
         && !address.ip().is_loopback()
-        && !crate::net::advertise_addr::is_private_lan(address.ip())
+        && !crate::cluster::transport::advertise_addr::is_private_lan(address.ip())
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -409,7 +412,7 @@ pub(crate) fn bind_with_security(
     security: &ListenerSecurityResources,
 ) -> io::Result<Listener> {
     validate_bind_address(config.bind_addr, config.allow_unspecified)?;
-    let (identity_node, registry) = cluster::nodes()?.ok_or_else(|| {
+    let (identity_node, registry) = cluster::membership::nodes::load()?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "cluster is not initialized; run `remuda cluster init`",
@@ -430,7 +433,8 @@ pub(crate) fn bind_with_security(
     let registry_cache = Arc::new(MemberRegistryCache {
         cached: Mutex::new((revision, registry)),
     });
-    let join_tokens = JoinTokenStore::open(Arc::new(crate::SystemWallClock::new()))?;
+    let join_tokens =
+        JoinTokenStore::open(Arc::new(crate::platform::clock::SystemWallClock::new()))?;
     let socket = TcpListener::bind(config.bind_addr)?;
     socket.set_nonblocking(true)?;
     let authorizer_cache = registry_cache.clone();
@@ -1333,7 +1337,7 @@ fn cluster_registry_page(
             "registry replication rate limit exceeded",
         ));
     }
-    let (identity, registry) = cluster::nodes()?
+    let (identity, registry) = cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     let current_digest = registry.digest()?;
     let unchanged = digest == Some(current_digest.as_str());
@@ -1414,7 +1418,7 @@ fn dispatch_payload(
             }
             let update = cluster::registry::RegistryUpdate::decode(update_json.as_bytes())?;
             let outcome = cluster::registry::apply_registry_update(&update, peer_static)?;
-            let (_, registry) = cluster::nodes()?.ok_or_else(|| {
+            let (_, registry) = cluster::membership::nodes::load()?.ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized")
             })?;
             serde_json::to_vec(&Response::ClusterRegistryAck {
@@ -1625,7 +1629,7 @@ fn operator_document_reply(
     let operator_key = peer_static.try_into().map_err(io::Error::other)?;
     let request: crate::cluster::membership::join::OperatorDocumentRequest =
         serde_json::from_slice(payload)?;
-    let (local, registry) = cluster::nodes()?.ok_or_else(permission_denied)?;
+    let (local, registry) = cluster::membership::nodes::load()?.ok_or_else(permission_denied)?;
     if request.operation == WorkspaceDocumentOp::Peers && request.source.is_none() {
         let nodes = registry
             .authorized_nodes
@@ -1662,7 +1666,7 @@ fn operator_document_reply(
                 .map_err(io::Error::other)?;
         return serde_json::from_slice(&bytes).map_err(io::Error::other);
     }
-    let peer = cluster::resolve_target(&source, None)?;
+    let peer = cluster::membership::addressing::resolve_target(&source, None)?;
     let private = cluster::identity::load_static_private_key()?;
     crate::cluster::remote::ClusterClient::system()
         .with_request_timeout(timeout)
@@ -1690,7 +1694,7 @@ fn operator_grant_authority() -> io::Result<(
             "invalid operator grant writer key",
         )
     })?;
-    let (identity, registry) = cluster::nodes()?
+    let (identity, registry) = cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
     authorize_key_in_registry(&registry, &writer)?;
     let store = cluster::operator_grant::OperatorGrantStore::open_at(
@@ -1700,7 +1704,7 @@ fn operator_grant_authority() -> io::Result<(
             .as_slice()
             .try_into()
             .map_err(io::Error::other)?,
-        Arc::new(crate::SystemWallClock::new()),
+        Arc::new(crate::platform::clock::SystemWallClock::new()),
     )?;
     Ok((store, writer, identity))
 }
@@ -1830,7 +1834,7 @@ fn handle_unadmitted_peer(
     peer_fp: &str,
     dispatch: &FrameDispatcher,
 ) {
-    let local_node = cluster::nodes().ok().flatten();
+    let local_node = cluster::membership::nodes::load().ok().flatten();
     let revoked_entry = local_node.as_ref().and_then(|(_, registry)| {
         registry
             .authorized_nodes
@@ -2144,7 +2148,7 @@ fn client_workspace_request(
     if let Err(reason) = crate::connection::gateway::authorize(request) {
         return Response::error(reason);
     }
-    let Ok(Some(snapshot)) = cluster::snapshot() else {
+    let Ok(Some(snapshot)) = cluster::membership::nodes::snapshot() else {
         return Response::error("cluster state unavailable");
     };
     if !snapshot
@@ -2160,7 +2164,7 @@ fn client_workspace_request(
             .and_then(|payload| dispatch(&payload, key).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     } else {
-        let Ok(peer) = cluster::resolve_target(node, None) else {
+        let Ok(peer) = cluster::membership::addressing::resolve_target(node, None) else {
             return Response::error("the selected node is unavailable");
         };
         let Ok(private) = cluster::identity::load_static_private_key() else {
@@ -2212,7 +2216,7 @@ fn client_cluster_sessions_reply(
     let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
         return ClientClusterSessionsReply::Unavailable;
     };
-    let Ok(Some(snapshot)) = cluster::snapshot() else {
+    let Ok(Some(snapshot)) = cluster::membership::nodes::snapshot() else {
         return ClientClusterSessionsReply::Unavailable;
     };
     let local_fp = &snapshot.identity.node_fp;
@@ -2221,7 +2225,7 @@ fn client_cluster_sessions_reply(
             .aliases
             .get(fp)
             .cloned()
-            .unwrap_or_else(|| cluster::node_label(fp))
+            .unwrap_or_else(|| cluster::membership::addressing::node_label(fp))
     };
     let local_view = if can_read() {
         let request = Request::RenderedSessionList {
@@ -2273,7 +2277,7 @@ fn client_cluster_sessions_reply(
         .collect();
     peers.sort_by(|(_, a), (_, b)| a.label.cmp(&b.label));
     fetch_operator_peer_sessions(&mut peers);
-    let Ok(Some(current)) = cluster::snapshot() else {
+    let Ok(Some(current)) = cluster::membership::nodes::snapshot() else {
         return ClientClusterSessionsReply::Unavailable;
     };
     if !can_read() {
@@ -2373,7 +2377,9 @@ fn fetch_operator_peer_sessions(
                 for (fingerprint, node) in batch {
                     let private = &private;
                     let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
-                        let Ok(peer) = cluster::resolve_target(fingerprint, None) else {
+                        let Ok(peer) =
+                            cluster::membership::addressing::resolve_target(fingerprint, None)
+                        else {
                             return;
                         };
                         let client = crate::cluster::remote::ClusterClient::system()
@@ -2396,7 +2402,7 @@ fn fetch_operator_peer_sessions(
                                 _ => (None, None),
                             },
                         };
-                        if cluster::resolve_target(fingerprint, None)
+                        if cluster::membership::addressing::resolve_target(fingerprint, None)
                             .is_ok_and(|current| current == peer)
                         {
                             node.sessions = sessions;
@@ -2465,7 +2471,7 @@ fn check_request_replay(
     if !admitted && !state.charge_unknown_peer(remote_addr.ip()) {
         return Err((429, b"join attempt rate limit reached"));
     }
-    let now = crate::SystemWallClock::new().unix_seconds() as i64;
+    let now = crate::platform::clock::SystemWallClock::new().unix_seconds() as i64;
     state
         .check_and_insert_replay(
             admitted,
@@ -2647,7 +2653,7 @@ fn issue_operator_standby(
 
 /// Revoke a locally enrolled operator and push the durable tombstone to the standby.
 pub fn revoke_operator_client(client: [u8; 32]) -> io::Result<()> {
-    let store = JoinTokenStore::open(Arc::new(crate::SystemWallClock::new()))?;
+    let store = JoinTokenStore::open(Arc::new(crate::platform::clock::SystemWallClock::new()))?;
     let (standby, update) = store
         .revoke_operator(&client)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "operator enrollment not found"))?;
@@ -2664,7 +2670,7 @@ fn send_operator_grant(
     client: [u8; 32],
     update: cluster::operator_grant::OperatorGrantUpdate,
 ) -> io::Result<(SocketAddr, [u8; 32])> {
-    let target = cluster::resolve_target(standby, None)?;
+    let target = cluster::membership::addressing::resolve_target(standby, None)?;
     let public_key: [u8; 32] = target
         .pinned_static_key
         .as_slice()
@@ -2685,7 +2691,9 @@ fn send_operator_grant(
             },
         )
         .map_err(io::Error::other)?;
-    if !matches!(response, Response::Ok) || cluster::resolve_target(standby, None)? != target {
+    if !matches!(response, Response::Ok)
+        || cluster::membership::addressing::resolve_target(standby, None)? != target
+    {
         return Err(io::Error::other(
             "standby did not acknowledge the operator grant",
         ));
@@ -2722,11 +2730,12 @@ fn handle_unknown_peer_join(
         if request.join.client || request.join.endpoint.is_some() {
             return ignore_response_error(write_http_response(stream, 403, b"not admitted"));
         }
-        let result = cluster::resolve_target(&standby, None).and_then(|_| {
-            state
-                .join_tokens
-                .pair_operator(&request.join.token, &standby, &opened.peer_static)
-        });
+        let result =
+            cluster::membership::addressing::resolve_target(&standby, None).and_then(|_| {
+                state
+                    .join_tokens
+                    .pair_operator(&request.join.token, &standby, &opened.peer_static)
+            });
         let ready = result
             .is_ok()
             .then(|| issue_operator_standby(&state.join_tokens, &opened.peer_static).ok())
@@ -3005,7 +3014,8 @@ fn ignore_response_error(result: io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::{AuthorizedNode, Registry};
+    use crate::cluster::membership::registry::AuthorizedNode;
+    use crate::cluster::membership::registry::Registry;
     use remuda_core::protocol::Request;
     use std::io;
     use std::io::Cursor;
@@ -3262,9 +3272,11 @@ mod tests {
             ));
             std::fs::create_dir(&state_dir).unwrap();
             std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let join_tokens =
-                JoinTokenStore::open_at(&state_dir, Arc::new(crate::SystemWallClock::new()))
-                    .unwrap();
+            let join_tokens = JoinTokenStore::open_at(
+                &state_dir,
+                Arc::new(crate::platform::clock::SystemWallClock::new()),
+            )
+            .unwrap();
             let state = Arc::new(ListenerState {
                 daemon_path: None,
                 responder_private: Zeroizing::new(responder_private),
@@ -3346,9 +3358,11 @@ mod tests {
             ));
             std::fs::create_dir(&state_dir).unwrap();
             std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let join_tokens =
-                JoinTokenStore::open_at(&state_dir, Arc::new(crate::SystemWallClock::new()))
-                    .unwrap();
+            let join_tokens = JoinTokenStore::open_at(
+                &state_dir,
+                Arc::new(crate::platform::clock::SystemWallClock::new()),
+            )
+            .unwrap();
             let state = Arc::new(ListenerState {
                 daemon_path: None,
                 responder_private: Zeroizing::new(responder_private),
@@ -3542,16 +3556,20 @@ mod tests {
         idle_timeout: Duration,
         read_timeout: Duration,
     ) -> (SocketTestServer, snow::Keypair, Arc<Mutex<Registry>>) {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let registry = Arc::new(Mutex::new(Registry {
             authorized_nodes: vec![AuthorizedNode {
-                node_fp: crate::cluster::encoding::fingerprint(&peer.public),
-                static_pubkey: crate::cluster::encoding::encode_base64(&peer.public),
+                node_fp: crate::cluster::identity::encoding::fingerprint(&peer.public),
+                static_pubkey: crate::cluster::identity::encoding::encode_base64(&peer.public),
                 delivered_by: None,
                 format_major: 1,
                 format_minor: 0,
@@ -3583,12 +3601,16 @@ mod tests {
 
     #[cfg(unix)]
     fn production_socket_server() -> (SocketTestServer, snow::Keypair) {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let server = SocketTestServer::start_production(
             responder.private,
             responder.public,
@@ -3614,7 +3636,7 @@ mod tests {
         cluster::identity::init_identity_at(&server.state_dir).unwrap();
         let issuer_public: [u8; 32] = server.responder_public.as_slice().try_into().unwrap();
         let client_key = crate::cluster::membership::join::generate_client_key().unwrap();
-        let now = crate::SystemWallClock::new().unix_seconds() as i64;
+        let now = crate::platform::clock::SystemWallClock::new().unix_seconds() as i64;
         let sessions = || {
             crate::cluster::membership::join::client_sessions(
                 server.address,
@@ -3664,7 +3686,7 @@ mod tests {
         peer: &snow::Keypair,
         server: &SocketTestServer,
     ) -> frame::SealedRequest {
-        let now = crate::SystemWallClock::new().unix_seconds() as i64;
+        let now = crate::platform::clock::SystemWallClock::new().unix_seconds() as i64;
         frame::seal_request(
             &peer.private,
             &server.responder_public,
@@ -3680,7 +3702,7 @@ mod tests {
         server: &SocketTestServer,
         payload: &[u8],
     ) -> frame::SealedRequest {
-        let now = crate::SystemWallClock::new().unix_seconds() as i64;
+        let now = crate::platform::clock::SystemWallClock::new().unix_seconds() as i64;
         frame::seal_request(&peer.private, &server.responder_public, now, payload).unwrap()
     }
 
@@ -3815,12 +3837,16 @@ mod tests {
         expected_dispatches: usize,
     ) {
         let settings = TestControlSettings::new(setting);
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let payload = serde_json::to_vec(&dispatch_response).unwrap();
@@ -3955,12 +3981,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_remote_input_dispatches_the_idempotent_batch() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let request = Request::Input {
             name: "session".into(),
             instance_id: "instance".into(),
@@ -3999,12 +4029,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_refuses_input_over_remote_batch_limit_with_typed_error() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let settings = TestControlSettings::new(br#"{"allow_remote_control":true}"#);
@@ -4041,12 +4075,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_refuses_rate_limited_input_with_typed_error() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let settings = TestControlSettings::new(br#"{"allow_remote_control":true}"#);
@@ -4081,12 +4119,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_charges_the_peer_budget_for_a_guarded_line() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let settings = TestControlSettings::new(br#"{"allow_remote_control":true}"#);
@@ -4122,12 +4164,16 @@ mod tests {
     #[test]
     fn socket_control_off_allows_input_and_refuses_resize_without_dispatch() {
         let settings = TestControlSettings::new(br#"{"allow_remote_control":false}"#);
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let server = SocketTestServer::start_production_with_control_source(
@@ -4182,12 +4228,16 @@ mod tests {
         requests: &[Request],
     ) -> (Vec<u8>, Vec<cluster::audit::Entry>) {
         let settings = TestControlSettings::new(setting);
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let server = SocketTestServer::start_production_with_control_source(
             responder.private,
             responder.public,
@@ -4294,12 +4344,16 @@ mod tests {
     #[test]
     fn socket_malformed_setting_errors_without_dispatch() {
         let settings = TestControlSettings::new(br#"{"allow_remote_control":no}"#);
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let server = SocketTestServer::start_production_with_control_source(
@@ -4331,12 +4385,16 @@ mod tests {
     #[test]
     fn socket_input_ignores_an_unreadable_control_setting() {
         let settings = TestControlSettings::new(br#"{"allow_remote_control":no}"#);
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
         let server = SocketTestServer::start_production_with_control_source(
@@ -4517,16 +4575,20 @@ mod tests {
 
     #[test]
     fn admitted_network_peer_cannot_control_the_local_listener() {
-        use crate::cluster::{AuthorizedNode, NodeState, Registry};
+        use crate::cluster::membership::registry::AuthorizedNode;
+        use crate::cluster::membership::registry::NodeState;
+        use crate::cluster::membership::registry::Registry;
 
-        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
+        let pair = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let fingerprint = crate::cluster::identity::encoding::fingerprint(&pair.public);
         let registry = Registry {
             authorized_nodes: vec![AuthorizedNode {
                 node_fp: fingerprint.clone(),
-                static_pubkey: crate::cluster::encoding::encode_base64(&pair.public),
+                static_pubkey: crate::cluster::identity::encoding::encode_base64(&pair.public),
                 delivered_by: None,
                 format_major: 1,
                 format_minor: 0,
@@ -4916,12 +4978,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn member_releases_ip_and_preauth_permits_before_dispatch() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let member = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let member = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let release_rx = Arc::new(Mutex::new(release_rx));
@@ -4980,12 +5046,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn production_serve_until_four_prefix_churn_preserves_member_200() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let member = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let member = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let member_public = member.public.clone();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -5266,12 +5336,16 @@ mod tests {
         // A per-input bound catches a hang or a super-linear blow-up on one input
         // without failing slow, instrumented (coverage) CI builds.
         const PER_INPUT_LIMIT: Duration = Duration::from_secs(1);
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let initiator = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let initiator = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let sealed = frame::seal_request(
             &initiator.private,
             &responder.public,
@@ -5363,14 +5437,16 @@ mod tests {
 
     #[test]
     fn authorization_is_rechecked_after_a_held_request_before_data_returns() {
-        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
+        let pair = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let fingerprint = crate::cluster::identity::encoding::fingerprint(&pair.public);
         let registry = Arc::new(Mutex::new(Registry {
             authorized_nodes: vec![AuthorizedNode {
                 node_fp: fingerprint.clone(),
-                static_pubkey: crate::cluster::encoding::encode_base64(&pair.public),
+                static_pubkey: crate::cluster::identity::encoding::encode_base64(&pair.public),
                 delivered_by: None,
                 format_major: 1,
                 format_minor: 0,
@@ -5593,7 +5669,7 @@ mod tests {
         let size = Arc::new(AtomicUsize::new(0));
         let (server, peer) = big_payload_server(size.clone());
         let client = crate::cluster::remote::ClusterClient::with_timeouts(
-            Arc::new(crate::SystemWallClock::new()),
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
             crate::cluster::remote::ClientTimeouts {
                 connect: Duration::from_secs(5),
                 read: Duration::from_secs(30),
@@ -5626,10 +5702,10 @@ mod tests {
         let t = Duration::from_secs(10);
         let (server, peer, _) =
             socket_server(move |_, _| Ok(dispatch_response.clone()), t, t, t, t);
-        let peer_fp = crate::cluster::encoding::fingerprint(&peer.public);
+        let peer_fp = crate::cluster::identity::encoding::fingerprint(&peer.public);
         let held = server.state.limiter.acquire_large(&peer_fp).unwrap();
         let client = crate::cluster::remote::ClusterClient::with_timeouts(
-            Arc::new(crate::SystemWallClock::new()),
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
             crate::cluster::remote::ClientTimeouts {
                 connect: Duration::from_secs(5),
                 read: Duration::from_secs(10),
@@ -6279,12 +6355,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn valid_token_admits_once_and_passes_optional_endpoint() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let admissions = Arc::new(Mutex::new(Vec::new()));
         let recorded = admissions.clone();
         let server = SocketTestServer::start_with_admitter(
@@ -6306,9 +6386,11 @@ mod tests {
                 Ok(())
             }),
         );
-        let token_store =
-            JoinTokenStore::open_at(&server.state_dir, Arc::new(crate::SystemWallClock::new()))
-                .unwrap();
+        let token_store = JoinTokenStore::open_at(
+            &server.state_dir,
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
+        )
+        .unwrap();
         let minted = token_store.mint().unwrap();
         let make_payload = || {
             serde_json::to_vec(&serde_json::json!({
@@ -6352,13 +6434,17 @@ mod tests {
             .global_limit_override
             .store(1, Ordering::Relaxed);
         let held = server.state.limiter.acquire_global().unwrap();
-        let token_store =
-            JoinTokenStore::open_at(&server.state_dir, Arc::new(crate::SystemWallClock::new()))
-                .unwrap();
+        let token_store = JoinTokenStore::open_at(
+            &server.state_dir,
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
+        )
+        .unwrap();
         let minted = token_store.mint().unwrap();
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let payload = serde_json::to_vec(&serde_json::json!({
             "join": { "token": minted.token.as_str() }
         }))
@@ -6403,9 +6489,11 @@ mod tests {
             .unwrap();
         assert_eq!((status, body), (400, b"bad frame".to_vec()));
 
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let unknown_request = sealed_payload_request(
             &unknown,
             &server,
@@ -6413,11 +6501,13 @@ mod tests {
         );
         assert_eq!(server.exchange(unknown_request).0, 403);
 
-        let wrong_key = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let wrong_key = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         registry.lock().unwrap().authorized_nodes[0].static_pubkey =
-            crate::cluster::encoding::encode_base64(&wrong_key.public);
+            crate::cluster::identity::encoding::encode_base64(&wrong_key.public);
         let mismatched = sealed_list_request(&peer, &server);
         assert_eq!(server.exchange(mismatched).0, 403);
         assert_eq!(dispatched.load(Ordering::SeqCst), 0);
@@ -6486,16 +6576,19 @@ mod tests {
         *server.state.unknown_replay.lock().unwrap() = replay::ReplayWindow::new(2);
         let join = br#"{"join":{"token":"bad"}}"#;
         for _ in 0..2 {
-            let unknown =
-                crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-                    .generate_keypair()
-                    .unwrap();
+            let unknown = crate::cluster::transport::noise::builder(
+                "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+            )
+            .generate_keypair()
+            .unwrap();
             let sealed = sealed_payload_request(&unknown, &server, join);
             assert_eq!(server.exchange(sealed).0, 200);
         }
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let (status, _) = server.exchange(sealed_payload_request(&unknown, &server, join));
         assert_eq!(status, 409);
 
@@ -6510,12 +6603,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn member_frame_seen_while_authorization_fails_cannot_replay_after_recovery() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let authorization_recovers = Arc::new(AtomicBool::new(false));
         let authorization_state = authorization_recovers.clone();
         let authorize: MemberAuthorizer = Arc::new(move |_| {
@@ -6557,9 +6654,11 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let before = server.state.replay.lock().unwrap().len();
         let sealed = sealed_payload_request(&unknown, &server, br#"{"join":{"token":"bad"}}"#);
         assert_eq!(server.exchange(sealed).0, 200);
@@ -6576,9 +6675,11 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let sealed = sealed_payload_request(&unknown, &server, br#"{"join":{"token":"bad"}}"#);
         let body = sealed.message.clone();
         assert_eq!(server.exchange(sealed).0, 200);
@@ -6596,9 +6697,11 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let join = br#"{"join":{"token":"bad"}}"#;
         for _ in 0..MAX_JOIN_ATTEMPTS_PER_IP {
             assert_eq!(
@@ -6624,9 +6727,11 @@ mod tests {
             socket_test_timeout(),
             socket_test_timeout(),
         );
-        let unknown = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let unknown = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let payload = serde_json::to_vec(&Request::List).unwrap();
         for _ in 0..MAX_JOIN_ATTEMPTS_PER_IP {
             assert_eq!(
@@ -6647,12 +6752,16 @@ mod tests {
     fn bad_join_tokens_are_rate_limited_without_writing_token_state() {
         use std::os::unix::fs::MetadataExt;
 
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let server = SocketTestServer::start_production(
             responder.private,
             responder.public,
@@ -6668,7 +6777,7 @@ mod tests {
             std::fs::read(&token_path).expect("listener startup observes token state");
         let initial_inode = std::fs::metadata(&token_path).unwrap().ino();
         let request = serde_json::json!({
-            "join": { "token": crate::cluster::encoding::encode_base64(&[9; 32]) }
+            "join": { "token": crate::cluster::identity::encoding::encode_base64(&[9; 32]) }
         });
         let payload = serde_json::to_vec(&request).unwrap();
         for _ in 0..MAX_JOIN_ATTEMPTS_PER_IP {
@@ -6693,12 +6802,16 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
 
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let server = SocketTestServer::start_production(
             responder.private,
             responder.public,
@@ -6731,7 +6844,7 @@ mod tests {
         assert!(locked, "could not acquire test identity.lock");
 
         let payload = serde_json::to_vec(&serde_json::json!({
-            "join": { "token": crate::cluster::encoding::encode_base64(&[9; 32]) }
+            "join": { "token": crate::cluster::identity::encoding::encode_base64(&[9; 32]) }
         }))
         .unwrap();
         let sealed = sealed_payload_request(&peer, &server, &payload);
@@ -6755,12 +6868,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn join_accepts_token_minted_by_another_store_immediately() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let server = SocketTestServer::start_with_admitter(
             responder.private,
             responder.public,
@@ -6774,9 +6891,11 @@ mod tests {
             },
             Arc::new(|_, _| Ok(())),
         );
-        let cli_store =
-            JoinTokenStore::open_at(&server.state_dir, Arc::new(crate::SystemWallClock::new()))
-                .unwrap();
+        let cli_store = JoinTokenStore::open_at(
+            &server.state_dir,
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
+        )
+        .unwrap();
         let minted = cli_store.mint().unwrap();
         let payload = serde_json::to_vec(&serde_json::json!({
             "join": { "token": minted.token.as_str() }
@@ -6795,12 +6914,16 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
 
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let admissions = Arc::new(AtomicUsize::new(0));
         let admitted = admissions.clone();
         let server = SocketTestServer::start_with_admitter(
@@ -6819,9 +6942,11 @@ mod tests {
                 Ok(())
             }),
         );
-        let token_store =
-            JoinTokenStore::open_at(&server.state_dir, Arc::new(crate::SystemWallClock::new()))
-                .unwrap();
+        let token_store = JoinTokenStore::open_at(
+            &server.state_dir,
+            Arc::new(crate::platform::clock::SystemWallClock::new()),
+        )
+        .unwrap();
 
         let mint_request = || {
             let minted = token_store.mint().unwrap();
@@ -6891,12 +7016,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn socket_input_is_admitted_with_control_off() {
-        let responder = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let peer = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
+        let responder = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let peer = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
         let settings = TestControlSettings::new(br#"{"allow_remote_control":false}"#);
         let dispatched = Arc::new(AtomicUsize::new(0));
         let seen = dispatched.clone();
@@ -7088,14 +7217,16 @@ mod tests {
 
     #[test]
     fn member_authorization_refuses_unknown_and_revoked_keys() {
-        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
+        let pair = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let fingerprint = crate::cluster::identity::encoding::fingerprint(&pair.public);
         let mut registry = Registry::default();
         registry.authorized_nodes.push(AuthorizedNode {
             node_fp: fingerprint.clone(),
-            static_pubkey: crate::cluster::encoding::encode_base64(&pair.public),
+            static_pubkey: crate::cluster::identity::encoding::encode_base64(&pair.public),
             delivered_by: None,
             format_major: 1,
             format_minor: 0,
@@ -7113,14 +7244,16 @@ mod tests {
 
     #[test]
     fn member_registry_snapshot_reloads_when_its_revision_changes() {
-        let pair = crate::noise::builder("Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap())
-            .generate_keypair()
-            .unwrap();
-        let fingerprint = crate::cluster::encoding::fingerprint(&pair.public);
+        let pair = crate::cluster::transport::noise::builder(
+            "Noise_IK_25519_ChaChaPoly_SHA256".parse().unwrap(),
+        )
+        .generate_keypair()
+        .unwrap();
+        let fingerprint = crate::cluster::identity::encoding::fingerprint(&pair.public);
         let admitted = Registry {
             authorized_nodes: vec![AuthorizedNode {
                 node_fp: fingerprint.clone(),
-                static_pubkey: crate::cluster::encoding::encode_base64(&pair.public),
+                static_pubkey: crate::cluster::identity::encoding::encode_base64(&pair.public),
                 delivered_by: None,
                 format_major: 1,
                 format_minor: 0,

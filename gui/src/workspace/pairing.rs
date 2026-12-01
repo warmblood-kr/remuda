@@ -1013,7 +1013,7 @@ fn client_key(issuer: &str) -> io::Result<Zeroizing<Vec<u8>>> {
         Err(err) if err.code() == ITEM_NOT_FOUND => {}
         Err(err) => return Err(io::Error::other(err)),
     }
-    let key = remuda::net::join::generate_client_key()?;
+    let key = remuda::cluster::membership::join::generate_client_key()?;
     store_entry(issuer, &key)?;
     Ok(key)
 }

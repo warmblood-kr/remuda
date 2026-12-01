@@ -51,14 +51,14 @@ pub fn node_aliases() -> io::Result<BTreeMap<String, String>> {
 
 /// Merged aliases for an already-loaded registry; callers hold the state lock.
 pub(in crate::cluster) fn node_aliases_with(
-    registry: &crate::cluster::Registry,
+    registry: &crate::cluster::membership::registry::Registry,
 ) -> io::Result<BTreeMap<String, String>> {
     let dir = crate::cluster::storage::cluster_state_dir()?.join("cluster");
     Ok(merged_aliases(registry, settings_at(&dir)?.node_aliases))
 }
 
 fn merged_aliases(
-    registry: &crate::cluster::Registry,
+    registry: &crate::cluster::membership::registry::Registry,
     mut aliases: BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     for node in &registry.authorized_nodes {
@@ -86,7 +86,10 @@ pub fn set_node_alias(
     {
         let _guard = crate::cluster::storage::StateLock::acquire(&dir)?;
         let registry = crate::cluster::membership::registry::load_registry_at(&dir)?;
-        let node = crate::cluster::resolve_node(&registry.authorized_nodes, target)?;
+        let node = crate::cluster::membership::addressing::resolve_node(
+            &registry.authorized_nodes,
+            target,
+        )?;
         set_node_alias_at(&dir, &node.node_fp, alias, now_millis())?;
     }
     Ok(crate::cluster::membership::replication::push_now())
@@ -127,7 +130,8 @@ fn set_node_alias_at(
     let legacy = std::mem::take(&mut settings.node_aliases);
     for (fp, name) in legacy {
         let Some(entry) = registry.authorized_nodes.iter_mut().find(|entry| {
-            entry.node_fp == fp && entry.state == crate::cluster::NodeState::Admitted
+            entry.node_fp == fp
+                && entry.state == crate::cluster::membership::registry::NodeState::Admitted
         }) else {
             settings.node_aliases.insert(fp, name);
             continue;
@@ -493,7 +497,11 @@ mod tests {
     }
 
     fn alias_cluster() -> (PathBuf, String, String) {
-        use crate::cluster::{encoding, registry, AuthorizedNode, NodeState, Registry};
+        use crate::cluster::identity::encoding;
+        use crate::cluster::membership::registry;
+        use crate::cluster::membership::registry::AuthorizedNode;
+        use crate::cluster::membership::registry::NodeState;
+        use crate::cluster::membership::registry::Registry;
         let dir = cluster_dir().join("cluster");
         crate::cluster::storage::create_private_directory(&dir).unwrap();
         let (me, _) = crate::cluster::identity::init_identity_at(&dir).unwrap();
