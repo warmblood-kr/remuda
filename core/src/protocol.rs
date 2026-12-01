@@ -855,6 +855,24 @@ pub enum Response {
 }
 
 impl Response {
+    /// Decode terminal write receipts before applying a connector's retry policy.
+    pub fn input_receipt(
+        &self,
+    ) -> Option<Result<crate::input::InputOutcome, crate::input::InputError>> {
+        use crate::input::{InputError, InputOutcome};
+        Some(match self {
+            Self::Ack { duplicate } => Ok(InputOutcome::Ack {
+                duplicate: *duplicate,
+            }),
+            Self::Uncertain => Ok(InputOutcome::Uncertain),
+            Self::WrongInstance => Ok(InputOutcome::WrongInstance),
+            Self::Busy => Err(InputError::Busy),
+            Self::RateLimited => Err(InputError::RateLimited),
+            Self::RemoteControlDisabled => Err(InputError::RemoteInputDisabled),
+            _ => return None,
+        })
+    }
+
     /// Failure as a value rather than a convention, so a handler cannot report
     /// a problem by returning `Ok` with an empty list.
     pub fn error(reason: impl core::fmt::Display) -> Self {

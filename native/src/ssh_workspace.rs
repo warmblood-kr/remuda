@@ -380,13 +380,7 @@ impl crate::tui::PeerLink for SshWorkspace {
             return result;
         }
         match result {
-            Ok(
-                response @ (Response::Ack { .. }
-                | Response::Busy
-                | Response::RateLimited
-                | Response::WrongInstance
-                | Response::RemoteControlDisabled),
-            ) => Ok(response),
+            Ok(response) if response.input_receipt().is_some() => Ok(response),
             // These exact front refusals preceded any dispatch. Use the existing
             // unsupported reply the common composer recognizes.
             Ok(Response::Error(reason))

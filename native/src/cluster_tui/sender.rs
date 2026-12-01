@@ -1,11 +1,23 @@
 use super::queue::{InputQueue, InputTarget, PendingBatch, QueueEvent, SendOutcome};
 use crate::remote_front::MAX_REMOTE_INPUT_BATCH_BYTES;
-use remuda_core::input::MAX_INPUT_BYTES;
+use remuda_core::input::{InputError, InputOutcome, MAX_INPUT_BYTES};
 use remuda_core::protocol::{Request, Response};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::time::Instant;
+
+fn input_receipt(result: &io::Result<Response>) -> Option<SendOutcome> {
+    Some(match result.as_ref().ok()?.input_receipt()? {
+        Ok(InputOutcome::Ack { duplicate }) => SendOutcome::Ack { duplicate },
+        Ok(InputOutcome::Uncertain) => SendOutcome::Uncertain,
+        Ok(InputOutcome::WrongInstance) => SendOutcome::WrongInstance,
+        Err(InputError::Busy) => SendOutcome::Busy,
+        Err(InputError::RateLimited) => SendOutcome::RateLimited,
+        Err(InputError::RemoteInputDisabled) => SendOutcome::RemoteControlDisabled,
+        _ => return None,
+    })
+}
 
 /// A remote batch handed to a sender that replies later.
 #[derive(Clone, Debug)]
@@ -237,19 +249,15 @@ impl InputSender {
     {
         let batch = queue.sending_batch()?;
         let request = input_request(&batch);
-        let outcome = match send(&request) {
-            Ok(Response::Ack { duplicate }) => SendOutcome::Ack { duplicate },
-            Ok(Response::Uncertain) => SendOutcome::Uncertain,
-            Ok(Response::Busy) => SendOutcome::Busy,
-            Ok(Response::WrongInstance) => SendOutcome::WrongInstance,
-            Ok(Response::RateLimited) => SendOutcome::RateLimited,
+        let result = send(&request);
+        let outcome = input_receipt(&result).unwrap_or_else(|| match result {
             Ok(Response::Error(reason)) if reason == crate::client::EMPTY_REPLY_ERROR => {
                 SendOutcome::IoFailure(reason)
             }
             Ok(Response::Error(reason)) => SendOutcome::Error(reason),
             Ok(other) => SendOutcome::Error(format!("unexpected Input response: {other:?}")),
             Err(error) => SendOutcome::IoFailure(error.to_string()),
-        };
+        });
         self.finish(queue, &batch, outcome, now)
     }
 
@@ -307,13 +315,7 @@ impl InputSender {
         now: Instant,
     ) -> Option<QueueEvent> {
         let request = &started.request;
-        let outcome = match result {
-            Ok(Response::Ack { duplicate }) => SendOutcome::Ack { duplicate },
-            Ok(Response::Uncertain) => SendOutcome::Uncertain,
-            Ok(Response::Busy) => SendOutcome::Busy,
-            Ok(Response::WrongInstance) => SendOutcome::WrongInstance,
-            Ok(Response::RateLimited) => SendOutcome::RateLimited,
-            Ok(Response::RemoteControlDisabled) => SendOutcome::RemoteControlDisabled,
+        let outcome = input_receipt(&result).unwrap_or_else(|| match result {
             Ok(response) if super::unsupported_request_reason(request, &response).is_some() => {
                 SendOutcome::UnsupportedRequest(
                     super::unsupported_request_reason(request, &response)
@@ -329,7 +331,7 @@ impl InputSender {
                 SendOutcome::IoFailure(format!("unexpected remote Input response: {other:?}"))
             }
             Err(error) => SendOutcome::IoFailure(error.to_string()),
-        };
+        });
         self.finish(queue, &started.batch, outcome, now)
     }
 
@@ -527,7 +529,7 @@ fn increment_client_id(mut client_id: [u8; 16]) -> [u8; 16] {
 mod tests {
     use super::InputSender;
     use crate::cluster_tui::queue::{InputQueue, QueueEvent, QueueState, MAX_QUEUED_BATCHES};
-    use remuda_core::input::MAX_INPUT_BYTES;
+    use remuda_core::input::{InputError, InputOutcome, MAX_INPUT_BYTES};
     use remuda_core::protocol::{Request, Response};
     use std::collections::HashSet;
     use std::io;
