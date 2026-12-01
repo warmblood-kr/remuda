@@ -52,6 +52,7 @@ pub(crate) struct SshWorkspace {
     destination: Arc<str>,
     source_node: Option<Arc<str>>,
     peer_control: bool,
+    pub(super) node_operations: bool,
 }
 
 impl SshWorkspace {
@@ -118,6 +119,7 @@ impl SshWorkspace {
             destination: destination.into(),
             source_node: None,
             peer_control: false,
+            node_operations: false,
         };
         // Probe an existing daemon. A greeting alone only proves remote CLI support.
         match workspace.request(&Request::List)? {
@@ -131,6 +133,10 @@ impl SshWorkspace {
                         Ok(Response::Ok)
                     );
                 }
+                workspace.node_operations = matches!(
+                    workspace.request_workspace_peer(WorkspacePeerOp::NodeOperationsSupport)?,
+                    Response::Ok
+                );
                 Ok(workspace)
             }
             _ => Err(io::Error::other("SSH workspace session list unavailable")),
@@ -271,6 +277,30 @@ impl SshWorkspace {
             peer,
             cancelled,
         })
+    }
+
+    pub(super) fn node_operations_request(
+        &self,
+        target: crate::workspace_node_ops::NodeTarget,
+        operation: crate::workspace_node_ops::NodeOperation,
+    ) -> io::Result<Response> {
+        use crate::workspace_node_ops::{NodeOperation, NodeTarget};
+        match target {
+            NodeTarget::Primary => self.request(&operation.request()),
+            NodeTarget::Peer(fingerprint) => self.request_peer(
+                &fingerprint,
+                match operation {
+                    NodeOperation::Status => WorkspacePeerSessionOp::NodeStatus,
+                    NodeOperation::ForceClose { name, instance_id } => {
+                        WorkspacePeerSessionOp::ForceClose {
+                            name,
+                            instance_id,
+                            confirm: true,
+                        }
+                    }
+                },
+            ),
+        }
     }
 
     fn request_peer(&self, peer: &str, operation: WorkspacePeerSessionOp) -> io::Result<Response> {

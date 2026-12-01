@@ -5679,12 +5679,120 @@ fn ssh_workspace_lists_an_admitted_peer_and_captures_its_exact_session() {
         )
     });
     check_ssh_peer_controls(&peer, &fingerprint, instance, &mut request);
+    check_ssh_node_operations(&gateway, &peer, &fingerprint, instance, &mut request);
     assert!(matches!(
         request(serde_json::to_value(Request::List).unwrap()),
         Response::Sessions(_)
     ));
     drop(input);
     assert!(workspace.wait().unwrap().success());
+}
+
+fn check_ssh_node_operations(
+    gateway: &Node,
+    peer: &Node,
+    fingerprint: &str,
+    peer_instance: &str,
+    request: &mut impl FnMut(serde_json::Value) -> Response,
+) {
+    let on_peer = |operation| {
+        serde_json::json!({
+            "WorkspacePeer": {"Session": {"peer": fingerprint, "operation": operation}}
+        })
+    };
+    let gateway_status = request(serde_json::json!("NodeStatus"));
+    let peer_status = request(on_peer(serde_json::json!("NodeStatus")));
+    assert!(
+        matches!(gateway_status, Response::NodeStatus(_))
+            && matches!(peer_status, Response::NodeStatus(_)),
+        "SSH status responses: gateway={gateway_status:?}, peer={peer_status:?}"
+    );
+
+    assert_eq!(
+        request(serde_json::json!({"WorkspacePeer": "NodeOperationsSupport"})),
+        Response::Ok
+    );
+    gateway.start_session("sleep 30");
+    let proof = |reply| {
+        let Response::Sessions(rows) = reply else {
+            panic!("expected sessions: {reply:?}");
+        };
+        rows.into_iter()
+            .find(|session| &session.name == "proof")
+            .and_then(|session| session.instance_id)
+    };
+    let gateway_instance = proof(request(serde_json::json!("List"))).unwrap();
+    assert_ne!(gateway_instance, peer_instance);
+    let close = |instance: &str, confirm: bool| serde_json::json!({"ForceClose": {"name":"proof", "instance_id":instance, "confirm":confirm}});
+    for (node, instance, remote) in [
+        (gateway, gateway_instance.as_str(), false),
+        (peer, peer_instance, true),
+    ] {
+        let target = |operation| {
+            if remote {
+                on_peer(operation)
+            } else {
+                operation
+            }
+        };
+        assert!(node
+            .command()
+            .args(["cluster", "control", "off"])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            request(target(close(instance, true))),
+            Response::RemoteControlDisabled
+        );
+        assert!(node
+            .command()
+            .args(["cluster", "control", "on"])
+            .status()
+            .unwrap()
+            .success());
+        for malformed in [
+            close(instance, false),
+            close("", true),
+            close("stale", true),
+        ] {
+            assert!(matches!(request(target(malformed)), Response::Error(_)));
+        }
+    }
+    assert!(matches!(
+        request(serde_json::json!({"WorkspacePeer": {"Session": {
+            "peer":"not-admitted","operation":close(peer_instance, true)
+        }}})),
+        Response::Error(_)
+    ));
+    assert_eq!(
+        proof(request(serde_json::json!("List"))),
+        Some(gateway_instance.clone())
+    );
+    assert_eq!(
+        proof(request(on_peer(serde_json::json!("List")))).as_deref(),
+        Some(peer_instance)
+    );
+
+    let closed_peer = request(on_peer(close(peer_instance, true)));
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(closed_peer, Response::Ok);
+        assert!(proof(request(on_peer(serde_json::json!("List")))).is_none());
+        assert_eq!(
+            proof(request(serde_json::json!("List"))),
+            Some(gateway_instance.clone())
+        );
+        assert_eq!(request(close(&gateway_instance, true)), Response::Ok);
+        assert!(proof(request(serde_json::json!("List"))).is_none());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(matches!(closed_peer, Response::Error(reason) if reason.contains("macOS only")));
+        assert!(
+            matches!(request(close(&gateway_instance, true)), Response::Error(reason) if reason.contains("macOS only"))
+        );
+    }
 }
 
 fn check_ssh_peer_controls(

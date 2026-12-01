@@ -8,7 +8,7 @@ use remuda_native::remote_front::WorkspacePeerInfo as Peer;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::mpsc,
+    sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -32,6 +32,7 @@ mod native_document;
 mod preview;
 mod terminal_view;
 mod workspace_catalog;
+mod workspace_node_ops;
 mod workspace_platform;
 use terminal_view::Screen;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use workspace_catalog::{
     CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
     SessionCatalogSource, SplitCatalog,
 };
+use workspace_node_ops::{NativeNodeOperations, NodeOperations, NodeTarget};
 use workspace_platform::WorkspacePlatform;
 #[cfg(target_os = "macos")]
 mod macos_icon;
@@ -442,7 +444,8 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     node_status: Option<cluster_status::ClusterStatus>,
-    selected_node_status: NodeMetricsStatus,
+    node_operations: Option<Arc<dyn NodeOperations>>,
+    selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
     force_close_notice: Option<String>,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
@@ -505,6 +508,9 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             node_status: None,
+            node_operations: Some(Arc::new(NativeNodeOperations {
+                local_force_close: platform.local_force_close,
+            })),
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
             force_close_notice: None,
@@ -547,6 +553,14 @@ impl LocalGui {
             preview_results,
         }
     }
+    fn bind_ssh_workspace(&mut self, connection: &SshWorkspace) {
+        self.node_operations = connection
+            .node_operations
+            .then(|| Arc::new(connection.clone()) as Arc<dyn NodeOperations>);
+        self.ssh = Some(connection.clone());
+        self.catalog = Box::new(SplitCatalog(connection.clone()));
+    }
+
     fn cancel_preview_request(&mut self) {
         self.preview_generation = self
             .preview_generation
@@ -1207,7 +1221,9 @@ impl LocalGui {
     }
 
     fn can_force_close(&self, selected: &Selection) -> bool {
-        matches!(
+        self.node_operations.as_ref().is_some_and(|ops| {
+            ops.can_force_close(&NodeTarget::from_peer(selected.peer.as_deref()))
+        }) && matches!(
             self.selection_state(selected),
             SelectedSession::Current(_) | SelectedSession::Unavailable(_)
         )
@@ -1235,10 +1251,16 @@ impl LocalGui {
                     .iter()
                     .find(|node| &node.fingerprint == fp)
             })
-            .map_or_else(|| "This device".into(), |node| node.label.clone());
+            .map_or_else(
+                || self.primary_node_label(),
+                |node| session_tree::display_label(&node.label),
+            );
         let confirmation = window.prompt(
             gpui::PromptLevel::Warning,
-            &format!("Force close {name} on {node_label}?"),
+            &format!(
+                "Force close {} on {node_label}?",
+                session_tree::display_label(&name)
+            ),
             Some("This ends the session process and its host. Unsaved work may be lost."),
             &[
                 gpui::PromptButton::cancel("Cancel"),
@@ -1250,34 +1272,30 @@ impl LocalGui {
             if confirmation.await.ok() != Some(1) {
                 return;
             }
-            if view
-                .update(cx, |this, cx| {
-                    if this.can_force_close(&selected) {
-                        return true;
-                    }
-                    this.force_close_notice = Some(STALE_CLOSE.into());
-                    cx.notify();
-                    false
-                })
-                .ok()
-                != Some(true)
-            {
+            let Ok(Some(operations)) = view.update(cx, |this, cx| {
+                if this.can_force_close(&selected) {
+                    return this.node_operations.clone();
+                }
+                this.force_close_notice = Some(STALE_CLOSE.into());
+                cx.notify();
+                None
+            }) else {
                 return;
-            }
-            let target = peer.clone().map_or_else(
-                || StatusNode::Local(remuda_native::daemon::socket_path("default")),
-                StatusNode::Peer,
-            );
+            };
+            let target = NodeTarget::from_peer(peer.as_deref());
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     use remuda_core::protocol::Response;
-                    match target.force_close(name.clone(), selected.instance) {
+                    match operations.force_close(target, name.clone(), selected.instance) {
                         Ok(Response::Ok) => format!("Force-closed {name}"),
                         Ok(Response::RemoteControlDisabled) => {
                             "Remote control is disabled on the host node".into()
                         }
                         Ok(Response::Error(error)) => error,
+                        Ok(Response::Uncertain) => {
+                            "Force close outcome could not be confirmed".into()
+                        }
                         Ok(_) => "Daemon did not confirm force close".into(),
                         Err(error) => {
                             format!("Force close outcome could not be confirmed: {error}")
@@ -1298,23 +1316,26 @@ impl LocalGui {
         .detach();
     }
 
-    fn selected_status_target(&self) -> Option<StatusNode> {
-        if self.ssh.is_some() || !self.showing_node_details() || self.drive_selected {
+    fn selected_status_target(&self) -> Option<NodeTarget> {
+        self.node_operations.as_ref()?;
+        if !self.showing_node_details() || self.drive_selected {
             return None;
         }
         match &self.focused_row {
-            TreeRow::Node(None) => Some(StatusNode::Local(remuda_native::daemon::socket_path(
-                "default",
-            ))),
-            TreeRow::Node(Some(fp)) if self.peer_current(fp) => Some(StatusNode::Peer(fp.clone())),
+            TreeRow::Node(None) => Some(NodeTarget::Primary),
+            TreeRow::Node(Some(fp)) if self.peer_current(fp) => Some(NodeTarget::Peer(fp.clone())),
             _ => None,
         }
     }
 
     fn update_selected_node_status(&mut self) {
         let node = self.selected_status_target();
-        self.selected_node_status
-            .update_with(node, fetch_node_status);
+        let operations = self.node_operations.clone();
+        self.selected_node_status.update_with(node, move |target| {
+            operations
+                .ok_or_else(|| std::io::Error::other("node operations unavailable"))?
+                .status(target)
+        });
     }
 
     fn drain(&mut self) {
@@ -1694,8 +1715,7 @@ fn open_workspace(
                     let live_focus = cx.focus_handle();
                     gui.live_focus = Some(live_focus.clone());
                     if let Some((connection, client)) = external {
-                        gui.ssh = Some(connection.clone());
-                        gui.catalog = Box::new(SplitCatalog(connection.clone()));
+                        gui.bind_ssh_workspace(&connection);
                         gui.documents =
                             Some(cx.new(|cx| {
                                 browser::Browser::ssh(connection, client, live_focus, cx)
@@ -2389,6 +2409,7 @@ mod tests {
             gui.catalog_state.remote_busy = true;
             gui.local_expanded = true;
             let mut unavailable = row("unavailable");
+            unavailable.alive = false;
             unavailable.unavailable = true;
             gui.catalog_state.sessions.replace(vec![unavailable]);
             gui

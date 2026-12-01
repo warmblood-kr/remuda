@@ -404,7 +404,7 @@ impl LocalGui {
             .map_or("This device", |ssh| ssh.destination())
     }
 
-    fn primary_node_label(&self) -> String {
+    pub(super) fn primary_node_label(&self) -> String {
         display_label(self.primary_node_name())
     }
 
@@ -741,25 +741,21 @@ impl LocalGui {
                             }),
                     )
                     .tooltip(move |_, app| app.new(|_| FullName(full_name.clone())).into());
-                if session.alive
-                    && !unavailable
-                    && self.ssh.is_none()
-                    && (fp.is_some() || self.platform.local_force_close)
-                {
-                    if let Some(instance) = session.instance_id.clone() {
-                        let target = Selection {
-                            peer: fp.clone(),
-                            name: session.name.clone(),
-                            instance,
-                        };
-                        item = item.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                if let Some(instance) = session.instance_id.clone() {
+                    let target = Selection {
+                        peer: fp.clone(),
+                        name: session.name.clone(),
+                        instance,
+                    };
+                    item = item.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if this.can_force_close(&target) {
                                 this.session_menu = Some((event.position, target.clone()));
                                 cx.notify();
-                            }),
-                        );
-                    }
+                            }
+                        }),
+                    );
                 }
                 if openable {
                     item = item
@@ -806,7 +802,7 @@ fn compact_age(age: Duration) -> String {
     }
 }
 
-fn display_label(value: &str) -> String {
+pub(super) fn display_label(value: &str) -> String {
     let escaped = label(value);
     escaped[1..escaped.len() - 1].to_owned()
 }
@@ -1595,7 +1591,7 @@ impl Render for LocalGui {
                             .when_some(document, |d, doc| d.child(doc)),
                     ),
             )
-            .when_some(self.session_menu.clone(), |root, (position, target)| {
+            .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target)), |root, (position, target)| {
                 root.child(gpui::deferred(gpui::anchored().position(position).child(
                     div()
                         .id("session-context-menu")

@@ -192,6 +192,7 @@ pub enum WorkspacePeerRequest {
 pub enum WorkspacePeerOp {
     Directory,
     ControlSupport,
+    NodeOperationsSupport,
     Session {
         peer: String,
         operation: WorkspacePeerSessionOp,
@@ -201,6 +202,12 @@ pub enum WorkspacePeerOp {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum WorkspacePeerSessionOp {
+    NodeStatus,
+    ForceClose {
+        name: String,
+        instance_id: String,
+        confirm: bool,
+    },
     List,
     RenderedList {
         width: u16,
@@ -239,15 +246,19 @@ fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
                 .map(Response::Value)
                 .map_err(|error| error.to_string());
         }
-        WorkspacePeerOp::ControlSupport => return Ok(Response::Ok),
+        WorkspacePeerOp::ControlSupport | WorkspacePeerOp::NodeOperationsSupport => {
+            return Ok(Response::Ok);
+        }
         WorkspacePeerOp::Session { peer, operation } => (peer, operation),
     };
     let (request, expected) = workspace_peer_request(operation)?;
     authorize(&request)?;
-    // A composed line may wait for terminal echo and a submission proof.
-    // Complete the peer exchange before the GUI's eight-second SSH deadline.
+    // Let terminal submission or process exit be verified before the
+    // GUI's eight-second SSH service deadline.
     let timeout = match request {
-        Request::RemoteInputLine { .. } => std::time::Duration::from_secs(7),
+        Request::ForceClose { .. } | Request::RemoteInputLine { .. } => {
+            std::time::Duration::from_secs(7)
+        }
         _ => std::time::Duration::from_secs(2),
     };
     let reply = crate::node_status::request_peer(&peer, &request, timeout)
@@ -266,6 +277,19 @@ fn workspace_peer_request(
     operation: WorkspacePeerSessionOp,
 ) -> Result<(Request, Option<String>), String> {
     Ok(match operation {
+        WorkspacePeerSessionOp::NodeStatus => (Request::NodeStatus, None),
+        WorkspacePeerSessionOp::ForceClose {
+            name,
+            instance_id,
+            confirm,
+        } => (
+            Request::ForceClose {
+                name,
+                instance_id,
+                confirm,
+            },
+            None,
+        ),
         WorkspacePeerSessionOp::List => (Request::List, None),
         WorkspacePeerSessionOp::RenderedList { width } => {
             (Request::RenderedSessionList { width }, None)
@@ -343,7 +367,8 @@ pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
         .flatten()
         .map(|(node, _)| node.node_fp);
     serve_workspace_stream(&mut input, &mut output, identity.as_deref(), |request| {
-        if matches!(request, Request::ResizeSession { .. }) {
+        let force_close = matches!(request, Request::ForceClose { .. });
+        if force_close || matches!(request, Request::ResizeSession { .. }) {
             match crate::cluster::control::enabled() {
                 Ok(true) => (),
                 Ok(false) => {
@@ -355,10 +380,18 @@ pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
                 Err(_) => return Err("remote control setting unavailable"),
             }
         }
-        let timeout = request_timeout(&request);
+        let timeout = if force_close {
+            std::time::Duration::from_secs(7)
+        } else {
+            request_timeout(&request)
+        };
         let request = peer_input_request(request);
-        forward_request_with_timeout(daemon_path, &request, timeout)
-            .map_err(|_| "local daemon request failed")
+        match forward_request_with_timeout(daemon_path, &request, timeout) {
+            Ok(reply) => Ok(reply),
+            Err(_) if force_close => serde_json::to_vec(&Response::Uncertain)
+                .map_err(|_| "workspace response encode failed"),
+            Err(_) => Err("local daemon request failed"),
+        }
     })
 }
 
@@ -407,7 +440,9 @@ fn serve_workspace_stream(
                 Request::WorkspaceDocument(_) | Request::WorkspacePeerDocument { .. } => {
                     dispatch(request).map_err(str::to_owned)
                 }
-                Request::List
+                Request::NodeStatus
+                | Request::ForceClose { .. }
+                | Request::List
                 | Request::RenderedSessionList { .. }
                 | Request::CaptureStyled {
                     scrollback: 0..=10_000,
@@ -553,6 +588,7 @@ fn request_timeout(request: &Request) -> std::time::Duration {
         Request::InputLine { .. }
         | Request::RemoteInputLine { .. }
         | Request::ForceClose { .. } => std::time::Duration::from_secs(8),
+        Request::NodeStatus => std::time::Duration::from_secs(2),
         _ => CONNECTION_TIMEOUT,
     }
 }
@@ -668,10 +704,10 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::WorkspacePeerDocument { .. } => Err(refusal("WorkspacePeerDocument")),
         Request::WorkspaceOperatorDocument { .. } => Err(refusal("WorkspaceOperatorDocument")),
         Request::ForceClose {
+            name,
             instance_id,
             confirm: true,
-            ..
-        } if !instance_id.is_empty() => Ok(()),
+        } if !name.is_empty() && !instance_id.is_empty() => Ok(()),
         Request::ForceClose { .. } => Err(refusal("ForceClose")),
         Request::SessionHostReservations => Err(refusal("SessionHostReservations")),
         Request::SessionHostBuilds => Err(refusal("SessionHostBuilds")),

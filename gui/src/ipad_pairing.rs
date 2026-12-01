@@ -1254,6 +1254,7 @@ fn paired_browser(
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
     let mut gui = LocalGui::new();
+    gui.node_operations = None;
     gui.preview_viewport = crate::preview::ViewportPolicy::Reflow;
     gui.catalog = Box::new(PairedCatalog);
     let drive_standby = Arc::new(RwLock::new(profile.standby.clone()));
