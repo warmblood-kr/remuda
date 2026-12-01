@@ -18,9 +18,10 @@ use remote_calls::{RemoteCall, RemoteDispatcher, RemotePort};
 use remuda_core::agent::StyledCell;
 use remuda_core::clock::Clock;
 use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
-use remuda_core::registry::SessionSummary;
+use remuda_core::registry::{RemoteTeamLeader, SessionSummary};
 use remuda_core::session_identity::{
-    observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
+    observe_summary_selection, reconcile_selection, remote_leader_is_current, SelectedSession,
+    SnapshotFreshness,
 };
 use remuda_core::session_view::{SessionView, ViewEntry};
 use remuda_core::workspace_catalog::CatalogSnapshot;
@@ -198,6 +199,7 @@ pub struct ClusterUi {
     file_link_hits: bool,
     node: String,
     local_targets: Vec<String>,
+    local_fingerprint: Option<String>,
     sessions: CatalogSnapshot<SessionSummary>,
     catalog_refresh: RefreshLane,
     local_view: Option<LocalView>,
@@ -335,10 +337,15 @@ enum TreeRow {
         prefix: String,
         label: String,
         status: String,
+        detail: Option<String>,
     },
     /// A row painted from the shared local renderer. The first line is the
     /// selectable row; later lines are its details.
-    View { prefix: String, lines: Vec<String> },
+    View {
+        prefix: String,
+        lines: Vec<String>,
+        detail: Option<String>,
+    },
 }
 
 /// One remote node's validated rendered list, with the exact wire identity
@@ -572,6 +579,7 @@ impl ClusterUi {
         Self {
             node: node.into(),
             local_targets: vec![node.into()],
+            local_fingerprint: None,
             sessions: CatalogSnapshot::new(sessions),
             catalog_refresh: RefreshLane::default(),
             local_view: None,
@@ -889,6 +897,9 @@ impl ClusterUi {
         };
         if node.catalog_is_current() {
             return None;
+        }
+        if node.state == RemoteState::Reachable {
+            return Some(format!("{} session catalog is out of date", node.name));
         }
         let state = match (node.expired, last_updated_age(node, self.snapshot_wall())) {
             (true, Some(age)) => format!("unreachable, last updated {}s ago", age.as_secs()),
@@ -2011,6 +2022,45 @@ impl ClusterUi {
         lines.len()
     }
 
+    fn remote_leader_detail(&self, member_node: &str, claim: &RemoteTeamLeader) -> Option<String> {
+        let target = claim.node_fingerprint.as_str();
+        let mut peers = self
+            .remote_snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.registry_key == target);
+        let is_primary = self.local_fingerprint.as_deref() == Some(target);
+        let (label, peer) = match (is_primary, peers.next()) {
+            (true, None) => (self.node.as_str(), None),
+            (false, Some(peer)) if peers.next().is_none() => (peer.name.as_str(), Some(peer)),
+            _ => return None,
+        };
+        remote_leader_is_current(claim, member_node, target, |name, instance| match peer {
+            Some(peer) => peer.session_state(name, instance),
+            None => self.local_session_state(name, instance),
+        })
+        .then(|| {
+            format!(
+                "Led by {} / {}",
+                crate::text::strip_terminal_controls(label),
+                crate::text::strip_terminal_controls(&claim.leader.name)
+            )
+        })
+    }
+
+    fn local_leader_detail(&self, row: &SessionSummary) -> Option<String> {
+        let member_node = self.local_fingerprint.as_deref()?;
+        let team = row.team.as_ref().filter(|team| team.validate().is_ok())?;
+        let claim = team.remote_leader.as_ref()?;
+        let instance = row.instance_id.as_deref()?;
+        matches!(
+            self.local_session_state(&row.name, instance),
+            SelectedSession::Current(_)
+        )
+        .then_some(claim)
+        .and_then(|claim| self.remote_leader_detail(member_node, claim))
+    }
+
     /// Local session rows, in display order; empty while the local node is collapsed.
     fn local_tree_rows(&self, width: usize, now: Duration) -> Vec<TreeRow> {
         if !self.expanded {
@@ -2067,15 +2117,18 @@ impl ClusterUi {
                     .local_identity(index)
                     .and_then(|identity| entries.get(&identity).copied())
                     .filter(|_| pending == 0);
+                let detail = self.local_leader_detail(session);
                 match rendered {
                     Some(entry) => TreeRow::View {
                         prefix,
                         lines: entry.lines.clone(),
+                        detail,
                     },
                     None => TreeRow::Plain {
                         prefix,
                         label: session.name.clone(),
                         status: session_cell(session.alive, !self.sessions.is_current(), pending),
+                        detail,
                     },
                 }
             })
@@ -2111,6 +2164,7 @@ impl ClusterUi {
                 ),
                 label: node.name.clone(),
                 status: remote_node_status(node, self.snapshot_wall()),
+                detail: None,
             });
             if is_expanded {
                 let content_width = u16::try_from(width.saturating_sub(REMOTE_ROW_PREFIX_WIDTH))
@@ -2147,10 +2201,14 @@ impl ClusterUi {
                         .get(&(session.wire_name.as_str(), session.instance_id.as_str()))
                         .copied()
                         .filter(|_| pending == 0 && session.last_error.is_none());
+                    let detail = node
+                        .remote_leader(&session.wire_name, &session.instance_id)
+                        .and_then(|claim| self.remote_leader_detail(&node.registry_key, claim));
                     match rendered {
                         Some(entry) => rows.push(TreeRow::View {
                             prefix,
                             lines: entry.lines.clone(),
+                            detail,
                         }),
                         None => rows.push(TreeRow::Plain {
                             prefix,
@@ -2164,6 +2222,7 @@ impl ClusterUi {
                                     .flatten(),
                                 std::time::Instant::now(),
                             ),
+                            detail,
                         }),
                     }
                 }
@@ -3548,6 +3607,7 @@ impl ClusterUi {
         aliases: &std::collections::BTreeMap<String, String>,
     ) {
         let hostname = self.local_targets[0].clone();
+        self.local_fingerprint = Some(fingerprint.into());
         self.local_targets = vec![
             hostname.clone(),
             crate::cluster::node_label(fingerprint),
@@ -3969,13 +4029,22 @@ fn scroll_tree_to_selection(lines: Vec<String>, rows: usize) -> Vec<String> {
 }
 
 fn tree_row_lines(row: &TreeRow, width: usize) -> Vec<String> {
-    match row {
+    let (prefix, detail, mut lines) = match row {
         TreeRow::Plain {
             prefix,
             label,
             status,
-        } => vec![tree_label_line(prefix, label, status, width)],
-        TreeRow::View { prefix, lines } => {
+            detail,
+        } => (
+            prefix,
+            detail,
+            vec![tree_label_line(prefix, label, status, width)],
+        ),
+        TreeRow::View {
+            prefix,
+            lines,
+            detail,
+        } => {
             let prefix_width = UnicodeWidthStr::width(prefix.as_str());
             let content_width =
                 u16::try_from(width.saturating_sub(prefix_width)).unwrap_or(u16::MAX);
@@ -3997,9 +4066,18 @@ fn tree_row_lines(row: &TreeRow, width: usize) -> Vec<String> {
                     remuda_core::session_view::fit_session_row(line, content_width)
                 ));
             }
-            rendered
+            (prefix, detail, rendered)
         }
+    };
+    if let Some(detail) = detail {
+        let indent = UnicodeWidthStr::width(prefix.as_str());
+        lines.push(format!(
+            "{}{}",
+            " ".repeat(indent),
+            ellipsize(detail, width.saturating_sub(indent)),
+        ));
     }
+    lines
 }
 
 fn tree_label_line(prefix: &str, label: &str, status: &str, width: usize) -> String {
@@ -5835,7 +5913,11 @@ mod tests {
         ui.composer.restore_draft(&"한글".repeat(60));
         ui.resize_pane(100, 24, clock.now(), &mut send);
         ui.resize_pane(40, 30, clock.now(), &mut send);
-        ui.remote_snapshot.nodes[0].sessions[0].instance_id = "replacement".into();
+        let node = &mut ui.remote_snapshot.nodes[0];
+        node.sessions[0].instance_id = "replacement".into();
+        node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+            &node.sessions,
+        ));
         ui.select_target(Some("fp-laptop/build")).unwrap();
         ui.resize_pane(40, 30, clock.now(), &mut send);
         assert_eq!(sent.len(), 4);
@@ -6570,7 +6652,13 @@ mod tests {
 
     impl RemoteSource for FakeRemoteSource {
         fn snapshot(&self) -> RemoteSnapshot {
-            self.0.lock().unwrap().clone()
+            let mut snapshot = self.0.lock().unwrap().clone();
+            for node in &mut snapshot.nodes {
+                node.listed_sessions.get_or_insert_with(|| {
+                    crate::cluster_remote::ListedSession::fixture(&node.sessions)
+                });
+            }
+            snapshot
         }
     }
 
@@ -6715,6 +6803,7 @@ mod tests {
                 last_updated_at: SystemTime::now().checked_sub(age),
                 expired: false,
                 last_error: None,
+                listed_sessions: None,
                 sessions: vec![RemoteSessionSnapshot {
                     name: "build".into(),
                     wire_name: "build".into(),
@@ -8030,6 +8119,88 @@ mod tests {
     }
 
     #[test]
+    fn team_annotations_follow_the_exact_cross_node_leader() {
+        use crate::cluster_remote::ListedSession;
+        use remuda_core::registry::{RemoteTeamLeader, SessionTeam, TeamLeader};
+
+        const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const PEER: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+        const OTHER: &str = "SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA";
+        let clock = ManualClock::new();
+        let claim = |node: &str, name: &str, instance: &str| SessionTeam {
+            remote_leader: Some(RemoteTeamLeader {
+                node_fingerprint: node.into(),
+                leader: TeamLeader {
+                    name: name.into(),
+                    instance_id: instance.into(),
+                },
+            }),
+            ..SessionTeam::default()
+        };
+        let mut member = session("member", true);
+        member.instance_id = Some("member-instance".into());
+        member.team = Some(claim(PEER, "build", "remote-instance"));
+        let mut studio_lead = session("studio-lead", true);
+        studio_lead.instance_id = Some("studio-instance".into());
+        let mut ui = make_ui("studio", vec![member, studio_lead], clock.now());
+        ui.set_local_identity(PRIMARY, &[(PRIMARY.into(), "studio".into())].into());
+
+        let mut peer_member = session("build", true);
+        peer_member.instance_id = Some("remote-instance".into());
+        peer_member.team = Some(claim(PRIMARY, "studio-lead", "studio-instance"));
+        let mut snapshot = remote_snapshot(RemoteState::Reachable, Duration::ZERO, None);
+        let node = &mut snapshot.nodes[0];
+        node.registry_key = PEER.into();
+        node.listed_sessions = Some(vec![ListedSession::from_list(&peer_member)].into());
+        let mut other = node.clone();
+        other.registry_key = OTHER.into();
+        other.name = "other-laptop".into();
+        snapshot.nodes.push(other);
+        ui.remote_expanded.insert(PEER.into());
+
+        let source = FakeRemoteSource(Mutex::new(snapshot.clone()));
+        ui.remote_synced(&source);
+        let contains = |rows: Vec<super::TreeRow>, expected: &str| {
+            rows.iter()
+                .flat_map(|row| super::tree_row_lines(row, 80))
+                .any(|line| line.trim_start() == expected)
+        };
+        assert!(contains(
+            ui.local_tree_rows(80, clock.now()),
+            "Led by laptop / build"
+        ));
+        assert!(contains(
+            ui.remote_tree_rows(80, clock.now()),
+            "Led by studio / studio-lead"
+        ));
+        assert!(!contains(
+            ui.local_tree_rows(80, clock.now()),
+            "Led by other-laptop / build"
+        ));
+
+        // Both the target of the primary member's claim and the source of
+        // the peer member's claim must appear exactly once in the peer List.
+        let duplicate = session("build", true);
+        snapshot.nodes[0].listed_sessions = Some(
+            vec![
+                ListedSession::from_list(&peer_member),
+                ListedSession::from_list(&duplicate),
+            ]
+            .into(),
+        );
+        source.replace(snapshot);
+        ui.remote_synced(&source);
+        assert!(!contains(
+            ui.local_tree_rows(80, clock.now()),
+            "Led by laptop / build"
+        ));
+        assert!(!contains(
+            ui.remote_tree_rows(80, clock.now()),
+            "Led by studio / studio-lead"
+        ));
+    }
+
+    #[test]
     fn local_tree_rows_use_shared_renderer_detail_and_depth() {
         let clock = ManualClock::new();
         let sessions = vec![session("parent", true), session("child", true)];
@@ -8411,7 +8582,11 @@ mod tests {
         second.name = "shell".into();
         second.wire_name = "shell".into();
         second.instance_id = "shell-instance".into();
-        ui.remote_snapshot.nodes[0].sessions.push(second.clone());
+        let node = &mut ui.remote_snapshot.nodes[0];
+        node.sessions.push(second.clone());
+        node.listed_sessions = Some(crate::cluster_remote::ListedSession::fixture(
+            &node.sessions,
+        ));
 
         ui.remote_view_synced(
             "fp-laptop",

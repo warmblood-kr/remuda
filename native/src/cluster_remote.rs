@@ -2,6 +2,7 @@
 
 use remuda_core::agent::{ProgramStatus, ScreenSnapshot};
 use remuda_core::protocol::{Request, Response};
+use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
     observe_selection, SelectedSession as ObservedSession, SessionAvailability, SnapshotFreshness,
 };
@@ -92,25 +93,75 @@ pub struct RemoteNodeSnapshot {
     pub expired: bool,
     pub last_error: Option<String>,
     pub sessions: Vec<RemoteSessionSnapshot>,
+    pub(crate) listed_sessions: Option<Arc<[ListedSession]>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ListedSession {
+    name: String,
+    instance_id: Option<String>,
+    availability: SessionAvailability,
+    remote_leader: Option<RemoteTeamLeader>,
+}
+
+impl ListedSession {
+    pub(crate) fn from_list(row: &remuda_core::SessionSummary) -> Self {
+        Self {
+            name: row.name.clone(),
+            instance_id: row.instance_id.clone(),
+            availability: SessionAvailability::from_flags(row.alive, row.unavailable),
+            remote_leader: row
+                .team
+                .as_ref()
+                .filter(|team| team.validate().is_ok())
+                .and_then(|team| team.remote_leader.clone()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(rows: &[RemoteSessionSnapshot]) -> Arc<[Self]> {
+        rows.iter()
+            .map(|row| Self {
+                name: row.wire_name.clone(),
+                instance_id: Some(row.instance_id.clone()),
+                availability: SessionAvailability::from_flags(row.alive, false),
+                remote_leader: None,
+            })
+            .collect()
+    }
 }
 
 impl RemoteNodeSnapshot {
     pub(crate) fn catalog_is_current(&self) -> bool {
-        self.state == RemoteState::Reachable && !self.expired
+        self.state == RemoteState::Reachable && !self.expired && self.listed_sessions.is_some()
+    }
+
+    pub(crate) fn remote_leader(&self, name: &str, instance: &str) -> Option<&RemoteTeamLeader> {
+        let ObservedSession::Current(index) = self.session_state(name, instance) else {
+            return None;
+        };
+        self.listed_sessions
+            .as_ref()?
+            .get(index)?
+            .remote_leader
+            .as_ref()
     }
 
     pub(crate) fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
+        let Some(rows) = self
+            .listed_sessions
+            .as_ref()
+            .filter(|_| self.catalog_is_current())
+        else {
+            return ObservedSession::Stale;
+        };
         observe_selection(
-            if self.catalog_is_current() {
-                SnapshotFreshness::Fresh
-            } else {
-                SnapshotFreshness::Stale
-            },
-            self.sessions.iter().map(|row| {
+            SnapshotFreshness::Fresh,
+            rows.iter().map(|row| {
                 (
-                    row.wire_name.as_str(),
-                    Some(row.instance_id.as_str()),
-                    SessionAvailability::from_flags(row.alive, false),
+                    row.name.as_str(),
+                    row.instance_id.as_deref(),
+                    row.availability,
                 )
             }),
             name,
@@ -320,6 +371,7 @@ fn registry_targets_with_aliases(
 pub struct RemotePoll {
     pub sessions: Vec<RemoteSessionSnapshot>,
     pub selected_error: Option<String>,
+    listed_sessions: Option<Arc<[ListedSession]>>,
 }
 
 impl From<Vec<RemoteSessionSnapshot>> for RemotePoll {
@@ -327,6 +379,7 @@ impl From<Vec<RemoteSessionSnapshot>> for RemotePoll {
         Self {
             sessions,
             selected_error: None,
+            listed_sessions: None,
         }
     }
 }
@@ -357,6 +410,7 @@ pub struct RemoteNode {
     key: String,
     name: String,
     sessions: CatalogSnapshot<RemoteSessionSnapshot>,
+    list: Option<CatalogObservation>,
     /// Monotonic collection time: retention and expiry are measured from this,
     /// so a backward wall-clock jump cannot extend the window.
     last_sync: Option<Instant>,
@@ -372,6 +426,26 @@ pub struct RemoteNode {
     published: NodeView,
 }
 
+struct CatalogObservation {
+    rows: Arc<[ListedSession]>,
+    at: Instant,
+    wall_at: SystemTime,
+}
+
+impl CatalogObservation {
+    fn within_retention(
+        &self,
+        now: Instant,
+        wall_now: Option<SystemTime>,
+        retention: Duration,
+    ) -> bool {
+        now.saturating_duration_since(self.at) < retention
+            && wall_now
+                .and_then(|wall_now| wall_now.duration_since(self.wall_at).ok())
+                .is_none_or(|age| age < retention)
+    }
+}
+
 type NodeView = (RemoteState, Option<Instant>, Option<String>);
 
 impl RemoteNode {
@@ -385,6 +459,7 @@ impl RemoteNode {
             key,
             name,
             sessions: CatalogSnapshot::default(),
+            list: None,
             last_sync: None,
             last_sync_wall: None,
             failure_count: 0,
@@ -409,20 +484,28 @@ impl RemoteNode {
         now >= self.next_poll && self.refresh.start_now().is_some()
     }
 
-    pub fn poll_succeeded(&mut self, sessions: Vec<RemoteSessionSnapshot>, now: Instant) {
+    #[cfg(test)]
+    fn poll_succeeded(&mut self, sessions: Vec<RemoteSessionSnapshot>, now: Instant) {
         self.poll_succeeded_at(sessions, now, SystemTime::now());
     }
 
     /// Record a successful collection with an explicit wall-clock instant.
     /// Production passes `SystemTime::now()`; tests use a fixed value so the
     /// absolute `last_updated_at` stays deterministic.
+    #[cfg(test)]
     fn poll_succeeded_at(
         &mut self,
         sessions: Vec<RemoteSessionSnapshot>,
         now: Instant,
         wall_now: SystemTime,
     ) {
-        self.poll_delivered_at(sessions.into(), now, wall_now, None, true);
+        let listed_sessions = Some(ListedSession::fixture(&sessions));
+        let poll = RemotePoll {
+            sessions,
+            listed_sessions,
+            ..RemotePoll::default()
+        };
+        self.poll_delivered_at(poll, now, wall_now, None, true);
     }
 
     /// Record a poll whose List succeeded. A selected session synced without
@@ -443,6 +526,7 @@ impl RemoteNode {
         let RemotePoll {
             sessions,
             selected_error,
+            listed_sessions,
         } = poll;
         let selected_session = selected.and_then(|name| {
             sessions
@@ -453,6 +537,11 @@ impl RemoteNode {
             .or_else(|| selected_session.and_then(|session| session.last_error.clone()));
         let follow = selected_session.is_some_and(|session| should_sync(Some(session)));
         if listed {
+            self.list = listed_sessions.map(|rows| CatalogObservation {
+                rows,
+                at: now,
+                wall_at: wall_now,
+            });
             self.sessions.replace(sessions);
         } else {
             // A screen update carries forward peer list rows but cannot
@@ -493,8 +582,9 @@ impl RemoteNode {
             self.list_cadence.request_now();
         }
         if self
-            .last_sync
-            .is_some_and(|last| now.saturating_duration_since(last) >= POLL_INTERVAL * 2)
+            .list
+            .as_ref()
+            .is_some_and(|list| now.saturating_duration_since(list.at) >= POLL_INTERVAL * 2)
         {
             self.sessions.mark_stale();
         }
@@ -608,6 +698,11 @@ impl RemoteNode {
             expired,
             last_error: self.last_error.clone(),
             sessions: if expired { Vec::new() } else { self.sessions() },
+            listed_sessions: self
+                .list
+                .as_ref()
+                .filter(|list| list.within_retention(now, wall_now, self.retention))
+                .map(|list| Arc::clone(&list.rows)),
         }
     }
 }
@@ -901,7 +996,7 @@ impl RemoteTransport for ClusterRemoteTransport {
         let started = Instant::now();
         let sessions = self.list_sessions(&resolved)?;
         Ok(poll_with_statuses(
-            sessions,
+            RemoteList::new(sessions),
             selected_session,
             previous,
             started,
@@ -991,15 +1086,17 @@ impl RemoteTransport for SshRemoteTransport {
             Response::Error(reason) => return Err(io::Error::other(reason)),
             _ => return Err(io::Error::other("invalid SSH peer session list")),
         };
-        let mut sessions = sessions;
-        // The typed workspace requires an explicit instance. Never synthesize
-        // one from an older row's public session id.
-        sessions.retain(|s| s.instance_id.as_ref().is_some_and(|id| !id.is_empty()));
-        for row in &mut sessions {
+        let mut listing = RemoteList::new(sessions);
+        // The typed workspace requires an explicit instance for display.
+        // Its catalog still includes the original unbound or unavailable rows.
+        listing
+            .sessions
+            .retain(|s| s.instance_id.as_ref().is_some_and(|id| !id.is_empty()));
+        for row in &mut listing.sessions {
             row.alive &= !row.unavailable;
         }
         Ok(poll_with_statuses(
-            sessions,
+            listing,
             selected,
             previous,
             started,
@@ -1159,8 +1256,20 @@ impl RemoteInputTransport for SshRemoteTransport {
     }
 }
 
+struct RemoteList {
+    sessions: Vec<remuda_core::SessionSummary>,
+    observed: Arc<[ListedSession]>,
+}
+
+impl RemoteList {
+    fn new(sessions: Vec<remuda_core::SessionSummary>) -> Self {
+        let observed = sessions.iter().map(ListedSession::from_list).collect();
+        Self { sessions, observed }
+    }
+}
+
 fn poll_with_statuses(
-    sessions: Vec<remuda_core::registry::SessionSummary>,
+    listing: RemoteList,
     selected: Option<&str>,
     previous: &[RemoteSessionSnapshot],
     started: Instant,
@@ -1169,8 +1278,9 @@ fn poll_with_statuses(
         Option<&RemoteSessionSnapshot>,
     ) -> io::Result<RemoteSessionSnapshot>,
 ) -> RemotePoll {
-    let statuses = listed_program_statuses(&sessions, started);
-    let mut poll = poll_listed_sessions(sessions, selected, previous, read);
+    let statuses = listed_program_statuses(&listing.sessions, started);
+    let mut poll = poll_listed_sessions(listing.sessions, selected, previous, read);
+    poll.listed_sessions = Some(listing.observed);
     for session in &mut poll.sessions {
         session.program_status = statuses
             .get(&(session.wire_name.clone(), session.instance_id.clone()))
@@ -1233,6 +1343,7 @@ fn poll_listed_sessions(
     RemotePoll {
         sessions: snapshots,
         selected_error,
+        listed_sessions: None,
     }
 }
 
@@ -2499,6 +2610,77 @@ mod tests {
         assert!(
             syncs.len() <= lists.len(),
             "one Sync per List slot at most: {syncs:?}"
+        );
+    }
+
+    #[test]
+    fn proof_checks_unbound_duplicates_even_when_the_tree_cannot_show_them() {
+        let now = Instant::now();
+        let mut node = RemoteNode::new("laptop", now);
+        let mut bound = summary("proof", "display-id");
+        bound.instance_id = Some("current-instance".into());
+        let unbound = summary("proof", "");
+        let poll = poll_with_statuses(
+            super::RemoteList::new(vec![bound, unbound]),
+            None,
+            &[],
+            now,
+            |_, _| unreachable!("the test never opens a screen"),
+        );
+        node.poll_delivered(poll, now, None);
+        let snapshot = node.snapshot_at(now);
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(
+            snapshot.session_state("proof", "current-instance"),
+            super::ObservedSession::Ambiguous(Some(0))
+        );
+    }
+
+    #[test]
+    fn screen_sync_cannot_renew_the_list_or_prove_a_legacy_instance() {
+        let start = Instant::now();
+        let wall = SystemTime::now();
+        let retention = Duration::from_secs(3);
+        let mut node = RemoteNode::new("laptop", start).with_retention(retention);
+        let mut listed = summary("proof", "row-id");
+        listed.instance_id = Some("instance".into());
+        let legacy = summary("legacy", "legacy-display-id");
+        let poll = poll_with_statuses(
+            super::RemoteList::new(vec![listed, legacy]),
+            None,
+            &[],
+            start,
+            |_, _| unreachable!("the test never opens a screen"),
+        );
+        node.poll_delivered_at(poll, start, wall, None, true);
+        let initial = node.snapshot_at_wall(start, Some(wall));
+        assert_eq!(
+            initial.session_state("proof", "instance"),
+            super::ObservedSession::Current(0)
+        );
+        assert_eq!(initial.sessions[1].instance_id, "legacy-display-id");
+        assert_eq!(
+            initial.session_state("legacy", "legacy-display-id"),
+            super::ObservedSession::Replaced
+        );
+
+        let sync_elapsed = Duration::from_secs(2);
+        node.poll_delivered_at(
+            vec![session_named("proof", "instance")].into(),
+            start + sync_elapsed,
+            wall + sync_elapsed,
+            Some("proof"),
+            false,
+        );
+        let current = node.snapshot_at_wall(start + sync_elapsed, Some(wall + sync_elapsed));
+        assert!(current.catalog_is_current());
+        let expired = node.snapshot_at_wall(start + retention, Some(wall + retention));
+        assert_eq!(expired.state, RemoteState::Reachable);
+        assert!(expired.sessions[0].screen.is_some());
+        assert!(!expired.catalog_is_current());
+        assert_eq!(
+            expired.session_state("proof", "instance"),
+            super::ObservedSession::Stale
         );
     }
 

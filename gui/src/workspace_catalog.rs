@@ -3,7 +3,8 @@ use crate::cluster_status::{PeerStatus, Reachability};
 use crate::{peer_is_unique, Peer, Selection, Session, STALE_HELPER};
 use remuda_core::registry::RemoteTeamLeader;
 use remuda_core::session_identity::{
-    observe_selection, SelectedSession, SessionAvailability, SnapshotFreshness,
+    observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
+    SnapshotFreshness,
 };
 use remuda_core::workspace_catalog::CatalogSnapshot;
 use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket};
@@ -291,7 +292,12 @@ impl CatalogState {
         self.observed_session(s.peer.as_deref(), &s.name, &s.instance)
     }
 
-    fn observed_session(&self, peer: Option<&str>, name: &str, instance: &str) -> SelectedSession {
+    pub(super) fn observed_session(
+        &self,
+        peer: Option<&str>,
+        name: &str,
+        instance: &str,
+    ) -> SelectedSession {
         let (rows, fresh) = if let Some(fp) = peer {
             let Some(sessions) = self.remote_sessions.get(fp) else {
                 return SelectedSession::Stale;
@@ -332,11 +338,7 @@ impl CatalogState {
     ) -> Option<&'a str> {
         let primary = self.primary_fingerprint.as_deref();
         let target = relation.node_fingerprint.as_str();
-        if self.nodes_loading
-            || self.nodes_error
-            || source_peer.or(primary)? == target
-            || relation.validate().is_err()
-        {
+        if self.nodes_loading || self.nodes_error {
             return None;
         }
         let (target_peer, label) = if primary == Some(target) {
@@ -357,13 +359,11 @@ impl CatalogState {
             }
             (Some(target), peer.label.as_str())
         };
-        matches!(
-            self.observed_session(
-                target_peer,
-                &relation.leader.name,
-                &relation.leader.instance_id
-            ),
-            SelectedSession::Current(_)
+        remote_leader_is_current(
+            relation,
+            source_peer.or(primary)?,
+            target,
+            |name, instance| self.observed_session(target_peer, name, instance),
         )
         .then_some(label)
     }

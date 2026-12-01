@@ -4555,6 +4555,24 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
     admit_pair(&client_node, &server_node);
     let listener = Listener::start(&server_node);
     server_node.start_named_session("proof", "sleep 30");
+    client_node.start_named_session("remote-lead", "sleep 30");
+    client_node.start_named_session("local-member", "sleep 30");
+    let client_socket =
+        remuda_native::daemon::socket_path_in(&client_node.runtime, &client_node.name);
+    let Response::Sessions(client_sessions) =
+        remuda_native::client::request(&client_socket, &Request::List).unwrap()
+    else {
+        panic!("client list failed");
+    };
+    let client_instance = |name: &str| {
+        client_sessions
+            .iter()
+            .find(|row| row.name == name)
+            .unwrap()
+            .instance_id
+            .clone()
+            .unwrap()
+    };
     let path = client_node
         .state
         .join("remuda/cluster/authorized_nodes.json");
@@ -4586,7 +4604,7 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
             node_fingerprint: client_node.fingerprint(),
             leader: remuda_core::registry::TeamLeader {
                 name: "remote-lead".into(),
-                instance_id: "remote-instance".into(),
+                instance_id: client_instance("remote-lead"),
             },
         }),
         depth: 1,
@@ -4625,6 +4643,41 @@ fn real_modern_peer_list_carries_bounded_team_metadata() {
     };
     let proof = rows.iter().find(|row| row.name == "proof").unwrap();
     assert_eq!(proof.team, Some(team.clone()));
+
+    let member_team = remuda_core::registry::SessionTeam {
+        remote_leader: Some(remuda_core::registry::RemoteTeamLeader {
+            node_fingerprint: server_node.fingerprint(),
+            leader: remuda_core::registry::TeamLeader {
+                name: "proof".into(),
+                instance_id: instance.clone(),
+            },
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        remuda_native::client::request(
+            &client_socket,
+            &Request::SetSessionTeam {
+                name: "local-member".into(),
+                instance_id: client_instance("local-member"),
+                team: Some(member_team),
+            },
+        )
+        .unwrap(),
+        Response::Ok
+    );
+    let target = format!("{}/proof", server_node.fingerprint());
+    let tui = RemoteTui::start_at_size(&client_node, Some(&target), 58, 34);
+    let client_node_label = remuda_native::cluster::node_label(&client_node.fingerprint());
+    let server_node_label = remuda_native::cluster::node_label(&server_node.fingerprint());
+    tui.wait_for(
+        &format!("Led by {client_node_label} / remote-lead"),
+        Duration::from_secs(8),
+    );
+    tui.wait_for(
+        &format!("Led by {server_node_label} / proof"),
+        Duration::from_secs(8),
+    );
 
     // Unknown/stale instances and malformed bounds never enter the list.
     assert!(matches!(

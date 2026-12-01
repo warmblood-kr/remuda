@@ -691,7 +691,20 @@ impl LocalGui {
                     None if session.alive => ("●".into(), String::new()),
                     None => ("●".into(), String::new()),
                 };
-                if let Some(relation) = session.remote_leader.as_ref().filter(|_| openable) {
+                let relation = session.remote_leader.as_ref().filter(|_| {
+                    openable
+                        && session.instance_id.as_deref().is_some_and(|instance| {
+                            matches!(
+                                self.catalog_state.observed_session(
+                                    fp.as_deref(),
+                                    &session.name,
+                                    instance
+                                ),
+                                SelectedSession::Current(_)
+                            )
+                        })
+                });
+                if let Some(relation) = relation {
                     if let Some(node) = self.catalog_state.remote_leader_label(
                         fp.as_deref(),
                         relation,

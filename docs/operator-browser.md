@@ -40,10 +40,15 @@ workspace without a local daemon.
   and surface transport failures through the controller.
 
 After enrollment, the paired client and cluster nodes use the same authenticated
-cluster transport. It negotiates bounded chunked responses up to 4 MiB and
-accepts legacy single-message replies. Invitation redemption still uses the
-legacy exchange. An older gateway can return the latest paired snapshot while
-an updated gateway also supports styled scrollback for the selected instance.
+cluster transport. A paired session-file transfer selects the current approved
+gateway for each chunk and keeps its source node, session instance, and file
+revision pinned for the whole read. The transport negotiates bounded chunked
+responses up to 4 MiB and accepts legacy single-message replies. Invitation
+redemption still uses the legacy exchange. An older gateway can return the
+latest paired snapshot while an updated gateway also supports styled
+scrollback for the selected instance. These fallbacks serve
+peers without the corresponding feature. Retire each fallback once the minimum
+supported gateway handles that exchange and the oldest-peer fixture is updated.
 
 `remuda browser [USER@]HOST` opens the session TUI on the client and uses
 OpenSSH to reach the gateway daemon. Add `--gui` to use the same SSH transport
@@ -58,4 +63,21 @@ validation. The views choose their own refresh intervals and presentation,
 and the connectors handle transport-specific retries and deadlines. A failed
 catalog request keeps the last rows visible and withdraws their authority for
 session actions. An obsolete response cannot update a replaced node or a
-superseded preview. Each view uses the shared Open Document subscriber.
+superseded preview. Only an authenticated, unfiltered session List can establish
+the exact remote instance for a cluster TUI action. Terminal Sync can keep a
+visible frame current while its catalog evidence ages separately.
+
+One SSH TUI window keeps its gateway Open Document registration when it enters
+and leaves the cluster tree. The cluster tree enables admitted-peer discovery.
+Distinct windows have separate registrations and report a displayed document
+after it is visible. A composed remote line keeps its draft until delivery
+is acknowledged, with separate outcomes for a refusal before write and a
+write whose outcome remains uncertain.
+
+An operator can use `remuda butler team link MEMBER LEADER@NODE` on the member's
+node with an updated Butler and Remuda core. Butler verifies the leader through
+the authenticated peer catalog and publishes the exact node, session, and
+instance as advisory display metadata. The GUI and cluster TUI show it when
+their catalogs confirm the current member and leader. Mail, approval, and
+lifecycle still use the existing local team relation. Use `remuda butler team clear MEMBER`
+to remove the displayed reference.
