@@ -1580,14 +1580,31 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
             receipt.display(),
         ),
     );
-    tui.wait_for("SSH_TREE_DOCUMENT_BODY", Duration::from_secs(10));
+    assert!(
+        wait_for_marker(
+            || tui.screen_text().contains("SSH_TREE_DOCUMENT_BODY"),
+            Duration::from_secs(10),
+            Duration::from_millis(30)
+        ),
+        "document was not rendered; receipt: {:?}; discovery: {:?}; screen: {}",
+        fs::read_to_string(&receipt),
+        remuda_native::client::request(
+            &remuda_native::daemon::socket_path_in(&gateway.runtime, &gateway.name),
+            &Request::WorkspaceDocument(remuda_core::protocol::WorkspaceDocumentOp::Peers)
+        ),
+        tui.screen_text()
+    );
     wait_for("peer document receipt", Duration::from_secs(5), || {
         fs::read(&receipt)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|receipt| receipt["status"] == "displayed")
     });
-    tui.writer.write_all(b"\x1bq").unwrap();
+    tui.writer.write_all(b"\x1b").unwrap();
+    wait_for("peer document dismissed", Duration::from_secs(5), || {
+        !tui.screen_text().contains("ssh-tree-document.md")
+    });
+    tui.writer.write_all(b"q").unwrap();
     tui.wait_for("SSH_READY", Duration::from_secs(5));
     tui.writer.write_all(b"q").unwrap();
     let mut exit = None;

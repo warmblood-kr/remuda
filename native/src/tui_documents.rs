@@ -8,6 +8,7 @@ use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 
@@ -143,6 +144,7 @@ impl TerminalConnection {
             }
             _ => None,
         };
+        let polling = matches!(operation, WorkspaceDocumentOp::Poll { .. });
         let request = match peer {
             Some(peer) => Request::WorkspacePeerDocument {
                 peer: peer.to_owned(),
@@ -150,7 +152,14 @@ impl TerminalConnection {
             },
             None => Request::WorkspaceDocument(operation),
         };
-        workspace_documents::decode_reply(self.request(&request)?)
+        match self.request(&request) {
+            Err(error) if polling && crate::ssh_workspace::is_queue_refusal(&error) => {
+                // The peer was never contacted. Keep the ordinary poll cadence
+                // so local contention cannot expire the live subscription.
+                Ok(Reply::Event(None))
+            }
+            result => workspace_documents::decode_reply(result?),
+        }
     }
 
     pub(crate) fn list_drive(
@@ -223,7 +232,20 @@ impl TerminalConnection {
     fn request(&self, request: &Request) -> io::Result<remuda_core::protocol::Response> {
         match self {
             Self::Daemon(socket) => workspace_documents::daemon_request(socket, request),
-            Self::Ssh { workspace, .. } => workspace.request(request),
+            Self::Ssh { workspace, .. } => {
+                let deadline = Instant::now() + Duration::from_millis(250);
+                loop {
+                    match workspace.request(request) {
+                        Err(error)
+                            if crate::ssh_workspace::is_queue_refusal(&error)
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        result => return result,
+                    }
+                }
+            }
         }
     }
 
