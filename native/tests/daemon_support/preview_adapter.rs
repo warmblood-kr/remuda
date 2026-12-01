@@ -7,7 +7,8 @@ pub fn preview<P: SessionPort + ?Sized>(
     name: &str,
     instance: &str,
 ) -> Result<String, String> {
-    let frame = capture(port, name, Some(instance), 0, IdentityPolicy::Strict)?;
+    let frame = capture(port, name, Some(instance), 0, IdentityPolicy::Strict)
+        .map_err(|error| error.to_string())?;
     let mut text = String::new();
     for row in frame.cells {
         for cell in row {

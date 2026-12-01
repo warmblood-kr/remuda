@@ -51,11 +51,12 @@ impl PeerLink for NoiseLink {
 }
 
 type ScreenKey = (String, String, usize);
-type CachedScreen = (ScreenKey, Result<Response, String>);
+type CachedReply = Result<Response, Arc<io::Error>>;
+type CachedScreen = (ScreenKey, CachedReply);
 
 #[derive(Default)]
 struct Cache {
-    list: Option<Result<Response, String>>,
+    list: Option<CachedReply>,
     /// The screen the user is looking at: (name, instance, scrollback).
     wanted: Option<ScreenKey>,
     screen: Option<CachedScreen>,
@@ -133,15 +134,12 @@ impl RemotePort {
     }
 
     /// The cached answer, waiting briefly for a first one.
-    fn cached(
-        &self,
-        pick: impl Fn(&Cache) -> Option<Result<Response, String>>,
-    ) -> io::Result<Response> {
+    fn cached(&self, pick: impl Fn(&Cache) -> Option<CachedReply>) -> io::Result<Response> {
         let deadline = Instant::now() + FIRST_ANSWER_WAIT;
         let mut cache = self.cache();
         loop {
             if let Some(answer) = pick(&cache) {
-                return answer.map_err(io::Error::other);
+                return answer.map_err(|error| io::Error::new(error.kind(), error));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -191,9 +189,9 @@ fn spawn_reader(link: Arc<dyn PeerLink>, shared: Arc<Shared>) {
             if list.is_ok() {
                 cache.last_ok = Some(Instant::now());
             }
-            cache.list = Some(list.map_err(|error| error.to_string()));
+            cache.list = Some(list.map_err(Arc::new));
             if let Some((key, answer)) = screen {
-                cache.screen = Some((key, answer.map_err(|error| error.to_string())));
+                cache.screen = Some((key, answer.map_err(Arc::new)));
             }
             shared.changed.notify_all();
             // Sleep until the interval passes or the shown screen changes.
@@ -346,23 +344,30 @@ impl SessionPort for RemotePort {
         instance: Option<&str>,
         scrollback: usize,
     ) -> io::Result<Response> {
+        use crate::session_preview::CaptureFailure;
+
         let expected = instance
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| io::Error::other("peer did not provide a session instance"))?;
-        let Response::Sessions(rows) = self.request(&Request::List)? else {
-            return Err(io::Error::other("peer did not return a session list"));
+            .ok_or_else(|| io::Error::other(CaptureFailure::UnverifiedInstance))?;
+        let rows = match self.request(&Request::List)? {
+            Response::Sessions(rows) => rows,
+            response @ (Response::Busy | Response::RateLimited) => return Ok(response),
+            _ => return Err(io::Error::other(CaptureFailure::Unavailable)),
         };
         let mut matching = rows.iter().filter(|row| row.name == name);
         let Some(current) = matching.next() else {
-            return Err(io::Error::other("session is no longer listed"));
+            return Err(io::Error::other(CaptureFailure::Missing));
         };
-        if matching.next().is_some()
-            || current.unavailable
-            || current.instance_id.as_deref() != Some(expected)
-        {
-            return Err(io::Error::other(
-                "session instance changed or is unavailable; preview unavailable",
-            ));
+        if matching.next().is_some() {
+            return Err(io::Error::other(CaptureFailure::UnverifiedInstance));
+        }
+        if current.unavailable {
+            return Err(io::Error::other(CaptureFailure::Unavailable));
+        }
+        match current.instance_id.as_deref() {
+            Some(id) if id == expected => {}
+            Some(_) => return Err(io::Error::other(CaptureFailure::Replaced)),
+            None => return Err(io::Error::other(CaptureFailure::UnverifiedInstance)),
         }
         let key = (name.to_owned(), expected.to_owned(), scrollback);
         {
@@ -383,9 +388,11 @@ impl SessionPort for RemotePort {
                     }) if id == expected => answer.clone(),
                     Ok(Response::StyledScreen {
                         instance_id: None, ..
-                    }) => Err("peer cannot prove preview instance; upgrade the peer".into()),
+                    }) => Err(Arc::new(io::Error::other(
+                        CaptureFailure::UnverifiedInstance,
+                    ))),
                     Ok(Response::StyledScreen { .. }) => {
-                        Err("session instance changed; preview unavailable".into())
+                        Err(Arc::new(io::Error::other(CaptureFailure::Replaced)))
                     }
                     other => other.clone(),
                 })

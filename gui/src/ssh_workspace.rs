@@ -8,6 +8,7 @@ use remuda_native::{
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
         WORKSPACE_IDENTITY_REQUEST,
     },
+    session_preview::CaptureFailure,
     strict_input::InputTransport,
 };
 use std::{
@@ -199,13 +200,10 @@ impl SshWorkspace {
         &self,
         selection: &crate::Selection,
         resize: Option<remuda_core::agent::Size>,
-        scroll: &str,
-    ) -> Result<crate::Screen, String> {
+        scrollback: usize,
+    ) -> Result<crate::Screen, CaptureFailure> {
         use remuda_native::session_preview::{capture, decode_capture, IdentityPolicy};
-        let scrollback = scroll
-            .parse::<usize>()
-            .map_err(|_| "invalid preview scroll")?
-            .min(10_000);
+        let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
         let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
         let frame = match &selection.peer {
@@ -228,10 +226,9 @@ impl SshWorkspace {
                 IdentityPolicy::Strict,
             ),
         };
-        let mut screen = frame.and_then(crate::preview::styled)?;
-        if screen.text.len() > 65_536 {
-            return Err("SSH workspace preview is too large".into());
-        }
+        let mut screen = frame
+            .map_err(|error| error.failure)
+            .and_then(crate::preview::styled)?;
         screen.resize_refused = resize_refused;
         Ok(screen)
     }
@@ -335,7 +332,14 @@ fn dispatch_job(
         started,
         reply,
     })
-    .map_err(|_| io::Error::other("SSH workspace unavailable or busy"))?;
+    .map_err(|error| match error {
+        mpsc::TrySendError::Full(_) => {
+            io::Error::new(io::ErrorKind::WouldBlock, "SSH workspace busy")
+        }
+        mpsc::TrySendError::Disconnected(_) => {
+            io::Error::new(io::ErrorKind::BrokenPipe, "SSH workspace unavailable")
+        }
+    })?;
     match start.recv_timeout(queued_until.saturating_duration_since(Instant::now())) {
         Ok(()) => {}
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -497,10 +501,10 @@ mod tests {
             name: row.name.clone(),
             instance: "obsolete-instance".into(),
         };
-        assert!(workspace.preview(&selection, None, "0").is_err());
+        assert!(workspace.preview(&selection, None, 0).is_err());
         selection.instance = row.instance_id.clone().unwrap();
         let size = remuda_core::agent::Size::for_viewport(93, 35);
-        let screen = workspace.preview(&selection, Some(size), "0").unwrap();
+        let screen = workspace.preview(&selection, Some(size), 0).unwrap();
         assert!(!screen.resize_refused);
         let transport = workspace
             .clone()

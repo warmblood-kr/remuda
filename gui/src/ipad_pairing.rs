@@ -39,8 +39,6 @@ const QR_URL_PREFIX: &str = "remuda-ipad://pair?invite=";
 const KEYCHAIN_SERVICE: &str = "dev.remuda.ipad-local.client-key";
 const PROFILES_ACCOUNT: &str = "cluster-profiles-v1";
 const ITEM_NOT_FOUND: i32 = -25300;
-pub(super) const SESSION_RESTARTED: &str =
-    "This session restarted. Refresh Sessions and open it again.";
 
 pub(super) enum Invitation {
     Client(JoinLine),
@@ -171,34 +169,34 @@ impl PairedTransport {
         .map_err(|error| error.to_string())
     }
 
-    pub(super) fn screen(&self, scrollback: usize) -> Result<Screen, String> {
-        use remuda_native::session_preview::{decode_capture, IdentityPolicy};
+    pub(super) fn screen(
+        &self,
+        scrollback: usize,
+    ) -> Result<Screen, remuda_native::session_preview::CaptureFailure> {
+        use remuda_native::session_preview::{decode_capture, CaptureFailure, IdentityPolicy};
 
         let (key, private) = self
             .profile
             .credentials()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| CaptureFailure::from_io(&error))?;
         let (reply, _) = join::client_terminal_capture_with_standby(
             self.profile.address,
             &key,
             &private,
-            timestamp().map_err(|error| error.to_string())?,
+            timestamp().map_err(|error| CaptureFailure::from_io(&error))?,
             &self.target,
             scrollback,
             self.profile.standby.as_ref(),
         )
-        .map_err(|error| error.to_string())?;
-        match reply {
-            Response::Error(reason) => Err(reason),
-            Response::WrongInstance => Err(SESSION_RESTARTED.into()),
-            response => decode_capture(
-                Ok(response),
-                Some(&self.target.instance_id),
-                IdentityPolicy::Strict,
-                true,
-            )
-            .and_then(crate::preview::styled),
-        }
+        .map_err(|error| CaptureFailure::from_io(&error))?;
+        decode_capture(
+            Ok(reply),
+            Some(&self.target.instance_id),
+            IdentityPolicy::Strict,
+            true,
+        )
+        .map_err(|error| error.failure)
+        .and_then(crate::preview::styled)
     }
 }
 

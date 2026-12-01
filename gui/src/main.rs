@@ -79,7 +79,8 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-const PREVIEW_ABI: &str = "--remuda-gui-preview-abi-2";
+const PREVIEW_SCREEN_ABI: &str = "--remuda-gui-preview-abi-2";
+const PREVIEW_ABI: &str = "--remuda-gui-preview-abi-3";
 const STALE_HELPER: &str = "GUI helper version changed; restart the GUI";
 
 #[derive(Serialize, Deserialize)]
@@ -257,7 +258,7 @@ impl SessionCatalogSource for WorkerCatalog {
 fn worker_deadline() {
     std::thread::spawn(|| {
         std::thread::sleep(provider::TIMEOUT);
-        std::process::exit(124);
+        std::process::exit(provider::DEADLINE_EXIT);
     });
 }
 
@@ -418,7 +419,7 @@ struct Selection {
     name: String,
     instance: String,
 }
-type PreviewResult = (u64, Selection, Result<Screen, String>);
+type PreviewResult = (u64, Selection, Result<Screen, preview::Failure>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TreeRow {
@@ -458,6 +459,7 @@ struct LocalGui {
     drive_selected: bool,
     live_notice: Option<&'static str>,
     preview_failed: bool,
+    preview_failure: Option<preview::Failure>,
     line_input: Option<line_input::LineInput>,
     line_submission: remuda_core::line_submission::LineSubmission,
     clipboard_images: clipboard_image::ClipboardImages,
@@ -520,6 +522,7 @@ impl LocalGui {
             drive_selected: false,
             live_notice: None,
             preview_failed: false,
+            preview_failure: None,
             line_input: None,
             line_submission: Default::default(),
             clipboard_images: Default::default(),
@@ -561,6 +564,7 @@ impl LocalGui {
         self.terminal_selection.clear();
         self.preview_received = None;
         self.preview_failed = false;
+        self.preview_failure = None;
     }
     fn is_paired_browser(&self) -> bool {
         #[cfg(target_os = "ios")]
@@ -1305,45 +1309,38 @@ impl LocalGui {
                         }
                         self.preview = Some(body);
                         self.preview_failed = false;
+                        self.preview_failure = None;
                     }
                     Err(error) => {
                         #[cfg(target_os = "ios")]
                         if let Some(paired) = &mut self.catalog_state.paired {
-                            if error == ipad_pairing::SESSION_RESTARTED {
+                            use remuda_native::session_preview::CaptureFailure;
+                            if error == CaptureFailure::Replaced.into() {
                                 self.clear_preview();
+                                self.preview_failure = Some(error);
+                                self.preview_failed = true;
                                 self.refresh();
                                 continue;
                             }
-                            paired.preview_retry = Some(Instant::now() + Duration::from_secs(2));
-                            if self
-                                .preview_received
-                                .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
-                            {
-                                continue;
+                            if error.is_transient() {
+                                paired.preview_retry =
+                                    Some(Instant::now() + Duration::from_secs(2));
+                                if self
+                                    .preview_received
+                                    .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
+                                {
+                                    self.preview_failure = Some(error);
+                                    continue;
+                                }
                             }
                         }
-                        self.helper_changed |= error == STALE_HELPER;
+                        self.helper_changed |= error == preview::Failure::StaleHelper;
+                        self.preview_failure = Some(error);
                         self.preview_failed = true;
-                        if self.preview.is_none() {
-                            self.preview = Some(if error == STALE_HELPER {
-                                Screen {
-                                    text: STALE_HELPER.into(),
-                                    ..Screen::default()
-                                }
-                            } else {
-                                #[cfg(target_os = "ios")]
-                                let message = if self.catalog_state.paired.is_some() {
-                                    format!("Snapshot unavailable. {error}")
-                                } else {
-                                    "Snapshot unavailable.".into()
-                                };
-                                #[cfg(not(target_os = "ios"))]
-                                let message = "Snapshot unavailable.".into();
-                                Screen {
-                                    text: message,
-                                    ..Screen::default()
-                                }
-                            });
+                        if !error.is_transient() {
+                            self.preview = None;
+                            self.preview_received = None;
+                            self.terminal_selection.clear();
                         }
                     }
                 }
@@ -1417,6 +1414,7 @@ fn main() {
         let mut args = std::env::args().skip(2).collect::<Vec<_>>();
         let abi = match (args.len(), args.last().map(String::as_str)) {
             (5, Some(WORKER_ABI)) => Some(WORKER_ABI),
+            (6 | 7, Some(PREVIEW_SCREEN_ABI)) => Some(PREVIEW_SCREEN_ABI),
             (6 | 7, Some(PREVIEW_ABI)) => Some(PREVIEW_ABI),
             (4, _) => None,
             _ => std::process::exit(1),

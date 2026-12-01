@@ -1,7 +1,7 @@
 use crate::terminal_view::Screen;
 use crate::{discover_peers, peer_is_unique, worker_deadline, Selection};
 use remuda_core::agent::Size;
-use remuda_native::session_preview::{capture, IdentityPolicy, PreviewFrame};
+use remuda_native::session_preview::{capture, CaptureFailure, IdentityPolicy, PreviewFrame};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,45 @@ impl ViewportPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Terminal(CaptureFailure),
+    StaleHelper,
+}
+
+impl Failure {
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::Terminal(failure) => failure.message(),
+            Self::StaleHelper => crate::STALE_HELPER,
+        }
+    }
+
+    pub(crate) const fn is_transient(self) -> bool {
+        match self {
+            Self::Terminal(failure) => failure.is_transient(),
+            Self::StaleHelper => false,
+        }
+    }
+
+    fn from_provider(message: &str) -> Self {
+        match message {
+            "" => Self::StaleHelper,
+            "Provider output limit exceeded" => CaptureFailure::TooLarge.into(),
+            crate::provider::TIMEOUT_ERROR | "Provider response: timed out waiting on channel" => {
+                CaptureFailure::TimedOut.into()
+            }
+            _ => CaptureFailure::Unavailable.into(),
+        }
+    }
+}
+
+impl From<CaptureFailure> for Failure {
+    fn from(failure: CaptureFailure) -> Self {
+        Self::Terminal(failure)
+    }
+}
+
 pub(crate) enum Source {
     Worker,
     Ssh(crate::SshWorkspace),
@@ -44,12 +83,12 @@ impl Source {
         selection: &Selection,
         resize: Option<Size>,
         scroll: usize,
-    ) -> Result<Screen, String> {
+    ) -> Result<Screen, Failure> {
         match self {
             Self::Worker => worker_preview(selection, resize, scroll),
-            Self::Ssh(ssh) => ssh.preview(selection, resize, &scroll.to_string()),
+            Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
             #[cfg(target_os = "ios")]
-            Self::Paired(transport) => transport.screen(scroll),
+            Self::Paired(transport) => transport.screen(scroll).map_err(Into::into),
         }
     }
 }
@@ -58,7 +97,7 @@ fn worker_preview(
     selection: &Selection,
     resize: Option<Size>,
     scroll: usize,
-) -> Result<Screen, String> {
+) -> Result<Screen, Failure> {
     let peer = selection.peer.as_deref().unwrap_or("");
     let kind = if selection.peer.is_some() {
         "peer"
@@ -68,7 +107,7 @@ fn worker_preview(
     let size = resize
         .map(|size| format!("{}x{}", size.cols(), size.rows()))
         .unwrap_or_default();
-    let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let path = std::env::current_exe().map_err(|error| CaptureFailure::from_io(&error))?;
     let bytes = crate::provider::output(
         &path,
         &[
@@ -82,22 +121,24 @@ fn worker_preview(
             crate::PREVIEW_ABI,
         ],
         crate::provider::TIMEOUT,
-    )?;
-    let screen = crate::read_worker_reply_with_abi::<Screen>(&bytes, crate::PREVIEW_ABI)?;
-    if screen.text.len() > 65_536 {
-        return Err("too large".into());
-    }
-    Ok(screen)
+    )
+    .map_err(|error| Failure::from_provider(&error))?;
+    crate::read_worker_reply_with_abi::<Result<Screen, CaptureFailure>>(&bytes, crate::PREVIEW_ABI)
+        .map_err(|_| Failure::StaleHelper)?
+        .map_err(Into::into)
 }
 
-pub(crate) fn styled(frame: PreviewFrame) -> Result<crate::terminal_view::Screen, String> {
-    let mut screen = crate::terminal_view::Screen::from_cells(frame.cells)?;
+pub(crate) fn styled(frame: PreviewFrame) -> Result<Screen, CaptureFailure> {
+    let mut screen = Screen::from_cells(frame.cells).map_err(|_| CaptureFailure::TooLarge)?;
+    if screen.text.len() > 65_536 {
+        return Err(CaptureFailure::TooLarge);
+    }
     screen.scrollback_len = frame.scrollback_len;
     screen.wrapped = frame.wrapped;
     Ok(screen)
 }
 
-fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, String> {
+fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => capture(
             remuda_native::daemon::socket_path("default").as_path(),
@@ -106,17 +147,24 @@ fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, S
             scroll,
             IdentityPolicy::Strict,
         )
+        .map_err(|error| error.failure)
         .and_then(styled),
         Some(fp) => {
-            if !peer_is_unique(&discover_peers().map_err(|e| e.to_string())?, fp) {
-                return Err("peer unavailable".into());
+            if !peer_is_unique(
+                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                fp,
+            ) {
+                return Err(CaptureFailure::Unavailable);
             }
-            match remuda_native::cluster_api::resolve_call(fp, None).map_err(|e| e.to_string())? {
+            match remuda_native::cluster_api::resolve_call(fp, None)
+                .map_err(|error| CaptureFailure::from_io(&error))?
+            {
                 remuda_native::cluster_api::ResolvedCall::Remote { fingerprint, .. }
                     if fingerprint == *fp => {}
-                _ => return Err("peer unavailable".into()),
+                _ => return Err(CaptureFailure::Unavailable),
             }
-            let port = remuda_native::tui::RemotePort::system(fp).map_err(|e| e.to_string())?;
+            let port = remuda_native::tui::RemotePort::system(fp)
+                .map_err(|error| CaptureFailure::from_io(&error))?;
             let deadline = Instant::now() + Duration::from_secs(4);
             let text = loop {
                 match capture(
@@ -126,15 +174,21 @@ fn fetch(s: &Selection, scroll: usize) -> Result<crate::terminal_view::Screen, S
                     scroll,
                     IdentityPolicy::Strict,
                 )
+                .map_err(|error| error.failure)
                 .and_then(styled)
                 {
                     Ok(text) => break Ok(text),
-                    Err(e) if Instant::now() >= deadline => break Err(e),
+                    Err(error) if !error.is_transient() || Instant::now() >= deadline => {
+                        break Err(error)
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 }
             };
-            if !peer_is_unique(&discover_peers().map_err(|e| e.to_string())?, fp) {
-                return Err("peer unavailable".into());
+            if !peer_is_unique(
+                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                fp,
+            ) {
+                return Err(CaptureFailure::Unavailable);
             }
             text
         }
@@ -166,13 +220,17 @@ pub fn worker(args: &[String], abi: Option<&str>) -> i32 {
         None => 0,
         Some(Err(_)) => return 1,
     };
-    match fetch(&s, scroll) {
-        Ok(mut screen) if abi == Some(super::PREVIEW_ABI) => {
-            screen.resize_refused = resize_refused;
+    let result = fetch(&s, scroll).map(|mut screen| {
+        screen.resize_refused = resize_refused;
+        screen
+    });
+    match (abi, result) {
+        (Some(super::PREVIEW_ABI), result) => super::write_worker_reply_with_abi(&result, abi),
+        (Some(super::PREVIEW_SCREEN_ABI), Ok(screen)) => {
             super::write_worker_reply_with_abi(&screen, abi)
         }
-        Ok(screen) => super::write_worker_reply_with_abi(&screen.text, abi),
-        Err(_) => 1,
+        (_, Ok(screen)) => super::write_worker_reply_with_abi(&screen.text, abi),
+        (_, Err(_)) => 1,
     }
 }
 

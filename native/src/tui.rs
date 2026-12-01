@@ -3763,6 +3763,23 @@ impl HerdDocument {
     }
 }
 
+fn poll_herd_documents(
+    documents: &mut Option<HerdDocuments>,
+    ui: &Ui,
+    detached: bool,
+    painted: &mut String,
+) -> bool {
+    let opened = ui.focus == Focus::List
+        && ui.mode == Mode::Browse
+        && !ui.visual
+        && detached
+        && documents.as_mut().is_some_and(HerdDocuments::poll);
+    if opened {
+        painted.clear();
+    }
+    opened
+}
+
 /// Draw the herd until the user quits. One screen for the whole run: focus
 /// moves between the panes, and the terminal is never handed over, so the
 /// alternate screen is entered exactly once. `notice` is what stderr cannot reach.
@@ -3866,12 +3883,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let (mut cols, mut rows) = (80u16, 24u16);
 
     loop {
-        if ui.focus == Focus::List && ui.mode == Mode::Browse && !ui.visual && held.is_none() {
-            if documents.as_mut().is_some_and(HerdDocuments::poll) {
-                painted.clear();
-                force_refresh = true;
-            }
-        }
+        force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
         let tick = if ui.focus == Focus::Session {
             TICK_TYPING
         } else {
@@ -3886,19 +3898,21 @@ fn run_node_port<P: SessionPort + ?Sized>(
                 .as_mut()
                 .and_then(|documents| documents.paint(&mut painted))
                 .transpose()?;
-            (cols, rows) = match document_size {
-                Some(size) => size,
-                None => refresh(
-                    path,
-                    server,
-                    &mut ui,
-                    &mut held,
-                    &mut painted,
-                    &mut shown,
-                    skip_list,
-                    selection_moved,
-                )?,
-            };
+            (cols, rows) = document_size.map_or_else(
+                || {
+                    refresh(
+                        path,
+                        server,
+                        &mut ui,
+                        &mut held,
+                        &mut painted,
+                        &mut shown,
+                        skip_list,
+                        selection_moved,
+                    )
+                },
+                Ok,
+            )?;
             // A composer needs whole pastes too: a key-by-key paste would
             // turn its first newline into Enter and send half of it.
             paste_capture.set(held.is_some() || ui.composing().is_some())?;
@@ -3906,9 +3920,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             selection_moved = false;
         }
 
-        if check_held_input(&mut ui, &mut held) {
-            force_refresh = true;
-        }
+        force_refresh |= check_held_input(&mut ui, &mut held);
 
         // Only a port that takes lines queues any.
         let due = (path.accepts_lines()
@@ -4665,7 +4677,8 @@ fn capture_styled_for_instance<P: SessionPort + ?Sized>(
         expected,
         scrollback,
         crate::session_preview::IdentityPolicy::TuiCompatible,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     Ok((
         frame.cells,
         frame.wrapped,

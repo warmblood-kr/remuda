@@ -884,7 +884,18 @@ impl Render for LocalGui {
             .as_ref()
             .is_some_and(|s| self.selection_current(s));
         let current = current && !self.selected_peer_offline();
-        let snapshot = if let Some(at) = self.preview_received {
+        let snapshot = if let Some(error) = self.preview_failure {
+            self.preview_received.map_or_else(
+                || error.message().to_owned(),
+                |at| {
+                    format!(
+                        "{} · Last known screen {} ago",
+                        error.message(),
+                        compact_age(at.elapsed())
+                    )
+                },
+            )
+        } else if let Some(at) = self.preview_received {
             if live {
                 format!("Screen · {} ago", compact_age(at.elapsed()))
             } else if self.preview_failed || !current {
@@ -1427,6 +1438,7 @@ impl Render for LocalGui {
                                                                 .max_w_full()
                                                                 .text_sm()
                                                                 .text_color(rgb(if self.preview_failed
+                                                                    || self.preview_failure.is_some()
                                                                     || (!current && self.preview_received.is_some())
                                                                 {
                                                                     0xe7c279
