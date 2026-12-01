@@ -1,5 +1,6 @@
 //! Read-only VFS documents for the native Browser. All decoding runs off the UI thread.
 
+use crate::theme::theme;
 use gpui::{div, img, prelude::*, px, rgb, AnyElement, App, RenderImage, Window};
 use image::{Frame, ImageFormat, ImageReader, RgbaImage};
 use remuda_native::document_html::{self, Target};
@@ -233,15 +234,15 @@ impl Document {
                         LineStyle::Quote => block
                             .pl_3()
                             .border_l_2()
-                            .border_color(rgb(0xa8b5c2))
-                            .text_color(rgb(0x465565)),
+                            .border_color(rgb(theme().doc_rule))
+                            .text_color(rgb(theme().doc_muted)),
                         LineStyle::Code => block
                             .px_3()
-                            .bg(rgb(0xe8edf1))
+                            .bg(rgb(theme().doc_code))
                             .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" }),
                         LineStyle::TableHeader => block
                             .px_3()
-                            .bg(rgb(0xe8edf1))
+                            .bg(rgb(theme().doc_code))
                             .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" })
                             .font_weight(gpui::FontWeight::BOLD),
                         LineStyle::TableRow => block.px_3().font_family(if cfg!(windows) {
@@ -251,9 +252,9 @@ impl Document {
                         }),
                         LineStyle::Metadata => block
                             .px_3()
-                            .bg(rgb(0xf1f4f7))
+                            .bg(rgb(theme().doc_quote))
                             .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" }),
-                        LineStyle::Footnote => block.pl_3().text_color(rgb(0x465565)),
+                        LineStyle::Footnote => block.pl_3().text_color(rgb(theme().doc_muted)),
                         LineStyle::Body => block,
                     };
                     body = body.child(block);
@@ -287,7 +288,7 @@ impl Document {
                                         div()
                                             .id(("browser-document-link", index))
                                             .cursor_pointer()
-                                            .text_color(rgb(0x235495))
+                                            .text_color(rgb(theme().doc_link))
                                             .underline()
                                             .child(label)
                                             .on_click(move |_, window, cx| {
@@ -320,7 +321,7 @@ fn render_inline(
         let content = image.preview.as_ref().map_or_else(
             || {
                 div()
-                    .text_color(rgb(0x235495))
+                    .text_color(rgb(theme().doc_link))
                     .underline()
                     .child(label.clone())
                     .into_any_element()

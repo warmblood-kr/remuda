@@ -150,7 +150,14 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
             IdentityPolicy::Strict,
         )
         .map_err(|error| error.failure)
-        .and_then(styled),
+        .and_then(styled)
+        .map(|mut screen| {
+            // Routing hint only: the input worker reads the mode again
+            // before it encodes a wheel report.
+            screen.mouse_reporting = crate::input_helper::mouse_state(&s.name)
+                .is_some_and(|state| state.mode != remuda_core::agent::MouseMode::None);
+            screen
+        }),
         Some(fp) => {
             if !peer_is_unique(
                 &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,

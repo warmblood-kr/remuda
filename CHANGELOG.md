@@ -1,5 +1,12 @@
 # Changelog
 
+- GUI: faint terminal text is drawn dimmer than normal text, so an agent's
+  suggested prompt reads apart from what was typed. It was drawn at full
+  brightness before.
+- GUI: while input is active on a local session, the mouse wheel goes to a
+  program that asked for mouse reports, as it does in `remuda attach`. It
+  scrolled nothing there before, because a full-screen program has no history.
+  Without input, and for peer or SSH sessions, the wheel still scrolls history.
 - CLI: `remuda drive` is now the primary name for the cluster file store;
   `remuda vfs` remains a working compatibility alias. Both use the same
   `remuda:///` URIs, store and `remuda.vfs` Lua API. Current docs and examples

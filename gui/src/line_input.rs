@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use crate::workspace_platform::ComposerControls;
 use gpui::{div, prelude::*, rgb, App, Context, Entity, EntityInputHandler, KeyBinding, Window};
 use gpui_kit::base::input::{
@@ -216,7 +217,7 @@ impl LineInput {
             .px_2()
             .py_1()
             .text_sm()
-            .bg(rgb(0x233145))
+            .bg(rgb(theme().input))
             .capture_key_down(cx.listener(|gui, _, _, cx| gui.mark_terminal_input(cx)))
             .capture_action(cx.listener(move |gui, action: &Enter, window, cx| {
                 if !submit_on_enter {
@@ -291,8 +292,8 @@ impl LineInput {
                             .items_center()
                             .justify_center()
                             .rounded_md()
-                            .bg(rgb(0x346a9f))
-                            .text_color(rgb(0xffffff))
+                            .bg(rgb(theme().primary))
+                            .text_color(rgb(theme().on_primary))
                             .text_xl()
                             .child("↑")
                             .on_click(cx.listener(|gui, _, window, cx| {

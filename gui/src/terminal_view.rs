@@ -1,3 +1,4 @@
+use crate::theme::theme;
 use gpui::{
     canvas, div, font, prelude::*, px, rgb, AnyElement, Bounds, ClipboardItem, FontWeight,
     HighlightStyle, MouseButton, Pixels, Point, StyledText, TextLayout,
@@ -17,8 +18,6 @@ pub(crate) type LinkHandler = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 17.;
 const FONT: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
-const FG: u32 = 0xe8eaf0;
-const BG: u32 = 0x101216;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Screen {
@@ -27,6 +26,9 @@ pub(crate) struct Screen {
     pub resize_refused: bool,
     #[serde(default)]
     pub scrollback_len: usize,
+    /// The child asked for mouse reports, so the wheel belongs to it.
+    #[serde(default)]
+    pub mouse_reporting: bool,
     pub rows: Vec<Vec<StyledRun>>,
     #[serde(default)]
     pub wrapped: Vec<bool>,
@@ -74,6 +76,7 @@ impl Screen {
             text: self.text.clone(),
             resize_refused: self.resize_refused,
             scrollback_len: self.scrollback_len,
+            mouse_reporting: self.mouse_reporting,
             ..Self::default()
         };
         let mut row = Vec::new();
@@ -121,8 +124,8 @@ impl Screen {
             .font_family(FONT)
             .text_size(px(FONT_SIZE))
             .line_height(px(line_height))
-            .text_color(rgb(FG))
-            .bg(rgb(BG))
+            .text_color(rgb(theme().fg))
+            .bg(rgb(theme().bg))
             .whitespace_nowrap()
             .min_w_full();
         if frame.rows.is_empty() {
@@ -221,6 +224,24 @@ fn push_run_fragment(row: &mut Vec<StyledRun>, run: &StyledRun, range: Range<usi
     }
 }
 
+/// Foreground and background of a run. Faint text keeps its hue and moves
+/// toward the background, so a suggestion reads apart from typed text.
+fn run_colors(run: &StyledRun) -> (u32, u32) {
+    let (fg, bg) = if run.inverse {
+        (color(run.bg, theme().bg), color(run.fg, theme().fg))
+    } else {
+        (color(run.fg, theme().fg), color(run.bg, theme().bg))
+    };
+    if !run.dim {
+        return (fg, bg);
+    }
+    let channel = |shift: u32| {
+        let (fg, bg) = ((fg >> shift) & 0xff, (bg >> shift) & 0xff);
+        ((fg * 3 + bg * 2) / 5) << shift
+    };
+    (channel(16) | channel(8) | channel(0), bg)
+}
+
 fn render_run(
     run: &StyledRun,
     start: usize,
@@ -228,17 +249,13 @@ fn render_run(
     link: Option<(&LinkHandler, &TextSelection)>,
     (row_index, run_index): (usize, usize),
 ) -> (AnyElement, HitRun) {
-    let (fg, bg) = if run.inverse {
-        (color(run.bg, BG), color(run.fg, FG))
-    } else {
-        (color(run.fg, FG), color(run.bg, BG))
-    };
+    let (fg, bg) = run_colors(run);
     let text = StyledText::new(run.text.clone()).with_highlights(selected.map(|range| {
         (
             range,
             HighlightStyle {
-                background_color: Some(rgb(0x386491).into()),
-                color: Some(rgb(0xffffff).into()),
+                background_color: Some(rgb(theme().selection).into()),
+                color: Some(rgb(theme().on_primary).into()),
                 ..HighlightStyle::default()
             },
         )
@@ -277,7 +294,7 @@ fn render_run(
                 .underline()
                 .when(
                     !run.inverse && run.fg == Color::Default && run.bg == Color::Default,
-                    |d| d.text_color(rgb(0x8bc3ff)),
+                    |d| d.text_color(rgb(theme().link)),
                 )
                 .on_click(move |event, window, cx| {
                     cx.stop_propagation();
@@ -484,11 +501,6 @@ pub(crate) struct HistoryScroll {
 }
 
 impl HistoryScroll {
-    pub(crate) fn apply(&mut self, delta: gpui::ScrollDelta, limit: usize) -> bool {
-        let whole = self.wheel_lines(delta);
-        self.shift(whole, limit)
-    }
-
     pub(crate) fn wheel_lines(&mut self, delta: gpui::ScrollDelta) -> isize {
         let lines = f32::from(delta.pixel_delta(px(LINE_HEIGHT)).y) / LINE_HEIGHT;
         self.fraction += lines;
@@ -504,6 +516,24 @@ impl HistoryScroll {
 }
 
 pub(crate) type Viewport = Rc<Cell<Option<Size>>>;
+
+/// The 1-based terminal cell under a window position, clamped to the panel.
+pub(crate) fn cell_at(
+    position: gpui::Point<gpui::Pixels>,
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    size: Option<Size>,
+) -> Option<(u16, u16)> {
+    let (bounds, size) = (bounds?, size?);
+    let cell = |offset: gpui::Pixels, extent: gpui::Pixels, count: u16| {
+        let last = f32::from(count.saturating_sub(1));
+        (f32::from(offset) / f32::from(extent).max(1.) * f32::from(count)).clamp(0., last) as u16
+            + 1
+    };
+    Some((
+        cell(position.x - bounds.left(), bounds.size.width, size.cols()),
+        cell(position.y - bounds.top(), bounds.size.height, size.rows()),
+    ))
+}
 
 pub(crate) fn measure(viewport: Viewport) -> impl IntoElement {
     canvas(
@@ -525,15 +555,11 @@ pub(crate) fn measure(viewport: Viewport) -> impl IntoElement {
 }
 
 fn color(color: Color, default: u32) -> u32 {
-    const ANSI: [u32; 16] = [
-        0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
-        0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
-    ];
     let rgb = |r: u8, g: u8, b: u8| u32::from_be_bytes([0, r, g, b]);
     match color {
         Color::Default => default,
         Color::Rgb(r, g, b) => rgb(r, g, b),
-        Color::Idx(n @ 0..=15) => ANSI[n as usize],
+        Color::Idx(n @ 0..=15) => theme().ansi[n as usize],
         Color::Idx(n @ 16..=231) => {
             let n = n - 16;
             let level = |n| if n == 0 { 0 } else { 55 + 40 * n };
@@ -558,6 +584,37 @@ mod tests {
                 ..Default::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn pointer_positions_map_to_one_based_cells_inside_the_panel() {
+        let bounds = Some(gpui::Bounds::new(
+            gpui::point(px(100.), px(50.)),
+            gpui::size(px(800.), px(240.)),
+        ));
+        let size = Some(Size::for_viewport(80, 24));
+        let at = |x: f32, y: f32| cell_at(gpui::point(px(x), px(y)), bounds, size);
+        assert_eq!(at(100., 50.), Some((1, 1)));
+        assert_eq!(at(505., 175.), Some((41, 13)));
+        assert_eq!(at(5000., 5000.), Some((80, 24)));
+        assert_eq!(at(0., 0.), Some((1, 1)));
+        assert_eq!(cell_at(gpui::point(px(1.), px(1.)), None, size), None);
+        assert_eq!(cell_at(gpui::point(px(1.), px(1.)), bounds, None), None);
+    }
+
+    #[test]
+    fn faint_text_is_drawn_between_its_color_and_the_background() {
+        let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
+        assert_eq!(run_colors(&run), (theme().fg, theme().bg));
+        run.dim = true;
+        let (faint, bg) = run_colors(&run);
+        assert_eq!(bg, theme().bg);
+        assert_eq!(faint, 0x919398);
+        run.fg = Color::Rgb(255, 0, 0);
+        run.bg = Color::Rgb(0, 0, 0);
+        assert_eq!(run_colors(&run), (0x990000, 0x000000));
+        run.inverse = true;
+        assert_eq!(run_colors(&run), (0x660000, 0xff0000));
     }
 
     #[test]

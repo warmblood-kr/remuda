@@ -16,6 +16,11 @@ const DEADLINE: Duration = Duration::from_secs(8);
 // The frame flag only changes the local worker's input mode. An older worker
 // refuses this as an oversized frame before handing bytes to the daemon.
 const PASTE_IMAGE: u32 = 1 << 31;
+// A wheel frame carries [button, count, column, row] instead of input bytes.
+// Only a local worker can read the child's mouse mode, so only it encodes one.
+const WHEEL: u32 = 1 << 30;
+const WHEEL_FRAME: usize = 6;
+const MAX_WHEEL_REPORTS: u8 = 8;
 const READY: &[u8] = b"remuda-input-v1\n";
 
 // One watchdog bounds startup and any partially read frame or active write.
@@ -63,7 +68,8 @@ fn serve<T: InputTransport>(
         }
         let header = u32::from_be_bytes(header);
         let paste_image = header & PASTE_IMAGE != 0;
-        let length = (header & !PASTE_IMAGE) as usize;
+        let wheel = header & WHEEL != 0;
+        let length = (header & !(PASTE_IMAGE | WHEEL)) as usize;
         if length == 0 || length > MAX_BATCH {
             return 1;
         }
@@ -71,7 +77,23 @@ fn serve<T: InputTransport>(
         if stdin.read_exact(&mut bytes).is_err() {
             return 1;
         }
-        let result = if paste_image {
+        let result = if wheel {
+            let Some(bytes) = local_session
+                .and_then(mouse_state)
+                .and_then(|state| wheel_bytes(&bytes, state))
+            else {
+                if stdout
+                    .write_all(&[3])
+                    .and_then(|()| stdout.flush())
+                    .is_err()
+                {
+                    return 1;
+                }
+                let _ = watch.send(false);
+                continue;
+            };
+            input.send(&bytes)
+        } else if paste_image {
             let Some(bytes) = local_session
                 .filter(|name| bracketed_paste_enabled(name))
                 .and_then(|_| image_paste_bytes(&bytes))
@@ -106,11 +128,46 @@ fn serve<T: InputTransport>(
     }
 }
 
-fn bracketed_paste_enabled(name: &str) -> bool {
+pub(crate) fn mouse_state(name: &str) -> Option<remuda_core::agent::MouseState> {
     use remuda_core::protocol::{Request, Response};
-    LocalInput(remuda_native::daemon::socket_path("default"))
+    match LocalInput(remuda_native::daemon::socket_path("default"))
         .send(&Request::MouseState { name: name.into() })
-        .is_ok_and(|reply| matches!(reply, Response::MouseState(state) if state.bracketed_paste))
+    {
+        Ok(Response::MouseState(state)) => Some(state),
+        _ => None,
+    }
+}
+
+fn bracketed_paste_enabled(name: &str) -> bool {
+    mouse_state(name).is_some_and(|state| state.bracketed_paste)
+}
+
+fn wheel_frame(up: bool, count: usize, column: u16, row: u16) -> [u8; WHEEL_FRAME] {
+    let (column, row) = (column.to_be_bytes(), row.to_be_bytes());
+    [
+        if up { 64 } else { 65 },
+        count.clamp(1, usize::from(MAX_WHEEL_REPORTS)) as u8,
+        column[0],
+        column[1],
+        row[0],
+        row[1],
+    ]
+}
+
+/// Encode a wheel frame for the child's current mouse mode. A child that
+/// stopped asking for mouse reports gets nothing.
+fn wheel_bytes(frame: &[u8], state: remuda_core::agent::MouseState) -> Option<Vec<u8>> {
+    use remuda_native::mouse::{encode_for_child, SgrMouse};
+    let &[button @ (64 | 65), count @ 1..=MAX_WHEEL_REPORTS, x0, x1, y0, y1] = frame else {
+        return None;
+    };
+    let event = SgrMouse {
+        button: button.into(),
+        x: u16::from_be_bytes([x0, x1]).max(1),
+        y: u16::from_be_bytes([y0, y1]).max(1),
+        release: false,
+    };
+    Some(encode_for_child(event, state)?.repeat(count.into()))
 }
 
 fn image_paste_bytes(path: &[u8]) -> Option<Vec<u8>> {
@@ -165,6 +222,8 @@ pub enum Event {
     Applied,
     NotAcknowledged,
     PasteUnavailable,
+    /// The wheel was not forwarded. The session input stays usable.
+    WheelUnavailable,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Submit {
@@ -300,6 +359,7 @@ impl InputHelper {
                     .map(u32::from_be_bytes)
                 {
                     Some(length) if length & PASTE_IMAGE != 0 => Event::PasteUnavailable,
+                    Some(length) if length & WHEEL != 0 => Event::WheelUnavailable,
                     Some(_) => {
                         let result = if compose {
                             input.send_line(&frame[4..], true)
@@ -352,6 +412,11 @@ impl InputHelper {
 
     pub(crate) fn paste_image_path(&self, path: &str) -> Submit {
         self.submit_frame(path.as_bytes(), PASTE_IMAGE)
+    }
+
+    /// Offer one wheel movement at a terminal cell (1-based) to the child.
+    pub(crate) fn wheel(&self, up: bool, count: usize, column: u16, row: u16) -> Submit {
+        self.submit_frame(&wheel_frame(up, count, column, row), WHEEL)
     }
 
     fn submit_frame(&self, bytes: &[u8], flags: u32) -> Submit {
@@ -556,6 +621,7 @@ fn decode_ack(ack: u8) -> Event {
     match ack {
         1 => Event::Applied,
         2 => Event::PasteUnavailable,
+        3 => Event::WheelUnavailable,
         _ => Event::NotAcknowledged,
     }
 }
@@ -577,6 +643,52 @@ mod tests {
         assert!(image_paste_bytes(b"screenshot.png").is_none());
         assert!(image_paste_bytes(b"/tmp/screenshot.png\r").is_none());
         assert!(image_paste_bytes(b"/tmp/screenshot.png\x1b[201~").is_none());
+    }
+
+    #[test]
+    fn wheel_is_encoded_for_the_mouse_mode_the_child_selected() {
+        use remuda_core::agent::{MouseEncoding, MouseMode, MouseState};
+        let sgr = MouseState {
+            mode: MouseMode::PressRelease,
+            encoding: MouseEncoding::Sgr,
+            bracketed_paste: false,
+        };
+        assert_eq!(
+            wheel_bytes(&wheel_frame(true, 2, 300, 7), sgr).unwrap(),
+            b"\x1b[<64;300;7M\x1b[<64;300;7M"
+        );
+        assert_eq!(
+            wheel_bytes(&wheel_frame(false, 1, 0, 0), sgr).unwrap(),
+            b"\x1b[<65;1;1M"
+        );
+        assert_eq!(wheel_frame(true, 99, 1, 1)[1], MAX_WHEEL_REPORTS);
+        // A child without mouse reporting must never receive report bytes.
+        assert!(wheel_bytes(&wheel_frame(true, 1, 3, 4), MouseState::default()).is_none());
+        assert!(wheel_bytes(&[0, 1, 0, 3, 0, 4], sgr).is_none());
+        assert!(wheel_bytes(&[64, 0, 0, 3, 0, 4], sgr).is_none());
+        assert!(wheel_bytes(b"\x1b[<64;3;4M", sgr).is_none());
+    }
+
+    #[test]
+    fn wheel_refusal_does_not_stop_the_input_helper() {
+        let helper = InputHelper::start(
+            Path::new("/bin/sh"),
+            &[
+                "-c",
+                "printf 'remuda-input-v1\\n'; dd bs=1 count=10 of=/dev/null 2>/dev/null; printf '\\003'; dd bs=1 count=5 of=/dev/null 2>/dev/null; printf '\\001'",
+            ],
+        )
+        .unwrap();
+        assert_eq!(helper.wheel(true, 3, 10, 5), Submit::Queued);
+        assert_eq!(
+            helper.recv_event_timeout(Duration::from_secs(3)).unwrap(),
+            Event::WheelUnavailable
+        );
+        assert_eq!(helper.submit(b"x"), Submit::Queued);
+        assert_eq!(
+            helper.recv_event_timeout(Duration::from_secs(3)).unwrap(),
+            Event::Applied
+        );
     }
 
     #[test]
