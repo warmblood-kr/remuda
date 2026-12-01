@@ -1,5 +1,6 @@
 //! Workspace catalog state and polling strategies, separate from window effects.
-use crate::{cluster_status, peer_is_unique, Peer, Selection, Session, STALE_HELPER};
+use crate::cluster_status::{PeerStatus, Reachability};
+use crate::{peer_is_unique, Peer, Selection, Session, STALE_HELPER};
 use remuda_core::session_identity::{
     observe_selection, SelectedSession, SessionAvailability, SnapshotFreshness,
 };
@@ -8,8 +9,11 @@ use remuda_core::workspace_refresh::{RefreshCadence, RefreshLane, RefreshTicket}
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
+
+const DIRECTORY_PERIOD: Duration = Duration::from_secs(2);
+const SESSION_PERIOD: Duration = Duration::from_secs(5);
 
 pub(super) trait SessionCatalogSource: Send + Sync {
     fn sessions(&self) -> Result<Vec<Session>, String>;
@@ -112,7 +116,7 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
         state: &mut CatalogState,
         target: CatalogTarget,
         interest: CatalogInterest<'_>,
-        _now: Instant,
+        now: Instant,
     ) -> Vec<CatalogEffect> {
         match target {
             CatalogTarget::Sessions => {
@@ -132,7 +136,7 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
                 } else {
                     CatalogEffect::InvalidatePreview
                 };
-                state.refresh_nodes(&self.0);
+                state.refresh_nodes(&self.0, now);
                 vec![effect]
             }
             CatalogTarget::Peer(peer) => {
@@ -148,32 +152,18 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
         interest: CatalogInterest<'_>,
         now: Instant,
     ) -> Vec<CatalogEffect> {
-        if state
-            .session_cadence
-            .take(now, Duration::from_secs(5), false)
-        {
+        if state.node_cadence.take(now, DIRECTORY_PERIOD, false) {
+            if let Some(ticket) = state.node_refresh.start_now() {
+                state.load_nodes(&self.0, ticket);
+            }
+        }
+        if state.session_cadence.take(now, SESSION_PERIOD, false) {
             if let Some(ticket) = state.session_refresh.start_now() {
                 state.load_sessions(&self.0, ticket);
             }
-            if state.remote_active.is_none() {
-                let visible: Vec<_> = state
-                    .peers
-                    .iter()
-                    .filter(|peer| {
-                        interest.includes(&peer.fingerprint)
-                            && !state
-                                .peer_status
-                                .get(&peer.fingerprint)
-                                .is_some_and(|status| {
-                                    status.state == cluster_status::Reachability::Offline
-                                })
-                    })
-                    .map(|peer| peer.fingerprint.clone())
-                    .collect();
-                for peer in visible {
-                    state.queue_peer_refresh(&self.0, peer, false);
-                }
-            }
+        }
+        if state.peer_cadence.take(now, SESSION_PERIOD, false) {
+            state.refresh_peer_rows(&self.0, interest);
         }
         Vec::new()
     }
@@ -183,7 +173,7 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
     }
 }
 
-type PeerJob = (RefreshTicket, Option<RefreshTicket>, String);
+type PeerJob = (RefreshTicket, String);
 type RemoteResult = (PeerJob, Result<Vec<Session>, String>);
 
 #[derive(Default)]
@@ -191,6 +181,33 @@ pub(super) struct PeerSessions {
     pub(super) rows: CatalogSnapshot<Session>,
     pub(super) loading: bool,
     pub(super) refresh: RefreshLane,
+    pub(super) status: PeerStatus,
+}
+
+impl PeerSessions {
+    fn mark_stale(&mut self) {
+        self.rows.mark_stale();
+        if self.status.state == Reachability::Reachable {
+            self.status.state = Reachability::Connecting;
+        }
+    }
+
+    fn observe(&mut self, result: Result<Vec<Session>, String>) -> Result<(), String> {
+        let result = self.rows.observe(result);
+        if result.is_ok() {
+            self.status = PeerStatus {
+                state: Reachability::Reachable,
+                last_updated_at: Some(SystemTime::now()),
+            };
+        } else {
+            self.status.state = if self.status.last_updated_at.is_some() {
+                Reachability::Connecting
+            } else {
+                Reachability::Offline
+            };
+        }
+        result
+    }
 }
 
 pub(super) struct CatalogState {
@@ -210,7 +227,8 @@ pub(super) struct CatalogState {
     remote_pending: VecDeque<PeerJob>,
     pub(super) remote_sender: mpsc::Sender<RemoteResult>,
     remote_results: mpsc::Receiver<RemoteResult>,
-    pub(super) peer_status: HashMap<String, cluster_status::PeerStatus>,
+    node_cadence: RefreshCadence<Instant>,
+    peer_cadence: RefreshCadence<Instant>,
     session_cadence: RefreshCadence<Instant>,
     #[cfg(target_os = "ios")]
     pub(super) paired: Option<crate::ipad_pairing::PairedWorkspace>,
@@ -238,7 +256,8 @@ impl CatalogState {
             remote_pending: VecDeque::new(),
             remote_sender,
             remote_results,
-            peer_status: HashMap::new(),
+            node_cadence: RefreshCadence::new(Instant::now()),
+            peer_cadence: RefreshCadence::new(Instant::now()),
             session_cadence: RefreshCadence::new(Instant::now()),
             #[cfg(target_os = "ios")]
             paired: None,
@@ -292,21 +311,38 @@ impl CatalogState {
         )
     }
 
-    fn refresh_nodes(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
+    fn invalidate_peer_rows(&mut self) {
         self.remote_pending.clear();
         for sessions in self.remote_sessions.values_mut() {
             sessions.loading = false;
-            sessions.rows.mark_stale();
+            sessions.mark_stale();
             sessions.refresh.invalidate();
         }
+    }
+
+    fn refresh_nodes(
+        &mut self,
+        catalog: &(impl SessionCatalogSource + Clone + 'static),
+        now: Instant,
+    ) {
+        self.invalidate_peer_rows();
+        self.node_cadence.take(now, DIRECTORY_PERIOD, true);
         self.node_refresh.request();
         self.nodes_loading = true;
         self.launch_nodes(catalog);
     }
+
     fn launch_nodes(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
-        let Some(ticket) = self.node_refresh.start() else {
-            return;
-        };
+        if let Some(ticket) = self.node_refresh.start() {
+            self.load_nodes(catalog, ticket);
+        }
+    }
+
+    fn load_nodes(
+        &self,
+        catalog: &(impl SessionCatalogSource + Clone + 'static),
+        ticket: RefreshTicket,
+    ) {
         let sender = self.nodes_sender.clone();
         let catalog = catalog.clone();
         std::thread::spawn(move || {
@@ -314,9 +350,41 @@ impl CatalogState {
             let _ = sender.send((ticket, result));
         });
     }
+
     pub(super) fn peer_current(&self, fingerprint: &str) -> bool {
         !self.nodes_loading && !self.nodes_error && peer_is_unique(&self.peers, fingerprint)
     }
+
+    pub(super) fn peer_status(&self, fingerprint: &str) -> Option<PeerStatus> {
+        let mut status = self.remote_sessions.get(fingerprint)?.status;
+        if status.state == Reachability::Connecting
+            && status
+                .last_updated_at
+                .and_then(|last| SystemTime::now().duration_since(last).ok())
+                .is_some_and(|age| age >= remuda_native::cluster_remote::REMOTE_RETENTION)
+        {
+            status.state = Reachability::Offline;
+        }
+        Some(status)
+    }
+
+    fn refresh_peer_rows(
+        &mut self,
+        catalog: &(impl SessionCatalogSource + Clone + 'static),
+        interest: CatalogInterest<'_>,
+    ) {
+        let mut peers: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|peer| peer.admitted)
+            .map(|peer| peer.fingerprint.clone())
+            .collect();
+        peers.sort_by_key(|fp| !interest.includes(fp));
+        for fp in peers {
+            self.queue_peer_refresh(catalog, fp, false);
+        }
+    }
+
     fn queue_peer_refresh(
         &mut self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -327,37 +395,46 @@ impl CatalogState {
             return;
         }
         let sessions = self.remote_sessions.entry(fp.clone()).or_default();
+        if !foreground
+            && (sessions.refresh.active().is_some()
+                || self.remote_pending.iter().any(|(_, queued)| queued == &fp))
+        {
+            return;
+        }
         sessions.loading |= foreground;
         let ticket = sessions.refresh.request();
-        self.remote_pending.retain(|(_, _, queued)| queued != &fp);
-        self.remote_pending
-            .push_back((ticket, self.node_refresh.latest(), fp));
+        self.remote_pending.retain(|(_, queued)| queued != &fp);
+        if foreground {
+            self.remote_pending.push_front((ticket, fp));
+        } else {
+            self.remote_pending.push_back((ticket, fp));
+        }
         self.launch_peer(catalog);
     }
+
     fn take_peer_job(&mut self) -> Option<PeerJob> {
         if self.remote_active.is_some() {
             return None;
         }
-        while let Some(job @ (ticket, directory, _)) = self.remote_pending.pop_front() {
-            let fp = &job.2;
-            if directory == self.node_refresh.latest() && self.peer_current(fp) {
-                let Some(sessions) = self.remote_sessions.get_mut(fp) else {
-                    continue;
-                };
-                if sessions.refresh.latest() != Some(ticket) {
-                    continue;
-                }
-                if sessions.refresh.start() == Some(ticket) {
-                    self.remote_active = Some(job.clone());
-                    return Some(job);
-                }
-            } else if let Some(sessions) = self.remote_sessions.get_mut(fp) {
+        while let Some(job) = self.remote_pending.pop_front() {
+            let (ticket, fp) = &job;
+            let admitted = self.peer_current(fp);
+            let Some(sessions) = self.remote_sessions.get_mut(fp) else {
+                continue;
+            };
+            if !admitted {
                 sessions.refresh.invalidate();
                 sessions.loading = false;
+            } else if sessions.refresh.latest() == Some(*ticket)
+                && sessions.refresh.start() == Some(*ticket)
+            {
+                self.remote_active = Some(job.clone());
+                return Some(job);
             }
         }
         None
     }
+
     fn launch_peer(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
         let Some(job) = self.take_peer_job() else {
             return;
@@ -365,7 +442,7 @@ impl CatalogState {
         let sender = self.remote_sender.clone();
         let catalog = catalog.clone();
         std::thread::spawn(move || {
-            let result = catalog.peer_sessions(&job.2);
+            let result = catalog.peer_sessions(&job.1);
             let _ = sender.send((job, result));
         });
     }
@@ -395,7 +472,7 @@ impl CatalogState {
     pub(super) fn pause_peer_worker(&mut self) -> PeerJob {
         let placeholder = self.remote_active.get_or_insert_with(|| {
             let ticket = RefreshLane::default().start_now().unwrap();
-            (ticket, None, "fixture-worker".into())
+            (ticket, "fixture-worker".into())
         });
         placeholder.clone()
     }
@@ -432,38 +509,38 @@ impl CatalogState {
         }
         while let Ok((ticket, result)) = self.nodes_results.try_recv() {
             if self.node_refresh.complete(ticket) {
+                let was_unavailable = self.nodes_loading || self.nodes_error;
                 self.nodes_loading = false;
                 match result {
                     Ok(peers) => {
+                        let new_member = peers.iter().any(|peer| {
+                            peer.admitted && !peer_is_unique(&self.peers, &peer.fingerprint)
+                        });
                         self.peers = peers;
                         self.nodes_error = false;
+                        if interest
+                            .selected_peer
+                            .is_some_and(|fp| !peer_is_unique(&self.peers, fp))
+                        {
+                            effects.push(CatalogEffect::ClearSelection);
+                        }
+                        effects.push(CatalogEffect::PruneExpanded);
+                        let peers = &self.peers;
+                        self.remote_sessions
+                            .retain(|fp, _| peer_is_unique(peers, fp));
+                        if was_unavailable || new_member {
+                            self.peer_cadence.request_now();
+                        }
                     }
                     Err(error) => {
                         if error == STALE_HELPER {
                             effects.push(CatalogEffect::StaleHelper);
                         }
                         self.nodes_error = true;
-                    }
-                }
-                if !self.nodes_error {
-                    if interest
-                        .selected_peer
-                        .is_some_and(|fp| !peer_is_unique(&self.peers, fp))
-                    {
-                        effects.push(CatalogEffect::ClearSelection);
-                    }
-                    effects.push(CatalogEffect::PruneExpanded);
-                    let peers = &self.peers;
-                    self.remote_sessions
-                        .retain(|fp, _| peer_is_unique(peers, fp));
-                    let expanded: Vec<_> = self
-                        .peers
-                        .iter()
-                        .filter(|peer| interest.includes(&peer.fingerprint))
-                        .map(|peer| peer.fingerprint.clone())
-                        .collect();
-                    for fp in expanded {
-                        self.queue_peer_refresh(catalog, fp, true);
+                        self.invalidate_peer_rows();
+                        if interest.selected_peer.is_some() {
+                            effects.push(CatalogEffect::ReconcileSelection);
+                        }
                     }
                 }
             }
@@ -474,14 +551,13 @@ impl CatalogState {
                 continue;
             }
             self.remote_active = None;
-            let (ticket, directory, fp) = job;
-            let admitted = directory == self.node_refresh.latest() && self.peer_current(&fp);
+            let (ticket, fp) = job;
+            let admitted = self.peer_current(&fp);
             if let Some(sessions) = self.remote_sessions.get_mut(&fp) {
                 let accepted = sessions.refresh.complete(ticket);
                 if accepted && admitted {
                     sessions.loading = false;
                     if sessions
-                        .rows
                         .observe(result)
                         .is_err_and(|error| error == STALE_HELPER)
                     {
@@ -501,6 +577,139 @@ impl CatalogState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_catalog_discovers_new_peers_and_revokes_old_authority() {
+        use crate::cluster_status::Reachability;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Catalog {
+            members: Arc<Mutex<Vec<Peer>>>,
+            listed: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl SessionCatalogSource for Catalog {
+            fn sessions(&self) -> Result<Vec<Session>, String> {
+                Ok(Vec::new())
+            }
+
+            fn peers(&self) -> Result<Vec<Peer>, String> {
+                Ok(self.members.lock().unwrap().clone())
+            }
+
+            fn peer_sessions(&self, peer: &str) -> Result<Vec<Session>, String> {
+                self.listed.lock().unwrap().push(peer.into());
+                Ok(if peer == "old" {
+                    vec![session()]
+                } else {
+                    Vec::new()
+                })
+            }
+        }
+
+        fn peer(fingerprint: &str) -> Peer {
+            Peer {
+                fingerprint: fingerprint.into(),
+                label: fingerprint.into(),
+                admitted: true,
+            }
+        }
+
+        fn session() -> Session {
+            Session {
+                name: "proof".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                decoration: None,
+                leader: None,
+            }
+        }
+
+        let fixture = Catalog {
+            members: Arc::new(Mutex::new(vec![peer("old"), peer("new")])),
+            listed: Default::default(),
+        };
+        let coordinator = SplitCatalog(fixture.clone());
+        let mut state = CatalogState::new();
+        state.peers = vec![peer("old")];
+        let selection = Selection {
+            peer: Some("old".into()),
+            name: "proof".into(),
+            instance: "instance".into(),
+        };
+        state
+            .remote_sessions
+            .entry("old".into())
+            .or_default()
+            .rows
+            .replace(vec![session()]);
+        let expanded = HashSet::new();
+        let interest = CatalogInterest::new(Some(&selection), &expanded);
+        let now = Instant::now() + DIRECTORY_PERIOD;
+        coordinator.tick(&mut state, interest, now);
+        assert!(
+            state.node_refresh.active().is_some(),
+            "periodic tick must request the directory without user interaction"
+        );
+        assert!(matches!(
+            state.selection_state(&selection),
+            SelectedSession::Current(_)
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.peer_current("new") {
+            coordinator.drain(&mut state, interest);
+            assert!(Instant::now() < deadline, "new member never appeared");
+            std::thread::yield_now();
+        }
+        coordinator.tick(&mut state, interest, now);
+        while !state.peer_status("new").is_some_and(|status| {
+            status.state == Reachability::Reachable && status.last_updated_at.is_some()
+        }) {
+            coordinator.drain(&mut state, interest);
+            assert!(
+                Instant::now() < deadline,
+                "one peer List must update reachability for collapsed peers"
+            );
+            std::thread::yield_now();
+        }
+        assert!(state.remote_sessions["new"].rows.is_current());
+
+        // An unchanged directory refresh must preserve live authority and
+        // must not issue a second peer List independently of its cadence.
+        coordinator.tick(&mut state, interest, now + DIRECTORY_PERIOD);
+        while state.node_refresh.active().is_some() {
+            coordinator.drain(&mut state, interest);
+            assert!(
+                Instant::now() < deadline,
+                "unchanged directory was not observed"
+            );
+            std::thread::yield_now();
+        }
+        assert!(matches!(
+            state.selection_state(&selection),
+            SelectedSession::Current(_)
+        ));
+        assert_eq!(&*fixture.listed.lock().unwrap(), &["old", "new"]);
+
+        *fixture.members.lock().unwrap() = vec![peer("new")];
+        coordinator.tick(&mut state, interest, now + DIRECTORY_PERIOD * 2);
+        let mut cleared_selection = false;
+        while state.peer_current("old") {
+            cleared_selection |= coordinator
+                .drain(&mut state, interest)
+                .iter()
+                .any(|effect| matches!(effect, CatalogEffect::ClearSelection));
+            assert!(Instant::now() < deadline, "revoked member stayed current");
+            std::thread::yield_now();
+        }
+        assert!(cleared_selection);
+        assert!(!state.remote_sessions.contains_key("old"));
+        assert_eq!(state.selection_state(&selection), SelectedSession::Stale);
+        assert!(state.remote_sessions["new"].rows.is_current());
+    }
 
     #[test]
     fn workspace_catalog_policy_drives_refresh_and_tick_without_a_view() {

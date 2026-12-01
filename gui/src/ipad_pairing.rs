@@ -1377,7 +1377,6 @@ impl CatalogState {
         let mut effects = Vec::new();
         let previous_peers = std::mem::take(&mut self.peers);
         let mut previous_sessions = std::mem::take(&mut self.remote_sessions);
-        let mut previous_status = std::mem::take(&mut self.peer_status);
         self.sessions.mark_stale();
         self.loading = false;
         workspace.list_failures = 0;
@@ -1449,22 +1448,13 @@ impl CatalogState {
                 }
                 let mut remote = previous_sessions.remove(&fingerprint).unwrap_or_default();
                 let observed = remote.rows.observe(rows.ok_or(())).is_ok();
-                let reachability = if observed {
+                remote.status.state = if observed {
                     Reachability::Reachable
-                } else if *misses >= 3 {
+                } else if *misses >= 3 || remote.status.state == Reachability::Unknown {
                     Reachability::Offline
                 } else {
-                    previous_status
-                        .remove(&fingerprint)
-                        .map_or(Reachability::Offline, |status| status.state)
+                    remote.status.state
                 };
-                self.peer_status.insert(
-                    fingerprint.clone(),
-                    crate::cluster_status::PeerStatus {
-                        state: reachability,
-                        last_updated_at: None,
-                    },
-                );
                 self.remote_sessions.insert(fingerprint.clone(), remote);
                 self.peers.push(Peer {
                     fingerprint,

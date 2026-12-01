@@ -454,7 +454,6 @@ struct LocalGui {
     resize_start: Option<(f32, f32)>,
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
-    node_status: Option<cluster_status::ClusterStatus>,
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
@@ -541,7 +540,6 @@ impl LocalGui {
             resize_start: None,
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
-            node_status: None,
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
@@ -720,7 +718,7 @@ impl LocalGui {
         self.selection
             .as_ref()
             .and_then(|s| s.peer.as_deref())
-            .and_then(|fp| self.catalog_state.peer_status.get(fp))
+            .and_then(|fp| self.catalog_state.peer_status(fp))
             .is_some_and(|status| {
                 matches!(
                     status.state,
@@ -1029,16 +1027,7 @@ impl LocalGui {
         self.drain();
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
-        let was_offline = self.selected_peer_offline();
-        if let Some(status) = &self.node_status {
-            self.catalog_state.peer_status = status.snapshot();
-        }
         let offline = self.selected_peer_offline();
-        if was_offline && !offline {
-            if let Some(fp) = self.selection.as_ref().and_then(|s| s.peer.clone()) {
-                self.refresh_peer(fp);
-            }
-        }
         if self.live.is_some()
             && (offline
                 || self.preview_failed
@@ -1226,7 +1215,15 @@ impl LocalGui {
         match peer {
             None => self.local_expanded = expanded,
             Some(fp) if expanded && self.peer_current(&fp) => {
-                if self.expanded_peers.insert(fp.clone()) {
+                if self.expanded_peers.insert(fp.clone())
+                    && self
+                        .catalog_state
+                        .remote_sessions
+                        .get(&fp)
+                        .is_none_or(|peer| {
+                            !peer.rows.is_current() && peer.refresh.active().is_none()
+                        })
+                {
                     self.refresh_peer(fp);
                 }
             }
@@ -1765,7 +1762,6 @@ fn open_workspace(
                             };
                             gui.documents =
                                 Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
-                            gui.node_status = cluster_status::ClusterStatus::start().ok();
                         }
                     }
 
@@ -2333,6 +2329,9 @@ mod tests {
         let peer = &gui.catalog_state.remote_sessions["a"];
         assert!(!peer.rows.is_current() && !peer.loading);
         assert_eq!(peer.rows[0].name, "proof");
+        let status = gui.catalog_state.peer_status("a").unwrap();
+        assert_eq!(status.state, cluster_status::Reachability::Connecting);
+        assert!(status.last_updated_at.is_some());
     }
 
     #[test]
