@@ -21,7 +21,7 @@ pub(crate) fn write(graph: &Graph, out: &Path, focus: Option<&str>, images: bool
     json.flush()?;
     write_references(graph, out)?;
     write_modules(graph, out)?;
-    let engine = if images && focus.is_none() && supports_sfdp() {
+    let engine = if images && focus.is_none() && supports_engine("sfdp") {
         "sfdp"
     } else {
         "dot"
@@ -35,39 +35,46 @@ pub(crate) fn write(graph: &Graph, out: &Path, focus: Option<&str>, images: bool
         let dot_file = out.join(format!("{graph_file}.dot"));
         fs::write(&dot_file, dot(graph, &kind, focus))?;
         if images {
-            for format in ["svg", "png"] {
-                let mut dot = Command::new("dot");
-                dot.arg(format!("-K{engine}")).arg(format!("-T{format}"));
-                if engine == "dot" && focus.is_none() {
-                    dot.args(["-Gnslimit=2", "-Gnslimit1=2", "-Gmclimit=0.1"]);
-                }
-                if format == "png" {
-                    dot.args(["-Gsize=28,28", "-Gdpi=120"]);
-                }
-                let output = dot
-                    .arg(&dot_file)
-                    .arg("-o")
-                    .arg(out.join(format!("{graph_file}.{format}")))
-                    .output()
-                    .map_err(|err| {
-                        format!("run Graphviz dot: {err} (install Graphviz or pass --data-only)")
-                    })?;
-                if !output.status.success() {
-                    return Err(format!(
-                        "render {graph_file}.{format}: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    )
-                    .into());
-                }
-            }
+            render_images(out, &graph_file, engine, focus.is_none())?;
         }
     }
     Ok(())
 }
 
-fn supports_sfdp() -> bool {
+pub(crate) fn render_images(out: &Path, name: &str, engine: &str, overview: bool) -> Result<()> {
+    let dot_file = out.join(format!("{name}.dot"));
+    for format in ["svg", "png"] {
+        let mut dot = Command::new("dot");
+        dot.arg(format!("-K{engine}")).arg(format!("-T{format}"));
+        if engine == "dot" && overview {
+            dot.args(["-Gnslimit=2", "-Gnslimit1=2", "-Gmclimit=0.1"]);
+        }
+        if format == "png" {
+            dot.args(["-Gsize=28,28", "-Gdpi=120"]);
+        }
+        let output = dot
+            .arg(&dot_file)
+            .arg("-o")
+            .arg(out.join(format!("{name}.{format}")))
+            .output()
+            .map_err(|err| {
+                format!("run Graphviz dot: {err} (install Graphviz or pass --data-only)")
+            })?;
+        if !output.status.success() {
+            return Err(format!(
+                "render {name}.{format}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn supports_engine(engine: &str) -> bool {
     Command::new("dot")
-        .args(["-Ksfdp", "-Tsvg"])
+        .arg(format!("-K{engine}"))
+        .arg("-Tsvg")
         .stdin(Stdio::null())
         .output()
         .is_ok_and(|result| result.status.success())
@@ -202,7 +209,7 @@ fn dot(graph: &Graph, kind: &Kind, focus: Option<&str>) -> String {
     output
 }
 
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     format!(
         "\"{}\"",
         value

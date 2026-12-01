@@ -18,6 +18,44 @@ Use `rg '^native/src/ssh_workspace\.rs\t' /tmp/remuda-dependencies/dependencies.
 
 The **Rust dependency graph** workflow publishes the report as the `rust-dependency-graph` artifact on pull requests, merge queues, and pushes to `devel` or `main`. It builds the analysis utility independently of the product. Edges describe references and carry no architecture threshold.
 
+## Combined file and module graphs
+
+Run `scripts/render-dependencies.sh [OUTPUT_DIR]` from the repository to
+generate both views in one command. The default output is
+`target/dependency-graph/combined`. Append `--data-only` after the output
+directory to produce DOT and TSV without Graphviz.
+
+The scanner is a standalone Cargo package. Its build compiles the scanner
+and its parsing and serialization libraries. To reuse a prebuilt executable,
+set `REMUDA_DEPENDENCY_GRAPH_BIN` to its absolute path before running the
+script:
+
+```sh
+cargo build --locked --manifest-path tools/dependency-graph/Cargo.toml
+REMUDA_DEPENDENCY_GRAPH_BIN="$PWD/tools/dependency-graph/target/debug/remuda-dependency-graph" \
+  scripts/render-dependencies.sh /tmp/remuda-combined-dependencies
+```
+
+The scanner runs `cargo metadata --no-deps` to read the Remuda manifests.
+Graphviz renders the images. Both operations run without a product build.
+
+- `file-dependencies.{dot,svg,png,tsv}` shows files inside their containing Rust
+  modules. Single-file modules appear in their parent cluster.
+- `module-dependencies.{dot,svg,png,tsv}` aggregates references between
+  top-level Rust module families. Edge weight reflects the number of source
+  references. The SVG tooltip gives the within-module count for each family.
+- Both views show internal references, direct Cargo crates, and Rust standard
+  library references. The DOT, SVG, and PNG hide `std`, `serde`, `serde_json`,
+  and `base64` to make the architecture easier to read. TSV keeps those edges.
+  The combined reports exclude test targets, separate test files including
+  `tests.rs`, `*_tests.rs`, and `testing.rs`, and recognized named test module
+  references.
+  The syntax scan does not evaluate every condition on inline code.
+
+The same script runs in dependency graph CI. The combined files are in the
+`combined/` directory of the `rust-dependency-graph` artifact. The SVG
+preserves labels at any zoom level. PNG provides a bounded-size overview.
+
 ## How to read the graph
 
 - An arrow points from the referring Rust file to the directly named internal file or external Cargo package. Cargo aliases such as `gpui` resolve to the declared package name, such as `gpui-pre`. The external graphs stop at those direct packages.
