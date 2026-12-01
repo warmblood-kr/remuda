@@ -423,8 +423,8 @@ fn dispatch_cli_command(
         "lua" => lua_command(server, path, rest),
         "exec" => exec_cli_command(server, path, rest),
         "cluster" => cluster_command(server, path, rest),
-        "drive" => remuda::vfs_cli::run(server, path, rest, "drive"),
-        "vfs" => remuda::vfs_cli::run(server, path, rest, "vfs"),
+        "drive" => remuda::drive::commands::run(server, path, rest, "drive"),
+        "vfs" => remuda::drive::commands::run(server, path, rest, "vfs"),
         "db" => remuda::db_cli::run(server, path, rest),
         "mod" => match rest.first().copied() {
             Some("install") => mod_install_command(server, path, &rest[1..]),
@@ -3697,7 +3697,7 @@ fn cluster_leave(path: &Path, yes: bool) -> ExitCode {
     if peers > 0 {
         let mut asked = leave::ask_peers();
         if matches!(asked, Ok(Asked::Refused(_))) && daemon_up {
-            match remuda::vfs_cli::drain_in_daemon(path) {
+            match remuda::drive::commands::drain_in_daemon(path) {
                 Ok(_) => asked = leave::ask_peers(),
                 Err(error) => return fail(format!("cluster leave: drain: {error}")),
             }

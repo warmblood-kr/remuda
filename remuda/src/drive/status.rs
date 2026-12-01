@@ -5,11 +5,11 @@
 //! its pulls from here. With `copies`, it also asks each placement node which
 //! blobs it holds (`ClusterVfsBlobStat`), until a deadline.
 
-use super::vfs::{unix_now, VfsResult, VfsStore};
-use super::vfs_sync::{
+use super::replication::{
     down_for, is_down, is_legacy, live_placement, lock, members, peer_caps, request_peer,
     retry_waiting, Members, MAX_STAT_HASHES,
 };
+use super::store::{unix_now, VfsResult, VfsStore};
 use remuda_core::protocol::{Request, Response};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -69,10 +69,10 @@ pub struct OldStore {
 }
 
 fn old_stores() -> Vec<OldStore> {
-    let Ok(state) = super::storage::cluster_state_dir() else {
+    let Ok(state) = crate::cluster::storage::cluster_state_dir() else {
         return Vec::new();
     };
-    super::leave::old_stores(&state)
+    crate::cluster::leave::old_stores(&state)
         .into_iter()
         .map(|(path, bytes)| OldStore {
             path: path.display().to_string(),
@@ -102,7 +102,7 @@ pub fn status(copies: bool, deadline: Duration) -> VfsResult<StatusReport> {
         .map(|(fp, (last_pull, unpulled))| {
             let stale = last_pull.is_some_and(|seen| seen < stale_before);
             PeerStatus {
-                node: super::node_label(fp),
+                node: crate::cluster::node_label(fp),
                 down_secs: down_for(fp).map(|down| down.as_secs()),
                 last_pull: *last_pull,
                 stale,
@@ -123,7 +123,7 @@ pub fn status(copies: bool, deadline: Duration) -> VfsResult<StatusReport> {
         None
     };
     Ok(StatusReport {
-        node: super::node_label(&members.self_fp),
+        node: crate::cluster::node_label(&members.self_fp),
         live: index.counts.live,
         entries: index.counts.total,
         conflict_paths: index.conflict_paths,
@@ -141,7 +141,7 @@ pub fn status(copies: bool, deadline: Duration) -> VfsResult<StatusReport> {
 }
 
 /// Which placement nodes confirm each live file's blob.
-pub(super) fn copy_status(
+pub(crate) fn copy_status(
     store: &VfsStore,
     members: &Members,
     deadline: Duration,
@@ -194,7 +194,7 @@ pub(super) fn copy_status(
             }
         }
         if !answered {
-            report.unanswered.push(super::node_label(&node));
+            report.unanswered.push(crate::cluster::node_label(&node));
         }
         held.insert(node, confirmed);
     }

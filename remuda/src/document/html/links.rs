@@ -1,6 +1,6 @@
 //! Local VFS link semantics; no adapter may interpret a blocked target as a URL.
 
-use remuda_core::vfs;
+use remuda_core::drive;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -16,7 +16,7 @@ pub fn resolve(origin: &str, href: &str) -> Target {
 }
 
 fn local_path(origin: &str, href: &str) -> Result<String, &'static str> {
-    vfs::validate_path(origin).map_err(|_| "Invalid document address")?;
+    drive::validate_path(origin).map_err(|_| "Invalid document address")?;
     let href = decode(href.trim_matches(' '))?;
     if href.chars().any(|ch| ch.is_control() || ch == '\\') {
         return Err("Control characters and backslashes are not allowed in links");
@@ -64,7 +64,7 @@ fn local_path(origin: &str, href: &str) -> Result<String, &'static str> {
     }
     let mut path = parts.join("/");
     if !path.is_empty() {
-        vfs::validate_path(&path).map_err(|_| "Invalid VFS link address")?;
+        drive::validate_path(&path).map_err(|_| "Invalid VFS link address")?;
         if directory {
             path.push('/');
         }

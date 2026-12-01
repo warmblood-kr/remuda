@@ -501,7 +501,8 @@ fn timestamp(clock: &dyn WallClock) -> io::Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::{encoding::encode_base64, vfs::sha256_hex};
+    use crate::cluster::encoding::encode_base64;
+    use crate::drive::store::sha256_hex;
     use remuda_core::clock::ManualWallClock;
     use std::sync::atomic::AtomicUsize;
 

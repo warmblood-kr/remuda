@@ -11,9 +11,9 @@
 //! `BlobStat`, the same check the stand-in trim already relies on. The index is
 //! untouched — no version, no tombstone, no membership change.
 
-use crate::cluster::vfs::{VfsError, VfsErrorKind, VfsResult, VfsStore};
-use crate::cluster::vfs_sync;
-use remuda_core::vfs::VfsEntry;
+use crate::drive::replication;
+use crate::drive::store::{VfsError, VfsErrorKind, VfsResult, VfsStore};
+use remuda_core::drive::VfsEntry;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -108,7 +108,7 @@ pub fn verdict(facts: &Facts<'_>) -> Verdict {
 /// One copy's inputs, so the decision keeps a single argument.
 struct Decision<'a> {
     store: &'a VfsStore,
-    members: &'a vfs_sync::Members,
+    members: &'a replication::Members,
     sha: &'a str,
     entries: &'a [&'a VfsEntry],
     pinned: &'a HashSet<&'a str>,
@@ -136,7 +136,7 @@ fn decide(decision: &Decision<'_>) -> VfsResult<(Verdict, bool)> {
     }
     let facts = Facts {
         recent: too_new(decision.store, decision.sha, decision.older_than)?,
-        holders: vfs_sync::count_holders(
+        holders: replication::count_holders(
             decision.store,
             &decision.members.self_fp,
             decision.entries[0],
@@ -176,7 +176,7 @@ pub fn release(
     include_resolved: bool,
 ) -> VfsResult<ReleaseReport> {
     let store = VfsStore::open_default()?;
-    let members = vfs_sync::members()?;
+    let members = replication::members()?;
     let index = store.load_index()?;
     let (users, pinned) = group_by_blob(&index, &members.self_fp);
     let mut report = ReleaseReport {
@@ -238,7 +238,7 @@ impl ReleaseReport {
 /// Live entries by content hash, plus the hashes release must never touch: the
 /// ones this node wrote and the content of a kept conflict.
 fn group_by_blob<'a>(
-    index: &'a crate::cluster::vfs::VfsIndex,
+    index: &'a crate::drive::store::VfsIndex,
     self_fp: &str,
 ) -> (HashMap<&'a str, Vec<&'a VfsEntry>>, HashSet<&'a str>) {
     let mut users: HashMap<&str, Vec<&VfsEntry>> = HashMap::new();
@@ -262,10 +262,10 @@ fn group_by_blob<'a>(
 }
 
 /// Every node that should hold this content, as this node sees the cluster.
-fn placement_of(entries: &[&VfsEntry], members: &vfs_sync::Members) -> Vec<String> {
+fn placement_of(entries: &[&VfsEntry], members: &replication::Members) -> Vec<String> {
     let mut placement: Vec<String> = Vec::new();
     for entry in entries {
-        for node in vfs_sync::live_placement(entry, members) {
+        for node in replication::live_placement(entry, members) {
             if !placement.contains(&node) {
                 placement.push(node);
             }
@@ -441,11 +441,11 @@ mod tests {
 
     #[test]
     fn grouping_keeps_live_winners_and_pins_conflict_content() {
-        let mut index = crate::cluster::vfs::VfsIndex::default();
+        let mut index = crate::drive::store::VfsIndex::default();
         let winner = entry("a", &"a".repeat(64), "SHA256:them", 1);
         let mut conflicted = winner.clone();
         conflicted.path = "b".into();
-        conflicted.conflicts.push(remuda_core::vfs::VfsConflict {
+        conflicted.conflicts.push(remuda_core::drive::VfsConflict {
             sha256: "c".repeat(64),
             size: 9,
             replicas: 1,
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn placement_unions_every_winners_nodes_without_repeats() {
-        let members = vfs_sync::members_for_test("me", &["me", "n2", "n3", "n4"], &[]);
+        let members = replication::members_for_test("me", &["me", "n2", "n3", "n4"], &[]);
         let sha = "a".repeat(64);
         let one = entry("a", &sha, "SHA256:them", 1);
         let two = entry("b", &sha, "SHA256:them", 2);

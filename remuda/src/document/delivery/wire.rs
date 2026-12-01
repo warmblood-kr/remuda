@@ -1,7 +1,7 @@
 //! IPC compatibility for workspace document requests and replies.
 
-use super::browser::{self, Operation, Reply};
-use crate::document_delivery::{valid_id, Delivery, DocumentRequest, Receipt};
+use super::{valid_id, Delivery, DocumentRequest, Receipt};
+use crate::net::browser::{self, Operation, Reply};
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
 use std::io;
 use std::path::Path;
@@ -170,7 +170,7 @@ pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document_delivery::Outcome;
+    use crate::document::delivery::Outcome;
 
     #[test]
     fn workspace_operator_subscribers_are_stable_and_device_scoped() {

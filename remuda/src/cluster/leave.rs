@@ -6,9 +6,9 @@
 //! leaving node then moves its cluster directory aside and deletes its key
 //! and membership files; `vfs/` and the audit log stay in the moved folder.
 
-use super::vfs::VfsStore;
-use super::vfs_status::copy_status;
-use super::vfs_sync::{members, request_peer_within, OLD_BUILD_REFUSALS};
+use crate::drive::replication::{members, request_peer_within, OLD_BUILD_REFUSALS};
+use crate::drive::status::copy_status;
+use crate::drive::store::VfsStore;
 use remuda_core::protocol::{Request, Response};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -174,7 +174,7 @@ pub fn set_vfs_aside(cluster: &Path, left: &Path) -> io::Result<bool> {
 }
 
 fn today() -> String {
-    let days = super::vfs::unix_now() / 86_400;
+    let days = crate::drive::store::unix_now() / 86_400;
     let (year, month, day) = civil_from_days(days as i64);
     format!("{year:04}{month:02}{day:02}")
 }

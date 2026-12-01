@@ -277,7 +277,7 @@ fn serve_from(
     encrypt_plaintext_credentials_at_startup();
     // Only the daemon serving this socket writes the VFS index (#778). A
     // reload candidate claims it just before it serves; see `claim_vfs`.
-    if let Err(error) = crate::cluster::vfs::start_writer(path) {
+    if let Err(error) = crate::drive::store::start_writer(path) {
         eprintln!("remuda daemon: vfs writer token: {error}");
     }
     #[cfg(unix)]
@@ -736,7 +736,7 @@ fn resolve_listener_bind(
 
 struct DaemonListenerControl {
     task: Mutex<ListenerTask>,
-    workspace_documents: Mutex<crate::document_delivery::Delivery>,
+    workspace_documents: Mutex<crate::document::delivery::Delivery>,
 }
 
 impl DaemonListenerControl {
@@ -2002,7 +2002,7 @@ fn cut_over(
 
 /// Make this daemon the VFS index writer; a failure is logged, not fatal.
 fn claim_vfs() {
-    if let Err(error) = crate::cluster::vfs::claim_writer() {
+    if let Err(error) = crate::drive::store::claim_writer() {
         eprintln!("remuda daemon: vfs: could not claim the index: {error}");
     }
 }
@@ -2600,7 +2600,7 @@ fn handle_request(
         }
         Request::WorkspaceDocument(operation) => reply(
             &stream,
-            &crate::net::workspace_documents::respond_local(
+            &crate::document::delivery::wire::respond_local(
                 &listener_task.workspace_documents,
                 operation,
             ),
@@ -2610,7 +2610,7 @@ fn handle_request(
             operation,
         } => reply(
             &stream,
-            &crate::net::workspace_documents::respond_operator(
+            &crate::document::delivery::wire::respond_operator(
                 &listener_task.workspace_documents,
                 &operator_key,
                 operation,
@@ -2665,7 +2665,7 @@ fn handle_request(
 
         Request::Vfs { args, input_base64 } => reply(
             &stream,
-            &crate::vfs_cli::serve_request(&args, input_base64.as_deref()),
+            &crate::drive::commands::serve_request(&args, input_base64.as_deref()),
         ),
 
         Request::Db { args } => reply(&stream, &crate::db_cli::serve_request(&args)),
@@ -2810,7 +2810,7 @@ fn publish_browser_document(
             return Response::error(error);
         }
     }
-    if !crate::document_delivery::valid_id(&id) {
+    if !crate::document::delivery::valid_id(&id) {
         return Response::error("invalid document request ID");
     }
     if !matches!(
@@ -2835,7 +2835,7 @@ fn publish_browser_document(
         session: session.clone(),
         instance_id: instance_id.clone(),
     };
-    let request = crate::document_delivery::DocumentRequest {
+    let request = crate::document::delivery::DocumentRequest {
         id: id.clone(),
         uri: uri.clone(),
         origin: Some(origin.clone()),

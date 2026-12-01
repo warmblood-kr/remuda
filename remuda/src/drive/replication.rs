@@ -3,13 +3,18 @@
 //! Content moves by pull only: a cluster request carries about 64 KB, while
 //! a response may carry 4 MiB.
 
-use super::vfs::{unix_now, VfsError, VfsErrorKind, VfsIndex, VfsResult, VfsStore, MAX_BLOB_BYTES};
-use super::vfs_repair::RepairQueue;
-use super::{NodeState, Registry};
+pub mod drain;
+mod repair;
+
+use super::store::{
+    unix_now, VfsError, VfsErrorKind, VfsIndex, VfsResult, VfsStore, MAX_BLOB_BYTES,
+};
+use crate::cluster::{self, NodeState, Registry};
 use crate::net::cluster_client::{ClientTimeouts, ClusterClient};
 use base64::Engine;
+use remuda_core::drive::{self as rules, VfsEntry};
 use remuda_core::protocol::{Request, Response};
-use remuda_core::vfs::{self as rules, VfsEntry};
+use repair::RepairQueue;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -275,17 +280,17 @@ pub(super) fn is_down(peer_fp: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Membership and placement.
 
-pub(super) struct Members {
-    pub(super) self_fp: String,
+pub(crate) struct Members {
+    pub(crate) self_fp: String,
     /// Admitted nodes, this one included.
-    pub(super) admitted: Vec<String>,
+    pub(crate) admitted: Vec<String>,
     /// Admitted peers with an endpoint, which this node can reach.
     reachable: Vec<String>,
 }
 
 impl Members {
     /// The same members with `node` gone, as if it were already revoked.
-    pub(super) fn without(&self, node: &str) -> Members {
+    pub(crate) fn without(&self, node: &str) -> Members {
         let keep = |list: &[String]| list.iter().filter(|fp| *fp != node).cloned().collect();
         Members {
             self_fp: self.self_fp.clone(),
@@ -305,8 +310,8 @@ pub(super) fn members_for_test(self_fp: &str, admitted: &[&str], reachable: &[&s
     }
 }
 
-pub(super) fn members() -> VfsResult<Members> {
-    let (identity, registry) = super::nodes()?
+pub(crate) fn members() -> VfsResult<Members> {
+    let (identity, registry) = cluster::nodes()?
         .ok_or_else(|| VfsError::new(VfsErrorKind::NoCluster, "this node has no cluster"))?;
     Ok(members_of(&identity.node_fp, &registry))
 }
@@ -371,12 +376,13 @@ fn request_peer_inner(peer_fp: &str, request: &Request) -> Result<Response, Stri
 }
 
 /// [`request_peer`] with its own answer timeout and no health record.
-pub(super) fn request_peer_within(
+pub(crate) fn request_peer_within(
     peer_fp: &str,
     request: &Request,
     timeout: Duration,
 ) -> Result<Response, String> {
-    let material = super::replication::peer_material(peer_fp).map_err(|error| error.to_string())?;
+    let material =
+        cluster::replication::peer_material(peer_fp).map_err(|error| error.to_string())?;
     let client = ClusterClient::with_timeouts(
         Arc::new(crate::SystemWallClock::new()),
         ClientTimeouts {
@@ -482,7 +488,7 @@ static LEGACY_PEERS: std::sync::Mutex<BTreeMap<String, Instant>> =
     std::sync::Mutex::new(BTreeMap::new());
 const LEGACY_RETRY: Duration = Duration::from_secs(3600);
 /// What a listener answers to a request it cannot decode (an older build).
-pub(super) const OLD_BUILD_REFUSALS: [&str; 2] =
+pub(crate) const OLD_BUILD_REFUSALS: [&str; 2] =
     ["invalid remote request", "invalid cluster request"];
 
 /// Pull what `peer` changed since our cursor; fall back to the whole-index
@@ -522,7 +528,7 @@ pub fn pull_changes(
 ) -> Result<Option<usize>, String> {
     let mut merged = 0;
     let mut resets = 0;
-    for _ in 0..(super::vfs::MAX_INDEX_ENTRIES / INDEX_PAGE_ENTRIES + 4) {
+    for _ in 0..(super::store::MAX_INDEX_ENTRIES / INDEX_PAGE_ENTRIES + 4) {
         let (index_id, since) = store.cursor(peer).map_err(|e| e.to_string())?;
         let response = fetch(&Request::ClusterVfsChanges {
             index_id,
@@ -560,7 +566,7 @@ pub fn pull_changes(
                     .map_err(|e| e.to_string())?;
                 eprintln!(
                     "remuda: vfs: {} says this node was away longer than the stale horizon; dropped {dropped} index rows to pull them again",
-                    super::node_label(peer)
+                    cluster::node_label(peer)
                 );
             } else {
                 store.reset_cursor(peer).map_err(|e| e.to_string())?;
@@ -569,7 +575,7 @@ pub fn pull_changes(
         }
         let entries: Vec<VfsEntry> =
             serde_json::from_str(&entries_json).map_err(|_| "bad changes page".to_owned())?;
-        let page = super::vfs_index_db::ChangesPage {
+        let page = super::store::index::ChangesPage {
             index_id,
             entries,
             last_seq,
@@ -596,7 +602,7 @@ fn pull_index(store: &VfsStore, peer_fp: &str) -> Result<usize, String> {
         .digest();
     let mut offset = 0;
     let mut collected = Vec::new();
-    for _ in 0..(super::vfs::MAX_INDEX_ENTRIES / INDEX_PAGE_ENTRIES + 2) {
+    for _ in 0..(super::store::MAX_INDEX_ENTRIES / INDEX_PAGE_ENTRIES + 2) {
         let response = request_peer(
             peer_fp,
             &Request::ClusterVfsIndexSync {
@@ -690,7 +696,7 @@ pub fn fetch_blob(store: &VfsStore, entry: &VfsEntry) -> VfsResult<Vec<u8>> {
                 store.import_blob(&entry.sha256, &bytes)?;
                 return Ok(bytes);
             }
-            Err(reason) => tried.push(format!("{} ({reason})", super::node_label(peer))),
+            Err(reason) => tried.push(format!("{} ({reason})", cluster::node_label(peer))),
         }
     }
     Err(VfsError::new(

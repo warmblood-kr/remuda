@@ -7,10 +7,10 @@
 //! change pages are asked; older peers are reported instead. Drain revokes
 //! nothing: the owner runs `remuda cluster revoke` on another node after.
 
-use super::vfs::{VfsResult, VfsStore};
-use super::vfs_sync::{is_down, lock, members, peer_caps, request_peer, MAX_STAT_HASHES};
+use super::{is_down, lock, members, peer_caps, request_peer, MAX_STAT_HASHES};
+use crate::drive::store::{VfsResult, VfsStore};
+use remuda_core::drive::{self as rules, VfsEntry};
 use remuda_core::protocol::{Request, Response, VFS_CAP_TAKE};
-use remuda_core::vfs::{self as rules, VfsEntry};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,7 @@ fn drain_step(store: &VfsStore) -> VfsResult<DrainReport> {
         }
     }
     let mut report = DrainReport {
-        node: super::node_label(&members.self_fp),
+        node: crate::cluster::node_label(&members.self_fp),
         files: files.len(),
         remaining: others.len(),
         ..DrainReport::default()
@@ -80,7 +80,7 @@ fn drain_step(store: &VfsStore) -> VfsResult<DrainReport> {
                     let _ = request_peer(node, &Request::ClusterVfsTake { hashes });
                 }
             }
-            Some(false) => report.too_old.push(super::node_label(node)),
+            Some(false) => report.too_old.push(crate::cluster::node_label(node)),
             None => {} // unreachable now; asked again on the next round
         }
         lacking.extend(missing);

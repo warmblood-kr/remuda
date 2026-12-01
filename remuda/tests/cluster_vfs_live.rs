@@ -302,7 +302,7 @@ fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    remuda::cluster::vfs::hex(&sha2::Sha256::digest(bytes))
+    remuda::drive::store::hex(&sha2::Sha256::digest(bytes))
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn losing_a_holder_makes_the_next_node_take_a_copy() {
         .map(|attempt| format!("survives a lost node #{attempt}").into_bytes())
         .map(|body| {
             let sha = sha256_hex(&body);
-            let placement: Vec<String> = remuda_core::vfs::placement(&sha, 2, &candidates)
+            let placement: Vec<String> = remuda_core::drive::placement(&sha, 2, &candidates)
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
@@ -522,8 +522,8 @@ fn body_moving(nodes: &[&Node], from: usize, to: usize) -> Vec<u8> {
         .map(|n| format!("drain body {n}").into_bytes())
         .find(|body| {
             let sha = sha256_hex(body);
-            remuda_core::vfs::placement(&sha, 1, &all) == [all[from]]
-                && remuda_core::vfs::placement(&sha, 1, &rest) == [all[to]]
+            remuda_core::drive::placement(&sha, 1, &all) == [all[from]]
+                && remuda_core::drive::placement(&sha, 1, &rest) == [all[to]]
         })
         .unwrap()
 }

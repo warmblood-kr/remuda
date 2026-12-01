@@ -17,19 +17,14 @@ pub mod registry;
 pub mod replication;
 mod sealed;
 pub(crate) mod storage;
-pub mod vfs;
-pub mod vfs_drain;
-mod vfs_index_db;
-pub mod vfs_release;
-pub(crate) use vfs_index_db::{
-    known_steps as index_db_known_steps, schema_on_disk as index_db_schema_on_disk,
-};
-mod vfs_repair;
-pub mod vfs_status;
-pub mod vfs_sync;
 #[cfg(windows)]
 pub(crate) mod windows_security;
 
+pub use crate::drive::{
+    replication::{self as vfs_sync, drain as vfs_drain},
+    status as vfs_status,
+    store::{self as vfs, release as vfs_release},
+};
 pub use identity::NodeIdentity;
 pub use registry::{load_registry, save_registry, AuthorizedNode, NodeState, Registry};
 pub use replication::{

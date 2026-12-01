@@ -3,8 +3,8 @@
 use gpui::{App, AppContext, Entity, Window};
 use gpui_webview::WebView;
 use percent_encoding::percent_decode_str;
-use remuda::cluster::vfs::MAX_BLOB_BYTES;
-use remuda_core::vfs::{validate_path, VfsUri};
+use remuda::drive::store::MAX_BLOB_BYTES;
+use remuda_core::drive::{validate_path, VfsUri};
 use std::{
     borrow::Cow,
     sync::{

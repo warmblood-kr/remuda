@@ -268,7 +268,7 @@ impl Config {
     pub fn new(root: &str, allow_scripts: bool) -> Result<Self, String> {
         let root = root.trim_matches('/');
         if !root.is_empty() {
-            remuda_core::vfs::validate_path(root)
+            remuda_core::drive::validate_path(root)
                 .map_err(|error| format!("--root {root:?} is not a cluster path: {error}"))?;
         }
         Ok(Self {
@@ -610,7 +610,7 @@ pub fn resolve_target(target: &str, root: &str) -> Result<Target, BadRequest> {
     // already split, so this is the second, authoritative check. An empty path
     // is the whole store, which has no path of its own.
     if !joined.is_empty() {
-        remuda_core::vfs::validate_path(&joined)
+        remuda_core::drive::validate_path(&joined)
             .map_err(|_| BadRequest::new(404, "Not Found", "no such path"))?;
     }
     Ok(Target {

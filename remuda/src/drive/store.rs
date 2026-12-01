@@ -1,11 +1,13 @@
 //! Local half of the cluster virtual file store (#742): content-addressed
 //! blobs and the replicated name index on this node. The rules (URIs, paths,
-//! placement, merge) are in `remuda_core::vfs`; peer transport is in
-//! `vfs_sync`. See docs/design-742-cluster-vfs.md.
+//! placement, merge) are in `remuda_core::drive`; peer transport is in
+//! `crate::drive::replication`. See docs/design-742-cluster-vfs.md.
 
-use super::storage;
-use super::vfs_index_db;
-use remuda_core::vfs::{self as rules, VfsEntry, VfsUri};
+pub(crate) mod index;
+pub mod release;
+
+use crate::cluster::storage;
+use remuda_core::drive::{self as rules, VfsEntry, VfsUri};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -365,13 +367,13 @@ pub struct MergeReport {
 pub fn start_writer(socket: &Path) -> io::Result<()> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| io::Error::other("randomness unavailable"))?;
-    vfs_index_db::set_writer(&socket.to_string_lossy(), &hex(&random));
+    index::set_writer(&socket.to_string_lossy(), &hex(&random));
     Ok(())
 }
 
 /// Claim the index for this daemon, if this node has a cluster store.
 pub fn claim_writer() -> VfsResult<()> {
-    vfs_index_db::mark_serving();
+    index::mark_serving();
     match VfsStore::open_default() {
         Ok(store) => store.claim_writer(),
         Err(error) if error.kind == VfsErrorKind::NoCluster => Ok(()),
@@ -503,20 +505,20 @@ impl VfsStore {
     /// Make this daemon the index writer for its socket (`start_writer`).
     pub fn claim_writer(&self) -> VfsResult<()> {
         let _guard = self.lock()?;
-        vfs_index_db::claim(&mut self.index_db()?)
+        index::claim(&mut self.index_db()?)
     }
 
     /// False once a daemon that replaced this one claimed the index.
     pub fn writes_here(&self) -> bool {
         self.index_db()
-            .and_then(|conn| vfs_index_db::may_write(&conn))
+            .and_then(|conn| index::may_write(&conn))
             .unwrap_or(true)
     }
 
-    /// Open the index database (see `vfs_index_db`).
+    /// Open the index database.
     fn index_db(&self) -> VfsResult<rusqlite::Connection> {
         self.still_here()?;
-        vfs_index_db::open(&self.root)
+        index::open(&self.root)
     }
 
     /// Refuse once `cluster leave` or `init --new-identity` moved the store
@@ -532,18 +534,18 @@ impl VfsStore {
     }
 
     pub(crate) fn live_entry(&self, path: &str) -> VfsResult<Option<VfsEntry>> {
-        Ok(vfs_index_db::get(&self.index_db()?, path)?.filter(|entry| !entry.deleted))
+        Ok(index::get(&self.index_db()?, path)?.filter(|entry| !entry.deleted))
     }
 
     pub fn load_index(&self) -> VfsResult<VfsIndex> {
-        vfs_index_db::load(&self.index_db()?)
+        index::load(&self.index_db()?)
     }
 
     /// Write `index.json` from the database for an older remuda (downgrade).
     /// Returns how many entries it wrote.
     pub fn export_legacy_index(&self) -> VfsResult<usize> {
         let _guard = self.lock()?;
-        vfs_index_db::export_json(&self.index_db()?, &self.root)
+        index::export_json(&self.index_db()?, &self.root)
     }
 
     /// Merge peer entries under the index lock and return those that changed
@@ -561,7 +563,7 @@ impl VfsStore {
     pub fn merge_entries_report(&self, incoming: Vec<VfsEntry>) -> VfsResult<MergeReport> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::write_tx(&mut conn)?;
+        let tx = index::write_tx(&mut conn)?;
         let report = merge_into(&tx, incoming)?;
         tx.commit()?;
         Ok(report)
@@ -574,7 +576,7 @@ impl VfsStore {
         use crate::sqlite_migrate as migrate;
         let _guard = self.lock()?;
         let corrupt = |error: String| VfsError::new(VfsErrorKind::Corrupt, error);
-        let mut conn = crate::sqlite::open(&self.root, vfs_index_db::DB_FILE)?;
+        let mut conn = crate::sqlite::open(&self.root, index::DB_FILE)?;
         let from = migrate::version(&conn).map_err(corrupt)?;
         if to >= from {
             return Err(corrupt(format!(
@@ -597,10 +599,10 @@ impl VfsStore {
                 steps.join(", ")
             ));
         }
-        let copy = migrate::backup(&conn, &self.root.join(vfs_index_db::DB_FILE), from)
-            .map_err(corrupt)?;
+        let copy =
+            migrate::backup(&conn, &self.root.join(index::DB_FILE), from).map_err(corrupt)?;
         migrate::downgrade(&mut conn, "index.db", to).map_err(corrupt)?;
-        vfs_index_db::hold_schema();
+        index::hold_schema();
         Ok(format!(
             "Backed up to {}.\nindex.db is now at schema {to} (was {from}). This daemon no longer uses the VFS: stop it and start the older remuda.",
             copy.display()
@@ -613,31 +615,27 @@ impl VfsStore {
         known_id: Option<&str>,
         since: u64,
         limit: usize,
-    ) -> VfsResult<vfs_index_db::ChangesPage> {
-        vfs_index_db::changes(&self.index_db()?, known_id, since, limit)
+    ) -> VfsResult<index::ChangesPage> {
+        index::changes(&self.index_db()?, known_id, since, limit)
     }
 
     pub fn index_id(&self) -> VfsResult<String> {
-        vfs_index_db::index_id(&self.index_db()?)
+        index::index_id(&self.index_db()?)
     }
 
     /// This node's cursor into `peer`: its index id and the last seq merged.
     pub fn cursor(&self, peer: &str) -> VfsResult<(Option<String>, u64)> {
-        vfs_index_db::cursor(&self.index_db()?, peer)
+        index::cursor(&self.index_db()?, peer)
     }
 
     /// Merge one page from `peer` and move the cursor in the same
     /// transaction, so a crash never skips a row.
-    pub fn merge_page(
-        &self,
-        peer: &str,
-        page: &vfs_index_db::ChangesPage,
-    ) -> VfsResult<MergeReport> {
+    pub fn merge_page(&self, peer: &str, page: &index::ChangesPage) -> VfsResult<MergeReport> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::write_tx(&mut conn)?;
+        let tx = index::write_tx(&mut conn)?;
         let report = merge_into(&tx, page.entries.clone())?;
-        vfs_index_db::set_cursor(&tx, peer, Some(&page.index_id), page.last_seq)?;
+        index::set_cursor(&tx, peer, Some(&page.index_id), page.last_seq)?;
         tx.commit()?;
         Ok(report)
     }
@@ -646,8 +644,8 @@ impl VfsStore {
     pub fn reset_cursor(&self, peer: &str) -> VfsResult<()> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::write_tx(&mut conn)?;
-        vfs_index_db::set_cursor(&tx, peer, None, 0)?;
+        let tx = index::write_tx(&mut conn)?;
+        index::set_cursor(&tx, peer, None, 0)?;
         tx.commit()?;
         Ok(())
     }
@@ -655,8 +653,8 @@ impl VfsStore {
     /// Record that `peer` holds our changes up to `seq`. Best effort.
     pub fn record_ack(&self, peer: &str, seq: u64) {
         if let Ok(conn) = self.index_db() {
-            if vfs_index_db::may_write(&conn).unwrap_or(false) {
-                let _ = vfs_index_db::set_acked(&conn, peer, seq);
+            if index::may_write(&conn).unwrap_or(false) {
+                let _ = index::set_acked(&conn, peer, seq);
             }
         }
     }
@@ -698,20 +696,20 @@ impl VfsStore {
     pub fn delete(&self, path: &str, writer: &str) -> VfsResult<VfsEntry> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::write_tx(&mut conn)?;
-        let current = vfs_index_db::get(&tx, path)?
+        let tx = index::write_tx(&mut conn)?;
+        let current = index::get(&tx, path)?
             .filter(|entry| !entry.deleted)
             .ok_or_else(|| VfsError::new(VfsErrorKind::NotFound, format!("no file at {path}")))?;
         let entry = VfsEntry {
             deleted: true,
-            version: vfs_index_db::next_version(&tx)?,
+            version: index::next_version(&tx)?,
             writer: writer.to_owned(),
             mtime: unix_now(),
             vv: VfsEntry::next_vv(Some(&current), writer),
             conflicts: Vec::new(),
             ..current
         };
-        vfs_index_db::upsert(&tx, &entry)?;
+        index::upsert(&tx, &entry)?;
         tx.commit()?;
         Ok(entry)
     }
@@ -775,10 +773,10 @@ impl VfsStore {
     ) -> VfsResult<VfsEntry> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::write_tx(&mut conn)?;
-        let current = vfs_index_db::get(&tx, path)?;
-        let entry = make(vfs_index_db::next_version(&tx)?, current.as_ref());
-        let mut counts = vfs_index_db::counts(&tx)?;
+        let tx = index::write_tx(&mut conn)?;
+        let current = index::get(&tx, path)?;
+        let entry = make(index::next_version(&tx)?, current.as_ref());
+        let mut counts = index::counts(&tx)?;
         if merge_row(&tx, entry.clone(), &mut counts)?.0 == CappedMerge::Full {
             return Err(VfsError::new(
                 VfsErrorKind::TooLarge,
@@ -1064,7 +1062,7 @@ impl VfsStore {
         let _guard = self.lock()?;
         self.still_here()?;
         let index = self.load_index()?;
-        let members = crate::cluster::vfs_sync::members()?;
+        let members = crate::drive::replication::members()?;
         // Any entry may reference this content, as its winner or as a kept
         // conflict, so scan all of them under the lock: a conflict added since
         // the caller's scan must still pin the blob.
@@ -1073,7 +1071,7 @@ impl VfsStore {
             .values()
             .filter(|entry| entry.sha256 == sha256)
             .any(|entry| {
-                crate::cluster::vfs_sync::live_placement(entry, &members)
+                crate::drive::replication::live_placement(entry, &members)
                     .contains(&self_fp.to_owned())
             });
         if still_owed(&index, sha256, self_fp, placed, self.is_kept(sha256)) {
@@ -1099,14 +1097,14 @@ impl VfsStore {
     /// per peer its last pull and the tombstones it has not pulled.
     pub fn index_status(&self, peers: &[String]) -> VfsResult<IndexStatus> {
         let conn = self.index_db()?;
-        let counts = vfs_index_db::counts(&conn)?;
+        let counts = index::counts(&conn)?;
         let mut pulls = Vec::with_capacity(peers.len());
         for peer in peers {
-            pulls.push(vfs_index_db::peer_pull(&conn, peer)?);
+            pulls.push(index::peer_pull(&conn, peer)?);
         }
         Ok(IndexStatus {
             counts,
-            conflict_paths: vfs_index_db::conflict_paths(&conn)?,
+            conflict_paths: index::conflict_paths(&conn)?,
             pulls,
         })
     }
@@ -1118,11 +1116,11 @@ impl VfsStore {
         let days = u64::from(settings.tombstone_days);
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::immediate(&mut conn)?;
-        if !vfs_index_db::may_write(&tx)? {
+        let tx = index::immediate(&mut conn)?;
+        if !index::may_write(&tx)? {
             return Ok(0);
         }
-        let removed = vfs_index_db::collect_tombstones(
+        let removed = index::collect_tombstones(
             &tx,
             others,
             now.saturating_sub(days * 86_400),
@@ -1146,15 +1144,15 @@ impl VfsStore {
     ) -> VfsResult<Option<(u64, Option<String>)>> {
         let settings = self.settings()?;
         let conn = self.index_db()?;
-        if !vfs_index_db::may_write(&conn)? {
+        if !index::may_write(&conn)? {
             return Ok(None);
         }
-        let stale = vfs_index_db::is_stale(&conn, peer, since, self.stale_before(&settings, now))?;
-        vfs_index_db::set_seen(&conn, peer, now)?;
+        let stale = index::is_stale(&conn, peer, since, self.stale_before(&settings, now))?;
+        index::set_seen(&conn, peer, now)?;
         if !stale {
             return Ok(None);
         }
-        let (index_id, seq) = vfs_index_db::cursor(&conn, peer)?;
+        let (index_id, seq) = index::cursor(&conn, peer)?;
         Ok(Some((seq, index_id)))
     }
 
@@ -1163,14 +1161,14 @@ impl VfsStore {
     pub fn rejoin(&self, me: &str, seen_seq: u64, seen_index_id: Option<&str>) -> VfsResult<usize> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
-        let tx = vfs_index_db::write_tx(&mut conn)?;
-        let ours = vfs_index_db::index_id(&tx)?;
+        let tx = index::write_tx(&mut conn)?;
+        let ours = index::index_id(&tx)?;
         let keep_after = if seen_index_id == Some(ours.as_str()) {
             seen_seq
         } else {
             0
         };
-        let dropped = vfs_index_db::rejoin(&tx, me, keep_after)?;
+        let dropped = index::rejoin(&tx, me, keep_after)?;
         tx.commit()?;
         Ok(dropped)
     }
@@ -1178,10 +1176,10 @@ impl VfsStore {
     pub fn collect_garbage_older_than(&self, grace: std::time::Duration) -> VfsResult<usize> {
         let _guard = self.lock()?;
         let conn = self.index_db()?;
-        if !vfs_index_db::may_write(&conn)? {
+        if !index::may_write(&conn)? {
             return Ok(0);
         }
-        let referenced = vfs_index_db::live_hashes(&conn)?;
+        let referenced = index::live_hashes(&conn)?;
         let mut removed = 0;
         for hash in self.local_blobs()? {
             if referenced.contains(hash.as_str()) {
@@ -1267,7 +1265,7 @@ fn custody(index: &VfsIndex, sha256: &str, self_fp: &str) -> Custody {
 /// and only the row that changed is written.
 fn merge_into(tx: &rusqlite::Transaction<'_>, incoming: Vec<VfsEntry>) -> VfsResult<MergeReport> {
     let mut report = MergeReport {
-        counts: vfs_index_db::counts(tx)?,
+        counts: index::counts(tx)?,
         ..MergeReport::default()
     };
     for entry in incoming {
@@ -1289,7 +1287,7 @@ fn merge_row(
     counts: &mut IndexCounts,
 ) -> VfsResult<(CappedMerge, Option<VfsEntry>)> {
     let mut one = VfsIndex::default();
-    if let Some(current) = vfs_index_db::get(tx, &incoming.path)? {
+    if let Some(current) = index::get(tx, &incoming.path)? {
         one.entries.insert(current.path.clone(), current);
     }
     let path = incoming.path.clone();
@@ -1299,7 +1297,7 @@ fn merge_row(
     }
     let stored = one.entries.remove(&path);
     if let Some(stored) = &stored {
-        vfs_index_db::upsert(tx, stored)?;
+        index::upsert(tx, stored)?;
     }
     Ok((outcome, stored))
 }
@@ -1393,7 +1391,7 @@ mod tests {
     fn custody_pins_a_conflicts_content_even_under_another_winner() {
         let mut index = VfsIndex::default();
         let mut winner = entry("a", &"a".repeat(64), "SHA256:them");
-        winner.conflicts.push(remuda_core::vfs::VfsConflict {
+        winner.conflicts.push(remuda_core::drive::VfsConflict {
             sha256: "c".repeat(64),
             size: 1,
             replicas: 1,
@@ -1423,7 +1421,7 @@ mod tests {
         assert!(still_owed(&index, &sha, me, false, false), "own write");
 
         let mut theirs = entry("a", &sha, "SHA256:them");
-        theirs.conflicts.push(remuda_core::vfs::VfsConflict {
+        theirs.conflicts.push(remuda_core::drive::VfsConflict {
             sha256: phash.clone(),
             size: 1,
             replicas: 1,

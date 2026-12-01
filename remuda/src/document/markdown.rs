@@ -7,7 +7,7 @@
 //! cap. The TUI read path (`documents::fetch`) enforces the 1 MiB document
 //! limit; a GUI or any other adapter must bound the source before calling.
 
-use crate::document_html::{resolve, Document, Image, Link, MAX_IMAGES};
+use crate::document::html::{resolve, Document, Image, Link, MAX_IMAGES};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
@@ -102,7 +102,7 @@ fn github_extensions_render_inert_metadata_tables_notes_and_tasks() {
     assert!(document.lines.iter().any(|line| line == "[proof] Verified"));
     assert_eq!(
         document.links[0].target,
-        crate::document_html::Target::Vfs("docs/next.md".into())
+        crate::document::html::Target::Vfs("docs/next.md".into())
     );
 }
 
@@ -988,10 +988,12 @@ mod tests {
         assert_eq!(
             targets,
             vec![
-                &crate::document_html::Target::Vfs("docs/sub/next.md".into()),
-                &crate::document_html::Target::Blocked("Only local VFS links are supported".into()),
-                &crate::document_html::Target::Vfs("guide.md".into()),
-                &crate::document_html::Target::Vfs("guide.md".into()),
+                &crate::document::html::Target::Vfs("docs/sub/next.md".into()),
+                &crate::document::html::Target::Blocked(
+                    "Only local VFS links are supported".into()
+                ),
+                &crate::document::html::Target::Vfs("guide.md".into()),
+                &crate::document::html::Target::Vfs("guide.md".into()),
             ]
         );
         assert_eq!(document.links[0].label, "Next");
@@ -1075,8 +1077,8 @@ mod tests {
                 .map(|link| &link.target)
                 .collect::<Vec<_>>(),
             vec![
-                &crate::document_html::Target::Vfs("docs/one.md".into()),
-                &crate::document_html::Target::Vfs("docs/one.md".into()),
+                &crate::document::html::Target::Vfs("docs/one.md".into()),
+                &crate::document::html::Target::Vfs("docs/one.md".into()),
             ]
         );
     }

@@ -14,9 +14,9 @@
 //! `u64` fields are stored bit-cast to SQLite's `i64` and cast back, so every
 //! value a peer can send round-trips exactly.
 
-use super::storage;
-use super::vfs::{IndexCounts, VfsError, VfsErrorKind, VfsIndex, VfsResult};
-use remuda_core::vfs::{VersionVector, VfsConflict, VfsEntry};
+use super::{IndexCounts, VfsError, VfsErrorKind, VfsIndex, VfsResult};
+use crate::cluster::storage;
+use remuda_core::drive::{VersionVector, VfsConflict, VfsEntry};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -761,7 +761,7 @@ impl From<rusqlite::Error> for VfsError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::vfs::VfsStore;
+    use super::super::VfsStore;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1019,10 +1019,7 @@ mod tests {
         use std::io::BufRead;
         let scratch = Scratch::new();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "cluster::vfs_index_db::tests::crash_writer_child",
-            ])
+            .args(["--exact", "drive::store::index::tests::crash_writer_child"])
             .args(["--nocapture", "--test-threads=1"])
             .env(CRASH_ROOT, scratch.root())
             .stdout(std::process::Stdio::piped())

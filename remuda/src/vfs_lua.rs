@@ -3,9 +3,9 @@
 //! Lua writers (#778); they tell peers on a background thread, so no call
 //! waits on the network on the daemon's Lua thread.
 
-use crate::cluster::vfs::{VfsError, VfsErrorKind, VfsStore};
+use crate::drive::store::{VfsError, VfsErrorKind, VfsStore};
 use mlua::{IntoLua, Lua, Table, Value};
-use remuda_core::vfs::VfsEntry;
+use remuda_core::drive::VfsEntry;
 
 fn entry_table(lua: &Lua, store: &VfsStore, entry: &VfsEntry) -> mlua::Result<Table> {
     let table = lua.create_table()?;
@@ -60,7 +60,7 @@ fn read(lua: &Lua, uri: &str) -> Result<mlua::LuaString, mlua::Result<VfsError>>
 
 fn list(lua: &Lua, prefix: &str) -> Result<Table, mlua::Result<VfsError>> {
     let store = VfsStore::open_default().map_err(Ok)?;
-    let prefix = crate::vfs_cli::list_prefix(&store, prefix).map_err(Ok)?;
+    let prefix = crate::drive::commands::list_prefix(&store, prefix).map_err(Ok)?;
     let index = store.load_index().map_err(Ok)?;
     let rows = lua.create_table().map_err(Err)?;
     for (position, entry) in index.list(&prefix).into_iter().enumerate() {
@@ -83,7 +83,7 @@ fn writer() -> Result<String, VfsError> {
 /// Tell peers about a new entry without waiting for them.
 fn push_in_background(entry: VfsEntry) {
     std::thread::spawn(move || {
-        crate::cluster::vfs_sync::push_entries(std::slice::from_ref(&entry));
+        crate::drive::replication::push_entries(std::slice::from_ref(&entry));
     });
 }
 

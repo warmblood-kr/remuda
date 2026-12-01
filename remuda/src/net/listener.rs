@@ -1179,7 +1179,7 @@ fn authorize_remote_request_with_control(
         return match operation {
             WorkspaceDocumentOp::Poll { instance }
             | WorkspaceDocumentOp::Finish { instance, .. }
-                if instance.len() <= 63 && crate::document_delivery::valid_id(instance) =>
+                if instance.len() <= 63 && crate::document::delivery::valid_id(instance) =>
             {
                 Ok(())
             }
@@ -1274,7 +1274,7 @@ fn serve_vfs(
     let response = match request {
         // Revokes only the authenticated caller, never another node.
         Request::ClusterLeave => cluster::leave::serve(&peer_fp),
-        request => cluster::vfs_sync::serve(&peer_fp, request),
+        request => crate::drive::replication::serve(&peer_fp, request),
     };
     serde_json::to_vec(&response).map_err(|_| io::Error::other("vfs response encode failed"))
 }

@@ -1,9 +1,9 @@
-use crate::document_delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use crate::document::delivery::wire;
+use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
 use crate::net::browser::{
     read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
     DriveListing, DriveReadError, Reply,
 };
-use crate::net::workspace_documents;
 use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
@@ -35,7 +35,7 @@ impl Subscription {
         let (loaded, documents) = mpsc::sync_channel(1);
         let (receipts, results) = mpsc::channel();
         let discover_peers = Arc::new(AtomicBool::new(scope == Scope::Cluster));
-        document_delivery::subscribe(
+        delivery::subscribe(
             TerminalDocuments {
                 connection,
                 peer: None,
@@ -164,7 +164,7 @@ impl TerminalConnection {
                 // so local contention cannot expire the live subscription.
                 Ok(Reply::Event(None))
             }
-            result => workspace_documents::decode_reply(result?),
+            result => wire::decode_reply(result?),
         }
     }
 
@@ -237,7 +237,7 @@ impl TerminalConnection {
 
     fn request(&self, request: &Request) -> io::Result<remuda_core::protocol::Response> {
         match self {
-            Self::Daemon(socket) => workspace_documents::daemon_request(socket, request),
+            Self::Daemon(socket) => wire::daemon_request(socket, request),
             Self::Ssh { workspace, .. } => {
                 let deadline = Instant::now() + Duration::from_millis(250);
                 loop {
@@ -307,11 +307,11 @@ impl DocumentSource for TerminalDocuments {
     type Document = (DocumentRequest, String);
 
     fn poll(&self, instance: &str) -> io::Result<Option<DocumentRequest>> {
-        workspace_documents::poll(instance, |operation| self.workspace(operation))
+        wire::poll(instance, |operation| self.workspace(operation))
     }
 
     fn finish(&self, instance: &str, receipt: Receipt) -> io::Result<()> {
-        workspace_documents::finish(instance, receipt, |operation| self.workspace(operation))
+        wire::finish(instance, receipt, |operation| self.workspace(operation))
     }
 
     fn read(&self, request: DocumentRequest) -> Result<Self::Document, Outcome> {

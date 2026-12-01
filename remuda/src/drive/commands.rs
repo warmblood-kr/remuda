@@ -4,14 +4,14 @@
 //! (`Request::Vfs`). With no daemon running, it fails with one line.
 
 use crate::cli_parse::{self, ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
-use crate::cluster::vfs::{Children, VfsError, VfsErrorKind, VfsIndex, VfsStore};
-use crate::cluster::vfs_drain::DrainReport;
-use crate::cluster::vfs_status::StatusReport;
-use crate::cluster::vfs_sync;
+use crate::drive::replication;
+use crate::drive::replication::drain::DrainReport;
+use crate::drive::status::StatusReport;
+use crate::drive::store::{Children, VfsError, VfsErrorKind, VfsIndex, VfsStore};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use remuda_core::drive::{self as rules, VfsEntry, VfsUri};
 use remuda_core::protocol::{Request, Response};
-use remuda_core::vfs::{self as rules, VfsEntry, VfsUri};
 use serde_json::{Map, Value};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -225,7 +225,7 @@ fn alias_stderr(command: &str, verb: &str, stderr: &[u8]) -> Vec<u8> {
 fn sync_files(socket: &Path, command: &str, values: &Map<String, Value>, mut out: Out) -> ExitCode {
     let source = value(values, "SOURCE");
     let dest = value(values, "DEST");
-    let options = crate::vfs_sync_files::Options {
+    let options = crate::drive::directory_sync::Options {
         dry_run: flag(values, "dry-run"),
         verbose: flag(values, "verbose"),
     };
@@ -238,7 +238,7 @@ fn sync_files(socket: &Path, command: &str, values: &Map<String, Value>, mut out
         warn!(out, "remuda: {command} sync: {detail}");
         return finish(out, 2);
     };
-    let report = match crate::vfs_sync_files::run(socket, source, dest, options) {
+    let report = match crate::drive::directory_sync::run(socket, source, dest, options) {
         Ok(report) => report,
         Err(error) if error.is_usage() => {
             warn!(out, "remuda: {command} sync: {}", error.detail());
@@ -390,7 +390,7 @@ pub fn run(server: &str, socket: &Path, args: &[&str], command: &str) -> ExitCod
     if verb == "serve" {
         // The one verb that does not run in the daemon: it binds a port in this
         // process and asks the daemon over Request::Vfs for each request.
-        return crate::vfs_serve::run(
+        return crate::drive::http::run(
             socket,
             value(&values, "addr").unwrap_or("127.0.0.1:0"),
             value(&values, "root").unwrap_or("/"),
@@ -500,7 +500,7 @@ fn forward(verb: &str, values: &Map<String, Value>) -> Vec<String> {
 }
 
 fn read_source(source: &str) -> std::io::Result<Vec<u8>> {
-    let limit = crate::cluster::vfs::MAX_BLOB_BYTES;
+    let limit = crate::drive::store::MAX_BLOB_BYTES;
     let mut bytes = Vec::new();
     if source == "-" {
         std::io::stdin()
@@ -665,12 +665,12 @@ fn put_args(base: &str, relative: &str, min_copies: Option<&str>) -> Vec<String>
 fn upload_release(
     socket: &Path,
     base: &str,
-    plan: &crate::vfs_publish::Plan,
+    plan: &crate::drive::publish::Plan,
     min_copies: Option<&str>,
 ) -> Uploaded {
     upload_release_with(
         &|args, input| daemon_call(socket, args, input),
-        &crate::vfs_publish::read_verified,
+        &crate::drive::publish::read_verified,
         base,
         plan,
         min_copies,
@@ -683,7 +683,7 @@ type DaemonCall<'a> =
 
 /// One planned file's verified bytes; injected so a read refusal is tested
 /// without touching a disk.
-type VerifiedRead<'a> = dyn Fn(&crate::vfs_publish::Planned) -> Result<Vec<u8>, String> + 'a;
+type VerifiedRead<'a> = dyn Fn(&crate::drive::publish::Planned) -> Result<Vec<u8>, String> + 'a;
 
 /// The upload loop with its daemon call injected, so the accounting rules are
 /// tested without a socket.
@@ -691,7 +691,7 @@ fn upload_release_with(
     call: &DaemonCall<'_>,
     verify: &VerifiedRead<'_>,
     base: &str,
-    plan: &crate::vfs_publish::Plan,
+    plan: &crate::drive::publish::Plan,
     min_copies: Option<&str>,
 ) -> Uploaded {
     let mut uploaded = Uploaded {
@@ -739,7 +739,7 @@ struct Finished<'a> {
     prefix: &'a str,
     base: &'a str,
     release: &'a str,
-    plan: &'a crate::vfs_publish::Plan,
+    plan: &'a crate::drive::publish::Plan,
     min_copies: Option<&'a str>,
 }
 
@@ -847,7 +847,7 @@ fn say_published(finished: &Finished<'_>, out: &mut Out) {
         out,
         "Published {} files ({}) as {release} to remuda:///{base}/.",
         finished.plan.files.len(),
-        crate::vfs_publish::bytes_text(finished.plan.bytes),
+        crate::drive::publish::bytes_text(finished.plan.bytes),
         release = finished.release,
         base = finished.base
     );
@@ -945,17 +945,17 @@ struct Prepared {
     prefix: String,
     base: String,
     release: String,
-    plan: crate::vfs_publish::Plan,
+    plan: crate::drive::publish::Plan,
 }
 
 /// Parse, plan, budget and destination checks. Nothing is uploaded here.
 fn prepare(socket: &Path, values: &Map<String, Value>) -> Result<Prepared, String> {
-    use crate::vfs_publish;
+    use crate::drive::publish;
     let dir = Path::new(value(values, "DIR").unwrap_or_default());
     let prefix = publish_prefix(value(values, "PREFIX").unwrap_or_default())?;
     let release = value(values, "release").unwrap_or_default().to_owned();
-    let plan = vfs_publish::plan(dir, &release).map_err(|error| error.detail)?;
-    vfs_publish::check_budget(&plan, dir).map_err(|error| error.detail)?;
+    let plan = publish::plan(dir, &release).map_err(|error| error.detail)?;
+    publish::check_budget(&plan, dir).map_err(|error| error.detail)?;
     let base = if prefix.is_empty() {
         release.clone()
     } else {
@@ -972,13 +972,13 @@ fn prepare(socket: &Path, values: &Map<String, Value>) -> Result<Prepared, Strin
 
 /// The dry-run report: what would go, and what is skipped.
 fn say_plan(prepared: &Prepared, out: &mut Out) {
-    use crate::vfs_publish;
+    use crate::drive::publish;
     for file in prepared.plan.files.iter().take(20) {
         say!(
             out,
             "  {:<48} {}",
             file.relative,
-            vfs_publish::bytes_text(file.size)
+            publish::bytes_text(file.size)
         );
     }
     if prepared.plan.files.len() > 20 {
@@ -988,7 +988,7 @@ fn say_plan(prepared: &Prepared, out: &mut Out) {
         out,
         "Would publish {} files ({}) as {} to remuda:///{}/.",
         prepared.plan.files.len(),
-        vfs_publish::bytes_text(prepared.plan.bytes),
+        publish::bytes_text(prepared.plan.bytes),
         prepared.release,
         prepared.base
     );
@@ -999,7 +999,7 @@ fn say_plan(prepared: &Prepared, out: &mut Out) {
 
 /// Say exactly where an upload stopped, and that no marker exists.
 fn say_upload_failure(prepared: &Prepared, uploaded: &Uploaded, detail: &str, out: &mut Out) {
-    use crate::vfs_publish;
+    use crate::drive::publish;
     let remaining = prepared.plan.files.len().saturating_sub(uploaded.files + 1);
     warn!(
         out,
@@ -1012,7 +1012,7 @@ fn say_upload_failure(prepared: &Prepared, uploaded: &Uploaded, detail: &str, ou
     warn!(
         out,
         "  COMPLETE was not written, so this release is not finished; {} was uploaded.",
-        vfs_publish::bytes_text(uploaded.bytes)
+        publish::bytes_text(uploaded.bytes)
     );
     warn!(out, "Next: fix the source, then publish a new --release name; `remuda drive ls remuda:///{}/` shows what is there.", prepared.base);
 }
@@ -1122,7 +1122,7 @@ fn serve(args: &[&str], input: &[u8], out: &mut Out) -> u8 {
                     "the two-path form runs in the CLI process; run `remuda drive sync SRC DST` there",
                 );
             }
-            let report = vfs_sync::sync_once(true);
+            let report = replication::sync_once(true);
             say!(out, "{report}");
             0
         }
@@ -1211,7 +1211,7 @@ fn put(store: &VfsStore, values: &Map<String, Value>, bytes: &[u8], out: &mut Ou
         Ok(entry) => entry,
         Err(error) => return fail_vfs(out, "put", &error),
     };
-    let pushed = vfs_sync::push_entries(std::slice::from_ref(&entry));
+    let pushed = replication::push_entries(std::slice::from_ref(&entry));
     let cluster = store.settings().map(|s| s.cluster_name).unwrap_or_default();
     say!(
         out,
@@ -1232,7 +1232,7 @@ fn put(store: &VfsStore, values: &Map<String, Value>, bytes: &[u8], out: &mut Ou
         warn!(out, "Next: start the other nodes, or check `remuda cluster nodes`; peers copy the file when they next reach this node.");
     }
     if flag(values, "wait") {
-        match vfs_sync::wait_for_replicas(&entry, WAIT_TIMEOUT) {
+        match replication::wait_for_replicas(&entry, WAIT_TIMEOUT) {
             Ok(holders) => say!(out, "{holders} copies confirmed."),
             Err(error) => {
                 fail_vfs(out, "put", &error);
@@ -1242,7 +1242,7 @@ fn put(store: &VfsStore, values: &Map<String, Value>, bytes: &[u8], out: &mut Ou
         return 0;
     }
     if let Some(min) = min_copies {
-        return match vfs_sync::wait_for_copies(&entry, min, WAIT_TIMEOUT) {
+        return match replication::wait_for_copies(&entry, min, WAIT_TIMEOUT) {
             Ok(holders) => {
                 let (said, code) = min_copies_outcome(holders, min);
                 if code == 0 {
@@ -1267,7 +1267,7 @@ fn put(store: &VfsStore, values: &Map<String, Value>, bytes: &[u8], out: &mut Ou
 
 /// What `vfs release` prints, one rule per line. Pure, so the wording and the
 /// counts it derives are tested without a store.
-fn kept_total(report: &crate::cluster::vfs_release::ReleaseReport) -> usize {
+fn kept_total(report: &crate::drive::store::release::ReleaseReport) -> usize {
     report.placed
         + report.written
         + report.resolved
@@ -1277,7 +1277,7 @@ fn kept_total(report: &crate::cluster::vfs_release::ReleaseReport) -> usize {
 }
 
 /// The one-line sum of what stayed, in the order the report lists it.
-fn release_breakdown(report: &crate::cluster::vfs_release::ReleaseReport) -> String {
+fn release_breakdown(report: &crate::drive::store::release::ReleaseReport) -> String {
     format!(
         "placed here {}, written here {}, resolved {}, too new {}, only copy {}, unconfirmed {}",
         report.placed,
@@ -1290,7 +1290,7 @@ fn release_breakdown(report: &crate::cluster::vfs_release::ReleaseReport) -> Str
 }
 
 /// Why a copy stayed, one line per reason that applies.
-fn release_reasons(report: &crate::cluster::vfs_release::ReleaseReport) -> Vec<String> {
+fn release_reasons(report: &crate::drive::store::release::ReleaseReport) -> Vec<String> {
     let mut lines = Vec::new();
     if report.unconfirmed > 0 {
         lines.push(format!(
@@ -1318,7 +1318,7 @@ fn release_reasons(report: &crate::cluster::vfs_release::ReleaseReport) -> Vec<S
 
 /// What `vfs release` prints, one rule per line. Pure, so the wording and the
 /// counts it derives are tested without a store.
-fn release_lines(report: &crate::cluster::vfs_release::ReleaseReport) -> Vec<String> {
+fn release_lines(report: &crate::drive::store::release::ReleaseReport) -> Vec<String> {
     let kept = kept_total(report);
     let breakdown = release_breakdown(report);
     let headline = if report.removed == 0 {
@@ -1350,7 +1350,7 @@ fn release_options(
             .parse::<u64>()
             .map(std::time::Duration::from_secs)
             .map_err(|_| "--older-than must be whole seconds".to_owned())?,
-        None => crate::cluster::vfs_release::DEFAULT_OLDER_THAN,
+        None => crate::drive::store::release::DEFAULT_OLDER_THAN,
     };
     Ok((
         flag(values, "dry-run"),
@@ -1364,7 +1364,8 @@ fn release(values: &Map<String, Value>, out: &mut Out) -> u8 {
         Ok(options) => options,
         Err(detail) => return fail(out, "release", &detail),
     };
-    let report = match crate::cluster::vfs_release::release(dry_run, older_than, include_resolved) {
+    let report = match crate::drive::store::release::release(dry_run, older_than, include_resolved)
+    {
         Ok(report) => report,
         Err(error) => return fail_vfs(out, "release", &error),
     };
@@ -1388,7 +1389,7 @@ const STATUS_COPIES_DEADLINE: Duration = Duration::from_secs(30);
 
 fn status(values: &Map<String, Value>, out: &mut Out) -> u8 {
     let copies = flag(values, "copies");
-    let report = match crate::cluster::vfs_status::status(copies, STATUS_COPIES_DEADLINE) {
+    let report = match crate::drive::status::status(copies, STATUS_COPIES_DEADLINE) {
         Ok(report) => report,
         Err(error) => return fail_vfs(out, "status", &error),
     };
@@ -1425,7 +1426,7 @@ fn old_stores_line(report: &StatusReport) -> Option<String> {
 
 /// The text form of `remuda drive status`.
 fn status_lines(report: &StatusReport) -> Vec<String> {
-    use crate::cluster::vfs::{MAX_ENTRIES, MAX_INDEX_ENTRIES};
+    use crate::drive::store::{MAX_ENTRIES, MAX_INDEX_ENTRIES};
     let mut lines = vec![
         format!(
             "Files: {} live of {MAX_ENTRIES}; index {} of {MAX_INDEX_ENTRIES} entries ({} deletes remembered)",
@@ -1550,7 +1551,7 @@ fn drain(values: &Map<String, Value>, out: &mut Out) -> u8 {
         Some(Ok(secs @ 1..=110)) => Duration::from_secs(secs),
         Some(_) => return fail(out, "drain", "--timeout must be 1-110 seconds"),
     };
-    match crate::cluster::vfs_drain::drain(timeout) {
+    match crate::drive::replication::drain::drain(timeout) {
         Ok(report) => {
             let (lines, code) = drain_outcome(&report);
             for line in lines {
@@ -1677,7 +1678,7 @@ fn fetch(
             if !local_only
                 && matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) =>
         {
-            let bytes = vfs_sync::fetch_blob(store, &entry)?;
+            let bytes = replication::fetch_blob(store, &entry)?;
             Ok((entry, bytes))
         }
         Err(error) => Err(error),
@@ -1914,13 +1915,13 @@ fn settle(store: &VfsStore, values: &Map<String, Value>, out: &mut Out) -> u8 {
         (!conflict.deleted && !store.has_blob(&conflict.sha256, conflict.size))
             .then(|| conflict.entry(&uri.path))
     }) {
-        if let Err(error) = vfs_sync::fetch_blob(store, &conflict) {
+        if let Err(error) = replication::fetch_blob(store, &conflict) {
             return fail_vfs(out, "resolve-conflict", &error);
         }
     }
     match store.settle_conflict(&uri.path, keep, &writer) {
         Ok(entry) => {
-            vfs_sync::push_entries(std::slice::from_ref(&entry));
+            replication::push_entries(std::slice::from_ref(&entry));
             say!(
                 out,
                 "Settled {}: kept {}, now version {}.",
@@ -1960,7 +1961,7 @@ fn stat(store: &VfsStore, values: &Map<String, Value>, out: &mut Out) -> u8 {
         );
         return 0;
     }
-    let holders = vfs_sync::placement_for(entry);
+    let holders = replication::placement_for(entry);
     say!(out, "path      {}", entry.path);
     say!(out, "version   {}", entry.version);
     say!(out, "sha256    {}", entry.sha256);
@@ -2401,7 +2402,7 @@ fn remove(store: &VfsStore, values: &Map<String, Value>, out: &mut Out) -> u8 {
     };
     match store.delete(&uri.path, &writer) {
         Ok(entry) => {
-            vfs_sync::push_entries(std::slice::from_ref(&entry));
+            replication::push_entries(std::slice::from_ref(&entry));
             say!(out, "Deleted {} (version {}).", uri.path, entry.version);
             0
         }
@@ -2591,7 +2592,7 @@ mod tests {
     fn prepared(names: &[&str]) -> Prepared {
         let files: Vec<_> = names
             .iter()
-            .map(|name| crate::vfs_publish::Planned {
+            .map(|name| crate::drive::publish::Planned {
                 source: std::path::PathBuf::from("/x"),
                 relative: (*name).into(),
                 size: 1024,
@@ -2604,7 +2605,7 @@ mod tests {
             prefix: "design".into(),
             base: "design/v1".into(),
             release: "v1".into(),
-            plan: crate::vfs_publish::Plan {
+            plan: crate::drive::publish::Plan {
                 bytes: files.len() as u64 * 1024,
                 files,
                 skipped: vec!["link".into()],
@@ -2858,8 +2859,8 @@ mod tests {
         assert!(text.contains("resolve-conflict"), "{text}");
     }
 
-    fn release_report(removed: usize, bytes: u64) -> crate::cluster::vfs_release::ReleaseReport {
-        crate::cluster::vfs_release::ReleaseReport {
+    fn release_report(removed: usize, bytes: u64) -> crate::drive::store::release::ReleaseReport {
+        crate::drive::store::release::ReleaseReport {
             removed,
             bytes,
             ..Default::default()
@@ -2885,7 +2886,7 @@ mod tests {
         let base = "design/v1".to_string();
         let prefix = "design".to_string();
         let release = "v1".to_string();
-        let plan = crate::vfs_publish::Plan {
+        let plan = crate::drive::publish::Plan {
             files: Vec::new(),
             bytes: 0,
             skipped: Vec::new(),
@@ -2998,10 +2999,10 @@ mod tests {
         assert_eq!(unknown.1, "timed out");
     }
 
-    fn plain_plan(names: &[&str]) -> crate::vfs_publish::Plan {
+    fn plain_plan(names: &[&str]) -> crate::drive::publish::Plan {
         let files: Vec<_> = names
             .iter()
-            .map(|name| crate::vfs_publish::Planned {
+            .map(|name| crate::drive::publish::Planned {
                 source: std::path::PathBuf::from("/x"),
                 relative: (*name).into(),
                 size: 1,
@@ -3010,7 +3011,7 @@ mod tests {
                 canonical: std::path::PathBuf::from("/x"),
             })
             .collect();
-        crate::vfs_publish::Plan {
+        crate::drive::publish::Plan {
             bytes: files.len() as u64,
             files,
             skipped: Vec::new(),
@@ -3026,7 +3027,7 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok((0, Vec::new(), String::new()))
         };
-        let refuse = |_file: &crate::vfs_publish::Planned| Err("changed".to_string());
+        let refuse = |_file: &crate::drive::publish::Planned| Err("changed".to_string());
         let uploaded = upload_release_with(&call, &refuse, "design/v1", &plan, None);
         assert_eq!(uploaded.files, 0);
         assert_eq!(calls.get(), 0, "no put may run after a read refusal");
@@ -3039,7 +3040,7 @@ mod tests {
         let plan = plain_plan(&["a.txt", "b.txt"]);
         let reads = Cell::new(0);
         let calls = Cell::new(0);
-        let verify = |_file: &crate::vfs_publish::Planned| {
+        let verify = |_file: &crate::drive::publish::Planned| {
             let n = reads.get();
             reads.set(n + 1);
             if n == 0 {
@@ -3081,7 +3082,7 @@ mod tests {
     fn a_failed_first_put_is_not_counted_as_uploaded() {
         let plan = plain_plan(&["a.txt", "b.txt"]);
         let call = |_args: Vec<String>, _input: Option<Vec<u8>>| Err("gone".to_string());
-        let verify = |_file: &crate::vfs_publish::Planned| Ok(b"x".to_vec());
+        let verify = |_file: &crate::drive::publish::Planned| Ok(b"x".to_vec());
         let uploaded = upload_release_with(&call, &verify, "design/v1", &plan, None);
         assert_eq!(uploaded.files, 0);
         assert_eq!(uploaded.bytes, 0);
@@ -3102,7 +3103,7 @@ mod tests {
                 Ok((0, Vec::new(), String::new()))
             }
         };
-        let verify = |_file: &crate::vfs_publish::Planned| Ok(b"x".to_vec());
+        let verify = |_file: &crate::drive::publish::Planned| Ok(b"x".to_vec());
         let uploaded = upload_release_with(&call, &verify, "design/v1", &plan, None);
         assert_eq!(uploaded.files, 2);
         assert_eq!(uploaded.short, 1);
@@ -3377,8 +3378,8 @@ mod tests {
         assert!(said.contains("still replicating"));
     }
 
-    fn peer(node: &str) -> crate::cluster::vfs_status::PeerStatus {
-        crate::cluster::vfs_status::PeerStatus {
+    fn peer(node: &str) -> crate::drive::status::PeerStatus {
+        crate::drive::status::PeerStatus {
             node: node.into(),
             down_secs: None,
             last_pull: Some(1_000 - 150),
@@ -3418,7 +3419,7 @@ mod tests {
         let mut old = peer("node-c");
         (old.old_build, old.stale, old.caps) = (true, true, None);
         report.peers.extend([down, old]);
-        report.old_stores = vec![crate::cluster::vfs_status::OldStore {
+        report.old_stores = vec![crate::drive::status::OldStore {
             path: "/s/cluster.left-20261022/vfs".into(),
             bytes: 2 * 1024 * 1024,
         }];
@@ -3441,7 +3442,7 @@ mod tests {
     #[test]
     fn status_copies_name_short_files_and_silent_nodes() {
         let mut report = report();
-        report.copies = Some(crate::cluster::vfs_status::CopyStatus {
+        report.copies = Some(crate::drive::status::CopyStatus {
             complete: 10,
             short: vec![("a.txt".into(), 1, 3), ("b.txt".into(), 0, 2)],
             no_copy: 1,

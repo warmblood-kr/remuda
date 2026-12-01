@@ -1,13 +1,15 @@
 //! Scoped document-open messages over the cluster's pinned Noise transport.
 
 use super::cluster_client::{ClientError, ClusterClient};
-use crate::cluster::{
-    encoding,
-    vfs::{VfsErrorKind, VfsStore},
-    vfs_sync,
+use crate::cluster::encoding;
+use crate::document::delivery::{valid_id, Delivery};
+pub use crate::document::delivery::{
+    BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL,
 };
-use crate::document_delivery::{valid_id, Delivery};
-pub use crate::document_delivery::{BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL};
+use crate::drive::{
+    replication,
+    store::{VfsErrorKind, VfsStore},
+};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read as _};
 use std::net::SocketAddr;
@@ -449,7 +451,7 @@ pub fn read_workspace_document(
     uri: &str,
     request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
 ) -> Result<Vec<u8>, DriveReadError> {
-    read_workspace_document_using(uri, crate::cluster::vfs::MAX_BLOB_BYTES, request)
+    read_workspace_document_using(uri, crate::drive::store::MAX_BLOB_BYTES, request)
 }
 
 pub fn read_workspace_open_document(
@@ -799,7 +801,7 @@ fn read_document(uri: &str) -> Option<String> {
     let bytes = match store.read_blob(&entry.sha256) {
         Ok(bytes) => bytes,
         Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-            vfs_sync::fetch_blob(&store, entry).ok()?
+            replication::fetch_blob(&store, entry).ok()?
         }
         Err(_) => return None,
     };

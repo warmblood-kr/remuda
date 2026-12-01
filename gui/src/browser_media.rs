@@ -3,8 +3,8 @@
 use crate::theme::theme;
 use gpui::{div, img, prelude::*, px, rgb, AnyElement, App, RenderImage, Window};
 use image::{Frame, ImageFormat, ImageReader, RgbaImage};
-use remuda::document_html::{self, Target};
-use remuda::document_markdown::LineStyle;
+use remuda::document::html::{self, Target};
+use remuda::document::markdown::LineStyle;
 use std::{io::Cursor, sync::Arc};
 
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
@@ -21,13 +21,13 @@ pub(crate) struct Document {
 
 #[derive(Clone)]
 enum Body {
-    Text(document_html::Document, Vec<InlineImage>, Vec<LineStyle>),
+    Text(html::Document, Vec<InlineImage>, Vec<LineStyle>),
     Image(Raster),
 }
 
 #[derive(Clone)]
 struct InlineImage {
-    source: document_html::Image,
+    source: html::Image,
     preview: Option<Raster>,
 }
 
@@ -86,10 +86,10 @@ pub(crate) fn decode(path: &str, bytes: &[u8]) -> Result<Document, String> {
         std::str::from_utf8(bytes).map_err(|_| "This document format is unsupported".to_owned())?;
     let (mut projected, mut images, mut styles) =
         if lower.ends_with(".html") || lower.ends_with(".htm") {
-            let (document, images) = document_html::parse_with_images(path, source)?;
+            let (document, images) = html::parse_with_images(path, source)?;
             (document, images, Vec::new())
         } else {
-            remuda::document_markdown::parse_styled(path, source)?
+            remuda::document::markdown::parse_styled(path, source)?
         };
     let title = if projected.title.is_empty() {
         filename.into()
@@ -133,7 +133,7 @@ pub(crate) fn native_html_fallback(path: &str, error: String) -> Document {
     Document {
         title: title.clone(),
         body: Body::Text(
-            document_html::Document {
+            html::Document {
                 title,
                 lines: vec![format!("Reader preview unavailable: {error}")],
                 links: Vec::new(),

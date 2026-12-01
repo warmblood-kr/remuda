@@ -1,12 +1,12 @@
 //! Permission-scoped VFS reads for the Browser transport.
 
 use super::{Client, Operation, Reply};
-use crate::cluster::{
-    vfs::{self, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
-    vfs_sync,
+use crate::drive::{
+    replication,
+    store::{self as vfs, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use remuda_core::vfs::{validate_path, validate_sha256, VfsUri};
+use remuda_core::drive::{validate_path, validate_sha256, VfsUri};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
@@ -498,7 +498,7 @@ fn read_store_chunk(
         match store.verify_blob(&entry.sha256) {
             Ok(()) => {}
             Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-                vfs_sync::fetch_blob(store, &entry).map_err(|_| DriveReadError::Unavailable)?;
+                replication::fetch_blob(store, &entry).map_err(|_| DriveReadError::Unavailable)?;
             }
             Err(_) => return Err(DriveReadError::Unavailable),
         }
@@ -550,7 +550,7 @@ pub fn read_local_drive(uri: &str) -> Result<Vec<u8>, DriveReadError> {
     let bytes = match store.read_blob(&entry.sha256) {
         Ok(bytes) => bytes,
         Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-            vfs_sync::fetch_blob(&store, entry).map_err(|_| DriveReadError::Unavailable)?
+            replication::fetch_blob(&store, entry).map_err(|_| DriveReadError::Unavailable)?
         }
         Err(_) => return Err(DriveReadError::Unavailable),
     };
@@ -716,7 +716,7 @@ impl Transfer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_core::vfs::VfsEntry;
+    use remuda_core::drive::VfsEntry;
 
     fn entry(path: String, deleted: bool) -> VfsEntry {
         VfsEntry {

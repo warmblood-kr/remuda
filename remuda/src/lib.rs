@@ -22,9 +22,8 @@ pub mod daemon;
 pub mod db_cli;
 pub(crate) mod db_lua;
 pub mod dist;
-pub mod document_delivery;
-pub mod document_html;
-pub mod document_markdown;
+pub mod document;
+pub mod drive;
 pub mod find_command;
 pub(crate) mod fs_atomic;
 pub mod fs_lock;
@@ -66,11 +65,7 @@ pub mod tick;
 pub mod tui;
 mod tui_documents;
 pub mod tui_workspace;
-pub mod vfs_cli;
 mod vfs_lua;
-pub mod vfs_publish;
-pub mod vfs_serve;
-pub mod vfs_sync_files;
 pub(crate) mod windows_security;
 pub mod workspace;
 
@@ -85,6 +80,13 @@ pub fn repl_history_path() -> Option<std::path::PathBuf> {
     )
 }
 
+pub use document::{
+    delivery as document_delivery, html as document_html, markdown as document_markdown,
+};
+pub use drive::{
+    commands as vfs_cli, directory_sync as vfs_sync_files, http as vfs_serve,
+    publish as vfs_publish,
+};
 pub use portable_pty::CommandBuilder;
 #[doc(hidden)]
 pub use session::host as session_host;

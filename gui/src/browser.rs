@@ -6,9 +6,9 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
-use remuda::document_delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda::document::delivery::wire;
+use remuda::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
 use remuda::net::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
-use remuda::net::workspace_documents;
 use remuda::{CommandBuilder, PtyAgent};
 use remuda_core::session::agent::{AgentProcess, Size};
 use std::collections::{HashMap, HashSet};
@@ -511,7 +511,7 @@ impl Browser {
         let (send_document, documents) = mpsc::sync_channel(1);
         let (displayed, results) = mpsc::channel();
         if access.subscribes() {
-            document_delivery::subscribe(access.clone(), send_document, results);
+            delivery::subscribe(access.clone(), send_document, results);
         }
         let source = access.drive_source().map(Arc::new);
         let drive = source.clone().map(Drive::new);
@@ -2022,7 +2022,7 @@ impl DeliveryConnection {
             }
             _ => self.request(&Request::WorkspaceDocument(op)),
         }?;
-        workspace_documents::decode_reply(response)
+        wire::decode_reply(response)
     }
 
     fn request(
@@ -2030,10 +2030,7 @@ impl DeliveryConnection {
         request: &remuda_core::protocol::Request,
     ) -> std::io::Result<remuda_core::protocol::Response> {
         match self {
-            Self::Local => workspace_documents::daemon_request(
-                &remuda::daemon::socket_path("default"),
-                request,
-            ),
+            Self::Local => wire::daemon_request(&remuda::daemon::socket_path("default"), request),
             Self::Ssh(workspace) => workspace.request(request),
             #[cfg(target_os = "ios")]
             Self::Paired(drive) => drive.workspace_request(request),
@@ -2231,7 +2228,7 @@ impl DocumentSource for DocumentAccess {
                 })
                 .map(Reply::into_polled_document)
                 .map_err(std::io::Error::other),
-            None => workspace_documents::poll(instance, |operation| {
+            None => wire::poll(instance, |operation| {
                 self.connection.workspace_request(operation)
             }),
         }
@@ -2250,7 +2247,7 @@ impl DocumentSource for DocumentAccess {
                     .map(|_| ())
                     .map_err(std::io::Error::other)
             }
-            None => workspace_documents::finish(instance, receipt, |operation| {
+            None => wire::finish(instance, receipt, |operation| {
                 self.connection.workspace_request(operation)
             }),
         }
@@ -2422,7 +2419,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
     Ok(Document {
         uri: url.to_string(),
         source_node,
-        revision: remuda::cluster::vfs::sha256_hex(&bytes),
+        revision: remuda::drive::store::sha256_hex(&bytes),
         media: browser_media::decode(url.path(), &bytes)?,
         original: Arc::from(bytes),
         request: None,
@@ -2434,7 +2431,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
 }
 
 fn document_filename(uri: &str) -> String {
-    let name = if let Ok(uri) = remuda_core::vfs::VfsUri::parse(uri) {
+    let name = if let Ok(uri) = remuda_core::drive::VfsUri::parse(uri) {
         uri.path.rsplit('/').next().map(str::to_owned)
     } else {
         url::Url::parse(uri)
@@ -2471,7 +2468,7 @@ fn read(
     uri: String,
     request: Option<DocumentRequest>,
 ) -> Result<Document, String> {
-    let path = remuda_core::vfs::VfsUri::parse(&uri)
+    let path = remuda_core::drive::VfsUri::parse(&uri)
         .map_err(|error| error.to_string())?
         .path;
     let bytes = load(&uri)?;
@@ -2495,7 +2492,7 @@ fn decode_document(
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let media = decoded?;
-    let revision = remuda::cluster::vfs::sha256_hex(&bytes);
+    let revision = remuda::drive::store::sha256_hex(&bytes);
     let original: Arc<[u8]> = Arc::from(bytes);
     #[cfg(any(target_os = "macos", windows))]
     let html = is_html_path(path).then(|| original.clone());

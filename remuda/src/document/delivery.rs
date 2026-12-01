@@ -1,6 +1,7 @@
 //! Document publication, window subscriptions and presentation receipts.
 
 mod subscription;
+pub mod wire;
 
 pub use subscription::{subscribe, DocumentSource, Receipt};
 

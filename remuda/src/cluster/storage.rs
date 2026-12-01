@@ -26,7 +26,7 @@ pub(crate) fn cluster_state_dir() -> io::Result<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn create_private_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_private_directory(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -88,7 +88,7 @@ pub(super) fn check_base_directory(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(super) fn create_private_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_private_directory(dir: &Path) -> io::Result<()> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
         if parent.file_name().is_some_and(|name| name == "remuda") {
@@ -103,7 +103,7 @@ pub(super) fn create_private_directory(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(super) fn verify_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn verify_directory(dir: &Path) -> io::Result<()> {
     let file = super::windows_security::open_for_check(dir, true, true)?;
     super::windows_security::validate_open_object(&file, dir, true)?;
     secure_known_children(dir)?;
@@ -151,7 +151,7 @@ pub(crate) fn check_private_file(file: &File, description: &str, path: &Path) ->
 }
 
 #[cfg(windows)]
-pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => {
             let file = super::windows_security::open_for_check(path, false, true)?;
@@ -164,10 +164,10 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(super) struct StateLock(File);
+pub(crate) struct StateLock(File);
 #[cfg(windows)]
 impl StateLock {
-    pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn acquire(dir: &Path) -> io::Result<Self> {
         let path = dir.join("identity.lock");
         let file = super::windows_security::create_or_open_lock(&path).map_err(|error| {
             io::Error::new(
@@ -200,7 +200,7 @@ impl Drop for StateLock {
 }
 
 #[cfg(not(windows))]
-pub(super) fn verify_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn verify_directory(dir: &Path) -> io::Result<()> {
     check_directory_type(dir)?;
     let mut options = OpenOptions::new();
     options.read(true);
@@ -305,7 +305,7 @@ fn check_private_metadata(_meta: &fs::Metadata, description: &str, path: &Path) 
 }
 
 #[cfg(not(windows))]
-pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::fs_atomic::write_atomic_exact_mode(path, bytes, 0o600)
 }
 
@@ -446,10 +446,10 @@ fn is_public_fingerprint(bytes: &[u8]) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(super) struct StateLock(File);
+pub(crate) struct StateLock(File);
 #[cfg(not(windows))]
 impl StateLock {
-    pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn acquire(dir: &Path) -> io::Result<Self> {
         let path = dir.join("identity.lock");
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);

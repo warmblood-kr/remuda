@@ -20,13 +20,14 @@
 //! ```
 
 pub mod clock;
+pub mod drive;
 pub mod keys;
 pub mod protocol;
 pub mod session;
-pub mod vfs;
 pub mod workspace;
 
 pub use clock::{Clock, ManualClock, ManualWallClock, WallClock};
+pub use drive as vfs;
 pub use session::agent;
 pub use session::agent::{AgentError, AgentProcess, Cursor, ExitInfo, ScriptedAgent, Size};
 pub use session::identity as session_identity;

@@ -1,6 +1,6 @@
 //! Portable targets for terminal output and viewers.
 
-use remuda_core::vfs::VfsUri;
+use remuda_core::drive::VfsUri;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {

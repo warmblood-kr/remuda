@@ -269,8 +269,11 @@ pub(crate) fn start(
     let (mut stream, mut child) = spawn(socket, binary)?;
     match converse(&mut stream, &mut child, deadlines) {
         Ok((candidate, steps, theirs)) => {
-            let warning =
-                index_db_warning(&candidate, steps, crate::cluster::index_db_schema_on_disk());
+            let warning = index_db_warning(
+                &candidate,
+                steps,
+                crate::drive::store::index::schema_on_disk(),
+            );
             let mut report = compare(candidate, ours, theirs, legacy);
             report.warnings.extend(warning);
             Ok(Candidate {
@@ -492,7 +495,7 @@ pub fn candidate(socket: &Path) -> Result<(), String> {
         &FromCandidate::Hello {
             handoff: HANDOFF,
             build: crate::dist::BUILD_VERSION.into(),
-            index_db_steps: Some(crate::cluster::index_db_known_steps()),
+            index_db_steps: Some(crate::drive::store::index::known_steps()),
         },
     )
     .map_err(|e| format!("hello: {e}"))?;

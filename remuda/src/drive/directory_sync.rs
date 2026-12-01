@@ -7,8 +7,8 @@
 //! change. Every local write goes through a temporary file and a rename; every
 //! store write is an ordinary `put`.
 
-use crate::cluster::vfs::{sha256_hex, VfsStore, MAX_BLOB_BYTES};
-use remuda_core::vfs::VfsUri;
+use crate::drive::store::{sha256_hex, VfsStore, MAX_BLOB_BYTES};
+use remuda_core::drive::VfsUri;
 use serde_json::Value;
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -123,7 +123,7 @@ impl Report {
         let mut lines = vec![format!(
             "{action} {} {files} ({}), {} unchanged, {} skipped, {} failed.",
             self.copied,
-            crate::vfs_publish::bytes_text(self.bytes),
+            crate::drive::publish::bytes_text(self.bytes),
             self.unchanged,
             self.skipped.len(),
             self.failed.len()
@@ -328,7 +328,7 @@ struct VfsRow {
 
 fn list_vfs(socket: &Path, prefix: &str) -> Result<Vec<VfsRow>, SyncError> {
     let uri = format!("remuda:///{prefix}/");
-    let (code, stdout, stderr) = crate::vfs_cli::daemon_call(
+    let (code, stdout, stderr) = crate::drive::commands::daemon_call(
         socket,
         vec!["ls".into(), uri.clone(), "-R".into(), "--json".into()],
         None,
@@ -382,7 +382,7 @@ fn list_vfs(socket: &Path, prefix: &str) -> Result<Vec<VfsRow>, SyncError> {
 /// create children under it.
 fn require_directory_prefix(socket: &Path, prefix: &str) -> Result<(), SyncError> {
     let uri = format!("remuda:///{prefix}");
-    match crate::vfs_cli::daemon_call(socket, vec!["stat".into(), uri.clone()], None) {
+    match crate::drive::commands::daemon_call(socket, vec!["stat".into(), uri.clone()], None) {
         Ok((0, _, _)) => Err(SyncError::Usage(format!(
             "{uri} is a file; name a directory prefix"
         ))),
@@ -468,7 +468,11 @@ fn copy_one_to_vfs(
     }
     let uri = format!("remuda:///{prefix}/{}", file.relative);
     let size = bytes.len() as u64;
-    match crate::vfs_cli::daemon_call(socket, vec!["put".into(), "-".into(), uri], Some(bytes)) {
+    match crate::drive::commands::daemon_call(
+        socket,
+        vec!["put".into(), "-".into(), uri],
+        Some(bytes),
+    ) {
         Ok((0, _, _)) => {
             report.copied += 1;
             report.bytes = report.bytes.saturating_add(size);
@@ -630,7 +634,7 @@ fn copy_one_to_local(socket: &Path, prefix: &str, root: &Path, row: &VfsRow, rep
 fn fetch_unchanged(socket: &Path, uri: &str, row: &VfsRow) -> Result<Vec<u8>, String> {
     for attempt in 0..2 {
         let (code, bytes, stderr) =
-            crate::vfs_cli::daemon_call(socket, vec!["get".into(), uri.to_owned()], None)
+            crate::drive::commands::daemon_call(socket, vec!["get".into(), uri.to_owned()], None)
                 .map_err(|error| format!("cannot get {uri}: {error}"))?;
         if code != 0 {
             return Err(if stderr.is_empty() {
