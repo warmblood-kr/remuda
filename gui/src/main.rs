@@ -461,6 +461,7 @@ struct LocalGui {
     clipboard_images: clipboard_image::ClipboardImages,
     line_history: HashMap<Selection, line_input::LineHistory>,
     viewport: terminal_view::Viewport,
+    terminal_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     requested_size: Option<remuda_core::agent::Size>,
     next_session_refresh: Instant,
     next_live_preview: Instant,
@@ -547,6 +548,7 @@ impl LocalGui {
             clipboard_images: Default::default(),
             line_history: HashMap::new(),
             viewport: Default::default(),
+            terminal_bounds: Default::default(),
             requested_size: None,
             next_session_refresh: Instant::now() + Duration::from_secs(5),
             next_live_preview: Instant::now(),
@@ -984,11 +986,35 @@ impl LocalGui {
     }
 
     fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        let limit = self
-            .preview
-            .as_ref()
-            .map_or(0, |screen| screen.scrollback_len);
-        if self.terminal_scroll.apply(event.delta, limit) {
+        let (limit, mouse_reporting) = self.preview.as_ref().map_or((0, false), |screen| {
+            (screen.scrollback_len, screen.mouse_reporting)
+        });
+        let lines = self.terminal_scroll.wheel_lines(event.delta);
+        if lines == 0 {
+            return;
+        }
+        // A child that asked for mouse reports owns the wheel, as in a direct
+        // attach. Scrolled-back history keeps it until the view returns.
+        if mouse_reporting
+            && self.terminal_scroll.offset == 0
+            && self.live.is_some()
+            && self.input_current()
+        {
+            if let (Some(live), Some((column, row))) = (
+                &self.live,
+                terminal_view::cell_at(
+                    event.position,
+                    self.terminal_bounds.get(),
+                    self.viewport.get(),
+                ),
+            ) {
+                // A busy helper drops the movement instead of queueing it.
+                let _ = live.wheel(lines > 0, lines.unsigned_abs(), column, row);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.terminal_scroll.shift(lines, limit) {
             self.cancel_preview_request();
             self.schedule_preview();
             cx.notify();
@@ -1107,6 +1133,7 @@ impl LocalGui {
                     self.live_notice = None;
                     self.next_live_preview = Instant::now();
                 }
+                Some(live_session::Event::WheelUnavailable) => {}
                 Some(live_session::Event::PasteUnavailable) => {
                     self.live_notice = Some("The terminal does not accept bracketed paste");
                 }
@@ -3062,6 +3089,65 @@ mod tests {
             cx.read(|app| app.read_from_clipboard().unwrap().text().unwrap()),
             "shell output"
         );
+    }
+
+    fn wheel_up(cx: &mut gpui::VisualTestContext) {
+        let terminal = cx.debug_bounds("preview").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: terminal.center(),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+    }
+
+    fn mouse_reporting_gui(live: Option<live_session::LiveSession>) -> LocalGui {
+        let mut gui = LocalGui::new();
+        gui.sessions = vec![row("agent")];
+        gui.preview_busy = true;
+        gui.select_session(None, gui.sessions[0].clone());
+        gui.preview = Some(Screen {
+            scrollback_len: 12,
+            mouse_reporting: true,
+            ..Screen::default()
+        });
+        gui.live = live;
+        gui
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn attached_wheel_goes_to_a_child_that_reports_the_mouse(cx: &mut gpui::TestAppContext) {
+        // The worker acknowledges only after one complete six-byte wheel frame.
+        let (view, cx) = cx.add_window_view(|_, _| {
+            mouse_reporting_gui(Some(live_session::LiveSession::scripted(
+                "printf 'remuda-input-v1\\n'
+                 dd bs=1 count=10 of=/dev/null 2>/dev/null
+                 printf '\\001'",
+            )))
+        });
+        wheel_up(cx);
+        assert_eq!(cx.read(|app| view.read(app).terminal_scroll.offset), 0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let event = cx.read(|app| view.read(app).live.as_ref().unwrap().poll());
+            if let Some(event) = event {
+                assert_eq!(event, live_session::Event::Applied);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn detached_wheel_keeps_scrolling_history_of_a_mouse_reporting_child(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| mouse_reporting_gui(None));
+        wheel_up(cx);
+        assert_eq!(cx.read(|app| view.read(app).terminal_scroll.offset), 3);
     }
 
     #[gpui::test]

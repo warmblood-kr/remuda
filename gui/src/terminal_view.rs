@@ -27,6 +27,9 @@ pub(crate) struct Screen {
     pub resize_refused: bool,
     #[serde(default)]
     pub scrollback_len: usize,
+    /// The child asked for mouse reports, so the wheel belongs to it.
+    #[serde(default)]
+    pub mouse_reporting: bool,
     pub rows: Vec<Vec<StyledRun>>,
     #[serde(default)]
     pub wrapped: Vec<bool>,
@@ -74,6 +77,7 @@ impl Screen {
             text: self.text.clone(),
             resize_refused: self.resize_refused,
             scrollback_len: self.scrollback_len,
+            mouse_reporting: self.mouse_reporting,
             ..Self::default()
         };
         let mut row = Vec::new();
@@ -484,11 +488,6 @@ pub(crate) struct HistoryScroll {
 }
 
 impl HistoryScroll {
-    pub(crate) fn apply(&mut self, delta: gpui::ScrollDelta, limit: usize) -> bool {
-        let whole = self.wheel_lines(delta);
-        self.shift(whole, limit)
-    }
-
     pub(crate) fn wheel_lines(&mut self, delta: gpui::ScrollDelta) -> isize {
         let lines = f32::from(delta.pixel_delta(px(LINE_HEIGHT)).y) / LINE_HEIGHT;
         self.fraction += lines;
@@ -504,6 +503,24 @@ impl HistoryScroll {
 }
 
 pub(crate) type Viewport = Rc<Cell<Option<Size>>>;
+
+/// The 1-based terminal cell under a window position, clamped to the panel.
+pub(crate) fn cell_at(
+    position: gpui::Point<gpui::Pixels>,
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    size: Option<Size>,
+) -> Option<(u16, u16)> {
+    let (bounds, size) = (bounds?, size?);
+    let cell = |offset: gpui::Pixels, extent: gpui::Pixels, count: u16| {
+        let last = f32::from(count.saturating_sub(1));
+        (f32::from(offset) / f32::from(extent).max(1.) * f32::from(count)).clamp(0., last) as u16
+            + 1
+    };
+    Some((
+        cell(position.x - bounds.left(), bounds.size.width, size.cols()),
+        cell(position.y - bounds.top(), bounds.size.height, size.rows()),
+    ))
+}
 
 pub(crate) fn measure(viewport: Viewport) -> impl IntoElement {
     canvas(
@@ -558,6 +575,22 @@ mod tests {
                 ..Default::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn pointer_positions_map_to_one_based_cells_inside_the_panel() {
+        let bounds = Some(gpui::Bounds::new(
+            gpui::point(px(100.), px(50.)),
+            gpui::size(px(800.), px(240.)),
+        ));
+        let size = Some(Size::for_viewport(80, 24));
+        let at = |x: f32, y: f32| cell_at(gpui::point(px(x), px(y)), bounds, size);
+        assert_eq!(at(100., 50.), Some((1, 1)));
+        assert_eq!(at(505., 175.), Some((41, 13)));
+        assert_eq!(at(5000., 5000.), Some((80, 24)));
+        assert_eq!(at(0., 0.), Some((1, 1)));
+        assert_eq!(cell_at(gpui::point(px(1.), px(1.)), None, size), None);
+        assert_eq!(cell_at(gpui::point(px(1.), px(1.)), bounds, None), None);
     }
 
     #[test]
