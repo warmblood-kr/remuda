@@ -42,10 +42,11 @@ workspace without a local daemon.
 After enrollment, the paired client and cluster nodes use the same authenticated
 cluster transport. A paired session-file transfer selects the current approved
 gateway for each chunk and keeps its source node, session instance, and file
-revision pinned for the whole read. The transport negotiates bounded chunked responses up to 4 MiB and
-accepts legacy single-message replies. Invitation redemption still uses the
-legacy exchange. An older gateway can return the latest paired snapshot while an updated gateway
-also supports styled scrollback for the selected instance. These fallbacks serve
+revision pinned for the whole read. The transport negotiates bounded chunked
+responses up to 4 MiB and accepts legacy single-message replies. Invitation
+redemption still uses the legacy exchange. An older gateway can return the
+latest paired snapshot while an updated gateway also supports styled
+scrollback for the selected instance. These fallbacks serve
 peers without the corresponding feature. Retire each fallback once the minimum
 supported gateway handles that exchange and the oldest-peer fixture is updated.
 
@@ -76,6 +77,7 @@ write whose outcome remains uncertain.
 An operator can use `remuda butler team link MEMBER LEADER@NODE` on the member's
 node with an updated Butler and Remuda core. Butler verifies the leader through
 the authenticated peer catalog and publishes the exact node, session, and
-instance as advisory display metadata. Mail, approval, and lifecycle still
-use the existing local team relation. Use `remuda butler team clear MEMBER`
+instance as advisory display metadata. The GUI and cluster TUI show it when
+their catalogs confirm the current member and leader. Mail, approval, and
+lifecycle still use the existing local team relation. Use `remuda butler team clear MEMBER`
 to remove the displayed reference.
