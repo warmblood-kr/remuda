@@ -340,7 +340,7 @@ impl InputSender {
         outcome: SendOutcome,
         now: Instant,
     ) -> Option<QueueEvent> {
-        let mut event = queue.finish(batch.seq, outcome, now);
+        let mut event = queue.finish_batch(batch, outcome, now);
         if matches!(event, Some(QueueEvent::Sent { .. })) {
             self.partial_input_targets.remove(&(
                 batch.remote_node.clone(),

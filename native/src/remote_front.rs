@@ -3,7 +3,8 @@
 use crate::ipc::TryClone as _;
 use interprocess::local_socket::traits::ListenerExt as _;
 use remuda_core::input::validate_batch;
-use remuda_core::protocol::Request;
+use remuda_core::protocol::{Request, Response};
+use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
@@ -152,6 +153,186 @@ pub const WORKSPACE_IDENTITY_REQUEST: &[u8] = b"\"BrowserSourceNode\"";
 pub const WORKSPACE_HELLO: &[u8] = b"remuda-browser-workspace-v1\n";
 pub const MAX_WORKSPACE_RESPONSE_BYTES: usize = 1024 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePeerInfo {
+    pub fingerprint: String,
+    pub label: String,
+    pub admitted: bool,
+}
+
+impl WorkspacePeerInfo {
+    pub fn from_snapshot(snapshot: crate::cluster::ClusterSnapshot) -> Vec<Self> {
+        use crate::cluster::{self, NodeState};
+        snapshot
+            .registry
+            .authorized_nodes
+            .into_iter()
+            .filter(|node| !node.node_fp.is_empty() && node.node_fp != snapshot.identity.node_fp)
+            .map(|node| Self {
+                label: snapshot
+                    .aliases
+                    .get(&node.node_fp)
+                    .cloned()
+                    .unwrap_or_else(|| cluster::node_label(&node.node_fp)),
+                fingerprint: node.node_fp,
+                admitted: node.state == NodeState::Admitted,
+            })
+            .collect()
+    }
+}
+
+/// The SSH stdio peer surface is separate from the daemon request set.
+#[derive(Serialize, Deserialize)]
+pub enum WorkspacePeerRequest {
+    WorkspacePeer(WorkspacePeerOp),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum WorkspacePeerOp {
+    Directory,
+    ControlSupport,
+    Session {
+        peer: String,
+        operation: WorkspacePeerSessionOp,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum WorkspacePeerSessionOp {
+    List,
+    RenderedList {
+        width: u16,
+    },
+    Capture {
+        name: String,
+        instance_id: String,
+        scrollback: usize,
+    },
+    Input {
+        name: String,
+        instance_id: String,
+        client_id: String,
+        seq: u64,
+        bytes: Vec<u8>,
+        line: bool,
+    },
+    Resize {
+        name: String,
+        instance_id: String,
+        size: remuda_core::agent::Size,
+    },
+}
+
+fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
+    let (peer, operation) = match operation {
+        WorkspacePeerOp::Directory => {
+            let peers: Vec<_> = crate::cluster::snapshot()
+                .map_err(|error| error.to_string())?
+                .map(WorkspacePeerInfo::from_snapshot)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|peer| peer.admitted)
+                .collect();
+            return serde_json::to_string(&peers)
+                .map(Response::Value)
+                .map_err(|error| error.to_string());
+        }
+        WorkspacePeerOp::ControlSupport => return Ok(Response::Ok),
+        WorkspacePeerOp::Session { peer, operation } => (peer, operation),
+    };
+    let (request, expected) = workspace_peer_request(operation)?;
+    authorize(&request)?;
+    // A composed line may wait for terminal echo and a submission proof.
+    // Complete the peer exchange before the GUI's eight-second SSH deadline.
+    let timeout = match request {
+        Request::RemoteInputLine { .. } => std::time::Duration::from_secs(7),
+        _ => std::time::Duration::from_secs(2),
+    };
+    let reply = crate::node_status::request_peer(&peer, &request, timeout)
+        .map_err(|error| error.to_string())?;
+    match (&reply, expected) {
+        (Response::StyledScreen { instance_id, .. }, Some(expected))
+            if instance_id.as_deref() != Some(expected.as_str()) =>
+        {
+            Ok(Response::WrongInstance)
+        }
+        _ => Ok(reply),
+    }
+}
+
+fn workspace_peer_request(
+    operation: WorkspacePeerSessionOp,
+) -> Result<(Request, Option<String>), String> {
+    Ok(match operation {
+        WorkspacePeerSessionOp::List => (Request::List, None),
+        WorkspacePeerSessionOp::RenderedList { width } => {
+            (Request::RenderedSessionList { width }, None)
+        }
+        WorkspacePeerSessionOp::Capture {
+            name,
+            instance_id,
+            scrollback,
+        } => {
+            if instance_id.is_empty() || scrollback > 10_000 {
+                return Err("invalid workspace peer capture".into());
+            }
+            (
+                Request::CaptureStyled { name, scrollback },
+                Some(instance_id),
+            )
+        }
+        WorkspacePeerSessionOp::Input {
+            name,
+            instance_id,
+            client_id,
+            seq,
+            bytes,
+            line,
+        } => {
+            if name.is_empty() || instance_id.is_empty() {
+                return Err("missing workspace peer session identity".into());
+            }
+            let request = if line {
+                Request::RemoteInputLine {
+                    name,
+                    instance_id,
+                    client_id,
+                    seq,
+                    bytes,
+                }
+            } else {
+                Request::Input {
+                    name,
+                    instance_id,
+                    client_id,
+                    seq,
+                    bytes,
+                }
+            };
+            (request, None)
+        }
+        WorkspacePeerSessionOp::Resize {
+            name,
+            instance_id,
+            size,
+        } => {
+            if name.is_empty() || instance_id.is_empty() {
+                return Err("missing workspace peer session identity".into());
+            }
+            (
+                Request::ResizeSession {
+                    name,
+                    instance_id,
+                    size,
+                },
+                None,
+            )
+        }
+    })
+}
+
 /// Serve the workspace on inherited stdio. The SSH login authorizes access to
 /// this account's daemon; this entry point does not listen on any address.
 pub fn serve_workspace(daemon_path: &Path) -> std::io::Result<()> {
@@ -187,8 +368,6 @@ fn serve_workspace_stream(
     identity: Option<&str>,
     mut dispatch: impl FnMut(Request) -> Result<Vec<u8>, &'static str>,
 ) -> std::io::Result<()> {
-    use remuda_core::protocol::Response;
-
     output.write_all(WORKSPACE_HELLO)?;
     output.flush()?;
     let mut frame = Vec::new();
@@ -213,6 +392,12 @@ fn serve_workspace_stream(
                 None => Response::error("workspace cluster identity unavailable"),
             };
             serde_json::to_vec(&value).map_err(|error| error.to_string())
+        } else if let Ok(WorkspacePeerRequest::WorkspacePeer(operation)) =
+            serde_json::from_slice(&frame)
+        {
+            workspace_peer(operation).and_then(|response| {
+                serde_json::to_vec(&response).map_err(|error| error.to_string())
+            })
         } else {
             // This endpoint already authenticated the workspace's OS account
             // through SSH. The cluster peer allowlist has a separate boundary.

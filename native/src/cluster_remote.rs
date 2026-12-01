@@ -1,7 +1,7 @@
 //! Bounded remote-node polling state, separate from the cluster tree renderer.
 
 use remuda_core::agent::{ProgramStatus, ScreenSnapshot};
-use remuda_core::protocol::{expand_runs, Request, Response};
+use remuda_core::protocol::{Request, Response};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
@@ -768,7 +768,7 @@ fn selected_snapshot(
             alive: true,
             output_version: Some(output_version),
             bracketed_paste: snapshot.bracketed_paste,
-            screen: Some(to_screen_snapshot(snapshot)),
+            screen: Some(to_screen_snapshot(snapshot)?),
             last_error: None,
             program_status: None,
         }),
@@ -801,7 +801,7 @@ fn selected_snapshot(
                     scrollback_len,
                     scrollback_total,
                     cursor,
-                })),
+                })?),
                 last_error: None,
                 program_status: None,
             })
@@ -955,7 +955,7 @@ fn synced_snapshot(
         } if instance_id == prior.instance_id => Ok(Some(RemoteSessionSnapshot {
             output_version: Some(output_version),
             bracketed_paste: snapshot.bracketed_paste,
-            screen: Some(to_screen_snapshot(snapshot)),
+            screen: Some(to_screen_snapshot(snapshot)?),
             last_error: None,
             ..prior.clone()
         })),
@@ -1028,26 +1028,22 @@ fn session_after_poll_error(
     Some(snapshot)
 }
 
-fn to_screen_snapshot(screen: remuda_core::protocol::StyledScreen) -> ScreenSnapshot {
-    ScreenSnapshot {
-        cells: screen
-            .rows
-            .iter()
-            .map(|row| {
-                expand_runs(row)
-                    .into_iter()
-                    .map(|mut cell| {
-                        cell.text = crate::text::strip_terminal_controls(&cell.text).into_owned();
-                        cell
-                    })
-                    .collect()
-            })
-            .collect(),
+fn to_screen_snapshot(screen: remuda_core::protocol::StyledScreen) -> io::Result<ScreenSnapshot> {
+    use crate::session_preview::{expand_preview_rows, IdentityPolicy};
+    let cells = expand_preview_rows(
+        &screen.rows,
+        &screen.wrapped,
+        IdentityPolicy::TuiCompatible,
+        true,
+    )
+    .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+    Ok(ScreenSnapshot {
+        cells,
         wrapped: screen.wrapped,
         cursor: screen.cursor,
         scrollback_len: screen.scrollback_len,
         scrollback_total: screen.scrollback_total,
-    }
+    })
 }
 
 /// Starts bounded background polling while exposing cloneable snapshots to the
@@ -1453,7 +1449,8 @@ mod tests {
                 col: 0,
                 visible: true,
             },
-        });
+        })
+        .unwrap();
         let text: String = snapshot.cells[0]
             .iter()
             .map(|cell| cell.text.as_str())

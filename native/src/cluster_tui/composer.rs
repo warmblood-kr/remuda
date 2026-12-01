@@ -1,4 +1,8 @@
+use super::queue::{BatchIdentity, InputQueue, InputTarget, QueueState};
+use super::sender::InputSender;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use remuda_core::line_submission::LineSubmission;
+use std::{collections::HashMap, io, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -14,6 +18,7 @@ struct History {
     browsing: Option<usize>,
     /// The in-progress draft (text, cursor) saved when browsing started.
     draft: (String, usize),
+    stored_draft: (String, usize),
 }
 
 impl History {
@@ -35,7 +40,8 @@ pub struct LineComposer {
     cursor: usize,
     /// One history per target session: the composer is shared by every
     /// session, but recalling another session's commands would be misleading.
-    histories: std::collections::HashMap<String, History>,
+    histories: HashMap<String, History>,
+    pending: HashMap<String, (BatchIdentity, LineSubmission)>,
     history_key: String,
 }
 
@@ -59,11 +65,83 @@ impl LineComposer {
     /// Select which session's history Up/Down browse and submissions feed.
     /// Switching away abandons any browsing in the previous history.
     pub fn set_history_target(&mut self, key: &str) {
-        if self.history_key != key {
-            if let Some(history) = self.histories.get_mut(&self.history_key) {
-                history.browsing = None;
+        if self.history_key == key {
+            return;
+        }
+        if !self.text.is_empty() || self.histories.contains_key(&self.history_key) {
+            let history = self.histories.entry(self.history_key.clone()).or_default();
+            history.browsing = None;
+            history.stored_draft = (std::mem::take(&mut self.text), self.cursor);
+        }
+        self.history_key = key.to_owned();
+        (self.text, self.cursor) = self
+            .histories
+            .get_mut(key)
+            .map(|history| std::mem::take(&mut history.stored_draft))
+            .unwrap_or_default();
+    }
+
+    pub(crate) fn enqueue(
+        &mut self,
+        sender: &mut InputSender,
+        queue: &mut InputQueue,
+        target: InputTarget,
+        bytes: Vec<u8>,
+        now: Instant,
+    ) -> io::Result<()> {
+        if self.pending.contains_key(&self.history_key) {
+            return Err(io::Error::other("previous line pending; draft retained"));
+        }
+        sender.enqueue_line(queue, target, bytes.clone(), now)?;
+        let receipt = queue
+            .items()
+            .next_back()
+            .and_then(|batch| batch.line_receipt.clone())
+            .expect("the sender appended a composed line");
+        let mut submission = LineSubmission::default();
+        submission.queued(bytes);
+        self.pending
+            .insert(self.history_key.clone(), (receipt, submission));
+        Ok(())
+    }
+
+    pub(crate) fn apply_receipts(&mut self, queue: &mut InputQueue) {
+        let receipts = queue.take_line_acknowledgements();
+        let mut acknowledged = Vec::new();
+        self.pending.retain(|key, (receipt, submission)| {
+            if receipts.contains(receipt) {
+                if let Some(bytes) = submission.acknowledge() {
+                    acknowledged.push((key.clone(), bytes));
+                }
+                return false;
             }
-            self.history_key = key.to_owned();
+            let pending = queue.items().any(|batch| {
+                batch.line_receipt.as_ref() == Some(receipt)
+                    && matches!(batch.state, QueueState::Waiting | QueueState::Sending)
+            });
+            if !pending {
+                submission.interrupt();
+            }
+            pending
+        });
+        for (key, bytes) in acknowledged {
+            self.acknowledge_draft(&key, &bytes);
+        }
+    }
+
+    fn acknowledge_draft(&mut self, key: &str, bytes: &[u8]) {
+        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return;
+        };
+        let history = self.histories.entry(key.to_owned()).or_default();
+        history.record(text);
+        if self.history_key == key {
+            if self.text == text {
+                self.clear();
+            }
+        } else if history.stored_draft.0 == text {
+            history.stored_draft = Default::default();
         }
     }
 
@@ -150,9 +228,6 @@ impl LineComposer {
             Some("cluster.composer.submit") => {
                 let mut bytes = self.text.as_bytes().to_vec();
                 bytes.push(b'\r');
-                let key = self.history_key.clone();
-                self.histories.entry(key).or_default().record(&self.text);
-                self.clear();
                 ComposerAction::Submit(bytes)
             }
             _ => {
@@ -384,9 +459,161 @@ mod tests {
         let mut composer = LineComposer::default();
         for entry in entries {
             composer.restore_draft(entry);
-            press(&mut composer, KeyCode::Enter, KeyModifiers::NONE);
+            confirm_example(&mut composer);
         }
         composer
+    }
+
+    fn confirm_example(composer: &mut LineComposer) {
+        let ComposerAction::Submit(bytes) = press(composer, KeyCode::Enter, KeyModifiers::NONE)
+        else {
+            panic!("Enter must prepare the composed line");
+        };
+        composer.acknowledge_draft("", &bytes);
+    }
+
+    #[test]
+    fn draft_settles_only_on_its_own_queue_receipt() {
+        use super::super::queue::{InputQueue, InputTarget, SendOutcome};
+        use super::super::sender::InputSender;
+        use std::time::Instant;
+
+        let mut composer = LineComposer::default();
+        let mut queue = InputQueue::default();
+        let mut sender = InputSender::with_client_id([7; 16]);
+        let now = Instant::now();
+        let target = |name: &str| InputTarget {
+            remote_node: Some("peer".into()),
+            name: name.into(),
+            instance_id: "instance".into(),
+        };
+
+        composer.set_history_target("one");
+        composer.restore_draft("original");
+        composer
+            .enqueue(
+                &mut sender,
+                &mut queue,
+                target("one"),
+                b"original\r".to_vec(),
+                now,
+            )
+            .unwrap();
+        assert_eq!(composer.text(), "original");
+        assert!(composer
+            .enqueue(
+                &mut sender,
+                &mut queue,
+                target("one"),
+                b"original\r".to_vec(),
+                now
+            )
+            .is_err());
+        assert_eq!(queue.items().count(), 1);
+        composer.restore_draft("edited while waiting");
+        composer.set_history_target("two");
+        composer.restore_draft("other");
+        composer
+            .enqueue(
+                &mut sender,
+                &mut queue,
+                target("two"),
+                b"other\r".to_vec(),
+                now,
+            )
+            .unwrap();
+
+        let first = queue.begin_due(now).unwrap();
+        queue
+            .finish_batch(&first, SendOutcome::Ack { duplicate: false }, now)
+            .unwrap();
+        composer.apply_receipts(&mut queue);
+        assert_eq!(composer.text(), "other");
+        let second = queue.begin_due(now).unwrap();
+        assert_eq!(first.seq, second.seq, "sequence numbers are per target");
+        assert!(queue
+            .finish_batch(&first, SendOutcome::Ack { duplicate: true }, now)
+            .is_none());
+        composer.apply_receipts(&mut queue);
+        assert_eq!(composer.text(), "other");
+
+        queue
+            .finish_batch(&second, SendOutcome::Uncertain, now)
+            .unwrap();
+        composer.apply_receipts(&mut queue);
+        assert_eq!(composer.text(), "other");
+        assert!(queue.begin_due(now).is_none());
+
+        composer.set_history_target("one");
+        assert_eq!(composer.text(), "edited while waiting");
+        press(&mut composer, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(composer.text(), "original");
+        composer.set_history_target("two");
+        composer.clear();
+        press(&mut composer, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(
+            composer.text(),
+            "",
+            "unconfirmed text is not recorded as sent"
+        );
+    }
+
+    #[test]
+    fn acknowledged_line_settles_even_after_display_history_prunes_it() {
+        use super::super::queue::{InputQueue, InputTarget, SendOutcome};
+        use super::super::sender::InputSender;
+        use std::time::Instant;
+
+        let mut composer = LineComposer::default();
+        let mut queue = InputQueue::default();
+        let mut sender = InputSender::with_client_id([7; 16]);
+        let now = Instant::now();
+        composer.set_history_target("first");
+        composer.restore_draft("send once");
+        composer
+            .enqueue(
+                &mut sender,
+                &mut queue,
+                InputTarget {
+                    remote_node: None,
+                    name: "first".into(),
+                    instance_id: "instance".into(),
+                },
+                b"send once\r".to_vec(),
+                now,
+            )
+            .unwrap();
+        let sending = queue.begin_due(now).unwrap();
+        for seq in 1..=3 {
+            assert!(queue.enqueue(
+                "other".into(),
+                "instance".into(),
+                "client".into(),
+                seq,
+                b"x".to_vec(),
+                now
+            ));
+        }
+        queue.drop_waiting_target(None, "other", "instance", "test target disappeared");
+        composer.apply_receipts(&mut queue);
+        assert_eq!(composer.text(), "send once");
+
+        queue
+            .finish_batch(&sending, SendOutcome::Ack { duplicate: false }, now)
+            .unwrap();
+        assert!(queue.items().all(|batch| batch.name != "first"));
+        composer.apply_receipts(&mut queue);
+        assert_eq!(
+            composer.text(),
+            "",
+            "definitive ACK clears the unchanged draft"
+        );
+        press(&mut composer, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(
+            composer.text(),
+            "send once",
+            "definitive ACK enters history"
+        );
     }
 
     #[test]
@@ -467,7 +694,7 @@ mod tests {
         let mut composer = LineComposer::default();
         for i in 0..super::HISTORY_LIMIT + 10 {
             composer.restore_draft(&i.to_string());
-            press(&mut composer, KeyCode::Enter, KeyModifiers::NONE);
+            confirm_example(&mut composer);
         }
         for _ in 0..super::HISTORY_LIMIT + 10 {
             press(&mut composer, KeyCode::Up, KeyModifiers::NONE);
@@ -513,9 +740,13 @@ mod tests {
         assert_eq!(composer.cursor(), 2);
     }
 
-    fn press(composer: &mut LineComposer, code: KeyCode, modifiers: KeyModifiers) {
+    fn press(
+        composer: &mut LineComposer,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> ComposerAction {
         let keymap = crate::keybindings::test_snapshot("");
-        composer.handle_key(KeyEvent::new(code, modifiers), &keymap);
+        composer.handle_key(KeyEvent::new(code, modifiers), &keymap)
     }
 
     #[test]
@@ -645,7 +876,7 @@ mod tests {
             composer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &keymap),
             ComposerAction::Submit(b"abc\r".to_vec())
         );
-        assert_eq!(composer.text(), "");
+        assert_eq!(composer.text(), "abc");
     }
 
     #[test]

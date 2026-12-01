@@ -23,6 +23,7 @@ pub mod agent;
 pub mod clock;
 pub mod input;
 pub mod keys;
+pub mod line_submission;
 pub mod protocol;
 pub mod registry;
 pub mod session;

@@ -1,4 +1,4 @@
-//! Send the one-shot encrypted Join frame to a pinned issuer.
+//! Enroll with a pinned issuer and route authenticated paired-client operations.
 
 use crate::cluster::join_line::{JoinLine, OperatorJoinLine};
 use serde::Deserialize;
@@ -6,6 +6,8 @@ use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
+
+use super::cluster_client::{ClientError, ClusterClient};
 
 pub(super) const CLIENT_CONNECT: &[u8] = b"remuda-client-connect-v1";
 pub(super) const CLIENT_SESSIONS: &[u8] = b"remuda-client-sessions-v1";
@@ -32,6 +34,22 @@ pub struct ClientTerminalTarget {
     pub instance_id: String,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClientTerminalCapture {
+    pub target: ClientTerminalTarget,
+    pub scrollback: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum ClientTerminalRead {
+    Capture(ClientTerminalCapture),
+    Sync(ClientTerminalTarget),
+}
+
+pub(super) const INVALID_TERMINAL_SELECTION: &str = "invalid terminal selection";
+
 pub fn client_terminal_screen(
     address: SocketAddr,
     issuer_public: &[u8; 32],
@@ -39,9 +57,25 @@ pub fn client_terminal_screen(
     timestamp_seconds: i64,
     target: &ClientTerminalTarget,
 ) -> io::Result<remuda_core::protocol::Response> {
+    terminal_exchange(
+        address,
+        issuer_public,
+        initiator_private,
+        timestamp_seconds,
+        target,
+    )
+}
+
+fn terminal_exchange(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    request: &impl serde::Serialize,
+) -> io::Result<remuda_core::protocol::Response> {
     let mut payload = CLIENT_TERMINAL_SCREEN.to_vec();
-    serde_json::to_writer(&mut payload, target).map_err(io::Error::other)?;
-    let reply = exchange(
+    serde_json::to_writer(&mut payload, request).map_err(io::Error::other)?;
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -74,6 +108,53 @@ pub fn client_terminal_screen_with_standby(
             (gateway.address, &gateway.public_key)
         });
         client_terminal_screen(address, key, initiator_private, now, target)
+    })
+}
+
+/// Capture the selected viewport over the same read-only route as Sync.
+pub fn client_terminal_capture_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    target: &ClientTerminalTarget,
+    scrollback: usize,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<(remuda_core::protocol::Response, TerminalScreenRoute)> {
+    use remuda_core::protocol::Response;
+    let request = ClientTerminalCapture {
+        target: target.clone(),
+        scrollback,
+    };
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        match terminal_exchange(address, key, initiator_private, now, &request)? {
+            Response::Error(reason) if reason == INVALID_TERMINAL_SELECTION => {
+                // Older gateways accept only the v1 Sync target. Its latest
+                // snapshot can be displayed, but it has no history viewport.
+                client_terminal_screen(address, key, initiator_private, now, target).map(|reply| {
+                    match reply {
+                        Response::Sync {
+                            instance_id,
+                            output_version,
+                            snapshot,
+                        } => Response::StyledScreen {
+                            rows: snapshot.rows,
+                            instance_id: Some(instance_id),
+                            output_version: Some(output_version),
+                            wrapped: snapshot.wrapped,
+                            scrollback_len: 0,
+                            scrollback_total: snapshot.scrollback_total,
+                            cursor: snapshot.cursor,
+                        },
+                        other => other,
+                    }
+                })
+            }
+            reply => Ok(reply),
+        }
     })
 }
 
@@ -185,8 +266,14 @@ pub fn operator_workspace_document(
             let (address, key) = route.map_or((address, issuer_public), |gateway| {
                 (gateway.address, &gateway.public_key)
             });
-            let reply =
-                exchange_with_timeout(address, key, initiator_private, now, &payload, timeout)?;
+            let reply = workspace_exchange_with_timeout(
+                address,
+                key,
+                initiator_private,
+                now,
+                &payload,
+                timeout,
+            )?;
             serde_json::from_slice(&reply).map_err(io::Error::other)
         },
     )
@@ -204,7 +291,7 @@ pub fn client_drive(
 ) -> io::Result<super::browser::Reply> {
     let mut payload = CLIENT_DRIVE.to_vec();
     serde_json::to_writer(&mut payload, operation).map_err(io::Error::other)?;
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -298,7 +385,7 @@ pub fn client_session_file(
 ) -> io::Result<remuda_core::protocol::Response> {
     let mut payload = CLIENT_SESSION_FILE.to_vec();
     serde_json::to_writer(&mut payload, file).map_err(io::Error::other)?;
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -353,7 +440,7 @@ pub fn client_terminal_input(
 ) -> io::Result<remuda_core::protocol::Response> {
     let mut payload = CLIENT_TERMINAL_INPUT.to_vec();
     serde_json::to_writer(&mut payload, input).map_err(io::Error::other)?;
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -447,7 +534,7 @@ pub fn client_cluster_sessions(
     initiator_private: &[u8],
     timestamp_seconds: i64,
 ) -> io::Result<Vec<ClientNodeSessions>> {
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -480,7 +567,7 @@ pub fn client_sessions(
     initiator_private: &[u8],
     timestamp_seconds: i64,
 ) -> io::Result<Vec<ClientSession>> {
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -582,7 +669,7 @@ pub fn operator_standby_status(
     timestamp_seconds: i64,
     expected_standby: &str,
 ) -> io::Result<Option<OperatorGateway>> {
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -625,7 +712,7 @@ pub fn pair_operator(
             "operator_standby": pairing.standby_fingerprint,
         }
     }))?;
-    let reply = exchange(
+    let reply = enrollment_exchange(
         invitation.issuer_addr,
         &invitation.issuer_static_pubkey,
         initiator_private,
@@ -667,7 +754,7 @@ fn send_join(
         payload["join"]["client"] = serde_json::Value::Bool(true);
     }
     let payload = serde_json::to_vec(&payload).map_err(io::Error::other)?;
-    let response = exchange(
+    let response = enrollment_exchange(
         invitation.issuer_addr,
         &invitation.issuer_static_pubkey,
         initiator_private,
@@ -684,7 +771,7 @@ pub fn connect_client(
     initiator_private: &[u8],
     timestamp_seconds: i64,
 ) -> io::Result<()> {
-    let reply = exchange(
+    let reply = workspace_exchange(
         address,
         issuer_public,
         initiator_private,
@@ -701,14 +788,14 @@ pub fn connect_client(
     }
 }
 
-fn exchange(
+fn workspace_exchange(
     address: SocketAddr,
     issuer_public: &[u8; 32],
     initiator_private: &[u8],
     timestamp_seconds: i64,
     payload: &[u8],
 ) -> io::Result<Vec<u8>> {
-    exchange_with_timeout(
+    workspace_exchange_with_timeout(
         address,
         issuer_public,
         initiator_private,
@@ -718,7 +805,7 @@ fn exchange(
     )
 }
 
-fn exchange_with_timeout(
+fn workspace_exchange_with_timeout(
     address: SocketAddr,
     issuer_public: &[u8; 32],
     initiator_private: &[u8],
@@ -726,6 +813,29 @@ fn exchange_with_timeout(
     payload: &[u8],
     timeout: Duration,
 ) -> io::Result<Vec<u8>> {
+    ClusterClient::system()
+        .with_request_timeout(timeout)
+        .request_payload_at(
+            address,
+            issuer_public,
+            initiator_private,
+            timestamp_seconds,
+            payload,
+            false,
+        )
+        .map_err(workspace_exchange_error)
+}
+
+// Invitation redemption keeps the original single-frame handshake with its
+// smaller response budget. Paired-client operations use ClusterClient.
+fn enrollment_exchange(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    payload: &[u8],
+) -> io::Result<Vec<u8>> {
+    let timeout = Duration::from_secs(10);
     let sealed =
         super::frame::seal_request(initiator_private, issuer_public, timestamp_seconds, payload)?;
     let mut stream = TcpStream::connect_timeout(&address, timeout)?;
@@ -751,26 +861,37 @@ fn exchange_with_timeout(
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(invalid_join_response)?;
     if status != 200 {
-        let explanation = match status {
-            400 => "The server could not read the pairing request. Check the saved endpoint and issuer.",
-            403 => "The server refused access. Check that this endpoint is the paired issuer and the pairing is active.",
-            409 => "The server rejected the request timestamp. Check automatic date and time.",
-            429 | 503 => "The server is busy. Try again shortly.",
-            _ => "The saved endpoint did not accept the cluster request.",
-        };
-        let kind = if matches!(status, 429 | 503) {
-            io::ErrorKind::WouldBlock
-        } else if status == 403 {
-            io::ErrorKind::PermissionDenied
-        } else {
-            io::ErrorKind::InvalidData
-        };
-        return Err(io::Error::new(
-            kind,
-            format!("{explanation} (HTTP {status})"),
-        ));
+        return Err(join_http_refusal(status));
     }
     super::frame::open_response(sealed, &response[split + 4..])
+}
+
+fn workspace_exchange_error(error: ClientError) -> io::Error {
+    use io::ErrorKind;
+
+    let kind = match error {
+        ClientError::Unreachable => ErrorKind::HostUnreachable,
+        ClientError::PeerNotListening => ErrorKind::ConnectionRefused,
+        ClientError::PeerClosedConnection => ErrorKind::ConnectionReset,
+        ClientError::OsBlockedConnection => ErrorKind::PermissionDenied,
+        ClientError::Timeout => ErrorKind::TimedOut,
+        ClientError::Refused(status) => return join_http_refusal(status),
+        ClientError::BadResponse | ClientError::Crypto => ErrorKind::InvalidData,
+        ClientError::PeerTooNew => ErrorKind::Unsupported,
+        ClientError::RequestTooLarge => ErrorKind::InvalidInput,
+    };
+    io::Error::new(kind, error)
+}
+
+fn join_http_refusal(status: u16) -> io::Error {
+    let (kind, explanation) = match status {
+        400 => (io::ErrorKind::InvalidData, "The server could not read the pairing request. Check the saved endpoint and issuer."),
+        403 => (io::ErrorKind::PermissionDenied, "The server refused access. Check that this endpoint is the paired issuer and the pairing is active."),
+        409 => (io::ErrorKind::InvalidData, "The server rejected the request timestamp. Check automatic date and time."),
+        429 | 503 => (io::ErrorKind::WouldBlock, "The server is busy. Try again shortly."),
+        _ => (io::ErrorKind::InvalidData, "The saved endpoint did not accept the cluster request."),
+    };
+    io::Error::new(kind, format!("{explanation} (HTTP {status})"))
 }
 
 fn check_join_response(opened: &[u8]) -> io::Result<()> {
@@ -830,6 +951,164 @@ mod tests {
             response
         );
         assert!(read_join_response(Cursor::new(vec![b'x'; MAX_JOIN_RESPONSE_BYTES + 1])).is_err());
+    }
+
+    #[test]
+    fn paired_catalog_accepts_a_chunked_reply() {
+        use crate::net::frame;
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let gateway = crate::noise::builder("Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
+        let public: [u8; 32] = gateway.public.try_into().unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut wire = BufReader::new(stream);
+            let mut chunked = false;
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(wire.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = Some(value.trim().parse().unwrap());
+                }
+                chunked |= line == "X-Remuda-Chunked: 1\r\n";
+            }
+            let mut request = vec![0; length.unwrap()];
+            wire.read_exact(&mut request).unwrap();
+            let opened = frame::open_request(&gateway.private, &request).unwrap();
+            assert_eq!(opened.payload, CLIENT_CLUSTER_SESSIONS);
+            assert!(chunked, "paired catalog did not advertise chunked replies");
+            let nodes = (0..700)
+                .map(|index| ClientNodeSessions {
+                    label: format!("node-{index}"),
+                    issuer: index == 0,
+                    fingerprint: format!("{index:064x}"),
+                    sessions: Some(Vec::new()),
+                    view: None,
+                })
+                .collect();
+            let bytes = serde_json::to_vec(&ClientClusterSessionsReply::Nodes(nodes)).unwrap();
+            assert!(bytes.len() > MAX_JOIN_RESPONSE_BYTES);
+            let reply = frame::seal_response_chunked(opened, &bytes).unwrap();
+            let mut stream = wire.into_inner();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reply.len()
+            )
+            .unwrap();
+            stream.write_all(&reply).unwrap();
+        });
+
+        let key = generate_client_key().unwrap();
+        let nodes = client_cluster_sessions(address, &public, &key, 1_800_000_000);
+        server.join().unwrap();
+        let nodes = nodes.unwrap();
+        assert_eq!(nodes.len(), 700);
+        assert_eq!(nodes.last().unwrap().label, "node-699");
+    }
+
+    #[test]
+    fn paired_capture_keeps_the_latest_frame_on_a_legacy_gateway() {
+        use crate::net::frame;
+        use remuda_core::{
+            agent::Cursor,
+            protocol::{Response, StyledScreen},
+        };
+        use std::net::TcpListener;
+
+        let gateway = crate::noise::builder("Noise_NN_25519_ChaChaPoly_SHA256".parse().unwrap())
+            .generate_keypair()
+            .unwrap();
+        let public: [u8; 32] = gateway.public.try_into().unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let legacy = std::thread::spawn(move || {
+            for legacy_shape in [false, true] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut http = Vec::new();
+                stream.read_to_end(&mut http).unwrap();
+                let body = http
+                    .windows(4)
+                    .position(|bytes| bytes == b"\r\n\r\n")
+                    .unwrap()
+                    + 4;
+                let opened = frame::open_request(&gateway.private, &http[body..]).unwrap();
+                let payload = opened.payload.strip_prefix(CLIENT_TERMINAL_SCREEN).unwrap();
+                let target = serde_json::from_slice::<ClientTerminalTarget>(payload);
+                assert_eq!(target.is_ok(), legacy_shape);
+                let reply = match target {
+                    Ok(target) => Response::Sync {
+                        instance_id: target.instance_id,
+                        output_version: 7,
+                        snapshot: StyledScreen {
+                            rows: vec![],
+                            wrapped: vec![],
+                            bracketed_paste: false,
+                            scrollback_len: 12,
+                            scrollback_total: 12,
+                            cursor: Cursor {
+                                row: 4,
+                                col: 8,
+                                visible: true,
+                            },
+                        },
+                    },
+                    Err(_) => Response::error(INVALID_TERMINAL_SELECTION),
+                };
+                let reply =
+                    frame::seal_response(opened, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.len()
+                )
+                .unwrap();
+                stream.write_all(&reply).unwrap();
+            }
+        });
+
+        let key = generate_client_key().unwrap();
+        let (reply, route) = client_terminal_capture_with_standby(
+            address,
+            &public,
+            &key,
+            1_800_000_000,
+            &ClientTerminalTarget {
+                node: "session-node".into(),
+                name: "proof".into(),
+                instance_id: "session-start".into(),
+            },
+            6,
+            None,
+        )
+        .unwrap();
+        legacy.join().unwrap();
+        assert_eq!(route, TerminalScreenRoute::Issuer);
+        assert!(matches!(
+            reply,
+            Response::StyledScreen {
+                instance_id: Some(instance),
+                output_version: Some(7),
+                scrollback_len: 0,
+                scrollback_total: 12,
+                ..
+            } if instance == "session-start"
+        ));
     }
 
     #[test]

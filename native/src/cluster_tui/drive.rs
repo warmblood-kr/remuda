@@ -83,10 +83,7 @@ impl Sidebar {
                     entry.insert(page);
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    let listing = entry.get_mut();
-                    listing.entries.extend(page.entries);
-                    listing.complete = page.complete;
-                    listing.next = page.next;
+                    entry.get_mut().append_page(page);
                 }
             },
             Err(error) => self.error = Some(error.to_string()),

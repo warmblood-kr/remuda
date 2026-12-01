@@ -22,6 +22,9 @@ use crate::mcp;
 use remuda_core::agent::{Color, Cursor, StyledCell};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::registry::SessionSummary;
+use remuda_core::session_identity::{
+    observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
+};
 use remuda_core::Size;
 use std::collections::HashMap;
 use std::io::Write;
@@ -185,8 +188,6 @@ pub struct Ui {
     composer: crate::cluster_tui::composer::LineComposer,
     /// `(name, instance_id)` the composer writes to; `None` = raw keys.
     compose_target: Option<(String, String)>,
-    /// Unsent drafts of other sessions, kept when the composer moves away.
-    compose_drafts: HashMap<String, String>,
     /// Read-only pending permissions overlay; `None` when closed.
     permissions: Option<Overlay>,
     permissions_loading: bool,
@@ -257,7 +258,6 @@ impl Ui {
             node_stale: None,
             composer: Default::default(),
             compose_target: None,
-            compose_drafts: HashMap::new(),
             permissions: None,
             permissions_loading: false,
             permissions_error: None,
@@ -310,17 +310,8 @@ impl Ui {
             return Action::Nothing;
         };
         let name = session.name.clone();
-        if let Some((previous, _)) = self.compose_target.take() {
-            if previous != name && !self.composer.text().is_empty() {
-                self.compose_drafts
-                    .insert(previous, self.composer.text().to_owned());
-                self.composer.clear();
-            }
-        }
-        if let Some(draft) = self.compose_drafts.remove(&name) {
-            self.composer.restore_draft(&draft);
-        }
-        self.composer.set_history_target(&name);
+        self.composer
+            .set_history_target(&format!("{name}\0{instance_id}"));
         self.compose_target = Some((name, instance_id));
         self.notice = None;
         self.focus = Focus::Session;
@@ -337,11 +328,21 @@ impl Ui {
                 self.focus = Focus::List;
                 Action::Nothing
             }
-            ComposerAction::Submit(bytes) => Action::SendLine {
-                name,
-                instance_id,
-                bytes,
-            },
+            ComposerAction::Submit(bytes) => {
+                if matches!(
+                    self.session_state(&name, Some(&instance_id)),
+                    SelectedSession::Current(_)
+                ) {
+                    Action::SendLine {
+                        name,
+                        instance_id,
+                        bytes,
+                    }
+                } else {
+                    self.notice = Some("session unavailable or changed; draft retained".into());
+                    Action::Nothing
+                }
+            }
             ComposerAction::None | ComposerAction::Cleared => Action::Nothing,
         }
     }
@@ -1323,13 +1324,8 @@ impl Ui {
         let name = session.name.clone();
         self.notice = None;
         self.focus = Focus::Session;
-        if let Some((previous, _)) = self.compose_target.take() {
-            if !self.composer.text().is_empty() {
-                self.compose_drafts
-                    .insert(previous, self.composer.text().to_owned());
-                self.composer.clear();
-            }
-        }
+        self.compose_target = None;
+        self.composer.set_history_target("");
         Action::Focus(name)
     }
 
@@ -3235,6 +3231,13 @@ fn refresh<P: SessionPort + ?Sized>(
                 }
                 ui.consecutive_transport_failures = 0;
                 ui.sessions = sessions;
+                reconcile_list_selection(
+                    path,
+                    ui,
+                    held,
+                    selected_name.as_deref(),
+                    previous_instance.as_deref(),
+                );
             }
             // Keep the last known herd rather than blanking it: a transport
             // failure is not a report that every session vanished. See steps/021.
@@ -3246,13 +3249,6 @@ fn refresh<P: SessionPort + ?Sized>(
                 Err(probe_error) => record_daemon_probe_failure(path, ui, e, probe_error),
             },
         }
-        sync_remote_selection(
-            path,
-            ui,
-            held,
-            selected_name.as_deref(),
-            previous_instance.as_deref(),
-        );
         // Same skip as the relist above, and for the same reason: a
         // `Type`-forced wake (fast-typing tick) needs none of this, so
         // paying for it there would be the exact per-keystroke IPC cost
@@ -3345,43 +3341,59 @@ fn refresh<P: SessionPort + ?Sized>(
     Ok((cols, rows))
 }
 
-/// Reconcile a peer's ordered snapshot without changing local selection rules.
-fn sync_remote_selection<P: SessionPort + ?Sized>(
+impl Ui {
+    fn session_state(&self, name: &str, instance: Option<&str>) -> SelectedSession {
+        let freshness = if self.node_stale.is_some() || self.daemon_gone.is_some() {
+            SnapshotFreshness::Stale
+        } else {
+            SnapshotFreshness::Fresh
+        };
+        observe_summary_selection(freshness, &self.sessions, name, instance)
+    }
+}
+
+fn reconcile_list_selection<P: SessionPort + ?Sized>(
     path: &P,
     ui: &mut Ui,
     held: &mut Option<(String, P::Keys)>,
     name: Option<&str>,
     instance: Option<&str>,
 ) {
-    if path.remote_node().is_none() {
+    let Some(name) = name else {
         return;
-    }
-    use remuda_core::session_identity::{reconcile_selection, SelectionIdentity};
-    let result = reconcile_selection(
-        ui.sessions
-            .iter()
-            .map(|s| (s.name.as_str(), s.instance_id.as_deref())),
-        name,
-        instance,
-    );
-    if let Some(index) = result.index {
-        ui.selected = index;
-    }
-    match result.identity {
-        Some(SelectionIdentity::Ambiguous) => {
+    };
+    match ui.session_state(name, instance) {
+        SelectedSession::Current(index) => ui.selected = index,
+        SelectedSession::Unavailable(index) | SelectedSession::Ended(index) => {
+            ui.selected = index;
+            *held = None;
+            ui.focus = Focus::List;
+            ui.notice = Some(format!("{name}: session not available"));
+        }
+        SelectedSession::Ambiguous(index) => {
+            ui.selected = index.unwrap_or(ui.selected);
             *held = None;
             ui.focus = Focus::List;
             ui.notice = Some("duplicate session names; action refused".into());
         }
-        Some(SelectionIdentity::ChangedOrMissing) => {
+        SelectedSession::Replaced | SelectedSession::Missing => {
             *held = None;
             ui.focus = Focus::List;
             ui.notice = Some(format!(
-                "{}: session instance changed or ended; select again",
-                name.expect("classification requires a name")
+                "{name}: session instance changed or ended; select again"
             ));
         }
-        Some(SelectionIdentity::Same) | None => {}
+        SelectedSession::Unbound if path.remote_node().is_some() => {
+            let result = reconcile_selection(
+                ui.sessions
+                    .iter()
+                    .map(|row| (row.name.as_str(), row.instance_id.as_deref())),
+                Some(name),
+                instance,
+            );
+            ui.selected = result.index.unwrap_or(ui.selected);
+        }
+        SelectedSession::Stale | SelectedSession::Unbound => {}
     }
 }
 
@@ -3784,6 +3796,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             .accepts_lines()
             .then(|| pump_lines(path, &mut line_sender, &mut line_queue, &mut line_in_flight))
             .flatten();
+        ui.composer.apply_receipts(&mut line_queue);
         if let Some(event) = due {
             ui.notice = line_notice(event).or(ui.notice.take());
             force_refresh = true;
@@ -3864,13 +3877,6 @@ fn run_node_port<P: SessionPort + ?Sized>(
                         &label,
                     )
                 {
-                    if let Action::SendLine { bytes, .. } = &action {
-                        if let Ok(text) =
-                            std::str::from_utf8(bytes.strip_suffix(b"\r").unwrap_or(bytes))
-                        {
-                            ui.composer.restore_draft(text);
-                        }
-                    }
                     held = None;
                     ui.focus = Focus::List;
                     ui.notice = Some(if ambiguous {
@@ -3935,6 +3941,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             } => {
                 let notice = queue_line(
                     port,
+                    &mut ui.composer,
                     &mut line_sender,
                     &mut line_queue,
                     name,
@@ -3954,6 +3961,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
 /// Queue a composed line for NAME, or refuse it on a port that takes none.
 fn queue_line<P: SessionPort + ?Sized>(
     port: &P,
+    composer: &mut crate::cluster_tui::composer::LineComposer,
     sender: &mut crate::cluster_tui::sender::InputSender,
     queue: &mut crate::cluster_tui::queue::InputQueue,
     name: String,
@@ -3968,7 +3976,7 @@ fn queue_line<P: SessionPort + ?Sized>(
         name: name.clone(),
         instance_id,
     };
-    match sender.enqueue_line(queue, target, bytes, Instant::now()) {
+    match composer.enqueue(sender, queue, target, bytes, Instant::now()) {
         Ok(_) => format!("sending line to {name}"),
         Err(error) => format!("{name}: {error}"),
     }
@@ -4908,8 +4916,27 @@ mod composer_tests {
                 bytes: b"hello world\r".to_vec(),
             }
         );
-        assert_eq!(ui.compose_text(), "");
+        assert_eq!(
+            ui.compose_text(),
+            "hello world",
+            "the draft stays visible before ACK"
+        );
         assert_eq!(ui.composing(), Some("agent"), "the composer stays open");
+    }
+
+    #[test]
+    fn composer_never_carries_a_draft_to_a_replacement_instance() {
+        let mut ui = ui();
+        press(&mut ui, KeyCode::Char('m'));
+        type_text(&mut ui, "original draft");
+        press(&mut ui, KeyCode::Esc);
+        ui.sessions[0].instance_id = Some("replacement".into());
+        press(&mut ui, KeyCode::Char('m'));
+        assert_eq!(ui.compose_text(), "");
+        press(&mut ui, KeyCode::Esc);
+        ui.sessions[0].instance_id = Some("instance-agent".into());
+        press(&mut ui, KeyCode::Char('m'));
+        assert_eq!(ui.compose_text(), "original draft");
     }
 
     #[test]
@@ -5055,6 +5082,7 @@ mod composer_tests {
         let mut queue = crate::cluster_tui::queue::InputQueue::default();
         let notice = queue_line(
             &NoLinesPort,
+            &mut Default::default(),
             &mut sender,
             &mut queue,
             "agent".into(),
@@ -5086,6 +5114,7 @@ mod composer_tests {
         let mut queue = crate::cluster_tui::queue::InputQueue::default();
         let notice = queue_line(
             path.as_path(),
+            &mut Default::default(),
             &mut sender,
             &mut queue,
             "agent".into(),
@@ -5500,19 +5529,19 @@ mod peer_view_fit_acceptance {
             let mut ui = Ui::new(sessions, "sh", None);
             ui.focus = Focus::Session;
             let mut held = Some(("한글".into(), Keys));
-            sync_remote_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
+            reconcile_list_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
             assert!(held.is_none());
             assert!(ui.focus == Focus::List);
         }
         let mut ui = Ui::new(vec![session("한글", "old")], "sh", None);
         ui.focus = Focus::Session;
         let mut held = Some(("한글".into(), Keys));
-        sync_remote_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
+        reconcile_list_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
         assert!(held.is_some());
         assert!(ui.focus == Focus::Session);
 
         ui.sessions.push(session("한글", "new"));
-        sync_remote_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
+        reconcile_list_selection(&Peer, &mut ui, &mut held, Some("한글"), Some("old"));
         assert!(held.is_none());
         assert!(ui.focus == Focus::List);
         assert_eq!(
@@ -5522,7 +5551,7 @@ mod peer_view_fit_acceptance {
     }
 
     #[test]
-    fn remote_reconciliation_preserves_order_none_and_local_behavior() {
+    fn session_reconciliation_preserves_order_and_checks_local_identity() {
         struct Keys;
         impl super::port::KeyStream for Keys {
             fn keys(&self, _: &[u8]) -> std::io::Result<()> {
@@ -5558,13 +5587,13 @@ mod peer_view_fit_acceptance {
         );
         ui.focus = Focus::Session;
         let mut held = Some(("proof".into(), Keys));
-        sync_remote_selection(&Port(true), &mut ui, &mut held, Some("proof"), Some("old"));
+        reconcile_list_selection(&Port(true), &mut ui, &mut held, Some("proof"), Some("old"));
         assert_eq!(ui.selected, 1);
         assert!(held.is_some());
         assert!(ui.focus == Focus::Session);
         ui.sessions.push(session("proof", "old"));
         ui.selected = 0;
-        sync_remote_selection(&Port(true), &mut ui, &mut held, Some("proof"), Some("old"));
+        reconcile_list_selection(&Port(true), &mut ui, &mut held, Some("proof"), Some("old"));
         assert_eq!(
             ui.selected, 1,
             "first exact row is selected before ambiguity is reported"
@@ -5581,16 +5610,30 @@ mod peer_view_fit_acceptance {
         ui.focus = Focus::Session;
         ui.notice = Some("previous notice".into());
         held = Some(("proof".into(), Keys));
-        sync_remote_selection(&Port(true), &mut ui, &mut held, Some("proof"), None);
+        reconcile_list_selection(&Port(true), &mut ui, &mut held, Some("proof"), None);
         assert_eq!(ui.selected, 1);
         assert!(held.is_some());
         assert!(ui.focus == Focus::Session);
         assert_eq!(ui.notice.as_deref(), Some("previous notice"));
         ui.selected = 0;
-        sync_remote_selection(&Port(false), &mut ui, &mut held, Some("proof"), None);
+        reconcile_list_selection(&Port(false), &mut ui, &mut held, Some("proof"), None);
         assert_eq!(ui.selected, 0, "local selection is unchanged");
         assert!(held.is_some());
-        sync_remote_selection(&Port(true), &mut ui, &mut held, None, Some("old"));
+        ui.sessions = vec![session("other", "x"), session("proof", "old")];
+        ui.selected = 0;
+        reconcile_list_selection(&Port(false), &mut ui, &mut held, Some("proof"), Some("old"));
+        assert_eq!(
+            ui.selected, 1,
+            "local selection follows the exact instance through a reorder"
+        );
+        assert!(held.is_some());
+        ui.sessions[1] = session("proof", "replacement");
+        reconcile_list_selection(&Port(false), &mut ui, &mut held, Some("proof"), Some("old"));
+        assert!(held.is_none(), "a replacement cannot inherit the old hold");
+        assert!(ui.focus == Focus::List);
+        ui.selected = 0;
+        held = Some(("proof".into(), Keys));
+        reconcile_list_selection(&Port(true), &mut ui, &mut held, None, Some("old"));
         assert_eq!(ui.selected, 0, "missing name leaves selection unchanged");
         assert!(held.is_some());
     }

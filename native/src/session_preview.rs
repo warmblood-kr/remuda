@@ -1,7 +1,7 @@
 //! Shared, read-only session previews. A preview never grants authority to act.
 use crate::tui::SessionPort;
-use remuda_core::agent::{Cursor, StyledCell};
-use remuda_core::protocol::{expand_runs, Response};
+use remuda_core::agent::{Cursor, Size, StyledCell};
+use remuda_core::protocol::{expand_runs, Response, StyledRun};
 
 /// Compatibility applies the TUI's historical local/remote distinction.
 /// Strict requires proof of the selected instance on every node.
@@ -31,7 +31,22 @@ pub fn capture<P: SessionPort + ?Sized>(
     scrollback: usize,
     policy: IdentityPolicy,
 ) -> Result<PreviewFrame, String> {
-    match port.capture_instance(name, expected, scrollback) {
+    decode_capture(
+        port.capture_instance(name, expected, scrollback),
+        expected,
+        policy,
+        port.remote_node().is_some(),
+    )
+}
+
+/// Decode and validate a capture from a remote adapter or SessionPort.
+pub fn decode_capture(
+    response: std::io::Result<Response>,
+    expected: Option<&str>,
+    policy: IdentityPolicy,
+    remote: bool,
+) -> Result<PreviewFrame, String> {
+    match response {
         Ok(Response::StyledScreen {
             rows,
             wrapped,
@@ -41,7 +56,6 @@ pub fn capture<P: SessionPort + ?Sized>(
             instance_id,
             output_version,
         }) => {
-            let remote = port.remote_node().is_some();
             let rejected = match policy {
                 IdentityPolicy::TuiCompatible => {
                     remote && (expected.is_none() || instance_id.as_deref() != expected)
@@ -58,50 +72,7 @@ pub fn capture<P: SessionPort + ?Sized>(
                 }
                 .into());
             }
-            if policy == IdentityPolicy::Strict {
-                const MAX_ROWS: usize = 512;
-                const MAX_ROW_COLUMNS: usize = 512;
-                const MAX_CELLS: usize = 65_536;
-                const MAX_RUNS: usize = 65_536;
-                const MAX_TEXT_BYTES: usize = 262_144;
-                let mut runs = 0usize;
-                let mut bytes = 0usize;
-                let mut cells = 0usize;
-                // Older peers can omit wrapped metadata; otherwise it must
-                // describe every returned row.
-                if rows.len() > MAX_ROWS || (!wrapped.is_empty() && wrapped.len() != rows.len()) {
-                    return Err("Preview exceeds display limits".into());
-                }
-                for row in &rows {
-                    runs = runs.saturating_add(row.len());
-                    let mut columns = 0usize;
-                    for run in row {
-                        bytes = bytes.saturating_add(run.text.len());
-                        let count = run.text.chars().count();
-                        cells = cells.saturating_add(count);
-                        for ch in run.text.chars() {
-                            let width = unicode_width::UnicodeWidthChar::width(ch)
-                                .unwrap_or(1)
-                                .max(if run.wide { 2 } else { 1 });
-                            columns = columns.saturating_add(width);
-                        }
-                    }
-                    if columns > MAX_ROW_COLUMNS {
-                        return Err("Preview exceeds display limits".into());
-                    }
-                }
-                if runs > MAX_RUNS || bytes > MAX_TEXT_BYTES || cells > MAX_CELLS {
-                    return Err("Preview exceeds display limits".into());
-                }
-            }
-            let mut cells: Vec<Vec<StyledCell>> = rows.iter().map(|row| expand_runs(row)).collect();
-            if remote || policy == IdentityPolicy::Strict {
-                for row in &mut cells {
-                    for cell in row {
-                        cell.text = crate::text::strip_terminal_controls(&cell.text).into_owned();
-                    }
-                }
-            }
+            let cells = expand_preview_rows(&rows, &wrapped, policy, remote)?;
             Ok(PreviewFrame {
                 cells,
                 wrapped,
@@ -127,6 +98,77 @@ pub fn capture<P: SessionPort + ?Sized>(
         other if policy == IdentityPolicy::TuiCompatible => Err(format!("{other:?}")),
         _ => Err("Preview unavailable".into()),
     }
+}
+
+/// Bound the materialized cells before expanding any run. A hyperlink on
+/// the wire is shared by its entire run but copied into every cell.
+pub(crate) fn expand_preview_rows(
+    rows: &[Vec<StyledRun>],
+    wrapped: &[bool],
+    policy: IdentityPolicy,
+    remote: bool,
+) -> Result<Vec<Vec<StyledCell>>, &'static str> {
+    const LIMIT_ERROR: &str = "Preview exceeds display limits";
+    const MAX_CELLS: usize = Size::MAX_RESIZE_COLS as usize * Size::MAX_RESIZE_ROWS as usize;
+    const MAX_HYPERLINK_BYTES: usize = 8 * 1024 * 1024;
+    const STRICT_MAX_ROWS: usize = 512;
+    const STRICT_MAX_COLUMNS: usize = 512;
+    const STRICT_MAX_CELLS: usize = 65_536;
+    const STRICT_MAX_RUNS: usize = 65_536;
+    const STRICT_MAX_TEXT_BYTES: usize = 262_144;
+
+    let strict = policy == IdentityPolicy::Strict;
+    if rows.len() > usize::from(u16::MAX)
+        || (strict
+            && (rows.len() > STRICT_MAX_ROWS
+                || (!wrapped.is_empty() && wrapped.len() != rows.len())))
+    {
+        return Err(LIMIT_ERROR);
+    }
+    let cell_limit = if strict { STRICT_MAX_CELLS } else { MAX_CELLS };
+    let mut cells = 0usize;
+    let mut hyperlink_bytes = 0usize;
+    let mut runs = 0usize;
+    let mut bytes = 0usize;
+    for row in rows {
+        runs = runs.saturating_add(row.len());
+        let mut columns = 0usize;
+        for run in row {
+            let count = run.text.chars().count();
+            cells = cells.saturating_add(count);
+            if let Some(link) = &run.hyperlink {
+                hyperlink_bytes = hyperlink_bytes.saturating_add(count.saturating_mul(link.len()));
+            }
+            if cells > cell_limit || hyperlink_bytes > MAX_HYPERLINK_BYTES {
+                return Err(LIMIT_ERROR);
+            }
+            if strict {
+                bytes = bytes.saturating_add(run.text.len());
+                for ch in run.text.chars() {
+                    let width = unicode_width::UnicodeWidthChar::width(ch)
+                        .unwrap_or(1)
+                        .max(if run.wide { 2 } else { 1 });
+                    columns = columns.saturating_add(width);
+                }
+                if columns > STRICT_MAX_COLUMNS {
+                    return Err(LIMIT_ERROR);
+                }
+            }
+        }
+        if strict && (runs > STRICT_MAX_RUNS || bytes > STRICT_MAX_TEXT_BYTES) {
+            return Err(LIMIT_ERROR);
+        }
+    }
+    let mut cells: Vec<Vec<StyledCell>> = rows.iter().map(|row| expand_runs(row)).collect();
+    if remote || strict {
+        for cell in cells.iter_mut().flatten() {
+            if let std::borrow::Cow::Owned(text) = crate::text::strip_terminal_controls(&cell.text)
+            {
+                cell.text = text;
+            }
+        }
+    }
+    Ok(cells)
 }
 
 #[cfg(test)]
@@ -322,6 +364,39 @@ mod tests {
             .iter()
             .all(|cell| cell.text == "界" && cell.wide));
     }
+    #[test]
+    fn every_preview_policy_bounds_expanded_hyperlink_metadata() {
+        let mut linked = run(&"x".repeat(256), false);
+        linked.hyperlink = Some(format!("https://example.com/{}", "x".repeat(16 * 1024)));
+        let cursor = Cursor {
+            row: 0,
+            col: 0,
+            visible: false,
+        };
+        let oversized = frame(
+            true,
+            Some("one"),
+            vec![vec![linked.clone()], vec![linked.clone()]],
+            vec![],
+            cursor,
+        );
+        assert!(serde_json::to_vec(&oversized.response).unwrap().len() < 64 * 1024);
+        let normal_url = "https://example.com/project";
+        linked.hyperlink = Some(normal_url.into());
+        let normal = frame(true, Some("one"), vec![vec![linked]], vec![], cursor);
+        for policy in [IdentityPolicy::Strict, IdentityPolicy::TuiCompatible] {
+            let check = |port| capture(port, "session", Some("one"), 0, policy);
+            assert!(
+                matches!(check(&oversized), Err(error) if error == "Preview exceeds display limits")
+            );
+            let cells = check(&normal).unwrap().cells;
+            assert_eq!(cells[0].len(), 256);
+            assert!(cells[0]
+                .iter()
+                .all(|cell| cell.hyperlink.as_deref() == Some(normal_url)));
+        }
+    }
+
     #[test]
     fn strict_filters_local_controls_and_rejects_oversize() {
         let frame = strict(&plain(false, Some("one"), "a\u{1b}b")).unwrap();

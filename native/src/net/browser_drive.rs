@@ -39,6 +39,14 @@ pub struct DriveListing {
     pub next: Option<String>,
 }
 
+impl DriveListing {
+    pub fn append_page(&mut self, next: Self) {
+        self.entries.extend(next.entries);
+        self.complete = next.complete;
+        self.next = next.next;
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DriveChunk {
     pub revision: String,

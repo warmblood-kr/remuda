@@ -1947,36 +1947,8 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     if let Some(payload) = payload.strip_prefix(super::join::CLIENT_TERMINAL_SCREEN) {
-        let can_read = || {
-            state.join_tokens.client_may_send_terminal_input(key)
-                || paired_operator_may_read(state, key)
-        };
-        let reply = if !can_read() {
-            Response::error("Pair with a new invitation to open terminals.")
-        } else if let Ok(target) =
-            serde_json::from_slice::<super::join::ClientTerminalTarget>(payload)
-        {
-            let request = Request::Sync {
-                name: target.name,
-                instance_id: Some(target.instance_id),
-                since: 0,
-                timeout_ms: 0,
-            };
-            if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
-                let reply = client_workspace_request(&target.node, &request, key, dispatch);
-                if can_read() {
-                    reply
-                } else {
-                    Response::error("terminal access was revoked")
-                }
-            } else {
-                Response::RateLimited
-            }
-        } else {
-            Response::error("invalid terminal selection")
-        };
-        let encoded = serde_json::to_vec(&reply).unwrap_or_default();
-        return Some(encoded);
+        let reply = client_terminal_read_reply(state, key, peer_fp, payload, dispatch);
+        return Some(serde_json::to_vec(&reply).unwrap_or_default());
     }
     if let Some(payload) = payload.strip_prefix(super::join::CLIENT_SESSION_FILE) {
         let reply = if !paired_client_may_read_documents(state, key) {
@@ -2023,6 +1995,57 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     None
+}
+
+fn client_terminal_read_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    use super::join::{ClientTerminalRead, INVALID_TERMINAL_SELECTION};
+    let can_read = || {
+        state.join_tokens.client_may_send_terminal_input(key)
+            || paired_operator_may_read(state, key)
+    };
+    if !can_read() {
+        return Response::error("Pair with a new invitation to open terminals.");
+    }
+    let Ok(read) = serde_json::from_slice::<ClientTerminalRead>(payload) else {
+        return Response::error(INVALID_TERMINAL_SELECTION);
+    };
+    let (target, request) = match read {
+        ClientTerminalRead::Sync(target) => {
+            let request = Request::Sync {
+                name: target.name.clone(),
+                instance_id: Some(target.instance_id.clone()),
+                since: 0,
+                timeout_ms: 0,
+            };
+            (target, request)
+        }
+        ClientTerminalRead::Capture(capture) => {
+            let request = Request::CaptureStyled {
+                name: capture.target.name.clone(),
+                scrollback: capture.scrollback.min(10_000),
+            };
+            (capture.target, request)
+        }
+    };
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return Response::RateLimited;
+    };
+    let reply = client_workspace_request(&target.node, &request, key, dispatch);
+    if !can_read() {
+        return Response::error("terminal access was revoked");
+    }
+    if let Response::StyledScreen { instance_id, .. } = &reply {
+        if target.instance_id.is_empty() || instance_id.as_deref() != Some(&target.instance_id) {
+            return Response::WrongInstance;
+        }
+    }
+    reply
 }
 
 fn client_terminal_input_reply(
@@ -2246,7 +2269,7 @@ fn client_cluster_sessions_reply(
 
 fn encode_client_cluster_sessions(response: super::join::ClientClusterSessionsReply) -> Vec<u8> {
     use super::join::ClientClusterSessionsReply;
-    // The pairing client uses a single-frame HTTP response with its own byte cap.
+    // Leave headroom for paired clients that only accept a single response frame.
     const LIMIT: usize = 60 * 1024;
     let ClientClusterSessionsReply::Nodes(mut nodes) = response else {
         return serde_json::to_vec(&response).unwrap_or_default();
