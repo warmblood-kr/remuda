@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::references::{Graph, Kind};
 use crate::Result;
@@ -21,6 +21,11 @@ pub(crate) fn write(graph: &Graph, out: &Path, focus: Option<&str>, images: bool
     json.flush()?;
     write_references(graph, out)?;
     write_modules(graph, out)?;
+    let engine = if images && focus.is_none() && supports_sfdp() {
+        "sfdp"
+    } else {
+        "dot"
+    };
     for (name, kind) in [("internal", Kind::Internal), ("external", Kind::ThirdParty)] {
         let graph_file = if focus.is_some() {
             format!("{name}-focus")
@@ -30,10 +35,12 @@ pub(crate) fn write(graph: &Graph, out: &Path, focus: Option<&str>, images: bool
         let dot_file = out.join(format!("{graph_file}.dot"));
         fs::write(&dot_file, dot(graph, &kind, focus))?;
         if images {
-            let engine = if focus.is_some() { "dot" } else { "sfdp" };
             for format in ["svg", "png"] {
                 let mut dot = Command::new("dot");
                 dot.arg(format!("-K{engine}")).arg(format!("-T{format}"));
+                if engine == "dot" && focus.is_none() {
+                    dot.args(["-Gnslimit=2", "-Gnslimit1=2", "-Gmclimit=0.1"]);
+                }
                 if format == "png" {
                     dot.args(["-Gsize=28,28", "-Gdpi=120"]);
                 }
@@ -56,6 +63,14 @@ pub(crate) fn write(graph: &Graph, out: &Path, focus: Option<&str>, images: bool
         }
     }
     Ok(())
+}
+
+fn supports_sfdp() -> bool {
+    Command::new("dot")
+        .args(["-Ksfdp", "-Tsvg"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|result| result.status.success())
 }
 
 fn write_references(graph: &Graph, out: &Path) -> Result<()> {
