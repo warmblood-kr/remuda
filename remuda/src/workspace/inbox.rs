@@ -122,6 +122,7 @@ pub struct Recipient {
     pub role: RecipientRole,
     pub address: Sender,
     pub is_read: Option<bool>,
+    pub delivery: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]

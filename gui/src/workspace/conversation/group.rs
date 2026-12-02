@@ -289,6 +289,12 @@ pub(super) fn message_actions(
                             Some(false) => " · unread",
                             None => "",
                         };
+                        let delivery = match recipient.delivery.as_deref() {
+                            Some("queued") => " · queued",
+                            Some("accepted") => " · delivered",
+                            Some("rejected") => " · rejected",
+                            _ => "",
+                        };
                         let address = &recipient.address;
                         let address = address
                             .host
@@ -298,7 +304,7 @@ pub(super) fn message_actions(
                                 || address.alias.clone(),
                                 |host| format!("{host}/{}", address.alias),
                             );
-                        div().child(format!("{role} {address}{read}"))
+                        div().child(format!("{role} {address}{delivery}{read}"))
                     })),
             )
         })
