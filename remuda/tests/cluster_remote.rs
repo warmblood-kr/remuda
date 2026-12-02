@@ -3529,6 +3529,141 @@ fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
     ipad_operator_standby_case(false, true);
 }
 
+#[test]
+#[allow(clippy::too_many_lines)] // Gateway admission, same-home fallback and denials share one fixture.
+fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
+    use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
+    use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
+    use remuda_core::WallClock;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut primary = Node::start("inbox-issuer");
+    let standby = Node::start("inbox-standby");
+    let mut home = Node::start("inbox-home");
+    admit_nodes(&[&primary, &standby, &home]);
+    let primary_listener = Listener::start(&primary);
+    let standby_listener = Listener::start(&standby);
+    let home_listener = Listener::start(&home);
+    point_client_at(&primary, &standby, &standby_listener);
+    point_client_at(&primary, &home, &home_listener);
+    point_client_at(&standby, &home, &home_listener);
+    let private = |node: &Node, file: &str, bytes: &[u8]| {
+        let path = node.state.join("remuda/cluster").join(file);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    private(&standby, "operator-grant-writer", &primary.public);
+    let invited = primary
+        .command()
+        .args([
+            "cluster",
+            "invite",
+            "--standby",
+            &standby.fingerprint(),
+            "--addr",
+            &primary_listener.address.to_string(),
+            "--terminal",
+            "--documents",
+        ])
+        .output()
+        .unwrap();
+    assert!(invited.status.success(), "{invited:?}");
+    let invite =
+        OperatorJoinLine::decode(std::str::from_utf8(&invited.stdout).unwrap().trim()).unwrap();
+    let device = browser_test_key();
+    let key = &device.private;
+    let device_fp = remuda::cluster::identity::encoding::fingerprint(&device.public);
+    let lease = join::pair_operator(
+        &invite,
+        &primary.fingerprint(),
+        key,
+        SystemWallClock::new().unix_seconds() as i64,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(lease.terminal_input && lease.documents);
+    let profile = || PairedProfile {
+        address: primary_listener.address,
+        issuer: primary.fingerprint(),
+        issuer_key: primary.public.as_slice().try_into().unwrap(),
+        standby: Some(lease.clone()),
+        standby_fingerprint: Some(standby.fingerprint()),
+    };
+    let key_for_client = key.clone();
+    let client = PairedConnection::new(profile(), Arc::new(SystemWallClock::new()), move || {
+        Ok(zeroize::Zeroizing::new(key_for_client.clone()))
+    });
+    let unknown = PairedConnection::new(profile(), Arc::new(SystemWallClock::new()), move || {
+        Ok(zeroize::Zeroizing::new(browser_test_key().private))
+    });
+    let source = home.fingerprint();
+    let list = |client: &PairedConnection, target: &str| {
+        client.inbox_list(target, "butler".into(), "exact-instance".into(), Some(7))
+    };
+    let denied = |result: std::io::Result<Response>| {
+        assert!(
+            matches!(&result, Ok(Response::Error(reason)) if reason.contains("operator inbox access denied")),
+            "{result:?}"
+        );
+    };
+    denied(list(&client, &source));
+
+    let routes =
+        serde_json::to_vec(&serde_json::json!({"routes": {(&device_fp): source}})).unwrap();
+    private(&primary, "operator-inbox.json", &routes);
+    private(&standby, "operator-inbox.json", &routes);
+    denied(list(&client, &source));
+    let installed = home
+        .command()
+        .args([
+            "-e",
+            r#"
+        remuda._butler_paired_inbox = function(request, mailbox_id)
+            assert(remuda.caller().kind == "paired_inbox")
+            assert(request.kind == "list" and request.session == "butler")
+            assert(request.instance_id == "exact-instance" and request.after_seq == 7)
+            assert(mailbox_id == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            return { thread_id = "authorized-home-only" }
+        end
+    "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    let grant = |gateways: Vec<String>| {
+        serde_json::to_vec(&serde_json::json!({
+        "mailboxes": {(&device_fp): {"mailbox_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "gateways": gateways}}
+    })).unwrap()
+    };
+    private(
+        &home,
+        "operator-inbox.json",
+        &grant(vec![standby.fingerprint()]),
+    );
+    // The issuer is still available. Its denial does not fall through to standby.
+    denied(list(&client, &source));
+    private(
+        &home,
+        "operator-inbox.json",
+        &grant(vec![primary.fingerprint(), standby.fingerprint()]),
+    );
+    let expected = Response::Value(r#"{"thread_id":"authorized-home-only"}"#.into());
+    assert_eq!(list(&client, &source).unwrap(), expected);
+    denied(list(&client, &standby.fingerprint()));
+    denied(list(&unknown, &source));
+    primary.stop_daemon();
+    assert_eq!(list(&client, &source).unwrap(), expected);
+    private(&home, "operator-inbox.json", b"{}");
+    denied(list(&client, &source));
+    private(
+        &home,
+        "operator-inbox.json",
+        &grant(vec![standby.fingerprint()]),
+    );
+    home.stop_daemon();
+    assert!(!matches!(list(&client, &source), Ok(Response::Value(_))));
+}
+
 // Keep issuance, outage, the selected operation and the final revocation in one fixture.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 fn ipad_operator_standby_case(terminal: bool, documents: bool) {
@@ -6903,7 +7038,9 @@ fn local_operator_and_registered_session_share_a_durable_mail_thread() {
     assert_eq!(reply_item["thread_id"], id);
     assert_eq!(reply_item["in_reply_to"], id);
     assert_eq!(reply_item["is_read"], false);
-    let read = json(request(InboxOp::Open { message_id: reply_id.into() }));
+    let read = json(request(InboxOp::Open {
+        message_id: reply_id.into(),
+    }));
     assert_eq!(read["is_read"], true);
     let follow_up = |instance_id| {
         request(InboxOp::Reply {

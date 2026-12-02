@@ -2,4 +2,5 @@
 
 pub mod browser;
 pub mod grant;
+pub(crate) mod inbox;
 pub mod pairing;

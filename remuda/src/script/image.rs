@@ -233,9 +233,10 @@ enum JobKind {
         allow_pending: bool,
         caller: CallerContext,
     },
-    LocalOperatorInbox {
+    OperatorInbox {
         operation: InboxOp,
         caller: CallerContext,
+        mailbox: Option<String>,
         _permit: InboxPermit,
     },
     RenderSessionView {
@@ -302,6 +303,7 @@ pub(crate) struct CallerContext {
 pub(crate) enum CallerKind {
     Session,
     Outside,
+    PairedInbox,
     Unknown,
 }
 
@@ -872,6 +874,30 @@ impl Image {
         if !matches!(caller.kind, CallerKind::Outside) {
             return Err("workspace inbox requires the local operator".into());
         }
+        self.operator_inbox(operation, caller, None)
+    }
+
+    pub(crate) fn paired_inbox_list(
+        &self,
+        operation: InboxOp,
+        mailbox: String,
+    ) -> Result<String, String> {
+        if !matches!(operation, InboxOp::List { .. }) {
+            return Err("paired inbox requires a list operation".into());
+        }
+        let caller = CallerContext {
+            kind: CallerKind::PairedInbox,
+            ..CallerContext::default()
+        };
+        self.operator_inbox(operation, caller, Some(mailbox))
+    }
+
+    fn operator_inbox(
+        &self,
+        operation: InboxOp,
+        caller: CallerContext,
+        mailbox: Option<String>,
+    ) -> Result<String, String> {
         script::inbox::validate(&operation)?;
         self.inbox_jobs
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -881,9 +907,10 @@ impl Image {
         let (reply, answer) = channel();
         self.jobs
             .send(Job {
-                kind: JobKind::LocalOperatorInbox {
+                kind: JobKind::OperatorInbox {
                     operation,
                     caller,
+                    mailbox,
                     _permit: InboxPermit(Arc::clone(&self.inbox_jobs)),
                 },
                 reply: Some(reply),
@@ -986,13 +1013,16 @@ fn process_job(
                     answer
                 }
             }
-            JobKind::LocalOperatorInbox {
+            JobKind::OperatorInbox {
                 operation,
                 caller: request_caller,
+                mailbox,
                 ..
             } => {
                 *caller.borrow_mut() = request_caller.clone();
-                let result = budget.run(lua, || script::inbox::run_local(lua, operation));
+                let result = budget.run(lua, || {
+                    script::inbox::run(lua, operation, mailbox.as_deref())
+                });
                 *caller.borrow_mut() = CallerContext::default();
                 result
             }
@@ -1061,6 +1091,7 @@ fn process_job(
                 let kind = match &caller.kind {
                     CallerKind::Session => "session",
                     CallerKind::Outside => "outside",
+                    CallerKind::PairedInbox => "paired_inbox",
                     CallerKind::Unknown => "unknown",
                 };
                 Ok(format!(

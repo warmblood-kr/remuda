@@ -143,6 +143,34 @@ impl PairedConnection {
         self.route().primary_label
     }
 
+    /// List a mailbox at its configured home, even when the ingress changes.
+    pub fn inbox_list(
+        &self,
+        home: &str,
+        session: String,
+        instance_id: String,
+        after_seq: Option<u64>,
+    ) -> io::Result<Response> {
+        let request = super::inbox::ListRequest {
+            home,
+            operation: remuda_core::workspace::inbox::InboxOp::List {
+                session,
+                instance_id,
+                after_seq,
+            },
+        };
+        self.exchange(|exchange| {
+            join::operator_inbox_list(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                &request,
+                exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
     /// Apply only the authenticated catalog's issuer row. Return whether the
     /// primary changed, so a view can invalidate its prior local selection.
     pub fn observe_primary(&self, node: &ClientNodeSessions) -> bool {

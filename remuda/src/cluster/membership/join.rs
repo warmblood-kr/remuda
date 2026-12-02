@@ -254,6 +254,27 @@ fn is_screen_transport_failure(error: &io::Error) -> bool {
     }
 }
 
+/// The home address in the payload remains fixed when retrying via standby.
+pub(in crate::cluster) fn operator_inbox_list(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    request: &crate::cluster::operator::inbox::ListRequest<'_>,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    let mut payload = crate::cluster::operator::inbox::CLIENT.to_vec();
+    serde_json::to_writer(&mut payload, request)?;
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        let reply = workspace_exchange(address, key, initiator_private, now, &payload)?;
+        serde_json::from_slice(&reply).map_err(io::Error::other)
+    })
+    .map(|(reply, _)| reply)
+}
+
 pub(in crate::cluster) const CLIENT_WORKSPACE_DOCUMENT: &[u8] =
     b"remuda-operator-workspace-document-v1\n";
 

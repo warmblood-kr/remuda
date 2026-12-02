@@ -50,15 +50,23 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     }
 }
 
-pub(super) fn run_local(lua: &Lua, operation: &InboxOp) -> mlua::Result<String> {
+pub(super) fn run(lua: &Lua, operation: &InboxOp, mailbox: Option<&str>) -> mlua::Result<String> {
     let remuda: Table = lua.globals().get("remuda")?;
-    let hook: Option<Function> = remuda.get("_butler_operator_mail")?;
+    let name = if mailbox.is_some() {
+        "_butler_paired_inbox"
+    } else {
+        "_butler_operator_mail"
+    };
+    let hook: Option<Function> = remuda.get(name)?;
     let hook = hook.ok_or_else(|| mlua::Error::runtime("Butler workspace inbox is unavailable"))?;
     let json: Table = remuda.get("json")?;
     let decode: Function = json.get("decode")?;
     let encode: Function = json.get("encode")?;
     let input = serde_json::to_string(operation).map_err(mlua::Error::external)?;
     let request: Table = decode.call(input)?;
-    let result: Table = hook.call(request)?;
+    let result: Table = match mailbox {
+        Some(id) => hook.call((request, id))?,
+        None => hook.call(request)?,
+    };
     encode.call((Value::Table(result), Value::Nil))
 }

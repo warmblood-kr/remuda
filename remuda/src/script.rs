@@ -1069,6 +1069,7 @@ fn caller_binding(
             let kind = match caller.kind {
                 crate::script::image::CallerKind::Session => "session",
                 crate::script::image::CallerKind::Outside => "outside",
+                crate::script::image::CallerKind::PairedInbox => "paired_inbox",
                 crate::script::image::CallerKind::Unknown => "unknown",
             };
             value.set("kind", kind)?;
