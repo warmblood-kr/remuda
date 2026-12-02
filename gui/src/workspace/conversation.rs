@@ -1,11 +1,19 @@
 //! The conversation view of the current workspace selection.
 
 pub(super) mod inbox;
+#[cfg(test)]
+mod tests;
 
 use super::{session_tree::action_button, LocalGui, Selection};
 use crate::theme::theme;
-use gpui::{div, prelude::*, rgb, Context, FocusHandle, ScrollHandle, Window};
-use gpui_kit::base::ScrollbarMode;
+use gpui::{
+    div, prelude::*, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, ScrollHandle,
+    Window,
+};
+use gpui_kit::base::{
+    input::{Textarea, TextareaState},
+    ScrollbarMode,
+};
 use inbox::{Inbox, Message, NativeInbox, Page, Request, ResultPage};
 use std::{
     collections::HashMap,
@@ -26,11 +34,14 @@ pub(super) struct WorkspaceConversation {
 }
 
 struct Conversation {
+    editor: Entity<TextareaState>,
     scroll: ScrollHandle,
     page: Option<Page>,
     opened: Option<Message>,
+    reply_to: Option<Message>,
     next_refresh: Instant,
     notice: Option<String>,
+    unconfirmed: bool,
 }
 
 impl WorkspaceConversation {
@@ -66,16 +77,25 @@ impl WorkspaceConversation {
         self.visible && self.supports(selection)
     }
 
-    fn ensure(&mut self, selection: &Selection) {
-        self.drafts
-            .entry(selection.clone())
-            .or_insert_with(|| Conversation {
+    fn ensure(&mut self, selection: &Selection, window: &mut Window, cx: &mut App) {
+        self.drafts.entry(selection.clone()).or_insert_with(|| {
+            crate::widgets::init_kit(cx);
+            Conversation {
+                editor: cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(2, 6)
+                        .placeholder("Write a message")
+                        .submit_on_enter(false)
+                }),
                 scroll: ScrollHandle::new(),
                 page: None,
                 opened: None,
+                reply_to: None,
                 next_refresh: Instant::now(),
                 notice: None,
-            });
+                unconfirmed: false,
+            }
+        });
     }
 
     fn request(&mut self, selection: &Selection, request: Request) {
@@ -95,29 +115,40 @@ impl WorkspaceConversation {
         let reply = self.replies.0.clone();
         std::thread::spawn(move || {
             let result = request.execute(&*inbox, &selection);
-            let _ = reply.send((selection, result));
+            let _ = reply.send((selection, request, result));
         });
     }
 
-    fn tick(&mut self, selection: Option<&Selection>) {
-        if let Ok((target, result)) = self.replies.1.try_recv() {
+    fn tick(&mut self, selection: Option<&Selection>, window: &mut Window, cx: &mut App) {
+        if let Ok((target, request, result)) = self.replies.1.try_recv() {
             self.pending = false;
             if let Some(conversation) = self.drafts.get_mut(&target) {
-                conversation.complete(result);
+                conversation.complete(request, result, window, cx);
             }
         }
         let Some(selection) = selection.filter(|selection| self.is_visible(Some(selection))) else {
             return;
         };
-        self.ensure(selection);
-        if Instant::now() >= self.drafts[selection].next_refresh {
-            self.request(selection, Request::Page);
+        self.ensure(selection, window, cx);
+        let state = &self.drafts[selection];
+        if Instant::now() >= state.next_refresh {
+            self.request(selection, state.refresh());
         }
     }
 }
 
 impl Conversation {
-    fn complete(&mut self, result: Result<inbox::Reply, String>) {
+    fn refresh(&self) -> Request {
+        Request::Page
+    }
+
+    fn complete(
+        &mut self,
+        request: Request,
+        result: Result<inbox::Reply, inbox::Failure>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         self.next_refresh = Instant::now() + Duration::from_secs(4);
         match result {
             Ok(inbox::Reply::Page(page)) => {
@@ -133,7 +164,26 @@ impl Conversation {
                 }
                 self.opened = Some(message);
             }
-            Err(error) => self.notice = Some(error),
+            Ok(inbox::Reply::Sent) => {
+                if let Request::Send { text, .. } = request {
+                    self.editor.update(cx, |editor, cx| {
+                        if editor.value().as_ref() == text
+                            && editor.marked_text_range(window, cx).is_none()
+                        {
+                            editor.set_value("", window, cx);
+                        }
+                    });
+                }
+                self.reply_to = None;
+                self.notice = Some("Message sent".into());
+                self.next_refresh = Instant::now();
+            }
+            Err(error) => {
+                if !self.unconfirmed {
+                    self.notice = Some(error.message);
+                }
+                self.unconfirmed |= matches!(request, Request::Send { .. }) && error.uncertain;
+            }
         }
     }
 }
@@ -166,16 +216,16 @@ impl LocalGui {
         if let Some(documents) = &self.documents {
             documents.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
-        self.tick_conversation();
+        self.tick_conversation(window, cx);
         cx.notify();
     }
 
-    pub(super) fn tick_conversation(&mut self) {
+    pub(super) fn tick_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self
             .selection
             .as_ref()
             .filter(|selection| !self.showing_node_details() && self.selection_current(selection));
-        self.conversation.tick(selection);
+        self.conversation.tick(selection, window, cx);
     }
 
     fn conversation_action(&mut self, request: Request, cx: &mut Context<Self>) {
@@ -185,11 +235,43 @@ impl LocalGui {
             .filter(|selection| self.showing_conversation() && self.selection_current(selection))
         {
             if let Some(state) = self.conversation.drafts.get_mut(selection) {
-                state.notice = None;
+                if !state.unconfirmed {
+                    state.notice = None;
+                }
             }
             self.conversation.request(selection, request);
             cx.notify();
         }
+    }
+
+    fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .selection
+            .as_ref()
+            .and_then(|key| self.conversation.drafts.get(key))
+        else {
+            return;
+        };
+        let text = state.editor.read(cx).value().to_string();
+        if state.unconfirmed
+            || text.trim().is_empty()
+            || text.len() > 64 * 1024
+            || state.editor.update(cx, |editor, cx| {
+                editor.marked_text_range(window, cx).is_some()
+            })
+        {
+            return;
+        }
+        self.conversation_action(
+            Request::Send {
+                text,
+                reply_to: state
+                    .reply_to
+                    .as_ref()
+                    .map(|message| message.message_id.clone()),
+            },
+            cx,
+        );
     }
 
     pub(super) fn conversation_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -212,24 +294,116 @@ impl LocalGui {
             .gap_2()
             .when(state.is_none(), |pane| pane.child("Loading conversation…"))
             .when_some(state, |pane, state| {
-                pane.child(
-                    action_button("conversation-refresh", "Refresh", false)
-                        .disabled(busy || !current)
-                        .on_click(
-                            cx.listener(|gui, _, _, cx| gui.conversation_action(Request::Page, cx)),
-                        ),
-                )
-                .child(conversation_messages(state, busy || !current, cx))
-                .when_some(state.notice.as_ref(), |pane, notice| {
-                    pane.child(
+                pane.child(conversation_toolbar(state, busy || !current, cx))
+                    .child(conversation_messages(state, busy || !current, cx))
+                    .when_some(state.reply_to.as_ref(), |pane, parent| {
+                        pane.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .child(format!("Replying to {}", parent.subject)),
+                                )
+                                .child(
+                                    action_button("conversation-new-message", "New message", false)
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(state) =
+                                                this.selection.as_ref().and_then(|key| {
+                                                    this.conversation.drafts.get_mut(key)
+                                                })
+                                            {
+                                                state.reply_to = None;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        )
+                    })
+                    .when_some(state.notice.as_ref(), |pane, notice| {
+                        pane.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme().muted))
+                                .child(notice.clone()),
+                        )
+                    })
+                    .when(state.unconfirmed, |pane| {
+                        pane.child(
+                            action_button(
+                                "conversation-acknowledge",
+                                "I checked the conversation",
+                                false,
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(state) = this
+                                    .selection
+                                    .as_ref()
+                                    .and_then(|key| this.conversation.drafts.get_mut(key))
+                                {
+                                    state.unconfirmed = false;
+                                    state.notice = None;
+                                    cx.notify();
+                                }
+                            })),
+                        )
+                    })
+                    .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(theme().muted))
-                            .child(notice.clone()),
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("conversation-draft")
+                                    .debug_selector(|| "conversation-draft".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .bg(rgb(theme().input))
+                                    .child(Textarea::new(&state.editor)),
+                            )
+                            .child(
+                                action_button(
+                                    "conversation-send",
+                                    if state.reply_to.is_some() {
+                                        "Send reply"
+                                    } else {
+                                        "Send"
+                                    },
+                                    true,
+                                )
+                                .disabled(busy || !current || state.unconfirmed)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.send_conversation(window, cx),
+                                )),
+                            ),
                     )
-                })
             })
     }
+}
+
+fn conversation_toolbar(
+    state: &Conversation,
+    disabled: bool,
+    cx: &mut Context<LocalGui>,
+) -> impl IntoElement {
+    let request = state.refresh();
+    div().flex().gap_2().child(
+        action_button("conversation-refresh", "Refresh", false)
+            .disabled(disabled)
+            .on_click(
+                cx.listener(move |gui, _, _, cx| gui.conversation_action(request.clone(), cx)),
+            ),
+    )
 }
 
 fn conversation_messages(
@@ -247,7 +421,12 @@ fn conversation_messages(
         .track_scroll(&state.scroll)
         .when_some(state.page.as_ref(), |list, page| {
             list.when(page.messages.is_empty(), |list| {
-                list.child("No messages yet")
+                list.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme().muted))
+                        .child("No messages yet"),
+                )
             })
             .children(page.messages.iter().map(|message| {
                 let id = message.message_id.clone();
@@ -256,6 +435,10 @@ fn conversation_messages(
                     .as_ref()
                     .filter(|opened| opened.message_id == id);
                 div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap_1()
                     .p_2()
                     .border_b_1()
                     .border_color(rgb(theme().divider))
@@ -264,6 +447,7 @@ fn conversation_messages(
                             .flex()
                             .items_start()
                             .gap_2()
+                            .min_w_0()
                             .child(
                                 div()
                                     .flex_1()
@@ -296,6 +480,29 @@ fn conversation_messages(
                                         gui.conversation_action(Request::Open(id.clone()), cx)
                                     },
                                 )),
+                            )
+                            .when_some(
+                                opened.filter(|message| message.can_reply()),
+                                |header, message| {
+                                    let message = message.clone();
+                                    header.child(
+                                        action_button("conversation-reply", "Reply", false)
+                                            .disabled(disabled)
+                                            .on_click(cx.listener(move |gui, _, window, cx| {
+                                                if let Some(state) =
+                                                    gui.selection.as_ref().and_then(|key| {
+                                                        gui.conversation.drafts.get_mut(key)
+                                                    })
+                                                {
+                                                    state.reply_to = Some(message.clone());
+                                                    state.editor.update(cx, |editor, cx| {
+                                                        editor.focus(window, cx)
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                },
                             ),
                     )
                     .when_some(opened, |row, message| {

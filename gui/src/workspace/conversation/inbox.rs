@@ -33,6 +33,10 @@ impl Inbox for NativeInbox {
 pub(super) enum Request {
     Page,
     Open(String),
+    Send {
+        text: String,
+        reply_to: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -50,32 +54,62 @@ pub(super) struct Message {
     pub(super) created_at: String,
     pub(super) text: String,
     pub(super) is_read: bool,
+    pub(super) receipt_of: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Sender {
     pub(super) alias: String,
+    pub(super) kind: Option<String>,
 }
 
 impl Message {
     pub(super) fn is_reply(&self) -> bool {
         self.in_reply_to.is_some() && self.message_id != self.thread_id
     }
+
+    pub(super) fn can_reply(&self) -> bool {
+        self.from.kind.as_deref() != Some("operator") && self.receipt_of.is_none()
+    }
 }
 
 pub(super) enum Reply {
     Page(Page),
     Opened(Message),
+    Sent,
 }
 
-pub(super) type ResultPage = (Selection, Result<Reply, String>);
+pub(super) struct Failure {
+    pub(super) message: String,
+    pub(super) uncertain: bool,
+}
+
+impl Failure {
+    fn unknown(request: &Request) -> Self {
+        if matches!(request, Request::Send { .. }) {
+            Self {
+                message:
+                    "Delivery unconfirmed. Draft kept. Check the conversation before sending again."
+                        .into(),
+                uncertain: true,
+            }
+        } else {
+            Self {
+                message: "Could not load the conversation from Butler.".into(),
+                uncertain: false,
+            }
+        }
+    }
+}
+
+pub(super) type ResultPage = (Selection, Request, Result<Reply, Failure>);
 
 impl Request {
     pub(super) fn execute(
         &self,
         inbox: &dyn Inbox,
         selection: &Selection,
-    ) -> Result<Reply, String> {
+    ) -> Result<Reply, Failure> {
         let session = &selection.name;
         let instance = &selection.instance;
         let command = match self {
@@ -87,22 +121,50 @@ impl Request {
             Self::Open(message_id) => InboxOp::Open {
                 message_id: message_id.clone(),
             },
+            Self::Send {
+                text,
+                reply_to: None,
+            } => InboxOp::Send {
+                session: session.clone(),
+                instance_id: instance.clone(),
+                text: text.clone(),
+                subject: None,
+            },
+            Self::Send {
+                text,
+                reply_to: Some(parent),
+            } => InboxOp::Reply {
+                session: session.clone(),
+                instance_id: instance.clone(),
+                message_id: parent.clone(),
+                text: text.clone(),
+            },
         };
-        let unavailable = || "Could not load the conversation from Butler.".to_owned();
         match inbox.request(selection, command) {
-            Ok(Response::Value(json)) => self.decode(&json).ok_or_else(unavailable),
-            Ok(Response::Error(message)) => Err(message),
-            _ => Err(unavailable()),
+            Ok(Response::Value(json)) => self.decode(&json).ok_or_else(|| Failure::unknown(self)),
+            Ok(Response::Error(message)) => Err(Failure {
+                message,
+                uncertain: false,
+            }),
+            _ => Err(Failure::unknown(self)),
         }
     }
 
     fn decode(&self, json: &str) -> Option<Reply> {
+        #[derive(Deserialize)]
+        struct Sent {
+            message_id: String,
+        }
         match self {
             Self::Page => serde_json::from_str(json).ok().map(Reply::Page),
             Self::Open(id) => serde_json::from_str::<Message>(json)
                 .ok()
                 .filter(|message| &message.message_id == id)
                 .map(Reply::Opened),
+            Self::Send { .. } => serde_json::from_str::<Sent>(json)
+                .ok()
+                .filter(|receipt| !receipt.message_id.is_empty())
+                .map(|_| Reply::Sent),
         }
     }
 }

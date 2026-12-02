@@ -697,7 +697,7 @@ impl LocalGui {
             documents.update(cx, |docs, cx| docs.tick(window, cx));
         }
         self.drain();
-        self.tick_conversation();
+        self.tick_conversation(window, cx);
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
         let offline = self.selected_peer_offline();
