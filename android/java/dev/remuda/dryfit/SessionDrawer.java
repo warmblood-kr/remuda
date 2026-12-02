@@ -48,6 +48,7 @@ final class SessionDrawer {
         dialog.show();
         Window window = dialog.getWindow();
         if (window != null) {
+            activity.styleSystemBars(window);
             int available = activity.getResources().getDisplayMetrics().widthPixels;
             window.setLayout(Math.min(dip(350), available * 86 / 100),
                     WindowManager.LayoutParams.MATCH_PARENT);

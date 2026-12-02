@@ -1,13 +1,19 @@
 package dev.remuda.dryfit;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.TypedValue;
+import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -33,6 +39,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        styleSystemBars(getWindow());
         store = new PairingStore(this);
         if (store.hasProfile()) {
             run("Restoring cluster…", () -> {
@@ -121,15 +128,17 @@ public final class MainActivity extends Activity {
 
     static Object value(String json) throws Exception {
         JSONObject reply = new JSONObject(json);
-        if (reply.has("error")) throw new WorkspaceFailure(reply.optBoolean("uncertain", true));
+        if (reply.has("error")) {
+            throw new WorkspaceFailure(reply.getString("error"), reply.optBoolean("uncertain", true));
+        }
         return reply.get("value");
     }
 
     static final class WorkspaceFailure extends IOException {
         final boolean uncertain;
 
-        WorkspaceFailure(boolean uncertain) {
-            super("The authenticated workspace did not confirm this operation.");
+        WorkspaceFailure(String message, boolean uncertain) {
+            super(message);
             this.uncertain = uncertain;
         }
     }
@@ -215,6 +224,10 @@ public final class MainActivity extends Activity {
     }
 
     void screen(String title) {
+        View focused = getCurrentFocus();
+        if (focused instanceof EditText) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        }
         scroll = new ScrollView(this);
         content = new LinearLayout(this);
         content.setFocusableInTouchMode(true);
@@ -233,6 +246,32 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
         content.requestFocus();
         label(title).setTextSize(23);
+    }
+
+    void styleSystemBars(Window window) {
+        TypedValue color = new TypedValue();
+        int background = getTheme().resolveAttribute(android.R.attr.colorBackground, color, true)
+                && color.type >= TypedValue.TYPE_FIRST_COLOR_INT && color.type <= TypedValue.TYPE_LAST_COLOR_INT
+                ? color.data : Color.WHITE;
+        boolean light = Color.luminance(background) > 0.5;
+        if (Build.VERSION.SDK_INT < 35) {
+            window.setStatusBarColor(background);
+            window.setNavigationBarColor(Build.VERSION.SDK_INT >= 26 ? background : Color.BLACK);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } else {
+            int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            View decor = window.getDecorView();
+            int appearance = decor.getSystemUiVisibility() & ~flags;
+            decor.setSystemUiVisibility(light ? appearance | flags : appearance);
+        }
     }
 
     int scrollPosition() { return scroll.getScrollY(); }

@@ -4,7 +4,7 @@ use jni::errors::{Error as JavaError, ThrowRuntimeExAndDefault};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::{jni_str, Env, EnvUnowned};
 use remuda::cluster::membership::join::{generate_client_key, OperatorGateway};
-use remuda::cluster::operator::browser::Reply as DriveReply;
+use remuda::cluster::operator::browser::{DriveReadError, Reply as DriveReply};
 use remuda::cluster::operator::pairing::{PairedConnection, PairedInvitation, PairedProfile};
 use remuda::document::{html, links, markdown};
 use remuda::terminal::links::Target as LinkTarget;
@@ -216,7 +216,9 @@ fn message_value(message: Message) -> io::Result<Value> {
 fn document(connection: &PairedConnection, uri: &str) -> io::Result<Value> {
     const MAX_TEXT_BYTES: u64 = 1024 * 1024;
     let Some(LinkTarget::Drive(target)) = LinkTarget::parse(uri) else {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(document_error(
+            "Conversation opens explicit Remuda Drive links.",
+        ));
     };
     let path = target.path;
     let title = path.rsplit('/').next().unwrap_or(&path);
@@ -224,20 +226,56 @@ fn document(connection: &PairedConnection, uri: &str) -> io::Result<Value> {
     let limit = match extension.as_str() {
         "html" | "htm" => html::MAX_HTML_BYTES as u64,
         "md" | "markdown" | "txt" => MAX_TEXT_BYTES,
-        _ => return Err(io::ErrorKind::Unsupported.into()),
+        _ => {
+            return Err(document_error(
+                "This document format is unavailable in the text preview.",
+            ))
+        }
     };
-    let bytes = connection.read_drive_bounded(uri, limit)?;
-    let text = String::from_utf8(bytes).map_err(io::Error::other)?;
+    let bytes = connection
+        .read_drive_bounded(uri, limit)
+        .map_err(drive_error)?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| document_error("This document is not UTF-8 text."))?;
     let projection = match extension.as_str() {
         "md" | "markdown" => markdown::parse(&path, &text),
         "html" | "htm" => html::parse(&path, &text),
         _ => return Ok(json!({"title":title, "text":text})),
     }
-    .map_err(io::Error::other)?;
+    .map_err(|_| document_error("This document could not be rendered."))?;
     Ok(json!({
         "title": if projection.title.is_empty() { title } else { &projection.title },
         "text": projection.lines.join("\n")
     }))
+}
+
+#[derive(Debug)]
+struct DocumentFailure(&'static str);
+
+impl std::fmt::Display for DocumentFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for DocumentFailure {}
+
+fn document_error(message: &'static str) -> io::Error {
+    io::Error::other(DocumentFailure(message))
+}
+
+fn drive_error(error: io::Error) -> io::Error {
+    let read = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<DriveReadError>());
+    document_error(match read {
+        Some(DriveReadError::Denied) => "This document is outside the paired Drive grant.",
+        Some(DriveReadError::TooLarge) => "This document is too large for the text preview.",
+        Some(DriveReadError::Changed) => "This document changed while opening. Try again.",
+        Some(DriveReadError::Transport) => "The paired Drive is temporarily unreachable.",
+        Some(DriveReadError::InvalidResponse) => "The document could not be verified.",
+        _ => "This document is unavailable.",
+    })
 }
 
 #[derive(Debug)]
@@ -263,12 +301,19 @@ fn java_reply<'a>(env: &mut Env<'a>, result: io::Result<Value>) -> Result<JStrin
     // Raw errors can include user input. Return only the stable error kind.
     let reply = match result {
         Ok(value) => json!({"value": value}),
-        Err(error) => match error
-            .get_ref()
-            .and_then(|source| source.downcast_ref::<InboxFailure>())
-        {
-            Some(inbox) => json!({"error": inbox.to_string(), "uncertain": inbox.uncertain}),
-            None => json!({"error": error.kind().to_string()}),
+        Err(error) => match (
+            error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<InboxFailure>()),
+            error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<DocumentFailure>()),
+        ) {
+            (Some(inbox), _) => {
+                json!({"error": inbox.to_string(), "uncertain": inbox.uncertain})
+            }
+            (_, Some(document)) => json!({"error": document.to_string()}),
+            _ => json!({"error": error.kind().to_string()}),
         },
     };
     JString::from_str(env, reply.to_string())
