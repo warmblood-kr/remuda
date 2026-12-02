@@ -56,9 +56,10 @@ pub(in crate::cluster) fn client_node_status_with_standby(
             Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
         }
         Response::Error(reason) => Err(io::Error::other(reason)),
-        Response::RateLimited => {
-            Err(io::Error::new(io::ErrorKind::WouldBlock, "node status is busy"))
-        }
+        Response::RateLimited => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "node status is busy",
+        )),
         _ => Err(io::Error::other("node status unavailable")),
     }
 }
