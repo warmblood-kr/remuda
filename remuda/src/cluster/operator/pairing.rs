@@ -9,7 +9,9 @@ use crate::cluster::operator::browser::{self, Operation};
 use crate::cluster::remote::ClientError;
 use crate::document::delivery::wire::Reply;
 use crate::session::input::InputTransport;
-use remuda_core::protocol::{BrowserDocumentOrigin, Request, Response, WorkspaceDocumentOp};
+use remuda_core::protocol::{
+    BrowserDocumentOrigin, NodeMetrics, Request, Response, WorkspaceDocumentOp,
+};
 use remuda_core::WallClock;
 use std::io;
 use std::net::SocketAddr;
@@ -225,6 +227,21 @@ impl PairedConnection {
 
     pub fn bind_document(&self, origin: &BrowserDocumentOrigin) -> Option<BoundPairedSession> {
         self.bind(Some(&origin.node), &origin.session, &origin.instance_id)
+    }
+
+    /// Sample the selected catalog node. A standby relays the same fingerprint.
+    pub fn node_status(&self, node: Option<&str>) -> io::Result<Option<NodeMetrics>> {
+        self.exchange(|exchange| {
+            let target = node.unwrap_or(&exchange.route.primary);
+            join::client_node_status_with_standby(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                target,
+                exchange.route.standby.as_ref(),
+            )
+        })
     }
 
     pub fn list(&self) -> io::Result<Vec<ClientNodeSessions>> {

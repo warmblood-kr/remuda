@@ -1794,6 +1794,10 @@ fn paired_operator_may_read_documents(state: &ListenerState, client: &[u8]) -> b
     store.permits_documents(&writer, client).unwrap_or(false)
 }
 
+fn paired_client_may_read_catalog(state: &ListenerState, key: &[u8]) -> bool {
+    state.join_tokens.client_is_paired(key) || paired_operator_may_read(state, key)
+}
+
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use crate::cluster::membership::join;
     let payload = opened.payload.as_slice();
@@ -1811,19 +1815,15 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
             .flatten()
             .is_some();
     }
-    if (payload == join::CLIENT_CLUSTER_SESSIONS
-        || payload.starts_with(join::CLIENT_TERMINAL_SCREEN))
+    if payload == join::CLIENT_CLUSTER_SESSIONS || payload.starts_with(join::CLIENT_NODE_STATUS) {
+        return paired_client_may_read_catalog(state, &opened.peer_static);
+    }
+    if payload.starts_with(join::CLIENT_TERMINAL_SCREEN)
         && paired_operator_may_read(state, &opened.peer_static)
     {
         return true;
     }
-    if [
-        join::CLIENT_CONNECT,
-        join::CLIENT_SESSIONS,
-        join::CLIENT_CLUSTER_SESSIONS,
-    ]
-    .contains(&payload)
-    {
+    if [join::CLIENT_CONNECT, join::CLIENT_SESSIONS].contains(&payload) {
         return state.join_tokens.client_is_paired(&opened.peer_static);
     }
     if payload.starts_with(join::CLIENT_TERMINAL_INPUT) {
@@ -1979,6 +1979,12 @@ fn paired_workspace_reply(
     dispatch: &FrameDispatcher,
 ) -> Option<Vec<u8>> {
     if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_NODE_STATUS)
+    {
+        let reply = client_node_status_reply(state, key, peer_fp, payload, dispatch);
+        return Some(serde_json::to_vec(&reply).unwrap_or_default());
+    }
+    if let Some(payload) =
         payload.strip_prefix(crate::cluster::membership::join::CLIENT_TERMINAL_INPUT)
     {
         let reply = client_terminal_input_reply(state, key, peer_fp, payload, dispatch);
@@ -2040,6 +2046,33 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     None
+}
+
+fn client_node_status_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    use crate::cluster::membership::join::{ClientNodeStatus, NODE_STATUS_DENIED};
+    if !paired_client_may_read_catalog(state, key) {
+        return Response::error(NODE_STATUS_DENIED);
+    }
+    let Ok(target) = serde_json::from_slice::<ClientNodeStatus>(payload) else {
+        return Response::error("invalid node status request");
+    };
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return Response::RateLimited;
+    };
+    let reply = client_workspace_request(&target.node, &Request::NodeStatus, key, dispatch);
+    if !paired_client_may_read_catalog(state, key) {
+        return Response::error(NODE_STATUS_DENIED);
+    }
+    match reply {
+        reply @ (Response::NodeStatus(_) | Response::Error(_) | Response::RateLimited) => reply,
+        _ => Response::error("node status unavailable"),
+    }
 }
 
 fn client_terminal_read_reply(
@@ -2241,8 +2274,7 @@ fn client_cluster_sessions_reply(
     dispatch: &FrameDispatcher,
 ) -> crate::cluster::membership::join::ClientClusterSessionsReply {
     use crate::cluster::membership::join::{ClientClusterSessionsReply, ClientNodeSessions};
-    let can_read =
-        || state.join_tokens.client_is_paired(key) || paired_operator_may_read(state, key);
+    let can_read = || paired_client_may_read_catalog(state, key);
     if !can_read() {
         return ClientClusterSessionsReply::Denied;
     }

@@ -11,6 +11,57 @@ use crate::cluster::remote::{ClientError, ClusterClient};
 
 pub(in crate::cluster) const CLIENT_CONNECT: &[u8] = b"remuda-client-connect-v1";
 pub(in crate::cluster) const CLIENT_SESSIONS: &[u8] = b"remuda-client-sessions-v1";
+pub(in crate::cluster) const CLIENT_NODE_STATUS: &[u8] = b"remuda-client-node-status-v1\n";
+pub(in crate::cluster) const NODE_STATUS_DENIED: &str = "node status access denied";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::cluster) struct ClientNodeStatus {
+    pub node: String,
+}
+
+pub(in crate::cluster) fn client_node_status_with_standby(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    node: &str,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<Option<remuda_core::protocol::NodeMetrics>> {
+    use remuda_core::protocol::Response;
+
+    let mut payload = CLIENT_NODE_STATUS.to_vec();
+    serde_json::to_writer(
+        &mut payload,
+        &ClientNodeStatus {
+            node: node.to_owned(),
+        },
+    )?;
+    let (reply, _) = read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        workspace_exchange_with_timeout(
+            address,
+            key,
+            initiator_private,
+            now,
+            &payload,
+            Duration::from_secs(2),
+        )
+    })?;
+    match serde_json::from_slice(&reply)? {
+        Response::NodeStatus(sample) => Ok(sample),
+        Response::Error(reason) if reason == NODE_STATUS_DENIED => {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
+        }
+        Response::Error(reason) => Err(io::Error::other(reason)),
+        Response::RateLimited => {
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "node status is busy"))
+        }
+        _ => Err(io::Error::other("node status unavailable")),
+    }
+}
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct ClientSession {

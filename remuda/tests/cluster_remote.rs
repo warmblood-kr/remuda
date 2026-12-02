@@ -4124,6 +4124,22 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     assert_eq!(acknowledged.terminal_input, terminal);
     assert_eq!(acknowledged.documents, documents);
     assert_eq!(&acknowledged.public_key, read_pin);
+    let read_only_status = (!terminal && !documents).then(|| {
+        let client_key = Zeroizing::new(key.to_vec());
+        let connection = PairedConnection::new(
+            PairedProfile {
+                address: primary_invite.issuer_addr,
+                issuer: primary_invite.issuer_fingerprint.clone(),
+                issuer_key: primary_invite.issuer_static_pubkey,
+                standby: Some(acknowledged.clone()),
+                standby_fingerprint: Some(standby.fingerprint()),
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(client_key.clone()),
+        );
+        assert_paired_node_sample(&connection, Some(&fingerprint));
+        connection
+    });
     let recovered_lease = join::operator_standby_status(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey,
@@ -4381,6 +4397,13 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         snapshot.rows
     });
     primary.stop_daemon();
+    if let Some(connection) = &read_only_status {
+        assert_paired_node_sample(connection, Some(&target.node));
+        assert!(
+            connection.node_status(None).is_err(),
+            "standby's own sample must not substitute for the unavailable issuer"
+        );
+    }
     assert!(list(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey
@@ -4603,6 +4626,12 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         list(standby_listener.address, read_pin),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
     ));
+    if let Some(connection) = &read_only_status {
+        assert!(matches!(
+            connection.node_status(Some(&standby.fingerprint())),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+    }
 }
 
 #[test]
@@ -4614,7 +4643,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda_core::WallClock;
 
     let gateway = Node::start("ipad-gateway");
-    let peer = Node::start_with_env(
+    let mut peer = Node::start_with_env(
         "ipad-peer",
         vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())],
     );
@@ -4662,17 +4691,39 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         assert!(output.status.success(), "{output:?}");
     }
     gateway.start_named_session("gateway-proof", "sleep 20");
-    let connection = PairedConnection::new(
-        PairedProfile {
-            address: invite.issuer_addr,
-            issuer: invite.issuer_fingerprint.clone(),
-            issuer_key: invite.issuer_static_pubkey,
-            standby: None,
-            standby_fingerprint: None,
-        },
-        Arc::new(SystemWallClock::new()),
-        move || Ok(key.clone()),
-    );
+    let connect = |key: Zeroizing<Vec<u8>>| {
+        PairedConnection::new(
+            PairedProfile {
+                address: invite.issuer_addr,
+                issuer: invite.issuer_fingerprint.clone(),
+                issuer_key: invite.issuer_static_pubkey,
+                standby: None,
+                standby_fingerprint: None,
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(key.clone()),
+        )
+    };
+    let connection = connect(key.clone());
+    assert_paired_node_sample(&connection, None);
+    assert_paired_node_sample(&connection, Some(&peer.fingerprint()));
+    assert!(matches!(
+        ClusterClient::system().request(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            &Request::HostStoragePaths,
+        ),
+        Err(_) | Ok(Response::Error(_))
+    ));
+    assert!(matches!(
+        connect(join::generate_client_key().unwrap()).node_status(Some(&peer.fingerprint())),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert!(matches!(
+        connection.node_status(Some(&peer.name)),
+        Err(error) if error.to_string().contains("not admitted")
+    ));
     let nodes = connection.list().unwrap();
     for node in &nodes {
         if node.issuer || node.fingerprint == peer.fingerprint() {
@@ -4753,6 +4804,21 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
     );
+    peer.stop_daemon();
+    assert!(connection.node_status(Some(&fingerprint)).is_err());
+    assert_paired_node_sample(&connection, None);
+}
+
+fn assert_paired_node_sample(
+    connection: &remuda::cluster::operator::pairing::PairedConnection,
+    fingerprint: Option<&str>,
+) {
+    wait_for("paired node sample", Duration::from_secs(4), || {
+        matches!(
+            connection.node_status(fingerprint),
+            Ok(Some(sample)) if sample.daemon_version.is_some() && sample.cli_version.is_some()
+        )
+    });
 }
 
 fn check_paired_session(

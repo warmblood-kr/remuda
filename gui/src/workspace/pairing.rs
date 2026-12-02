@@ -941,7 +941,7 @@ fn paired_browser(
         crate::platform::WorkspacePlatform::current().edge_to_edge(),
         WorkspaceTerminal::paired(connection.clone()),
         Box::new(catalog),
-        None,
+        Some(Arc::new(connection.clone())),
     );
     gui.conversation = super::conversation::WorkspaceConversation::with_inbox(
         super::conversation::inbox::PairedInbox(connection.clone()),

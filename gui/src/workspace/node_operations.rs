@@ -156,3 +156,25 @@ impl SshWorkspace {
         }
     }
 }
+
+#[cfg(target_os = "ios")]
+impl NodeOperations for remuda::net::paired_workspace::PairedConnection {
+    fn can_force_close(&self, _: &NodeTarget) -> bool {
+        false
+    }
+
+    fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {
+        let node = match &target {
+            NodeTarget::Primary => None,
+            NodeTarget::Peer(fingerprint) => Some(fingerprint.as_str()),
+        };
+        self.node_status(node)
+    }
+
+    fn force_close(&self, _: NodeTarget, _: String, _: String) -> io::Result<Response> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "force close is unavailable through this paired connection",
+        ))
+    }
+}
