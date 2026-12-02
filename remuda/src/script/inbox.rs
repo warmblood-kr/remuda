@@ -1,7 +1,7 @@
 //! Dispatch the workspace inbox to the Butler image as data.
 
 use mlua::{Function, Lua, Table, Value};
-use remuda_core::workspace::inbox::InboxOp;
+use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
 
 const BODY_LIMIT: usize = 64 * 1024;
 
@@ -22,6 +22,22 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             })
     };
     let valid_body = |text: &str| !text.trim().is_empty() && text.len() <= BODY_LIMIT;
+    let valid_subject = |subject: &str| {
+        !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
+    };
+    let valid_recipients = |recipients: &[GroupRecipient]| {
+        recipients.len() <= 64
+            && recipients
+                .iter()
+                .any(|recipient| recipient.role == RecipientRole::To)
+            && recipients.iter().all(|recipient| {
+                valid_target(
+                    &recipient.session,
+                    &recipient.instance_id,
+                    recipient.node.as_deref(),
+                )
+            })
+    };
     let valid = match operation {
         InboxOp::List {
             session,
@@ -50,11 +66,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
         } => {
             valid_target(session, instance_id, node.as_deref())
                 && valid_body(text)
-                && subject.as_deref().is_none_or(|subject| {
-                    !subject.is_empty()
-                        && subject.len() <= 512
-                        && !subject.chars().any(char::is_control)
-                })
+                && subject.as_deref().is_none_or(valid_subject)
         }
         InboxOp::Open { message_id } => valid_identity(message_id),
         InboxOp::Reply {
@@ -67,6 +79,25 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             valid_target(session, instance_id, node.as_deref())
                 && valid_identity(message_id)
                 && valid_body(text)
+        }
+        InboxOp::SendMany {
+            recipients,
+            text,
+            subject,
+        } => {
+            valid_recipients(recipients)
+                && valid_body(text)
+                && subject.as_deref().is_none_or(valid_subject)
+        }
+        InboxOp::ReplyAll { message_id, text } => valid_identity(message_id) && valid_body(text),
+        InboxOp::Forward {
+            message_id,
+            recipients,
+            text,
+        } => {
+            valid_identity(message_id)
+                && valid_recipients(recipients)
+                && text.as_deref().is_none_or(valid_body)
         }
     };
     if valid {
@@ -87,9 +118,7 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
         {
             Err("invalid operator mail request ID".into())
         }
-        None if matches!(operation, InboxOp::Send { .. } | InboxOp::Reply { .. }) => {
-            Err("paired inbox writes require a request ID".into())
-        }
+        None if operation.is_write() => Err("paired inbox writes require a request ID".into()),
         _ => Ok(()),
     }
 }

@@ -392,6 +392,7 @@ impl LocalGui {
     }
 
     fn open_node_details(&mut self, cx: &mut Context<Self>) {
+        self.conversation.archive_visible = false;
         self.node_details_requested = true;
         if let Some(documents) = &self.documents {
             documents.update(cx, |docs, cx| docs.select_terminal(cx));
@@ -1051,10 +1052,16 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let showing_conversation = self.showing_conversation(window);
+        let showing_archive = self.conversation.archive_visible;
         let conversation_available = self.conversation.supports(self.selection.as_ref());
-        let session_mode = (conversation_available && (workspace_wide || docs.is_none())).then(|| {
-            self.conversation.controls.get_or_insert_with(|| cx.focus_handle()).clone()
-        });
+        let session_mode =
+            (!showing_archive && conversation_available && (workspace_wide || docs.is_none()))
+                .then(|| {
+                    self.conversation
+                        .controls
+                        .get_or_insert_with(|| cx.focus_handle())
+                        .clone()
+                });
         let content_tabs = docs.as_ref().filter(|_| !workspace_wide).map(|docs| {
             let unread = docs.read(cx).unseen_document();
             div().flex().gap_2().px_3().py_1().child(
@@ -1083,12 +1090,20 @@ impl Render for LocalGui {
                         })),
                     )
                     .when(conversation_available, |tabs| {
-                        tabs.child(tab(
-                            "local-conversation-tab", "Conversation", showing_conversation && !document_selected,
-                            gpui_kit::assets::IconName::MessageSquare, theme(),
-                        ).on_click(cx.listener(|this, _, window, cx| {
-                            this.select_conversation(true, window, cx);
-                        })))
+                        tabs.child(
+                            tab(
+                                "local-conversation-tab",
+                                "Conversation",
+                                showing_conversation && !showing_archive && !document_selected,
+                                gpui_kit::assets::IconName::MessageSquare,
+                                theme(),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_conversation(true, window, cx);
+                                },
+                            )),
+                        )
                     })
                     .child(
                         tab(
@@ -1238,6 +1253,12 @@ impl Render for LocalGui {
                                         )
                                     }),
                             )
+                            .when(self.conversation.has_inbox(), |header| {
+                                header.child(action_button("mailbox-archive", "Archive", showing_archive)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.select_archive(window, cx);
+                                    })))
+                            })
                             .child(
                                 browser::icon_button(
                                     "refresh",
@@ -1492,7 +1513,15 @@ impl Render for LocalGui {
                                             )
                                         })
                                         .when(showing_conversation, |pane| {
-                                            pane.child(div().text_lg().truncate().child(title.clone()))
+                                            pane.child(div().flex().items_center().justify_between().gap_2()
+                                                .child(div().text_lg().truncate().child(if showing_archive { "Archive".into() } else { title.clone() }))
+                                                .when(showing_archive, |header| header.child(
+                                                    action_button("archive-back", "Back", false)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.conversation.archive_visible = false;
+                                                            cx.notify();
+                                                        })),
+                                                )))
                                                 .child(self.conversation_pane(cx))
                                         })
                                         .when(!showing_conversation, |pane| {
@@ -1765,7 +1794,11 @@ fn tab(
         .child(text)
 }
 
-pub(super) fn action_button(id: impl Into<SharedString>, text: impl Into<SharedString>, emphasized: bool) -> Button {
+pub(super) fn action_button(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    emphasized: bool,
+) -> Button {
     let id = id.into();
     Button::new(id.clone())
         .debug_selector(move || id.to_string())

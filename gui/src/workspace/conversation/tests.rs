@@ -26,7 +26,7 @@ impl Inbox for Fixture {
                 after_seq: Some(10),
                 ..
             } => json!({ "messages": [] }),
-            InboxOp::List { .. } => {
+            InboxOp::List { .. } | InboxOp::Archive { .. } => {
                 json!({ "messages": [self.message.clone()], "next_after_seq": 10 })
             }
             InboxOp::Open { .. } => {
@@ -35,7 +35,10 @@ impl Inbox for Fixture {
                 message
             }
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
-            InboxOp::Send { .. } => json!({ "message_id": "sent" }),
+            InboxOp::Send { .. }
+            | InboxOp::SendMany { .. }
+            | InboxOp::ReplyAll { .. }
+            | InboxOp::Forward { .. } => json!({ "message_id": "sent" }),
         };
         Ok(Response::Value(response.to_string()))
     }
@@ -96,6 +99,106 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
             .update(cx, |editor, cx| editor.set_value(value, window, cx));
         cx.notify();
     });
+}
+
+#[gpui::test]
+fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "archived",
+                "thread_id": "archived",
+                "from": {"alias": "finished-agent", "kind": "agent"},
+                "subject": "Finished task",
+                "created_at": "2026-12-02T20:00:42+09:00",
+                "text": "Saved result",
+                "is_read": false,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "mailbox-archive");
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .archive
+            .as_ref()
+            .is_some_and(|state| state.page.is_some())
+    });
+    click(cx, "conversation-open-archived");
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .archive
+            .as_ref()
+            .and_then(|state| state.opened.as_ref())
+            .is_some_and(|message| message.is_read)
+    });
+    assert!(cx.debug_bounds("conversation-draft").is_none());
+    assert!(cx.debug_bounds("conversation-reply").is_none());
+    click(cx, "archive-back");
+    assert!(cx.debug_bounds("conversation-pane").is_none());
+    assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
+    assert!(matches!(
+        requests.lock().unwrap().as_slice(),
+        [InboxOp::Archive { .. }, InboxOp::Open { .. }]
+    ));
+}
+
+#[gpui::test]
+fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
+    cx: &mut TestAppContext,
+) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.sessions.replace(vec![Session {
+            name: "butler".into(),
+            instance_id: Some("current-butler".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        }]);
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "archived", "thread_id": "archived",
+                "from": {"alias": "finished-agent", "kind": "agent"},
+                "subject": "Finished task", "created_at": "2026-12-02T20:00:42+09:00",
+                "text": "Saved result", "is_read": true,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "mailbox-archive");
+    wait_for(&view, cx, |gui| {
+        gui.conversation.archive.as_ref().unwrap().page.is_some()
+    });
+    click(cx, "conversation-open-archived");
+    wait_for(&view, cx, |gui| {
+        gui.conversation.archive.as_ref().unwrap().opened.is_some()
+    });
+    click(cx, "conversation-forward");
+    click(cx, "group-recipient-0-To");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        gui.conversation.archive.as_ref().unwrap().group.is_none()
+    });
+    assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|command| matches!(command,
+        InboxOp::Forward { message_id, recipients, text: None } if message_id == "archived"
+            && recipients.len() == 1 && recipients[0].session == "butler"
+            && recipients[0].instance_id == "current-butler")));
 }
 
 #[gpui::test]

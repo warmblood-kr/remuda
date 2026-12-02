@@ -41,6 +41,48 @@ pub enum InboxOp {
         message_id: String,
         text: String,
     },
+    SendMany {
+        recipients: Vec<GroupRecipient>,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+    },
+    ReplyAll {
+        message_id: String,
+        text: String,
+    },
+    Forward {
+        message_id: String,
+        recipients: Vec<GroupRecipient>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupRecipient {
+    pub session: String,
+    pub instance_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    pub role: RecipientRole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipientRole {
+    To,
+    Cc,
+}
+
+impl InboxOp {
+    pub fn is_write(&self) -> bool {
+        !matches!(
+            self,
+            Self::List { .. } | Self::Archive { .. } | Self::Open { .. }
+        )
+    }
 }
 
 // Request diagnostics must never print a private inbox message.
@@ -52,6 +94,9 @@ impl std::fmt::Debug for InboxOp {
             Self::Send { .. } => "InboxOp::Send",
             Self::Open { .. } => "InboxOp::Open",
             Self::Reply { .. } => "InboxOp::Reply",
+            Self::SendMany { .. } => "InboxOp::SendMany",
+            Self::ReplyAll { .. } => "InboxOp::ReplyAll",
+            Self::Forward { .. } => "InboxOp::Forward",
         })
     }
 }

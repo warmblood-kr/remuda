@@ -330,6 +330,7 @@ impl LocalGui {
             return;
         }
         self.phone.close();
+        self.conversation.archive_visible = false;
         if self.selection.as_ref() == Some(&s) {
             return;
         }
@@ -701,7 +702,8 @@ impl LocalGui {
         if let Some(documents) = &self.documents {
             let was_document = documents.read(cx).showing_document();
             documents.update(cx, |docs, cx| docs.tick(window, cx));
-            if self.phone.compact(window) && !was_document && documents.read(cx).showing_document() {
+            if self.phone.compact(window) && !was_document && documents.read(cx).showing_document()
+            {
                 self.phone.close();
             }
         }
@@ -1565,7 +1567,7 @@ mod tests {
                 b"draft\r"
             );
         });
-        cx.simulate_keystrokes("tab tab tab tab end");
+        cx.simulate_keystrokes("tab tab tab tab tab end");
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .content_tabs_focus
@@ -1577,7 +1579,7 @@ mod tests {
             assert!(!gui.drive_selected);
             assert!(!gui.documents.as_ref().unwrap().read(app).showing_document());
         });
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .sidebar_tabs_focus
