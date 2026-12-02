@@ -2605,6 +2605,14 @@ fn handle_request(
         Request::Mkdir { path: dir } => reply(&stream, &mkdir(&dir)),
         Request::RemoveDirAll { path: dir } => reply(&stream, &remove_dir_all(&dir)),
 
+        Request::LocalOperatorInbox(operation) => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = match image.local_operator_inbox(operation, caller) {
+                Ok(value) => Response::Value(value),
+                Err(error) => Response::error(error),
+            };
+            reply(&stream, &response)
+        }
         Request::LocalButlerMail { source, envelope } => {
             let response = crate::script::cluster::receive_butler_mail(image, &source, &envelope);
             reply(&stream, &response)

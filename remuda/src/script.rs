@@ -21,6 +21,7 @@ pub(crate) mod db;
 pub(crate) mod drive;
 mod http;
 pub mod image;
+mod inbox;
 pub mod json;
 pub mod mcp;
 pub mod packages;

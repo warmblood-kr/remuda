@@ -1,0 +1,59 @@
+//! Dispatch the local workspace inbox to the Butler image as data.
+
+use mlua::{Function, Lua, Table, Value};
+use remuda_core::workspace::inbox::InboxOp;
+
+const BODY_LIMIT: usize = 64 * 1024;
+
+pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
+    let valid_identity = |value: &str| {
+        !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+    };
+    let valid_target =
+        |session: &str, instance_id: &str| valid_identity(session) && valid_identity(instance_id);
+    let valid_body = |text: &str| !text.trim().is_empty() && text.len() <= BODY_LIMIT;
+    let valid = match operation {
+        InboxOp::List {
+            session,
+            instance_id,
+            after_seq,
+        } => {
+            valid_target(session, instance_id)
+                && after_seq.is_none_or(|cursor| i64::try_from(cursor).is_ok())
+        }
+        InboxOp::Send {
+            session,
+            instance_id,
+            text,
+            subject,
+        } => {
+            valid_target(session, instance_id)
+                && valid_body(text)
+                && subject.as_deref().is_none_or(|subject| {
+                    !subject.is_empty()
+                        && subject.len() <= 512
+                        && !subject.chars().any(char::is_control)
+                })
+        }
+        InboxOp::Open { message_id } => valid_identity(message_id),
+        InboxOp::Reply { message_id, text } => valid_identity(message_id) && valid_body(text),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("invalid inbox request fields".to_owned())
+    }
+}
+
+pub(super) fn run_local(lua: &Lua, operation: &InboxOp) -> mlua::Result<String> {
+    let remuda: Table = lua.globals().get("remuda")?;
+    let hook: Option<Function> = remuda.get("_butler_operator_mail")?;
+    let hook = hook.ok_or_else(|| mlua::Error::runtime("Butler workspace inbox is unavailable"))?;
+    let json: Table = remuda.get("json")?;
+    let decode: Function = json.get("decode")?;
+    let encode: Function = json.get("encode")?;
+    let input = serde_json::to_string(operation).map_err(mlua::Error::external)?;
+    let request: Table = decode.call(input)?;
+    let result: Table = hook.call(request)?;
+    encode.call((Value::Table(result), Value::Nil))
+}

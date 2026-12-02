@@ -6693,6 +6693,48 @@ fn lua_session_reference(
 }
 
 #[test]
+fn workspace_inbox_local_ipc_passes_typed_data_to_the_daemon_hook() {
+    use remuda_core::workspace::inbox::InboxOp;
+    let node = Node::start("mail");
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    let send = |text: &str| {
+        remuda::connection::local::request(
+            &socket,
+            &Request::LocalOperatorInbox(InboxOp::Send {
+                session: "worker".into(),
+                instance_id: "test-instance".into(),
+                text: text.to_owned(),
+                subject: None,
+            }),
+        )
+        .unwrap()
+    };
+    assert!(matches!(send("안녕하세요"), Response::Error(error) if error.contains("unavailable")));
+
+    let lua = r#"
+        remuda._butler_operator_mail = function(request)
+            assert(remuda.caller().kind == 'outside')
+            assert(request.kind == 'send')
+            assert(request.session == 'worker' and request.instance_id == 'test-instance')
+            assert(request.subject == nil)
+            return {body = request.text}
+        end
+    "#;
+    assert!(node.command().args(["-e", lua]).status().unwrap().success());
+    let message = "'한글'\0\nreturn os.execute('must remain data')";
+    let Response::Value(result) = send(message) else {
+        panic!("daemon did not answer the local operator");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap()["body"],
+        message
+    );
+    assert!(
+        matches!(send(&"x".repeat(65_537)), Response::Error(error) if error.contains("fields"))
+    );
+}
+
+#[test]
 fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     let sender = Node::start("mail-sender");
     let receiver = Node::start("mail-receiver");
@@ -6735,6 +6777,165 @@ fn assert_cluster_butler_help(node: &Node) {
             "{help:?}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires a remuda-butler checkout with operator mail in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // One actual CLI / IPC scenario shares one isolated daemon.
+fn local_operator_and_registered_session_share_a_durable_mail_thread() {
+    use remuda_core::workspace::inbox::InboxOp;
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let mut node = Node::start_with_env(
+        "human-mail",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        )],
+    );
+    install_butler_mod(&node, &repo);
+    let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
+    let root = node.root.display();
+    let script = format!(
+        r#"while IFS= read -r action; do
+            case "$action" in
+                'probe '*)
+                    mid="${{action#probe }}"
+                    {command} inbox "$mid" > '{root}/original' 2>&1
+                    {command} reply "$mid" '등록 세션의 실제 회신' > '{root}/reply' 2>&1
+                    printf '%s' "$?" > '{root}/reply.status'
+                    ;;
+                'deny '*)
+                    {command} inbox "${{action#deny }}" > '{root}/denial' 2>&1
+                    printf '%s' "$?" > '{root}/denial.status'
+                    ;;
+                quit) exit 0 ;;
+            esac
+        done"#
+    );
+    let boot = format!(
+        "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+        serde_json::to_string(&script).unwrap()
+    );
+    let started = node.command().args(["-e", &boot]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let request_text = "사용자가 보낸 격리 요청";
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let request = |operation| {
+        remuda::connection::local::request(&socket, &Request::LocalOperatorInbox(operation))
+            .unwrap()
+    };
+    let json = |response| {
+        let Response::Value(value) = response else {
+            panic!("unexpected inbox reply: {response:?}");
+        };
+        serde_json::from_str::<serde_json::Value>(&value).unwrap()
+    };
+    let sent = json(request(InboxOp::Send {
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        text: request_text.into(),
+        subject: Some("작업 요청".into()),
+    }));
+    let id = sent["message_id"].as_str().unwrap();
+    let send_line = |text| {
+        assert!(matches!(
+            remuda::connection::local::request(
+                &socket,
+                &Request::SendLine {
+                    name: "butler".into(),
+                    text,
+                }
+            ),
+            Ok(Response::Ok)
+        ));
+    };
+    let wait_file = |path: &str| {
+        assert!(wait_for_marker(
+            || fs::metadata(node.root.join(path)).is_ok_and(|m| m.len() > 0),
+            Duration::from_secs(8),
+            Duration::from_millis(100)
+        ));
+        fs::read_to_string(node.root.join(path)).unwrap()
+    };
+    send_line(format!("probe {id}"));
+    let status = wait_file("reply.status");
+    let reply = fs::read_to_string(node.root.join("reply")).unwrap();
+    assert_eq!(status, "0", "{reply}");
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    let body = fs::read_to_string(node.root.join("original")).unwrap();
+    assert!(body.contains(request_text) && body.contains(id), "{body}");
+
+    send_line(format!("deny {reply_id}"));
+    assert_ne!(wait_file("denial.status"), "0");
+    assert!(fs::read_to_string(node.root.join("denial"))
+        .unwrap()
+        .contains("not delivered to you"));
+
+    let conversation = |instance_id| {
+        request(InboxOp::List {
+            session: "butler".into(),
+            instance_id,
+            after_seq: None,
+        })
+    };
+    assert!(matches!(
+        conversation("stale-instance".into()),
+        Response::Error(error) if error.contains("not the current registered Butler instance")
+    ));
+    let value = json(conversation(instance));
+    let messages = value["messages"].as_array().unwrap();
+    let request_item = messages
+        .iter()
+        .find(|message| message["message_id"] == id)
+        .unwrap();
+    let reply_item = messages
+        .iter()
+        .find(|message| message["message_id"] == reply_id)
+        .unwrap();
+    assert_eq!(request_item["thread_id"], id);
+    assert_eq!(request_item["is_read"], true);
+    assert_eq!(reply_item["thread_id"], id);
+    assert_eq!(reply_item["in_reply_to"], id);
+    assert_eq!(reply_item["is_read"], false);
+    let read = json(request(InboxOp::Open { message_id: reply_id.into() }));
+    assert_eq!(read["is_read"], true);
+
+    let inbox = |node: &Node, id: &str| {
+        let fetched = node
+            .command()
+            .args(["butler", "inbox", id])
+            .output()
+            .unwrap();
+        assert!(fetched.status.success(), "{fetched:?}");
+        String::from_utf8(fetched.stdout).unwrap()
+    };
+    let check_reply = |node: &Node| {
+        let fetched = inbox(node, reply_id);
+        assert!(fetched.contains("등록 세션의 실제 회신"), "{fetched}");
+        assert!(
+            fetched.contains(&format!("in reply to {id} (thread {id})")),
+            "{fetched}"
+        );
+        assert!(inbox(node, id).contains(request_text));
+    };
+    check_reply(&node);
+
+    send_line("quit".into());
+    assert!(wait_for_marker(
+        || local_rows(&socket)
+            .iter()
+            .all(|row| row.name != "butler" || !row.alive),
+        Duration::from_secs(5),
+        Duration::from_millis(100)
+    ));
+    node.restart_daemon();
+    check_reply(&node);
 }
 
 #[test]
