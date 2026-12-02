@@ -580,7 +580,7 @@ type BrowserServiceSlot = Arc<Mutex<Option<Arc<crate::cluster::operator::browser
 #[derive(Clone, Default)]
 struct ListenerServices {
     browser: BrowserServiceSlot,
-    inbox: crate::cluster::operator::inbox::Home,
+    inboxes: crate::cluster::transport::listener::InboxServices,
 }
 
 pub struct ListenerTask {
@@ -766,12 +766,18 @@ struct DaemonListenerControl {
 
 impl DaemonListenerControl {
     fn new(path: &Path, image: Image) -> Self {
+        let operator = image.clone();
         let services = ListenerServices {
-            inbox: crate::cluster::operator::inbox::Home::new(
-                move |operation, mailbox, request_id| {
-                    image.paired_inbox(operation, mailbox, request_id)
-                },
-            ),
+            inboxes: crate::cluster::transport::listener::InboxServices {
+                operator_home: crate::cluster::operator::inbox::Home::new(
+                    move |operation, mailbox, request_id| {
+                        operator.paired_inbox(operation, mailbox, request_id)
+                    },
+                ),
+                peer_receiver: Some(Arc::new(move |envelope, source| {
+                    image.peer_inbox(envelope, source)
+                })),
+            },
             ..ListenerServices::default()
         };
         let task = ListenerTask::start_with_retry_interval_and_detector(
@@ -989,7 +995,7 @@ fn start_listener(
             },
             daemon_path,
             &security,
-            services.inbox.clone(),
+            services.inboxes.clone(),
         )
         .map_err(|error| format!("bind cluster listener: {error}"))?;
         *services

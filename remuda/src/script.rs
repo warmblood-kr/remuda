@@ -1070,6 +1070,7 @@ fn caller_binding(
                 crate::script::image::CallerKind::Session => "session",
                 crate::script::image::CallerKind::Outside => "outside",
                 crate::script::image::CallerKind::PairedInbox => "paired_inbox",
+                crate::script::image::CallerKind::PeerInbox => "peer_inbox",
                 crate::script::image::CallerKind::Unknown => "unknown",
             };
             value.set("kind", kind)?;

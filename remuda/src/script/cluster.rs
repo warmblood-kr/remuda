@@ -166,6 +166,40 @@ fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+fn peer_inbox_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
+    let jobs = Rc::new(PeerJobs::new());
+    let completed = jobs.clone();
+    cluster.set(
+        "_peer_inbox_start",
+        lua.create_function(move |_, (target, serialized): (String, String)| {
+            let envelope =
+                cluster::inbox::PeerEnvelope::parse(serialized).map_err(mlua::Error::external)?;
+            let fingerprint =
+                resolve_peer_fingerprint(&target, "peer inbox requires a remote node")?;
+            if fingerprint != target {
+                return Err(mlua::Error::runtime(
+                    "peer inbox requires the target fingerprint",
+                ));
+            }
+            jobs.start("peer inbox queue is full", move || {
+                cluster::inbox::send(&fingerprint, envelope, PEER_TIMEOUT)
+                    .map_err(|error| error.to_string())
+            })
+        })?,
+    )?;
+    cluster.set(
+        "_peer_inbox_poll",
+        lua.create_function(move |_, id: u64| {
+            Ok(completed.poll(
+                id,
+                "unknown peer inbox job",
+                "peer inbox timed out; delivery is unconfirmed",
+            ))
+        })?,
+    )?;
+    Ok(())
+}
+
 fn verified_session_reference(
     fingerprint: String,
     name: String,
@@ -292,6 +326,7 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     butler_mail_bindings(lua, &cluster_table)?;
+    peer_inbox_bindings(lua, &cluster_table)?;
     session_reference_bindings(lua, &cluster_table)?;
     Ok(cluster_table)
 }

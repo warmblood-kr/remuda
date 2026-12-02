@@ -231,6 +231,17 @@ struct PairedInbox {
     request_id: Option<String>,
 }
 
+enum InboxRequest {
+    Operator {
+        operation: InboxOp,
+        paired: Option<PairedInbox>,
+    },
+    Peer {
+        envelope: crate::cluster::inbox::PeerEnvelope,
+        source: String,
+    },
+}
+
 enum JobKind {
     Eval {
         code: String,
@@ -238,10 +249,9 @@ enum JobKind {
         allow_pending: bool,
         caller: CallerContext,
     },
-    OperatorInbox {
-        operation: InboxOp,
+    Inbox {
+        request: InboxRequest,
         caller: CallerContext,
-        paired: Option<PairedInbox>,
         _permit: InboxPermit,
     },
     RenderSessionView {
@@ -309,6 +319,7 @@ pub(crate) enum CallerKind {
     Session,
     Outside,
     PairedInbox,
+    PeerInbox,
     Unknown,
 }
 
@@ -910,6 +921,22 @@ impl Image {
         paired: Option<PairedInbox>,
     ) -> Result<String, String> {
         script::inbox::validate(&operation)?;
+        self.submit_inbox(InboxRequest::Operator { operation, paired }, caller)
+    }
+
+    pub(crate) fn peer_inbox(
+        &self,
+        envelope: crate::cluster::inbox::PeerEnvelope,
+        source: String,
+    ) -> Result<String, String> {
+        let caller = CallerContext {
+            kind: CallerKind::PeerInbox,
+            ..CallerContext::default()
+        };
+        self.submit_inbox(InboxRequest::Peer { envelope, source }, caller)
+    }
+
+    fn submit_inbox(&self, request: InboxRequest, caller: CallerContext) -> Result<String, String> {
         self.inbox_jobs
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_INBOX_JOBS).then_some(count + 1)
@@ -918,10 +945,9 @@ impl Image {
         let (reply, answer) = channel();
         self.jobs
             .send(Job {
-                kind: JobKind::OperatorInbox {
-                    operation,
+                kind: JobKind::Inbox {
+                    request,
                     caller,
-                    paired,
                     _permit: InboxPermit(Arc::clone(&self.inbox_jobs)),
                 },
                 reply: Some(reply),
@@ -1024,18 +1050,22 @@ fn process_job(
                     answer
                 }
             }
-            JobKind::OperatorInbox {
-                operation,
+            JobKind::Inbox {
+                request,
                 caller: request_caller,
-                paired,
                 ..
             } => {
                 *caller.borrow_mut() = request_caller.clone();
-                let result = budget.run(lua, || {
-                    let context = paired
-                        .as_ref()
-                        .map(|p| (p.mailbox.as_str(), p.request_id.as_deref()));
-                    script::inbox::run(lua, operation, context)
+                let result = budget.run(lua, || match request {
+                    InboxRequest::Operator { operation, paired } => {
+                        let context = paired
+                            .as_ref()
+                            .map(|p| (p.mailbox.as_str(), p.request_id.as_deref()));
+                        script::inbox::run(lua, operation, context)
+                    }
+                    InboxRequest::Peer { envelope, source } => {
+                        script::inbox::receive_peer(lua, envelope.json(), source)
+                    }
                 });
                 *caller.borrow_mut() = CallerContext::default();
                 result
@@ -1106,6 +1136,7 @@ fn process_job(
                     CallerKind::Session => "session",
                     CallerKind::Outside => "outside",
                     CallerKind::PairedInbox => "paired_inbox",
+                    CallerKind::PeerInbox => "peer_inbox",
                     CallerKind::Unknown => "unknown",
                 };
                 Ok(format!(

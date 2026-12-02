@@ -98,7 +98,9 @@ fn route_allowed(device: &str, home: &str) -> bool {
 fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
     let grants = Grants::load().map_err(|_| denied())?;
     let grant = grants.mailboxes.get(device).ok_or_else(denied)?;
-    if !grant.gateways.iter().any(|pin| pin == gateway) || !mailbox_id(&grant.mailbox_id) {
+    if !grant.gateways.iter().any(|pin| pin == gateway)
+        || !crate::cluster::inbox::is_id(&grant.mailbox_id)
+    {
         return Err(denied());
     }
     Ok(grant.mailbox_id.clone())
@@ -147,14 +149,6 @@ impl Home {
         }
         Ok(reply)
     }
-}
-
-fn mailbox_id(value: &str) -> bool {
-    value.len() == 26
-        && value.starts_with(|character: char| matches!(character, '0'..='7'))
-        && value
-            .bytes()
-            .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
 }
 
 pub(in crate::cluster) fn route(

@@ -112,3 +112,16 @@ pub(super) fn run(
     };
     encode.call((Value::Table(result), Value::Nil))
 }
+
+pub(super) fn receive_peer(lua: &Lua, payload: &str, source: &str) -> mlua::Result<String> {
+    let remuda: Table = lua.globals().get("remuda")?;
+    let hook: Option<Function> = remuda.get("_butler_peer_inbox")?;
+    let hook =
+        hook.ok_or_else(|| mlua::Error::runtime("Butler threaded peer inbox is unavailable"))?;
+    let json: Table = remuda.get("json")?;
+    let decode: Function = json.get("decode")?;
+    let encode: Function = json.get("encode")?;
+    let request: Table = decode.call(payload)?;
+    let ack: Table = hook.call((request, source))?;
+    encode.call((Value::Table(ack), Value::Nil))
+}

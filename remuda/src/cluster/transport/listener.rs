@@ -4,6 +4,7 @@
 use super::{frame, replay};
 use crate::cluster;
 use crate::cluster::identity;
+use crate::cluster::inbox as peer_inbox;
 use crate::cluster::membership::join_token::JoinTokenStore;
 use crate::cluster::membership::registry::NodeState;
 use crate::cluster::operator::inbox;
@@ -407,11 +408,17 @@ pub fn bind(config: ListenerConfig, daemon_path: &Path) -> io::Result<Listener> 
     bind_with_security(config, daemon_path, &security, Default::default())
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct InboxServices {
+    pub operator_home: inbox::Home,
+    pub peer_receiver: Option<peer_inbox::PeerReceiver>,
+}
+
 pub(crate) fn bind_with_security(
     config: ListenerConfig,
     daemon_path: &Path,
     security: &ListenerSecurityResources,
-    inbox_home: inbox::Home,
+    inboxes: InboxServices,
 ) -> io::Result<Listener> {
     validate_bind_address(config.bind_addr, config.allow_unspecified)?;
     let (identity_node, registry) = cluster::membership::nodes::load()?.ok_or_else(|| {
@@ -446,10 +453,14 @@ pub(crate) fn bind_with_security(
     let dispatch_limiter = Arc::clone(&security.limiter);
     let dispatch: FrameDispatcher = Arc::new(move |payload, peer_static| {
         if let Some(relay) = payload.strip_prefix(inbox::RELAY) {
-            let response = inbox_home
+            let response = inboxes
+                .operator_home
                 .reply(peer_static, relay)
                 .unwrap_or_else(|error| Response::error(error.to_string()));
             return serde_json::to_vec(&response).map_err(io::Error::other);
+        }
+        if let Some(delivery) = payload.strip_prefix(peer_inbox::PEER) {
+            return peer_inbox::receive(inboxes.peer_receiver.as_ref(), peer_static, delivery);
         }
         dispatch_payload(payload, peer_static, &dispatch_path, &dispatch_limiter)
     });
@@ -2566,8 +2577,11 @@ fn handle_admitted_request(
     // remote-control front must refuse. Decode and authorize them here,
     // after the member check above, instead of using that front's combined
     // decode-and-authorize boundary.
-    let request = if opened.payload.starts_with(inbox::RELAY) {
-        // Inbox relay frames stay on the authenticated listener and use its member limits.
+    let inbox_delivery = [inbox::RELAY, peer_inbox::PEER]
+        .iter()
+        .any(|prefix| opened.payload.starts_with(prefix));
+    let request = if inbox_delivery {
+        // Inbox frames stay on the authenticated listener and use its member limits.
         None
     } else {
         match decode_cluster_request(&opened.payload) {

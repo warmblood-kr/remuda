@@ -7188,6 +7188,140 @@ fn lua_session_reference(
 }
 
 #[test]
+fn threaded_peer_inbox_uses_the_authenticated_source_and_ack() {
+    let sender = Node::start("thread-mail-sender");
+    let receiver = Node::start("thread-mail-receiver");
+    admit_pair(&sender, &receiver);
+    let listener = Listener::start(&receiver);
+    point_client_at(&sender, &receiver, &listener);
+
+    let description = "text with \"quotes\" and a line\nreturn 1 -- 안녕하세요";
+    let message_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let recipient_id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    let expected_source = serde_json::to_string(&sender.fingerprint()).unwrap();
+    let expected_body = serde_json::to_string(description).unwrap();
+    eval_node(
+        &receiver,
+        &format!(
+            r#"
+        remuda._test_peer_received = 0
+        remuda._butler_peer_inbox = function(message, source)
+            assert(remuda.caller().kind == 'peer_inbox')
+            assert(source == {expected_source})
+            assert(message.version == 2 and message.kind == 'send')
+            assert(message.thread_id == message.id and message.to.instance_id == 'exact-instance')
+            assert(message.text == {expected_body})
+            remuda._test_peer_received = remuda._test_peer_received + 1
+            return {{message_id = message.id, recipient_id = '{recipient_id}'}}
+        end
+    "#
+        ),
+    );
+    assert_eq!(
+        eval_node(
+            &receiver,
+            "return (pcall(remuda._butler_peer_inbox, {}, 'pretend-source'))"
+        ),
+        "false"
+    );
+    let envelope = serde_json::json!({
+        "version":2,"kind":"send","id":message_id,"thread_id":message_id,
+        "subject":"Typed two-node dry-fit","text":description,"created_at":"2026-12-02T00:00:00Z",
+        "from":{"kind":"operator","id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","session":"operator"},
+        "to":{"kind":"session","session":"butler","instance_id":"exact-instance"},
+    })
+    .to_string();
+    let target = serde_json::to_string(&receiver.fingerprint()).unwrap();
+    assert_eq!(
+        eval_node(
+            &sender,
+            &format!(
+                r#"
+        return (pcall(remuda.cluster._peer_inbox_start, {target}, string.rep('x', 65536)))
+    "#
+            )
+        ),
+        "false"
+    );
+    assert_raw_peer_inbox_denied(&receiver, listener.address, &envelope);
+    assert_eq!(
+        eval_node(&receiver, "return remuda._test_peer_received"),
+        "0"
+    );
+
+    let json = serde_json::to_string(&envelope).unwrap();
+    let job = eval_node(
+        &sender,
+        &format!("return remuda.cluster._peer_inbox_start({target}, {json})"),
+    );
+    let job = job.parse::<u64>().unwrap();
+    let mut finished = None;
+    wait_for(
+        "authenticated peer inbox acknowledgment",
+        Duration::from_secs(12),
+        || {
+            let poll = eval_node(
+                &sender,
+                &format!(
+                    r#"
+            local ack, err = remuda.cluster._peer_inbox_poll({job})
+            assert(not err, err)
+            return ack or 'pending'
+        "#
+                ),
+            );
+            if poll != "pending" {
+                finished = Some(poll);
+            }
+            finished.is_some()
+        },
+    );
+    let ack: serde_json::Value = serde_json::from_str(&finished.unwrap()).unwrap();
+    assert_eq!(
+        ack,
+        serde_json::json!({"message_id": message_id,"recipient_id":recipient_id})
+    );
+    assert_eq!(
+        eval_node(&receiver, "return remuda._test_peer_received"),
+        "1"
+    );
+    assert_eq!(
+        eval_node(&receiver, "return remuda.caller().kind"),
+        "outside"
+    );
+}
+
+fn assert_raw_peer_inbox_denied(receiver: &Node, address: SocketAddr, envelope: &str) {
+    use remuda_core::WallClock;
+
+    let unadmitted = browser_test_key();
+    let mut payload = b"remuda-butler-peer-inbox-v2\n".to_vec();
+    payload.extend_from_slice(envelope.as_bytes());
+    let request = remuda::cluster::transport::frame::seal_request(
+        &unadmitted.private,
+        &receiver.public,
+        SystemWallClock::new().unix_seconds() as i64,
+        &payload,
+    )
+    .unwrap();
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "POST /cluster HTTP/1.1\r\nHost: peer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        request.message.len(),
+    )
+    .unwrap();
+    socket.write_all(&request.message).unwrap();
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reply = Vec::new();
+    socket.read_to_end(&mut reply).unwrap();
+    assert!(reply.starts_with(b"HTTP/1.1 403 "), "{reply:?}");
+}
+
+#[test]
 fn workspace_inbox_local_ipc_passes_typed_data_to_the_daemon_hook() {
     use remuda_core::workspace::inbox::InboxOp;
     let node = Node::start("mail");
