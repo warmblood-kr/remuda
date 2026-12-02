@@ -22,6 +22,8 @@ pub enum InboxOp {
         message_id: String,
     },
     Reply {
+        session: String,
+        instance_id: String,
         message_id: String,
         text: String,
     },

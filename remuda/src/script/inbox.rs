@@ -36,7 +36,12 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 })
         }
         InboxOp::Open { message_id } => valid_identity(message_id),
-        InboxOp::Reply { message_id, text } => valid_identity(message_id) && valid_body(text),
+        InboxOp::Reply {
+            session,
+            instance_id,
+            message_id,
+            text,
+        } => valid_target(session, instance_id) && valid_identity(message_id) && valid_body(text),
     };
     if valid {
         Ok(())

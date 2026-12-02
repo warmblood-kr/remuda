@@ -6888,7 +6888,7 @@ fn local_operator_and_registered_session_share_a_durable_mail_thread() {
         conversation("stale-instance".into()),
         Response::Error(error) if error.contains("not the current registered Butler instance")
     ));
-    let value = json(conversation(instance));
+    let value = json(conversation(instance.clone()));
     let messages = value["messages"].as_array().unwrap();
     let request_item = messages
         .iter()
