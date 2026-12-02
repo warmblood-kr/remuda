@@ -89,11 +89,11 @@ impl WorkspaceTerminal {
         }
     }
 
-    pub(crate) fn device_clipboard(&self, selection: Option<&Selection>) -> bool {
+    pub(crate) fn device_clipboard(&self, tree_peer: Option<&str>) -> bool {
         !matches!(
             &self.connection,
             Connection::Ssh(_) | Connection::Disconnected(_)
-        ) && selection.is_none_or(|selection| selection.peer.is_none())
+        ) && tree_peer.is_none()
     }
 
     pub(crate) fn input(&self, selection: &Selection, compose: bool) -> io::Result<LiveSession> {
@@ -103,12 +103,12 @@ impl WorkspaceTerminal {
             Connection::Disconnected(_) => Err(io::Error::other("Terminal route unavailable")),
             #[cfg(target_os = "ios")]
             Connection::Paired(connection) => {
-                let transport = connection
-                    .bind(
-                        selection.peer.as_deref(),
-                        &selection.name,
-                        &selection.instance,
-                    )
+                let transport = selection
+                    .peer
+                    .as_deref()
+                    .and_then(|node| {
+                        connection.bind(Some(node), &selection.name, &selection.instance)
+                    })
                     .ok_or_else(|| io::Error::other("Paired terminal route unavailable"))?;
                 LiveSession::paired(transport, selection, compose)
             }
@@ -121,12 +121,12 @@ impl WorkspaceTerminal {
             Connection::Ssh(connection) => preview::Source::Ssh(connection.clone()),
             Connection::Disconnected(_) => preview::Source::Unavailable,
             #[cfg(target_os = "ios")]
-            Connection::Paired(connection) => connection
-                .bind(
-                    _selection.peer.as_deref(),
-                    &_selection.name,
-                    &_selection.instance,
-                )
+            Connection::Paired(connection) => _selection
+                .peer
+                .as_deref()
+                .and_then(|node| {
+                    connection.bind(Some(node), &_selection.name, &_selection.instance)
+                })
                 .map_or(preview::Source::Unavailable, preview::Source::Paired),
         }
     }

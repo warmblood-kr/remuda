@@ -947,7 +947,7 @@ fn paired_browser(
     gui.live_focus = Some(focus.clone());
     gui.documents =
         Some(cx.new(|cx| crate::document::browser::Browser::paired(connection, focus, cx)));
-    let effects = gui.catalog_state.apply_batch(initial, None);
+    let effects = gui.catalog_state.apply_batch(initial);
     gui.apply_catalog_effects(effects);
     let handle = window.window_handle();
     cx.spawn(async move |weak, cx| loop {

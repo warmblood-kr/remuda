@@ -151,7 +151,7 @@ impl CatalogCoordinator for PairedCatalog {
     fn tick(
         &mut self,
         state: &mut CatalogState,
-        interest: CatalogInterest<'_>,
+        _interest: CatalogInterest<'_>,
         now: Instant,
     ) -> Vec<CatalogEffect> {
         let Some((ticket, receiver)) = &self.pending else {
@@ -171,7 +171,7 @@ impl CatalogCoordinator for PairedCatalog {
         }
 
         match result.map(PairedCatalogRefresh::accept) {
-            Ok(Ok(nodes)) => state.apply_batch(self.observe(nodes), interest.selected_peer),
+            Ok(Ok(nodes)) => state.apply_batch(self.observe(nodes)),
             failure => {
                 self.list_failures = self.list_failures.saturating_add(1);
                 self.next_refresh = now + RETRY_PERIOD;

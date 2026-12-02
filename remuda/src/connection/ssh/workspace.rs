@@ -343,6 +343,58 @@ impl SshWorkspace {
         })
     }
 
+    /// Capture through the gateway or through its admitted peer route.
+    pub fn capture_session(
+        &self,
+        peer: Option<&str>,
+        name: &str,
+        instance_id: &str,
+        scrollback: usize,
+    ) -> io::Result<Response> {
+        match peer {
+            Some(peer) => self.request_peer(
+                peer,
+                WorkspacePeerSessionOp::Capture {
+                    name: name.to_owned(),
+                    instance_id: instance_id.to_owned(),
+                    scrollback,
+                },
+            ),
+            None => self.request(&Request::CaptureStyled {
+                name: name.to_owned(),
+                scrollback,
+            }),
+        }
+    }
+
+    /// Resize only the requested instance through a route that permits control.
+    pub fn resize_session(
+        &self,
+        peer: Option<&str>,
+        name: &str,
+        instance_id: &str,
+        size: remuda_core::session::agent::Size,
+    ) -> io::Result<Response> {
+        let name = name.to_owned();
+        let instance_id = instance_id.to_owned();
+        match peer {
+            Some(peer) if self.supports_peer_control() => self.request_peer(
+                peer,
+                WorkspacePeerSessionOp::Resize {
+                    name,
+                    instance_id,
+                    size,
+                },
+            ),
+            Some(_) => Ok(Response::RemoteControlDisabled),
+            None => self.request(&Request::ResizeSession {
+                name,
+                instance_id,
+                size,
+            }),
+        }
+    }
+
     fn request_workspace_peer(&self, operation: WorkspacePeerOp) -> io::Result<Response> {
         let request = WorkspacePeerRequest::WorkspacePeer(operation);
         self.dispatch_frame(serde_json::to_vec(&request)?, None)

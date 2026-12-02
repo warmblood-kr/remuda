@@ -2220,8 +2220,8 @@ impl DocumentAccess {
                 instance: id.clone(),
             },
             #[cfg(target_os = "ios")]
-            (DeliveryConnection::Paired(drive), peer) => drive
-                .bind(peer, name, id)
+            (DeliveryConnection::Paired(drive), Some(node)) => drive
+                .bind(Some(node), name, id)
                 .map_or(FileLinkOrigin::Unavailable, FileLinkOrigin::Paired),
             _ => FileLinkOrigin::Unavailable,
         }

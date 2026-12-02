@@ -312,10 +312,8 @@ impl LocalGui {
             self.clear_preview();
             return;
         };
-        let s = Selection {
-            peer,
-            name: row.name,
-            instance,
+        let Some(s) = self.catalog_state.bind_selection(peer, row.name, instance) else {
+            return;
         };
         if !self.selection_current(&s) {
             if self.line_input.is_none() {
@@ -379,7 +377,7 @@ impl LocalGui {
     fn selected_peer_offline(&self) -> bool {
         self.selection
             .as_ref()
-            .and_then(|s| s.peer.as_deref())
+            .and_then(|selection| self.catalog_state.tree_peer(selection))
             .and_then(|fp| self.catalog_state.peer_status(fp))
             .is_some_and(|status| {
                 matches!(
@@ -567,7 +565,11 @@ impl LocalGui {
         use live_session::Submit;
         let Some(live) = &self.live else { return };
         self.live_notice = Some(
-            if !self.terminal.device_clipboard(self.selection.as_ref()) {
+            if !self.terminal.device_clipboard(
+                self.selection
+                    .as_ref()
+                    .and_then(|selection| self.catalog_state.tree_peer(selection)),
+            ) {
                 "Clipboard images require a session on this device"
             } else {
                 match self.clipboard_images.paste(image, live) {
@@ -2945,10 +2947,11 @@ mod tests {
                     .collect(),
             };
             let original = row("agent");
-            let effects = gui.catalog_state.apply_batch(
-                batch(Some("original-gateway"), false, original.clone()),
-                None,
-            );
+            let effects = gui.catalog_state.apply_batch(batch(
+                Some("original-gateway"),
+                false,
+                original.clone(),
+            ));
             gui.apply_catalog_effects(effects);
             gui.select_session(Some("session-node".into()), original.clone());
             let selection = gui.selection.clone().unwrap();
@@ -2962,10 +2965,9 @@ mod tests {
             gui.line_input = Some(editor);
 
             for (primary, changed) in [(None, false), (Some("new-gateway"), true)] {
-                let effects = gui.catalog_state.apply_batch(
-                    batch(primary, changed, original.clone()),
-                    selection.peer.as_deref(),
-                );
+                let effects =
+                    gui.catalog_state
+                        .apply_batch(batch(primary, changed, original.clone()));
                 gui.apply_catalog_effects(effects);
                 assert_eq!(gui.catalog_state.primary_fingerprint.as_deref(), primary);
                 assert_eq!(gui.selection.as_ref(), Some(&selection));
@@ -2985,10 +2987,9 @@ mod tests {
 
             let mut replacement = original;
             replacement.instance_id = Some("replacement".into());
-            let effects = gui.catalog_state.apply_batch(
-                batch(Some("new-gateway"), false, replacement),
-                selection.peer.as_deref(),
-            );
+            let effects =
+                gui.catalog_state
+                    .apply_batch(batch(Some("new-gateway"), false, replacement));
             gui.apply_catalog_effects(effects);
             assert_eq!(gui.selection_state(&selection), SelectedSession::Replaced);
             assert!(!gui.input_current());
@@ -2999,6 +3000,108 @@ mod tests {
             gui
         });
         assert!(cx.debug_bounds("line-composer").is_some());
+    }
+
+    #[gpui::test]
+    fn paired_composer_keeps_its_node_when_the_selected_gateway_becomes_a_peer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
+
+        cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            let original = row("agent");
+            let batch =
+                |gateway: &str,
+                 changed,
+                 gateway_row: Session,
+                 old_node: Option<Option<Vec<Session>>>| CatalogBatch {
+                    primary_fingerprint: Some(gateway.into()),
+                    nodes: [CatalogNodeObservation::Primary {
+                        changed,
+                        rows: Some(vec![gateway_row]),
+                    }]
+                    .into_iter()
+                    .chain(old_node.map(|rows| CatalogNodeObservation::Peer {
+                        peer: peer("original-gateway", "Original"),
+                        rows,
+                        unreachable: false,
+                    }))
+                    .collect(),
+                };
+            let effects = gui.catalog_state.apply_batch(batch(
+                "original-gateway",
+                false,
+                original.clone(),
+                None,
+            ));
+            gui.apply_catalog_effects(effects);
+            gui.select_session(None, original.clone());
+            let selected = gui.selection.clone().unwrap();
+            assert_eq!(selected.peer.as_deref(), Some("original-gateway"));
+            let editor = line_input::LineInput::with_history(
+                Default::default(),
+                gui.platform.composer,
+                window,
+                cx,
+            );
+            assert!(editor.insert("keep this draft", window, cx));
+            gui.line_input = Some(editor);
+            assert!(gui.input_current());
+
+            let mut replacement = original.clone();
+            replacement.instance_id = Some("restarted-on-original".into());
+            for (gateway, gateway_row, old_node, tree_peer, observation) in [
+                (
+                    "new-gateway",
+                    original.clone(),
+                    Some(None),
+                    Some("original-gateway"),
+                    SelectedSession::Stale,
+                ),
+                (
+                    "new-gateway",
+                    original.clone(),
+                    Some(Some(vec![original.clone()])),
+                    Some("original-gateway"),
+                    SelectedSession::Current(0),
+                ),
+                (
+                    "original-gateway",
+                    original,
+                    None,
+                    None,
+                    SelectedSession::Current(0),
+                ),
+                (
+                    "original-gateway",
+                    replacement,
+                    None,
+                    None,
+                    SelectedSession::Replaced,
+                ),
+            ] {
+                // Even an identical name and instance token on the new
+                // gateway cannot adopt the selected node's draft.
+                let effects =
+                    gui.catalog_state
+                        .apply_batch(batch(gateway, true, gateway_row, old_node));
+                gui.apply_catalog_effects(effects);
+                assert_eq!(gui.selection.as_ref(), Some(&selected));
+                assert_eq!(gui.catalog_state.tree_peer(&selected), tree_peer);
+                assert_eq!(gui.selection_state(&selected), observation);
+                assert_eq!(
+                    gui.input_current(),
+                    observation == SelectedSession::Current(0)
+                );
+                assert_eq!(
+                    gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                    b"keep this draft\r"
+                );
+            }
+            gui
+        });
     }
 
     #[gpui::test]
