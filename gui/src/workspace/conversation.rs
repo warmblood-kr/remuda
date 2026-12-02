@@ -412,6 +412,7 @@ impl LocalGui {
         } else if !text.trim().is_empty() {
             Some(Request::Send {
                 text,
+                subject: None,
                 reply_to: state
                     .reply_to
                     .as_ref()

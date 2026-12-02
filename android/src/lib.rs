@@ -127,6 +127,7 @@ enum InboxAction {
         request_id: String,
         text: String,
         reply_to: Option<String>,
+        subject: Option<String>,
     },
 }
 
@@ -194,8 +195,13 @@ fn inbox(inbox: PairedInbox, target: Selection, action: InboxAction) -> io::Resu
             request_id,
             text,
             reply_to,
-        } => InboxRequest::Send { text, reply_to }
-            .execute(&inbox.with_request_id(&request_id), &target),
+            subject,
+        } => InboxRequest::Send {
+            text,
+            reply_to,
+            subject,
+        }
+        .execute(&inbox.with_request_id(&request_id), &target),
     };
     match result.map_err(inbox_error)? {
         Reply::Page(page) => Ok(serde_json::to_value(page)?),

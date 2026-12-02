@@ -347,6 +347,7 @@ impl Conversation {
                     inbox,
                     target,
                     Request::Send {
+                        subject: None,
                         text: self.draft.text().into(),
                         reply_to: self.reply_to.clone(),
                     },

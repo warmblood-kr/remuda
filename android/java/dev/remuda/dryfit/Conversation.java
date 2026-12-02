@@ -164,25 +164,36 @@ final class Conversation {
             state.composing = false;
             resume(selection);
         });
-        if (parent != null) activity.label("Reply to " + parent.optString("subject"));
+        if (parent != null) {
+            activity.label("Reply to " + parent.optString("subject"));
+        } else {
+            EditText subject = activity.field("Subject (optional)");
+            subject.setSingleLine(true);
+            trackDraft(subject, draft.subject(), draft.editable(), draft::editSubject);
+        }
         if (warning != null) activity.label(warning);
         EditText editor = activity.field("Message");
         editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         editor.setMinLines(3);
         editor.setMaxLines(10);
-        editor.setText(draft.text());
-        editor.setEnabled(draft.editable());
-        editor.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                draft.edit(value.toString());
-            }
-            @Override public void afterTextChanged(Editable value) {}
-        });
+        trackDraft(editor, draft.text(), draft.editable(), draft::edit);
         activity.action(draft.editable() ? "Send" : "Retry same message", () -> {
             if (draft.text().trim().isEmpty()) return;
             submit(selection, parent, replyTo, draft);
+        });
+    }
+
+    private static void trackDraft(EditText editor, String value, boolean editable,
+                                   java.util.function.Consumer<String> onEdit) {
+        editor.setText(value);
+        editor.setEnabled(editable);
+        editor.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                onEdit.accept(value.toString());
+            }
+            @Override public void afterTextChanged(Editable value) {}
         });
     }
 
@@ -195,6 +206,7 @@ final class Conversation {
             try {
                 JSONObject result = request(selection, action("submit")
                         .put("request_id", pending.id).put("text", pending.text)
+                        .put("subject", pending.subject.isEmpty() ? null : pending.subject)
                         .put("reply_to", replyTo.isEmpty() ? null : replyTo));
                 draft.acknowledge(pending);
                 return result;

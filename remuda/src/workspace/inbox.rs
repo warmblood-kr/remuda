@@ -122,6 +122,7 @@ pub enum Request {
     Send {
         text: String,
         reply_to: Option<String>,
+        subject: Option<String>,
     },
     Group(InboxOp),
 }
@@ -251,16 +252,18 @@ impl Request {
             Self::Send {
                 text,
                 reply_to: None,
+                subject,
             } => InboxOp::Send {
                 session: session.clone(),
                 instance_id: instance.clone(),
                 node,
                 text: text.clone(),
-                subject: None,
+                subject: subject.clone(),
             },
             Self::Send {
                 text,
                 reply_to: Some(parent),
+                ..
             } => InboxOp::Reply {
                 session: session.clone(),
                 instance_id: instance.clone(),
