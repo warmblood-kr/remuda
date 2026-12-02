@@ -8,6 +8,7 @@ pub mod port;
 pub mod preview;
 pub mod program_status;
 pub mod pty;
+pub(crate) mod service;
 pub(crate) mod workdir;
 
 pub use remuda_core::session::identity;
