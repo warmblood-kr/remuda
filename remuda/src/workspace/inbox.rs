@@ -5,7 +5,7 @@ use remuda_core::{
     protocol::{Request as DaemonRequest, Response},
     workspace::inbox::InboxOp,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -48,6 +48,37 @@ impl Inbox for NativeInbox {
 }
 
 pub struct PairedInbox(pub PairedConnection);
+
+impl PairedInbox {
+    /// Scope one logical submission to its existing ID, including an explicit replay.
+    pub fn with_request_id<'a>(&'a self, request_id: &'a str) -> impl Inbox + 'a {
+        PairedInboxRequest {
+            inbox: self,
+            request_id,
+        }
+    }
+}
+
+struct PairedInboxRequest<'a> {
+    inbox: &'a PairedInbox,
+    request_id: &'a str,
+}
+
+impl Inbox for PairedInboxRequest<'_> {
+    fn supports(&self, selection: &Selection) -> bool {
+        self.inbox.supports(selection)
+    }
+
+    fn remote_node<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
+        self.inbox.remote_node(selection)
+    }
+
+    fn request(&self, command: InboxOp) -> io::Result<Response> {
+        self.inbox
+            .0
+            .inbox_request(self.inbox.0.inbox_home(), &command, Some(self.request_id))
+    }
+}
 
 impl Inbox for PairedInbox {
     fn supports(&self, selection: &Selection) -> bool {
@@ -95,13 +126,13 @@ pub enum Request {
     Group(InboxOp),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Page {
     pub messages: Vec<Message>,
     pub next_after_seq: Option<u64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Message {
     pub message_id: String,
     pub thread_id: String,
@@ -125,7 +156,7 @@ pub struct Recipient {
     pub delivery: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Sender {
     pub alias: String,
     pub kind: Option<String>,
