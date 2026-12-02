@@ -6,7 +6,8 @@
 //! leaving node then moves its cluster directory aside and deletes its key
 //! and membership files; `vfs/` and the audit log stay in the moved folder.
 
-use crate::drive::replication::{members, request_peer_within, OLD_BUILD_REFUSALS};
+use crate::cluster::transport::peer_link::{request_replication_peer, OLD_BUILD_REFUSALS};
+use crate::drive::replication::members;
 use crate::drive::status::copy_status;
 use crate::drive::store::VfsStore;
 use remuda_core::protocol::{Request, Response};
@@ -70,7 +71,7 @@ pub fn ask_peers() -> io::Result<Asked> {
     let mut refused = Vec::new();
     for peer in members.admitted.iter().filter(|fp| **fp != members.self_fp) {
         let label = crate::cluster::membership::addressing::node_label(peer);
-        match request_peer_within(peer, &Request::ClusterLeave, ASK_TIMEOUT) {
+        match request_replication_peer(peer, &Request::ClusterLeave, ASK_TIMEOUT) {
             Ok(Response::Ok) => return Ok(Asked::Revoked(label)),
             Ok(Response::Error(reason)) if OLD_BUILD_REFUSALS.contains(&reason.as_str()) => {
                 refused.push((label, "too old to revoke a leaving node".into()))

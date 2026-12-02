@@ -113,6 +113,42 @@ pub(in crate::cluster) fn resolve_target_in_registry(
     })
 }
 
+/// Resolve an exact admitted fingerprint for a replication connection.
+/// Unlike user-facing addressing, this accepts no names or address overrides.
+pub(in crate::cluster) fn resolve_admitted_peer(
+    registry: &Registry,
+    fingerprint: &str,
+) -> io::Result<ResolvedTarget> {
+    let peer = registry
+        .authorized_nodes
+        .iter()
+        .find(|peer| peer.node_fp == fingerprint && peer.state == NodeState::Admitted)
+        .ok_or_else(replication_peer_denied)?;
+    resolve_replication_endpoint(peer)
+}
+
+pub(super) fn replication_peer_denied() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "peer is not admitted for this replication operation",
+    )
+}
+
+/// Project the address and key of an entry selected by its caller's admission policy.
+pub(super) fn resolve_replication_endpoint(peer: &AuthorizedNode) -> io::Result<ResolvedTarget> {
+    let address = peer
+        .endpoint
+        .as_deref()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "peer has no configured endpoint"))?
+        .parse::<SocketAddr>()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "peer endpoint is invalid"))?;
+    let pinned_static_key = encoding::decode_base64(&peer.static_pubkey)?;
+    Ok(ResolvedTarget {
+        address,
+        pinned_static_key,
+    })
+}
+
 /// Resolve user text by exact fingerprint, unique node id, then unique alias.
 /// A tier with several matches fails closed; lower tiers are not consulted.
 /// Revoked entries resolve here; transport policy still rejects them.
@@ -319,6 +355,41 @@ mod tests {
                 .map(|(fingerprint, alias)| ((*fingerprint).into(), (*alias).into()))
                 .collect::<BTreeMap<_, _>>(),
         }
+    }
+
+    #[test]
+    fn admitted_peer_route_uses_only_the_exact_fingerprint_and_pinned_endpoint() {
+        let peer_key = [42; 32];
+        let fingerprint = encoding::fingerprint(&peer_key);
+        let mut peer = entry(&fingerprint, NodeState::Admitted);
+        peer.static_pubkey = encoding::encode_base64(&peer_key);
+        peer.endpoint = Some("127.0.0.1:12005".into());
+        let mut registry = Registry {
+            authorized_nodes: vec![peer],
+        };
+        let target = resolve_admitted_peer(&registry, &fingerprint).unwrap();
+        assert_eq!(target.address, "127.0.0.1:12005".parse().unwrap());
+        assert_eq!(target.pinned_static_key, peer_key);
+        let label = node_label(&fingerprint);
+        for unknown in [label.as_str(), "SHA256:unknown"] {
+            let error = resolve_admitted_peer(&registry, unknown).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                error.to_string(),
+                "peer is not admitted for this replication operation"
+            );
+        }
+        registry.authorized_nodes[0].endpoint = None;
+        let error = resolve_admitted_peer(&registry, &fingerprint).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(error.to_string(), "peer has no configured endpoint");
+        registry.authorized_nodes[0].endpoint = Some("bad-endpoint".into());
+        let error = resolve_admitted_peer(&registry, &fingerprint).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "peer endpoint is invalid");
+        registry.authorized_nodes[0].state = NodeState::Revoked;
+        let error = resolve_admitted_peer(&registry, &fingerprint).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
