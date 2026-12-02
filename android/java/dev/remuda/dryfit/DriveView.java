@@ -1,0 +1,57 @@
+package dev.remuda.dryfit;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Navigation for the shared, permission-scoped Drive. */
+final class DriveView {
+    private final MainActivity activity;
+
+    DriveView(MainActivity activity) { this.activity = activity; }
+
+    void open(Runnable back) { browse(null, null, "Drive", back); }
+
+    private void browse(String directory, String after, String title, Runnable back) {
+        Runnable refresh = () -> browse(directory, after, title, back);
+        activity.run("Loading Drive…", () -> (JSONObject) MainActivity.command(new JSONObject()
+                .put("kind", "drive").put("directory", directory).put("after", after)), listing -> {
+            activity.screen(title);
+            activity.action("Back", back);
+            activity.action("Refresh Drive", refresh);
+            JSONArray entries = listing.getJSONArray("entries");
+            if (entries.length() == 0) activity.label("This folder is empty");
+            for (int index = 0; index < entries.length(); index++) {
+                JSONObject entry = entries.getJSONObject(index);
+                String name = entry.getString("name");
+                String uri = entry.getString("uri");
+                if (entry.getBoolean("is_directory")) {
+                    activity.action(name + "/", () -> browse(uri, null, name, refresh));
+                } else {
+                    activity.action(name, () -> document(uri, "Back to Drive", refresh));
+                }
+            }
+            if (!listing.isNull("next")) {
+                String next = listing.getString("next");
+                activity.action("Next page", () -> browse(directory, next, title, refresh));
+            }
+        }, () -> {
+            activity.screen(title);
+            activity.action("Back", back);
+            activity.action("Retry Drive", refresh);
+            activity.label("The shared Drive is unavailable. Check the connection and share access.");
+        });
+    }
+
+    void document(String uri, String backLabel, Runnable back) {
+        activity.run("Opening document…", () -> (JSONObject) MainActivity.command(new JSONObject()
+                .put("kind", "document").put("uri", uri)), document -> {
+            activity.screen(document.getString("title"));
+            activity.action(backLabel, back);
+            activity.label(document.getString("text")).setTextIsSelectable(true);
+        }, () -> {
+            activity.screen("Document unavailable");
+            activity.action(backLabel, back);
+            activity.action("Retry document", () -> document(uri, backLabel, back));
+        });
+    }
+}

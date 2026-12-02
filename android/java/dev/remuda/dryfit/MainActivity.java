@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
 
     private void showSessions(JSONArray nodes) throws Exception {
         screen("Sessions");
+        action("Drive", () -> new DriveView(this).open(this::loadSessions));
         action("Refresh", this::loadSessions);
         action("Pair another cluster", this::showPairing);
         sessions.populate(content, nodes, null, conversation::resume);
@@ -94,12 +95,13 @@ public final class MainActivity extends Activity {
     void showTerminal(Selection selection) {
         run("Loading terminal…", () -> (JSONArray) command(new JSONObject()
                 .put("kind", "preview").put("target", selection.target())), rows -> {
-            sessionHeader(selection, () -> openSessions(selection),
+            sessionHeader(selection, () -> sessions.open(selection, () -> showTerminal(selection)),
                     "Conversation", () -> conversation.resume(selection));
             StringBuilder terminal = new StringBuilder();
             for (int i = 0; i < rows.length(); i++) terminal.append(rows.getString(i)).append('\n');
             label(terminal.toString()).setTypeface(Typeface.MONOSPACE);
-        }, () -> drawFailure(() -> sessionHeader(selection, () -> openSessions(selection),
+        }, () -> drawFailure(() -> sessionHeader(selection,
+                () -> sessions.open(selection, () -> showTerminal(selection)),
                 "Conversation", () -> conversation.resume(selection))));
     }
 
@@ -109,7 +111,9 @@ public final class MainActivity extends Activity {
         action(viewName, otherView);
     }
 
-    void openSessions(Selection selection) { sessions.open(selection); }
+    void openSessions(Selection selection) {
+        sessions.open(selection, () -> conversation.resume(selection));
+    }
 
     static Object command(JSONObject command) throws Exception {
         return value(NativeWorkspace.request(command.toString()));

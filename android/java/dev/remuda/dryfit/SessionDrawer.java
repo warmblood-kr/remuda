@@ -32,7 +32,7 @@ final class SessionDrawer {
         this.select = select;
     }
 
-    void open(Selection current) {
+    void open(Selection current, Runnable returnToWorkspace) {
         Dialog dialog = new Dialog(activity);
         ScrollView scroll = new ScrollView(activity);
         LinearLayout rows = column();
@@ -40,6 +40,10 @@ final class SessionDrawer {
         rows.setPadding(padding, padding, padding, padding);
         scroll.setFillViewport(true);
         scroll.addView(rows);
+        action(rows, "Drive", () -> {
+            dialog.dismiss();
+            new DriveView(activity).open(returnToWorkspace);
+        });
         dialog.setContentView(scroll);
         dialog.show();
         Window window = dialog.getWindow();

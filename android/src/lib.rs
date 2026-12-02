@@ -4,6 +4,7 @@ use jni::errors::{Error as JavaError, ThrowRuntimeExAndDefault};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::{jni_str, Env, EnvUnowned};
 use remuda::cluster::membership::join::{generate_client_key, OperatorGateway};
+use remuda::cluster::operator::browser::Reply as DriveReply;
 use remuda::cluster::operator::pairing::{PairedConnection, PairedInvitation, PairedProfile};
 use remuda::document::{html, links, markdown};
 use remuda::terminal::links::Target as LinkTarget;
@@ -75,10 +76,23 @@ fn pair(invitation: &str, fingerprint: &str, key: Zeroizing<Vec<u8>>) -> io::Res
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Catalog,
-    NodeStatus { node: String },
-    Preview { target: Target },
-    Inbox { target: Target, action: InboxAction },
-    Document { uri: String },
+    NodeStatus {
+        node: String,
+    },
+    Preview {
+        target: Target,
+    },
+    Inbox {
+        target: Target,
+        action: InboxAction,
+    },
+    Drive {
+        directory: Option<String>,
+        after: Option<String>,
+    },
+    Document {
+        uri: String,
+    },
     RequestId,
 }
 
@@ -160,6 +174,11 @@ fn request(command: Request) -> io::Result<Value> {
             }
         }
         Request::Inbox { target, action } => inbox(PairedInbox(connection), target.into(), action),
+        Request::Drive { directory, after } => match connection.list_drive(directory, after)? {
+            DriveReply::Directory(listing) => Ok(serde_json::to_value(listing)?),
+            DriveReply::Denied => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Err(io::Error::other("Drive listing is unavailable")),
+        },
         Request::Document { uri } => document(&connection, &uri),
         Request::RequestId => unreachable!(),
     }
