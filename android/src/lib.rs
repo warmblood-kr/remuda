@@ -285,7 +285,7 @@ fn inbox(inbox: PairedInbox, target: Selection, action: InboxAction) -> io::Resu
     };
     match result.map_err(inbox_error)? {
         Reply::Page(page) => Ok(serde_json::to_value(page)?),
-        Reply::Opened(message) => message_value(message),
+        Reply::Opened(message) => message_value(*message),
         Reply::Sent { queued } => Ok(json!({"queued": queued})),
     }
 }
