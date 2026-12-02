@@ -1233,6 +1233,27 @@ fn default_window_bounds(cx: &App) -> Bounds<gpui::Pixels> {
     Bounds::centered(None, size(px(1000.), px(650.)), cx)
 }
 
+/// Applies the saved theme choice and keeps `System` in step with the OS.
+pub(crate) fn apply_theme(window: &mut Window) {
+    if let Some(path) = crate::theme::preference_path() {
+        crate::theme::set_preference(crate::theme::load(&path));
+    }
+    let os_dark = |window: &Window| {
+        matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        )
+    };
+    crate::theme::set_system_dark(os_dark(window));
+    window
+        .observe_window_appearance(move |window, _| {
+            crate::theme::set_system_dark(os_dark(window));
+            window.refresh();
+        })
+        .detach();
+    window.refresh();
+}
+
 #[cfg(target_os = "macos")]
 fn show_local_window(window: &std::cell::Cell<Option<gpui::AnyWindowHandle>>, cx: &mut App) {
     let handle = window
@@ -1288,6 +1309,7 @@ fn open_workspace(
                     windows_icon::install(window);
                     windows_input::install(window);
                 }
+                apply_theme(window);
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 let window = window.window_handle();
@@ -1663,6 +1685,26 @@ mod tests {
         assert!(cx.debug_bounds("session-pane").is_some());
     }
 
+    #[gpui::test]
+    #[cfg(not(target_os = "ios"))]
+    fn theme_button_cycles_system_light_dark_without_reopening(cx: &mut gpui::TestAppContext) {
+        use crate::theme::{Preference, DARK, LIGHT};
+        let (_view, cx) = cx.add_window_view(|_, _| LocalGui::new());
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let button = cx.debug_bounds("tree-theme").unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            seen.push((crate::theme::preference(), theme().bg));
+        }
+        assert_eq!(
+            seen,
+            [
+                (Preference::Light, LIGHT.bg),
+                (Preference::Dark, DARK.bg),
+                (Preference::System, DARK.bg),
+            ]
+        );
+    }
     #[gpui::test]
     fn helper_abi_error_shows_restart_notice(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| LocalGui::new());

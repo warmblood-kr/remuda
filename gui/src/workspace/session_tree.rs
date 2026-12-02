@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{sidebar_theme, Theme};
 use crate::widgets::FullName;
 use crate::workspace::worker::STALE_HELPER;
 use cluster_status::Reachability;
@@ -430,7 +431,7 @@ impl LocalGui {
             .map_or_else(remuda::daemon::status::Status::unavailable, |node| {
                 self.selected_node_status.details_for(&node)
             });
-        let (reachability, reachability_color) = self.node_status_label(peer_entry);
+        let (reachability, reachability_color) = self.node_status_label(peer_entry, theme());
         let caption = if (details.health == "Status unavailable" || details.stale)
             && matches!(
                 reachability.split(" · ").next(),
@@ -553,34 +554,34 @@ impl LocalGui {
         )
     }
 
-    fn node_status_label(&self, peer: Option<&Peer>) -> (String, u32) {
+    fn node_status_label(&self, peer: Option<&Peer>, palette: &Theme) -> (String, u32) {
         let Some(peer) = peer else {
             return if !self.catalog_state.sessions.is_current() {
-                ("Offline".into(), theme().danger)
+                ("Offline".into(), palette.danger)
             } else if self.catalog_state.loading {
-                ("Connecting".into(), theme().warning)
+                ("Connecting".into(), palette.warning)
             } else {
-                let (status, color) = self.terminal.primary_ready_label();
+                let (status, color) = self.terminal.primary_ready_label(palette);
                 (status.into(), color)
             };
         };
         if !peer.admitted {
-            return ("Revoked".into(), theme().danger);
+            return ("Revoked".into(), palette.danger);
         }
         let state = self.catalog_state.peer_status(&peer.fingerprint);
         let (status, color) = match state.map(|s| s.state) {
-            Some(Reachability::Reachable) => ("Online", theme().success),
-            Some(Reachability::Connecting) => ("Connecting", theme().warning),
-            Some(Reachability::Offline) => ("Offline", theme().danger),
+            Some(Reachability::Reachable) => ("Online", palette.success),
+            Some(Reachability::Connecting) => ("Connecting", palette.warning),
+            Some(Reachability::Offline) => ("Offline", palette.danger),
             _ if self
                 .catalog_state
                 .remote_sessions
                 .get(&peer.fingerprint)
                 .is_some_and(|r| !r.rows_are_current()) =>
             {
-                ("Unavailable", theme().danger)
+                ("Unavailable", palette.danger)
             }
-            _ => ("Unknown", theme().muted),
+            _ => ("Unknown", palette.muted),
         };
         let age = state
             .and_then(|s| s.last_updated_at)
@@ -600,7 +601,7 @@ impl LocalGui {
                 .pl_8()
                 .py_1()
                 .text_xs()
-                .text_color(rgb(theme().muted))
+                .text_color(rgb(sidebar_theme().muted))
                 .child(notice)
                 .into_any_element(),
             Entry::Node(peer) => {
@@ -608,7 +609,7 @@ impl LocalGui {
                     || (self.primary_node_label(), "node-local".into()),
                     |(index, peer)| (display_label(&peer.label), format!("node-peer-{index}")),
                 );
-                let (status, color) = self.node_status_label(peer.map(|(_, p)| p));
+                let (status, color) = self.node_status_label(peer.map(|(_, p)| p), sidebar_theme());
                 let fp = peer.map(|(_, peer)| peer.fingerprint.clone());
                 let expanded = self.is_expanded(fp.as_deref());
                 let filtering = self.attention_only
@@ -633,12 +634,12 @@ impl LocalGui {
                     .text_sm()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(theme().hover)))
-                    .when(focused, |d| d.bg(rgb(theme().focus)))
+                    .hover(|d| d.bg(rgb(sidebar_theme().hover)))
+                    .when(focused, |d| d.bg(rgb(sidebar_theme().focus)))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(theme().subtle))
+                            .text_color(rgb(sidebar_theme().subtle))
                             .child(if filtering {
                                 "·"
                             } else if expanded {
@@ -677,11 +678,11 @@ impl LocalGui {
                         && session.instance_id.as_deref() == Some(&s.instance)
                 });
                 let (status, dot) = if unavailable || session.unavailable {
-                    ("Unavailable", theme().unavailable)
+                    ("Unavailable", sidebar_theme().unavailable)
                 } else if session.alive {
-                    ("Running", theme().running)
+                    ("Running", sidebar_theme().running)
                 } else {
-                    ("Exited", theme().danger)
+                    ("Exited", sidebar_theme().danger)
                 };
                 let openable = session.alive && !session.unavailable && !unavailable;
                 let name = display_label(&session.name);
@@ -723,7 +724,7 @@ impl LocalGui {
                 let (status, dot) = match glyph.as_str() {
                     "🏇" => ("Working", dot),
                     "○" => ("Idle", dot),
-                    "!" if openable => ("Needs attention", theme().danger),
+                    "!" if openable => ("Needs attention", sidebar_theme().danger),
                     _ => (status, dot),
                 };
                 let full_name = if detail.is_empty() {
@@ -746,11 +747,11 @@ impl LocalGui {
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(if focused {
-                        theme().accent
+                        sidebar_theme().accent
                     } else {
-                        theme().panel
+                        sidebar_theme().panel
                     }))
-                    .when(selected, |d| d.bg(rgb(theme().selected)))
+                    .when(selected, |d| d.bg(rgb(sidebar_theme().selected)))
                     .child(
                         div()
                             .flex_none()
@@ -768,7 +769,7 @@ impl LocalGui {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(theme().muted))
+                                        .text_color(rgb(sidebar_theme().muted))
                                         .child(detail),
                                 )
                             }),
@@ -793,7 +794,7 @@ impl LocalGui {
                 if openable {
                     item = item
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(theme().hover)))
+                        .hover(|d| d.bg(rgb(sidebar_theme().hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(focus) = &this.tree_focus {
                                 focus.focus(window, cx);
@@ -968,7 +969,8 @@ impl Render for LocalGui {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme().panel))
+            .bg(rgb(sidebar_theme().panel))
+            .text_color(rgb(sidebar_theme().fg))
             .p_3()
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
@@ -1056,6 +1058,7 @@ impl Render for LocalGui {
                             "Terminal",
                             !document_selected,
                             gpui_kit::assets::IconName::Terminal,
+                            theme(),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.node_details_requested = false;
@@ -1072,6 +1075,7 @@ impl Render for LocalGui {
                             if unread { "Document •" } else { "Document" },
                             document_selected,
                             gpui_kit::assets::IconName::FileText,
+                            theme(),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(docs) = &this.documents {
@@ -1141,7 +1145,7 @@ impl Render for LocalGui {
                             .gap_2()
                             .pb_2()
                             .child(
-                                tab("local-sessions-tab", "Sessions", !self.drive_selected, gpui_kit::assets::IconName::MessageSquare)
+                                tab("local-sessions-tab", "Sessions", !self.drive_selected, gpui_kit::assets::IconName::MessageSquare, sidebar_theme())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.drive_selected = false;
                                         if let Some(focus) = &this.tree_focus { focus.focus(window, cx); }
@@ -1149,7 +1153,7 @@ impl Render for LocalGui {
                                     })),
                             )
                             .child(
-                                tab("local-drive-tab", "Drive", self.drive_selected, gpui_kit::assets::IconName::Database).on_click(
+                                tab("local-drive-tab", "Drive", self.drive_selected, gpui_kit::assets::IconName::Database, sidebar_theme()).on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.drive_selected = true;
                                         if let Some(docs) = &this.documents {
@@ -1186,7 +1190,7 @@ impl Render for LocalGui {
                                         d.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(theme().subtle))
+                                                .text_color(rgb(sidebar_theme().subtle))
                                                 .whitespace_nowrap()
                                                 .child(format!("{connected}/{total} online")),
                                         )
@@ -1230,6 +1234,13 @@ impl Render for LocalGui {
                                 ),
                             )
                             .child(
+                                button("tree-theme", crate::theme::preference().label(), false)
+                                    .on_click(|_, _, cx| {
+                                        crate::theme::cycle();
+                                        cx.refresh_windows();
+                                    }),
+                            )
+                            .child(
                                 sidebar_toggle("tree-filter", "Attention !", filtered)
                                     .track_focus(&attention_focus)
                                     .on_change({
@@ -1265,7 +1276,7 @@ impl Render for LocalGui {
                                 .debug_selector(|| "tree-query".into())
                                 .pb_2()
                                 .text_sm()
-                                .text_color(rgb(theme().info))
+                                .text_color(rgb(sidebar_theme().info))
                                 .child(if query.is_empty() {
                                     "Type a node or session name…".into()
                                 } else {
@@ -1297,7 +1308,7 @@ impl Render for LocalGui {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .text_sm()
-                                .text_color(rgb(theme().muted))
+                                .text_color(rgb(sidebar_theme().muted))
                                 .children(
                                     [
                                         "↑ ↓   Move",
@@ -1318,6 +1329,7 @@ impl Render for LocalGui {
                         d.child(crate::widgets::scroll_area(
                             &self.tree_scroll,
                             gpui_kit::base::ScrollbarMode::Scrolling,
+                            sidebar_theme(),
                             div()
                                 .id("node-tree")
                                 .debug_selector(|| "node-tree".into())
@@ -1350,9 +1362,9 @@ impl Render for LocalGui {
                         .w(px(sidebar_divider))
                         .flex_none()
                         .h_full()
-                        .bg(rgb(theme().divider))
+                        .bg(rgb(sidebar_theme().divider))
                         .when(touch_dividers, |divider| divider.relative().child(
-                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(theme().handle))
+                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(sidebar_theme().handle))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .when(touch_dividers, |divider| {
@@ -1653,11 +1665,12 @@ fn tab(
     text: &'static str,
     active: bool,
     icon: gpui_kit::assets::IconName,
+    palette: &'static Theme,
 ) -> Tab {
     Tab::new(id)
         .debug_selector(move || id.into())
         .selected(active)
-        .styles(|style| style.selected(|style| style.bg(rgb(theme().selected))))
+        .styles(move |style| style.selected(|style| style.bg(rgb(palette.selected))))
         .flex()
         .flex_1()
         .items_center()
@@ -1667,13 +1680,13 @@ fn tab(
         .py_1()
         .rounded_sm()
         .text_xs()
-        .bg(rgb(theme().surface))
-        .text_color(rgb(theme().fg))
+        .bg(rgb(palette.surface))
+        .text_color(rgb(palette.fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(theme().control_hover)))
-        .focus_visible(|d| {
-            d.bg(rgb(theme().control_hover))
-                .text_color(rgb(theme().on_primary))
+        .hover(move |d| d.bg(rgb(palette.control_hover)))
+        .focus_visible(move |d| {
+            d.bg(rgb(palette.control_hover))
+                .text_color(rgb(palette.on_control))
         })
         .child(icon)
         .child(text)
@@ -1699,7 +1712,7 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
         .hover(|d| d.bg(rgb(theme().control_hover)))
         .focus_visible(|d| {
             d.bg(rgb(theme().control_hover))
-                .text_color(rgb(theme().on_primary))
+                .text_color(rgb(theme().on_control))
         })
         .child(text)
 }
@@ -1708,20 +1721,20 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
     Toggle::new(id)
         .debug_selector(move || id.into())
         .pressed(pressed)
-        .styles(|styles| styles.pressed(|style| style.bg(rgb(theme().selected))))
+        .styles(|styles| styles.pressed(|style| style.bg(rgb(sidebar_theme().selected))))
         .flex_none()
         .px_2()
         .py_1()
         .rounded_sm()
         .text_xs()
         .line_height(gpui::TextStyle::default().line_height)
-        .bg(rgb(theme().surface))
-        .text_color(rgb(theme().fg))
+        .bg(rgb(sidebar_theme().surface))
+        .text_color(rgb(sidebar_theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(theme().control_hover)))
+        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
         .focus_visible(|d| {
-            d.bg(rgb(theme().control_hover))
-                .text_color(rgb(theme().on_primary))
+            d.bg(rgb(sidebar_theme().control_hover))
+                .text_color(rgb(sidebar_theme().on_control))
         })
         .child(text)
 }
@@ -1736,13 +1749,13 @@ fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<
         .rounded_sm()
         .text_xs()
         .bg(rgb(if active {
-            theme().selected
+            sidebar_theme().selected
         } else {
-            theme().surface
+            sidebar_theme().surface
         }))
-        .text_color(rgb(theme().fg))
+        .text_color(rgb(sidebar_theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(theme().control_hover)))
+        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
         .child(text)
 }
 

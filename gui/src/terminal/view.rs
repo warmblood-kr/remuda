@@ -266,7 +266,7 @@ fn render_run(
             range,
             HighlightStyle {
                 background_color: Some(rgb(theme().selection).into()),
-                color: Some(rgb(theme().on_primary).into()),
+                color: Some(rgb(theme().on_selection).into()),
                 ..HighlightStyle::default()
             },
         )
@@ -611,6 +611,15 @@ mod tests {
         assert_eq!(at(0., 0.), Some((1, 1)));
         assert_eq!(cell_at(gpui::point(px(1.), px(1.)), None, size), None);
         assert_eq!(cell_at(gpui::point(px(1.), px(1.)), bounds, None), None);
+    }
+
+    #[test]
+    fn faint_text_still_reads_on_the_light_terminal() {
+        crate::theme::set_preference(crate::theme::Preference::Light);
+        let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
+        run.dim = true;
+        let (faint, bg) = run_colors(&run);
+        assert!(crate::theme::contrast(faint, bg) >= 4.5);
     }
 
     #[test]
