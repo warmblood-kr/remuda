@@ -2,7 +2,6 @@
 
 pub(super) use remuda::workspace::inbox;
 mod group;
-mod links;
 #[cfg(test)]
 mod tests;
 
@@ -209,7 +208,7 @@ impl Conversation {
                 }) {
                     row.is_read = message.is_read;
                 }
-                self.timeline.opened_links = links::document_links(&message.text);
+                self.timeline.opened_links = remuda::document::links::in_message(&message.text);
                 self.timeline.opened = Some(message);
             }
             Ok(inbox::Reply::Sent { queued }) => {

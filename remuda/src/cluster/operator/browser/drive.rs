@@ -453,7 +453,7 @@ pub(in crate::cluster) fn read_file_using(
     read_file_using_limit(uri, MAX_BLOB_BYTES, send)
 }
 
-pub(super) fn read_file_using_limit(
+pub(in crate::cluster) fn read_file_using_limit(
     uri: &str,
     max_bytes: u64,
     mut send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
