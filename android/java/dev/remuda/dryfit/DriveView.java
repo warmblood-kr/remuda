@@ -43,15 +43,28 @@ final class DriveView {
     }
 
     void document(String uri, String backLabel, Runnable back) {
-        activity.run("Opening document…", () -> (JSONObject) MainActivity.command(new JSONObject()
-                .put("kind", "document").put("uri", uri)), document -> {
+        activity.run("Opening document…", () -> {
+            try {
+                return (JSONObject) MainActivity.command(new JSONObject()
+                        .put("kind", "document").put("uri", uri));
+            } catch (MainActivity.WorkspaceFailure failure) {
+                return new JSONObject().put("error", failure.getMessage());
+            }
+        }, document -> {
+            if (document.has("error")) {
+                documentUnavailable(uri, backLabel, back, document.getString("error"));
+                return;
+            }
             activity.screen(document.getString("title"));
             activity.action(backLabel, back);
             activity.label(document.getString("text")).setTextIsSelectable(true);
-        }, () -> {
-            activity.screen("Document unavailable");
-            activity.action(backLabel, back);
-            activity.action("Retry document", () -> document(uri, backLabel, back));
-        });
+        }, () -> documentUnavailable(uri, backLabel, back, "Could not open this document."));
+    }
+
+    private void documentUnavailable(String uri, String backLabel, Runnable back, String message) {
+        activity.screen("Document unavailable");
+        activity.action(backLabel, back);
+        activity.label(message);
+        activity.action("Retry document", () -> document(uri, backLabel, back));
     }
 }

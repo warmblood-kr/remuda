@@ -147,27 +147,7 @@ final class Conversation {
                 open(selection);
             }
         };
-        activity.run("Opening document…", () -> {
-            try {
-                return (JSONObject) MainActivity.command(action("document").put("uri", uri));
-            } catch (MainActivity.WorkspaceFailure failure) {
-                return new JSONObject().put("error", failure.getMessage());
-            }
-        }, document -> {
-            if (document.has("error")) {
-                documentUnavailable(back, document.getString("error"));
-                return;
-            }
-            activity.screen(document.getString("title"));
-            activity.action("Back to message", back);
-            activity.label(document.getString("text")).setTextIsSelectable(true);
-        }, () -> documentUnavailable(back, "Could not open this document."));
-    }
-
-    private void documentUnavailable(Runnable back, String message) {
-        activity.screen("Document unavailable");
-        activity.action("Back to message", back);
-        activity.label(message);
+        new DriveView(activity).document(uri, "Back to message", back);
     }
 
     private void compose(Selection selection, JSONObject parent, String warning) {
