@@ -32,6 +32,15 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             valid_target(session, instance_id, node.as_deref())
                 && after_seq.is_none_or(|cursor| i64::try_from(cursor).is_ok())
         }
+        InboxOp::Archive {
+            after_seq,
+            member_id,
+            thread_id,
+        } => {
+            after_seq.is_none_or(|cursor| i64::try_from(cursor).is_ok())
+                && member_id.as_deref().is_none_or(valid_identity)
+                && thread_id.as_deref().is_none_or(valid_identity)
+        }
         InboxOp::Send {
             session,
             instance_id,

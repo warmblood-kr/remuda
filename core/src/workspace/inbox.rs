@@ -13,6 +13,14 @@ pub enum InboxOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
     },
+    Archive {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        member_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+    },
     Send {
         session: String,
         instance_id: String,
@@ -40,6 +48,7 @@ impl std::fmt::Debug for InboxOp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::List { .. } => "InboxOp::List",
+            Self::Archive { .. } => "InboxOp::Archive",
             Self::Send { .. } => "InboxOp::Send",
             Self::Open { .. } => "InboxOp::Open",
             Self::Reply { .. } => "InboxOp::Reply",
