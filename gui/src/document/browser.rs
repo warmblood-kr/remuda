@@ -893,6 +893,11 @@ impl Browser {
                 self.document_tabs.push(tab);
             }
         }
+        if let Some(tab) = self.document_tab() {
+            if let Some(request) = &tab.pending_presentation {
+                delivery::trace_request(&request.id, format_args!("opened tab {}", tab.generation));
+            }
+        }
         if focus {
             self.active = Content::Document;
             if !Self::wide(window) {
@@ -1541,6 +1546,18 @@ impl Browser {
                 })
         }) {
             if !painted.replace(true) {
+                #[cfg(any(target_os = "macos", windows))]
+                let renderer = if tab.native_html.selected {
+                    "native"
+                } else {
+                    "reader"
+                };
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let renderer = "reader";
+                delivery::trace_request(
+                    &request.id,
+                    format_args!("presented tab {generation} using {renderer}"),
+                );
                 let _ = self.displayed.send((request.clone(), Outcome::Displayed));
             }
         }
@@ -2251,8 +2268,8 @@ impl DocumentSource for DocumentAccess {
                         request,
                         outcome,
                     })
-                    .map(|_| ())
                     .map_err(std::io::Error::other)
+                    .and_then(Reply::confirm_receipt)
             }
             None => wire::finish(instance, receipt, |operation| {
                 self.connection.workspace_request(operation)

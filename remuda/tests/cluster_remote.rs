@@ -694,12 +694,20 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
             .env("REMUDA_FIXTURE_GATEWAY_CONFIG", gateway.root.join("config"))
             .env("REMUDA_FIXTURE_GATEWAY_STATE", &gateway.state)
             .env("REMUDA_FIXTURE_SSH_MODE", &ssh_mode)
+            .envs(
+                std::env::var_os("REMUDA_DOCUMENT_TRACE_ID")
+                    .map(|id| ("REMUDA_DOCUMENT_TRACE_ID", id)),
+            )
             .stdout(Stdio::null())
             .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap(),
     );
-    eprintln!("isolated native Browser pid={}", process.0.id());
+    eprintln!(
+        "isolated native Browser pid={} log={}",
+        process.0.id(),
+        log.display()
+    );
     for &(id, uri) in documents {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
@@ -721,6 +729,9 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         assert_eq!(publish(id, uri), (true, "displayed".into()));
     }
     assert!(process.0.try_wait().unwrap().is_none());
+    if std::env::var_os("REMUDA_DOCUMENT_TRACE_ID").is_some() {
+        eprint!("{}", fs::read_to_string(&log).unwrap());
+    }
     if args.first() == Some(&"--browser") {
         assert_eq!(fs::read_to_string(ssh_mode).unwrap().trim(), "workspace");
     }
@@ -928,6 +939,9 @@ impl BrowserRelayFixture {
             .args(["browser", "open-document", id, uri])
             .output()
             .unwrap();
+        if std::env::var_os("REMUDA_DOCUMENT_TRACE_ID").is_some_and(|key| key == id) {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        }
         let reply: serde_json::Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("unexpected open-document reply: {output:?}"));
         (
@@ -1023,6 +1037,10 @@ impl BrowserRelayFixture {
             let image_uri = "remuda:///pilot/large.png";
             put_fixture_doc(&self.egress, Path::new(&image), image_uri, false);
             documents.push(("isolated-image", image_uri));
+        }
+        if let Ok(request) = std::env::var("REMUDA_GUI_DOCUMENT_ACCEPTANCE_REQUEST") {
+            documents.retain(|(id, _)| *id == request);
+            assert_eq!(documents.len(), 1, "unknown fixture request: {request}");
         }
         prove_native_browser_receipt(
             gui,

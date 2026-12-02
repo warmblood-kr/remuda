@@ -1,5 +1,6 @@
 //! A view reports successful presentation after its renderer delivers the frame.
 
+use super::trace_request;
 use remuda_core::protocol::{
     BrowserDocumentOutcome as Outcome, BrowserDocumentRequest as DocumentRequest,
 };
@@ -27,7 +28,7 @@ pub trait DocumentSource: Clone + Send + 'static {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum PollCadence {
     Local,
     Peer,
@@ -137,6 +138,7 @@ fn serve<S: DocumentSource>(
         let pending = result.unwrap_or_default();
         if let Some(request) = &pending {
             if current.as_ref() != Some(request) {
+                trace_request(&request.id, format_args!("dispatched via {poll_cadence:?}"));
                 current = Some(request.clone());
                 outcome = load
                     .try_send(request.clone())
@@ -148,6 +150,10 @@ fn serve<S: DocumentSource>(
             if current.as_ref() != Some(&request) {
                 continue;
             }
+            trace_request(
+                &request.id,
+                format_args!("read {:?}", result.as_ref().map(|_| ())),
+            );
             match result {
                 Ok(document) => match documents.try_send(document) {
                     Ok(()) => {}
@@ -158,7 +164,13 @@ fn serve<S: DocumentSource>(
             }
         }
         if let (Some(request), Some(outcome)) = (pending, outcome) {
-            let _ = source.finish(&instance, (request, outcome));
+            let id = request.id.clone();
+            trace_request(&id, format_args!("sending receipt {outcome:?}"));
+            let receipt = source.finish(&instance, (request, outcome));
+            trace_request(
+                &id,
+                format_args!("receipt {:?}", receipt.map_err(|err| err.kind())),
+            );
         }
         std::thread::sleep(poll_cadence.interval(poll_failed));
     }
