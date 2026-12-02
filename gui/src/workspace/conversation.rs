@@ -26,7 +26,7 @@ use std::{
 
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
-    visible: bool,
+    preference: Option<bool>,
     drafts: HashMap<Selection, Conversation>,
     pending: bool,
     replies: (Sender<ResultPage>, Receiver<ResultPage>),
@@ -49,7 +49,7 @@ impl WorkspaceConversation {
     pub(super) fn unavailable() -> Self {
         Self {
             inbox: None,
-            visible: false,
+            preference: None,
             drafts: HashMap::new(),
             pending: false,
             replies: mpsc::channel(),
@@ -74,8 +74,8 @@ impl WorkspaceConversation {
             .is_some_and(|(selection, inbox)| inbox.supports(selection))
     }
 
-    pub(super) fn is_visible(&self, selection: Option<&Selection>) -> bool {
-        self.visible && self.supports(selection)
+    fn is_visible(&self, selection: Option<&Selection>, compact: bool) -> bool {
+        self.preference.unwrap_or(compact) && self.supports(selection)
     }
 
     fn ensure(&mut self, selection: &Selection, window: &mut Window, cx: &mut App) {
@@ -121,14 +121,20 @@ impl WorkspaceConversation {
         });
     }
 
-    fn tick(&mut self, selection: Option<&Selection>, window: &mut Window, cx: &mut App) {
+    fn tick(
+        &mut self,
+        selection: Option<&Selection>,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if let Ok((target, request, result)) = self.replies.1.try_recv() {
             self.pending = false;
             if let Some(conversation) = self.drafts.get_mut(&target) {
                 conversation.complete(request, result, window, cx);
             }
         }
-        let Some(selection) = selection.filter(|selection| self.is_visible(Some(selection))) else {
+        let Some(selection) = selection.filter(|_| visible) else {
             return;
         };
         self.ensure(selection, window, cx);
@@ -203,8 +209,16 @@ impl Conversation {
 }
 
 impl LocalGui {
-    pub(super) fn showing_conversation(&self) -> bool {
-        self.conversation.is_visible(self.selection.as_ref())
+    pub(super) fn showing_conversation(&self, window: &Window) -> bool {
+        self.conversation
+            .is_visible(self.selection.as_ref(), self.phone.compact(window))
+    }
+
+    pub(super) fn stop_terminal_for_conversation(&mut self) {
+        let unconfirmed = self.line_submission.interrupt();
+        self.stop_input_transport();
+        self.live_notice =
+            unconfirmed.then_some("Input outcome unconfirmed · check the terminal before retrying");
     }
 
     pub(super) fn select_conversation(
@@ -220,12 +234,9 @@ impl LocalGui {
             return;
         }
         if enabled {
-            let unconfirmed = self.line_submission.interrupt();
-            self.stop_input_transport();
-            self.live_notice = unconfirmed
-                .then_some("Input outcome unconfirmed · check the terminal before retrying");
+            self.stop_terminal_for_conversation();
         }
-        self.conversation.visible = enabled;
+        self.conversation.preference = Some(enabled);
         self.node_details_requested = false;
         if let Some(documents) = &self.documents {
             documents.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
@@ -239,15 +250,14 @@ impl LocalGui {
             .selection
             .as_ref()
             .filter(|selection| !self.showing_node_details() && self.selection_current(selection));
-        self.conversation.tick(selection, window, cx);
+        let visible = self.showing_conversation(window);
+        self.conversation.tick(selection, visible, window, cx);
     }
 
-    fn conversation_action(&mut self, request: Request, cx: &mut Context<Self>) {
-        if let Some(selection) = self
-            .selection
-            .as_ref()
-            .filter(|selection| self.showing_conversation() && self.selection_current(selection))
-        {
+    fn conversation_action(&mut self, request: Request, window: &Window, cx: &mut Context<Self>) {
+        if let Some(selection) = self.selection.as_ref().filter(|selection| {
+            self.showing_conversation(window) && self.selection_current(selection)
+        }) {
             if let Some(state) = self.conversation.drafts.get_mut(selection) {
                 if !state.unconfirmed {
                     state.notice = None;
@@ -284,6 +294,7 @@ impl LocalGui {
                     .as_ref()
                     .map(|message| message.message_id.clone()),
             },
+            window,
             cx,
         );
     }
@@ -423,9 +434,9 @@ fn conversation_toolbar(
         .child(
             action_button("conversation-refresh", "Refresh", false)
                 .disabled(disabled)
-                .on_click(
-                    cx.listener(move |gui, _, _, cx| gui.conversation_action(request.clone(), cx)),
-                ),
+                .on_click(cx.listener(move |gui, _, window, cx| {
+                    gui.conversation_action(request.clone(), window, cx)
+                })),
         )
         .when_some(
             state.cursors.iter().rev().nth(1).copied(),
@@ -433,9 +444,10 @@ fn conversation_toolbar(
                 toolbar.child(
                     action_button("conversation-older", "Older", false)
                         .disabled(disabled)
-                        .on_click(cx.listener(move |gui, _, _, cx| {
+                        .on_click(cx.listener(move |gui, _, window, cx| {
                             gui.conversation_action(
                                 Request::Page(previous, inbox::PageMove::Older),
+                                window,
                                 cx,
                             )
                         })),
@@ -448,9 +460,10 @@ fn conversation_toolbar(
                 toolbar.child(
                     action_button("conversation-newer", "Newer", false)
                         .disabled(disabled)
-                        .on_click(cx.listener(move |gui, _, _, cx| {
+                        .on_click(cx.listener(move |gui, _, window, cx| {
                             gui.conversation_action(
                                 Request::Page(Some(next), inbox::PageMove::Newer),
+                                window,
                                 cx,
                             )
                         })),
@@ -529,8 +542,12 @@ fn conversation_messages(
                                 )
                                 .disabled(disabled)
                                 .on_click(cx.listener(
-                                    move |gui, _, _, cx| {
-                                        gui.conversation_action(Request::Open(id.clone()), cx)
+                                    move |gui, _, window, cx| {
+                                        gui.conversation_action(
+                                            Request::Open(id.clone()),
+                                            window,
+                                            cx,
+                                        )
                                     },
                                 )),
                             )

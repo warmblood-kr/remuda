@@ -19,6 +19,7 @@ pub(crate) mod layout;
 mod node_operations;
 #[cfg(target_os = "ios")]
 mod pairing;
+mod phone;
 pub(crate) mod session;
 mod session_tree;
 pub(crate) mod worker;
@@ -117,6 +118,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
+    phone: phone::PhoneNavigation,
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
@@ -206,6 +208,7 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
+            phone: phone::PhoneNavigation::default(),
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
@@ -326,6 +329,7 @@ impl LocalGui {
             }
             return;
         }
+        self.phone.close();
         if self.selection.as_ref() == Some(&s) {
             return;
         }
@@ -397,7 +401,8 @@ impl LocalGui {
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
-        if self.showing_conversation() {
+        if self.showing_conversation(window) {
+            self.tick_conversation(window, cx);
             return;
         }
         if self.platform.composer.drafts_without_connection() && self.line_input.is_none() {
@@ -422,7 +427,7 @@ impl LocalGui {
     }
 
     fn attach_input(&mut self, window: &mut Window, cx: &mut Context<Self>, compose: bool) {
-        if self.showing_conversation() || self.selected_peer_offline() {
+        if self.showing_conversation(window) || self.selected_peer_offline() {
             return;
         }
         if let Some(selection) = self
@@ -694,9 +699,16 @@ impl LocalGui {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(documents) = &self.documents {
+            let was_document = documents.read(cx).showing_document();
             documents.update(cx, |docs, cx| docs.tick(window, cx));
+            if self.phone.compact(window) && !was_document && documents.read(cx).showing_document() {
+                self.phone.close();
+            }
         }
         self.drain();
+        if self.live.is_some() && self.showing_conversation(window) {
+            self.stop_terminal_for_conversation();
+        }
         self.tick_conversation(window, cx);
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
@@ -743,7 +755,7 @@ impl LocalGui {
             self.detach();
         }
         if !reading_document
-            && !self.showing_conversation()
+            && !self.showing_conversation(window)
             && self.line_input.is_some()
             && self
                 .live_focus

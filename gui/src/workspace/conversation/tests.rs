@@ -316,3 +316,32 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     assert_eq!(message["thread_id"], original);
     assert_eq!(message["text"], "확인했습니다");
 }
+
+#[gpui::test]
+fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.phone = crate::workspace::phone::PhoneNavigation::paired();
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1080.), px(780.)));
+    assert!(cx.debug_bounds("session-drawer-toggle").is_none());
+    assert!(cx.debug_bounds("preview").is_some());
+    cx.simulate_resize(gpui::size(px(874.), px(402.)));
+    assert!(cx.debug_bounds("session-drawer-toggle").is_some());
+    assert!(cx.debug_bounds("preview").is_none());
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+}

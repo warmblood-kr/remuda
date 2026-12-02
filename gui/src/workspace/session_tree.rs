@@ -306,6 +306,9 @@ impl LocalGui {
                 self.move_tree(&key.key);
                 if matches!(self.focused_row, TreeRow::Node(_)) {
                     self.open_node_details(cx);
+                    if key.key == "enter" {
+                        self.phone.close();
+                    }
                 } else {
                     self.node_details_requested = false;
                 }
@@ -657,6 +660,7 @@ impl LocalGui {
                         }
                         this.focused_row = TreeRow::Node(fp.clone());
                         this.open_node_details(cx);
+                        this.phone.close();
                         if !filtering {
                             this.set_expanded(fp.clone(), !this.is_expanded(fp.as_deref()));
                         }
@@ -874,7 +878,9 @@ impl Render for LocalGui {
         let visible = self.platform.viewport(window);
         let visible_height = visible.size.height;
         let width = f32::from(viewport.width);
-        let narrow = width < 700.;
+        let compact = self.phone.compact(window);
+        let drawer_visible = self.phone.visible(compact);
+        let narrow = compact || width < 700.;
         let touch_dividers = self.platform.touch_dividers;
         let sidebar_divider = if touch_dividers { 20. } else { 5. };
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
@@ -983,7 +989,7 @@ impl Render for LocalGui {
         let open_terminal_link = docs.as_ref().map(|docs| {
             browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
         });
-        let workspace_wide = browser::Browser::wide(window);
+        let workspace_wide = !compact && browser::Browser::wide(window);
         let document_selected = docs
             .as_ref()
             .is_some_and(|docs| docs.read(cx).showing_document());
@@ -1044,7 +1050,7 @@ impl Render for LocalGui {
             .content_tabs_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let showing_conversation = self.showing_conversation();
+        let showing_conversation = self.showing_conversation(window);
         let conversation_available = self.conversation.supports(self.selection.as_ref());
         let session_mode = (conversation_available && (workspace_wide || docs.is_none())).then(|| {
             self.conversation.controls.get_or_insert_with(|| cx.focus_handle()).clone()
@@ -1066,7 +1072,7 @@ impl Render for LocalGui {
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.node_details_requested = false;
-                            if this.showing_conversation() {
+                            if this.showing_conversation(window) {
                                 this.select_conversation(false, window, cx);
                             }
                             if let Some(docs) = &this.documents {
@@ -1151,7 +1157,28 @@ impl Render for LocalGui {
                     }
                 }),
             )
-            .child(
+            .when(compact, |root| {
+                root.child(
+                    div().flex_none().px_3().pt_1().child(
+                        action_button(
+                            "session-drawer-toggle",
+                            if drawer_visible { "Hide Sidebar" } else { "Sessions & Drive" },
+                            drawer_visible,
+                        )
+                        .min_h(px(42.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.phone.toggle() {
+                                window.dismiss_virtual_keyboard();
+                                if let Some(focus) = &this.tree_focus {
+                                    focus.focus(window, cx);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                    )
+                )
+            })
+            .when(drawer_visible, |root| root.child(
                 tree.when(docs.is_some(), |tree| {
                     tree.child(
                         Tabs::new("local-sidebar-tabs")
@@ -1368,7 +1395,7 @@ impl Render for LocalGui {
                         ))
                     })
                 }),
-            )
+            ))
             .when(!narrow, |root| {
                 root.child(
                     div()

@@ -177,7 +177,7 @@ pub(super) fn open(
             })
         },
     )
-    .expect("open iPad pairing window");
+    .expect("open iOS pairing window");
 }
 
 pub(super) fn decode_qr_url(url: &str) -> Option<Invitation> {
@@ -525,7 +525,7 @@ impl Pairing {
                             view.status.clear();
                         }
                         Err(error) => {
-                            eprintln!("remuda iPad: cluster open at {address}: {error}");
+                            eprintln!("remuda iOS: cluster open at {address}: {error}");
                             view.status = format!("Could not open cluster. {error}");
                         }
                     }
@@ -703,9 +703,9 @@ impl Pairing {
                         .px_2()
                         .pb_2()
                         .child(if has_key {
-                            "Remove the client key from this iPad? You’ll need to pair again."
+                            "Remove the client key from this device? You’ll need to pair again."
                         } else {
-                            "Remove this saved cluster from the iPad?"
+                            "Remove this saved cluster from this device?"
                         })
                         .child(
                             div()
@@ -946,6 +946,7 @@ fn paired_browser(
     gui.conversation = super::conversation::WorkspaceConversation::with_inbox(
         super::conversation::inbox::PairedInbox(connection.clone()),
     );
+    gui.phone = super::phone::PhoneNavigation::paired();
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =
