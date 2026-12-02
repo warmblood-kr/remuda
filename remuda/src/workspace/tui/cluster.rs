@@ -2988,9 +2988,12 @@ impl ClusterUi {
     }
 
     fn start_pending(&mut self, now: Duration) {
-        self.flush_remote_key_buffer(Instant::now(), now);
-        self.input_sender
-            .begin_due(&mut self.input_queue, Instant::now());
+        self.start_pending_at(now, Instant::now());
+    }
+
+    fn start_pending_at(&mut self, now: Duration, at: Instant) {
+        self.flush_remote_key_buffer(at, now);
+        self.input_sender.begin_due(&mut self.input_queue, at);
         if let Some(batch) = self.input_queue.sending_batch() {
             self.input_delivery_target = Some((
                 batch.remote_node.clone(),
@@ -3115,7 +3118,7 @@ impl ClusterUi {
     }
 
     fn handle_send_event(&mut self, event: Option<QueueEvent>, now: Duration) {
-        self.composer.apply_receipts(&mut self.input_queue);
+        let line_outcome = self.composer.apply_receipts(&mut self.input_queue);
         self.uncertain_visible_since.borrow_mut().retain(|key, _| {
             self.input_queue
                 .items()
@@ -3157,6 +3160,9 @@ impl ClusterUi {
                 self.set_input_notice(format!("remote control disabled on {label}"), now);
             }
             Some(QueueEvent::RetryScheduled { .. }) | None => {}
+        }
+        if let Some(notice) = line_outcome.and_then(|outcome| outcome.failure_notice()) {
+            self.set_input_notice(notice.into(), now);
         }
         if has_event && self.notice == self.input_notice {
             self.input_notice_target = self.input_delivery_target.clone();
@@ -9519,6 +9525,71 @@ mod tests {
             Duration::ZERO,
         );
         assert!(ui.notice.is_none());
+    }
+
+    #[test]
+    fn remote_composer_distinguishes_refusal_from_unconfirmed_delivery() {
+        use crossterm::event::KeyCode;
+        const UNSURE: &str = "Input outcome unconfirmed · check the terminal before retrying";
+        let refusals = |response, retries| {
+            std::iter::repeat_n(Some(response), usize::from(retries) + 1).collect::<Vec<_>>()
+        };
+        let busy = || refusals(Response::Busy, super::queue::MAX_LINE_BUSY_RETRIES);
+        for (replies, notice) in [
+            (busy(), "Line was not sent · session input busy"),
+            (
+                refusals(Response::RateLimited, super::queue::MAX_RATE_LIMIT_RETRIES),
+                "Line was not sent · input rate limited",
+            ),
+            (vec![Some(Response::Uncertain)], UNSURE),
+            (std::iter::once(None).chain(busy()).collect(), UNSURE),
+        ] {
+            let clock = ManualClock::new();
+            let mut ui = selected_remote_ui(&clock, remote_screen("remote"));
+            ui.enter_selected(clock.now());
+            for ch in "keep draft".chars() {
+                ui.key(KeyCode::Char(ch));
+            }
+            ui.key(KeyCode::Enter);
+            assert_eq!(ui.input_queue.items().count(), 1);
+            let started = Instant::now();
+            let mut requests = Vec::new();
+            for (attempt, reply) in replies.into_iter().enumerate() {
+                let at = started + Duration::from_secs(5 * attempt as u64);
+                ui.start_pending_at(clock.now(), at);
+                assert!(ui.input_queue.sending_batch().is_some());
+                let event = ui.input_sender.send_remote_started(
+                    &mut ui.input_queue,
+                    at,
+                    |node, request| {
+                        assert_eq!(node, "fp-laptop");
+                        requests.push(request.clone());
+                        reply
+                            .clone()
+                            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))
+                    },
+                );
+                ui.handle_send_event(event, clock.now());
+            }
+            assert!(matches!(
+                &requests[0],
+                Request::InputLine { name, instance_id, bytes, .. }
+                    if name == "build" && instance_id == "remote-instance" && bytes == b"keep draft\r"
+            ));
+            assert!(requests.iter().all(|request| request == &requests[0]));
+            assert_eq!(ui.composer.text(), "keep draft");
+            assert!(ui.render_text(160, 24, "", &clock).contains(notice));
+            assert_eq!(
+                ui.remote_target_may_be_partial("fp-laptop", "build", "remote-instance"),
+                notice == UNSURE
+            );
+            let item = ui.input_queue.items().next().unwrap();
+            assert_eq!(item.state == QueueState::Uncertain, notice == UNSURE);
+            assert!(ui
+                .input_queue
+                .begin_due(started + Duration::from_secs(60))
+                .is_none());
+        }
     }
 
     fn ui_with_uncertain_remote_target() -> (ManualClock, ClusterUi, FakeRemoteInput) {
