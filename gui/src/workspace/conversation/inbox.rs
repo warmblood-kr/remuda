@@ -29,6 +29,30 @@ impl Inbox for NativeInbox {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub(in crate::workspace) struct PairedInbox(
+    pub remuda::cluster::operator::pairing::PairedConnection,
+);
+
+#[cfg(target_os = "ios")]
+impl Inbox for PairedInbox {
+    fn supports(&self, selection: &Selection) -> bool {
+        selection.peer.as_deref() == Some(self.0.inbox_home())
+    }
+
+    fn request(&self, _: &Selection, command: InboxOp) -> io::Result<Response> {
+        use remuda::cluster::operator::pairing::PairedConnection;
+
+        let request_id = if matches!(command, InboxOp::Send { .. } | InboxOp::Reply { .. }) {
+            Some(PairedConnection::new_inbox_request_id()?)
+        } else {
+            None
+        };
+        self.0
+            .inbox_request(self.0.inbox_home(), &command, request_id.as_deref())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PageMove {
     Current,
@@ -154,6 +178,19 @@ impl Request {
                 message,
                 uncertain: false,
             }),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput
+                        | io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::Unsupported
+                ) =>
+            {
+                Err(Failure {
+                    message: error.to_string(),
+                    uncertain: false,
+                })
+            }
             _ => Err(Failure::unknown(self)),
         }
     }

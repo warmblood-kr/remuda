@@ -143,6 +143,11 @@ impl PairedConnection {
         self.route().primary_label
     }
 
+    /// The mailbox home for profiles enrolled directly with their mailbox node.
+    pub fn inbox_home(&self) -> &str {
+        &self.0.profile.issuer
+    }
+
     /// Create one opaque ID per logical Inbox submission. Reuse it after an
     /// uncertain outcome and keep the original request fields.
     pub fn new_inbox_request_id() -> io::Result<String> {

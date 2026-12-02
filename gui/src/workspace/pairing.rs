@@ -943,6 +943,9 @@ fn paired_browser(
         Box::new(catalog),
         None,
     );
+    gui.conversation = super::conversation::WorkspaceConversation::with_inbox(
+        super::conversation::inbox::PairedInbox(connection.clone()),
+    );
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =
