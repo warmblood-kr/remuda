@@ -1,19 +1,31 @@
 # remuda
 
-![A small herd of horses waiting in a rope corral at first light, with one
-already saddled and stepped forward](docs/remuda.jpg)
+Remuda keeps coding-agent sessions running and gives you a desktop workspace
+for their terminals and project documents. Use Butler to coordinate agents and
+handoffs, or use Remuda on its own.
 
-**tmux for coding agents** — a terminal orchestrator with a programmable layer.
+## Desktop workspace
 
-**re·mu·da** \ ri-ˈmü-də, -ˈmyü- \ — *the herd of horses from which those to be
-used for the day are chosen.* From American Spanish, "relay of horses"; from
-`remudar`, to exchange.
+Install the [desktop nightly](#install-the-browser-nightly) on Apple silicon
+macOS or x64 Windows. Choose **Open Remuda** from the menu bar or tray, or run
+`remuda gui` to see local sessions and admitted cluster peers. For a remote
+daemon, choose **Open Browser…** or run `remuda browser --gui HOST` with your SSH
+host or alias. The remote workspace can run without a local Remuda daemon.
 
-An orchestration core for coding-agent sessions. You keep a herd running, you
-attach to one and ride it, you swap to another. The herd outlives any single
-ride.
+Use **Sessions** to select and interact with a running terminal. Use **Drive**
+to open project documents in tabs. A wide window opens the document beside the terminal. Use each pane header
+to maximize its pane or restore the split.
+See the [desktop and Document Browser guide](gui/README.md) for supported
+formats, connection requirements, and document delivery.
 
-## Use it
+![Remuda desktop Sessions tab with a session tree and release-check terminal](docs/assets/desktop-sessions.png)
+
+![Remuda desktop Drive tab with an example folder, terminal, and Markdown document side by side](docs/assets/desktop-drive.png)
+
+The images show a macOS development build and use example data. See the
+[capture details](gui/README.md#desktop-capture-and-verification).
+
+## Terminal and CLI
 
 ```sh
 remuda                 # open the herd: a list on the left, the selected session on the right
@@ -68,8 +80,8 @@ the remote terminal interface.
 
 ### View a terminal and a document together
 
-In the desktop workspace, open a document and choose **Split view**. Each pane
-header can maximize that pane and restore the split. The terminal draft and
+In a wide desktop workspace, open a document to show it beside the terminal.
+Each pane header can maximize that pane and restore the split. The terminal draft and
 open document tabs stay available when their pane is hidden.
 
 In the cluster TUI, press `d` while navigating to switch between Sessions
@@ -80,38 +92,18 @@ use workspace shortcuts from the terminal.
 
 ### Open a VFS document for a Browser reader
 
-For an isolated setup, start the serving node with `REMUDA_BROWSER_POLICY`
-pointing to a JSON file with `publisher` and `browser` (distinct Base64
-X25519 public keys) and `document` (the permitted canonical
-`remuda:///path`). The listener loads this policy when it starts.
+From the Remuda session that wrote the file, publish it to Drive and request
+an open in the active workspace:
 
-Give the reader and Butler separate owner-only JSON credential files, each
-with `endpoint` (IP and port), `server` (the serving node's Base64
-public key), and `private` (that client's Base64 X25519 private key).
-On macOS or Windows, install [the Browser nightly](#install-the-browser-nightly).
-Set `REMUDA_BROWSER_CLIENT` to the reader's credential file and run
-`remuda browser --gui HOST`, using the same SSH host or alias as the terminal
-client. A document request opens a tab beside the live SSH terminal. From
-Butler, point the same variable at the publisher file and run
-`remuda browser open-document REQUEST_ID remuda:///path`. The command
-reports the display result as JSON. Use the same request ID when retrying
-the same document. An `unknown` result means Browser could have received
-the request, but the command could not confirm display.
+```sh
+remuda vfs put ./design.md remuda:///project/design.md
+remuda browser open-document remuda:///project/design.md
+```
 
-An ordinary Remuda session can run
-`remuda browser open-document --session REQUEST_ID remuda:///path` without
-holding the publisher private key. The daemon identifies the live session and
-adds its source node and instance to the receipt. The existing listener and
-Drive grant govern VFS routes. A session can also pass an absolute `file://`
-URI under its recorded workdir. To read that file, Open Browser must have an
-authenticated SSH workspace on its source node, or Open Remuda must have an
-admitted connection to the source. See [session workdir policy](docs/cluster-security.md#session-workdir-file-links).
-Set `"session_publish": false` in the listener policy to disable local session
-publication. Use a unique request ID for each new document.
-
-This configuration serves one active Browser and one bounded UTF-8
-document. Recent results are held in memory on the serving node. The GUI
-uses its user credential directly over the pinned listener connection.
+The command prints a JSON receipt. Check its status and share the URI if the
+reader needs to open it manually. The [Document Browser guide](gui/README.md#open-a-document-from-a-session)
+covers request IDs, multiple windows, permissions, and the legacy credential
+route.
 
 Direct attach enables terminal mouse input by default. The wheel scrolls the
 session's retained history when its program has mouse reporting off; when the
@@ -182,21 +174,27 @@ The butler spawns a lead; a worker can spawn its own workers (cascading).
 
 ### Install the Browser nightly
 
-On Apple silicon macOS and x64 Windows, the nightly includes the matching native
-Browser. Use an SSH hostname or alias in place of `HOST`. This uses your
-existing SSH configuration and requires a remote Remuda node.
+On Apple silicon macOS and x64 Windows, the nightly installs the CLI and
+matching desktop GUI.
 
 **macOS**
 
 ```sh
-curl -fsSL https://warmblood-kr.github.io/remuda/install.sh | REMUDA_CHANNEL=nightly sh && "$HOME/.local/bin/remuda" browser --gui HOST
+curl -fsSL https://warmblood-kr.github.io/remuda/install.sh | REMUDA_CHANNEL=nightly sh
+remuda gui
 ```
+
+If the install directory is outside your `PATH`, run `~/.local/bin/remuda gui`.
 
 **Windows (PowerShell)**
 
 ```powershell
-$env:REMUDA_CHANNEL='nightly'; irm https://warmblood-kr.github.io/remuda/install.ps1 | iex; if ($?) { remuda browser --gui HOST }
+$env:REMUDA_CHANNEL='nightly'; irm https://warmblood-kr.github.io/remuda/install.ps1 | iex
+remuda gui
 ```
+
+For a remote workspace, run `remuda browser --gui HOST` with an SSH host or
+alias instead. Open a new terminal if the installer just updated your `PATH`.
 
 ### Install Remuda with Butler
 
@@ -410,7 +408,18 @@ First slice. Three joints are here because they cannot be retrofitted later:
   all, so an attaching viewer *cannot* shrink the pty out from under a running
   agent.
 
-## Layering
+## Architecture
+
+The target architecture groups sessions, workspaces, document delivery, Drive,
+and cluster access by responsibility. GUI and TUI already share workspace
+contracts. Some connection and rendering paths remain platform-specific, and
+legacy document delivery is still supported.
+
+[![Target architecture showing workspace entry points, session and document domains, and shared platform foundations](docs/assets/target-after-domain-layout.png)](docs/assets/target-after-domain-layout.svg)
+
+The diagram is based on the [domain layout revision](https://github.com/warmblood-kr/remuda/commit/6cd1cba8ab9c9ae4b038d6940de5414ab738db88).
+
+### Core boundary
 
 ```
   remuda-core: policy and orchestration. compiles to wasm32.
@@ -444,6 +453,13 @@ checks retain their existing triggers. Developers run tests locally before PRs.
 cargo test --workspace --all-targets                          # 96 tests
 cargo check -p remuda-core --target wasm32-unknown-unknown    # the boundary gate
 ```
+
+## About the name
+
+A remuda is the herd from which working horses are chosen for the day. The
+name comes from American Spanish `remudar`, to exchange.
+
+![A small herd of horses waiting in a rope corral at first light](docs/remuda.jpg)
 
 ## License
 

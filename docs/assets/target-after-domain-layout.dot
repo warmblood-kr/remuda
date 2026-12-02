@@ -1,0 +1,84 @@
+digraph remuda_target {
+  graph [
+    rankdir=TB, bgcolor="#F6F8FB", pad=0.32, nodesep=0.35, ranksep=0.57,
+    splines=spline, newrank=true, fontname="Helvetica", labelloc=t,
+    labeljust=l,
+    label=<<FONT POINT-SIZE="30" COLOR="#142A40"><B>Remuda · target architecture</B></FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="13" COLOR="#4A6178">After the first domain layout · devel 6cd1cba8 · arrows show intended collaboration</FONT>>
+  ];
+  node [shape=box, style="rounded,filled", color="#B9CADB", fillcolor="#FFFFFF",
+        fontname="Helvetica", fontcolor="#142A40", fontsize=13, penwidth=1.2,
+        margin="0.20,0.13"];
+  edge [color="#607991", fontcolor="#4A6178", fontname="Helvetica",
+        fontsize=10, arrowsize=0.66, penwidth=1.15];
+
+  compose [label=<<B>Entry-point composition</B><BR/><FONT POINT-SIZE="11">Open Remuda / Browser · CLI and daemon · platform adapters</FONT>>, fillcolor="#E5EBF2"];
+  extensions [label=<<B>Remuda extension runtime</B><BR/><FONT POINT-SIZE="11">Lua image · hooks · MCP bindings</FONT>>, fillcolor="#E5EBF2"];
+
+  subgraph cluster_workspace {
+    label=<<B>Operator workspace</B>>;
+    labeljust=l; fontsize=17; color="#ABC8E3"; fillcolor="#EAF3FC"; style="rounded,filled"; margin=14;
+    views [label=<<B>TUI · desktop GUI · tablet</B><BR/><FONT POINT-SIZE="11">ANSI or GPUI · OS input · native webview</FONT>>];
+    workspace [label=<<B>Workspace model and commands</B><BR/><FONT POINT-SIZE="11">Catalog observation · selected session · input draft</FONT><BR/><FONT POINT-SIZE="11">Open tabs · pane state · window subscription</FONT>>, fillcolor="#D8E9FA"];
+    views -> workspace;
+  }
+
+  subgraph cluster_butler {
+    label=<<B>Butler</B>>;
+    labeljust=l; fontsize=17; color="#CFB8DE"; fillcolor="#F4EDF8"; style="rounded,filled"; margin=14;
+    butler_entry [label=<<B>Butler CLI · MCP · Matrix</B><BR/><FONT POINT-SIZE="11">Team commands and human approvals</FONT>>];
+    butler [label=<<B>Team coordination</B><BR/><FONT POINT-SIZE="11">Delegation · membership · approval · enrichment</FONT><BR/><FONT POINT-SIZE="11">Inbox · directed mail · inbox receipt</FONT>>, fillcolor="#EBDEF3"];
+    butler_entry -> butler;
+  }
+
+  subgraph cluster_services {
+    label=<<B>Operations and delivery</B>>;
+    labeljust=l; fontsize=17; color="#E1C68A"; fillcolor="#FBF2DE"; style="rounded,filled"; margin=14;
+    routes [label=<<B>Authorized operations</B><BR/><FONT POINT-SIZE="11">Catalog · session · file access</FONT><BR/><FONT POINT-SIZE="11">Principal · exact target · authorized route</FONT>>, fillcolor="#F8E8BE"];
+    delivery [label=<<B>Document delivery</B><BR/><FONT POINT-SIZE="11">Request identity · active window fan-out</FONT><BR/><FONT POINT-SIZE="11">Each window reports its presentation result</FONT>>, fillcolor="#F8E8BE"];
+    { rank=same; routes; delivery; }
+    delivery -> routes [style=invis, weight=10];
+  }
+
+  subgraph cluster_runtime {
+    label=<<B>Execution node</B>>;
+    labeljust=l; fontsize=17; color="#A7CDBA"; fillcolor="#E9F5ED"; style="rounded,filled"; margin=14;
+    session [label=<<B>Sessions</B><BR/><FONT POINT-SIZE="11">Instance registry · ordered input · output</FONT><BR/><FONT POINT-SIZE="11">Session host · PTY · process lifecycle</FONT>>, fillcolor="#D9EEE1"];
+    files [label=<<B>Drive and source files</B><BR/><FONT POINT-SIZE="11">VFS revisions and replication</FONT><BR/><FONT POINT-SIZE="11">Workdir access at the source node</FONT>>, fillcolor="#D9EEE1"];
+    { rank=same; session; files; }
+    session -> files [style=invis, weight=10];
+  }
+
+  subgraph cluster_connection {
+    label=<<B>Cluster and connections</B>>;
+    labeljust=l; fontsize=17; color="#ABC7CB"; fillcolor="#E9F3F4"; style="rounded,filled"; margin=14;
+    authority [label=<<B>Membership and operator grants</B><BR/><FONT POINT-SIZE="11">Node directory · authorized peers · operator identity</FONT>>, fillcolor="#D8EAEC"];
+    connection [label=<<B>Connection adapters</B><BR/><FONT POINT-SIZE="11">Local IPC · SSH · pairing · peer transport</FONT><BR/><FONT POINT-SIZE="11">Framing · reply assembly · route changes</FONT>>, fillcolor="#D8EAEC"];
+    { rank=same; authority; connection; }
+    authority -> connection [label=" authorizes"];
+  }
+
+  support [label=<<B>Platform and operations</B><BR/><FONT POINT-SIZE="11">OS processes · storage · diagnostics · distribution</FONT>>, fillcolor="#E5EBF2"];
+  model [label=<<B>Shared policy · remuda-core</B><BR/><FONT POINT-SIZE="11">Session identity · catalog freshness · line submission · Drive types · terminal data</FONT>>, fillcolor="#E5EBF2"];
+
+  { rank=same; views; butler_entry; }
+  { rank=same; workspace; butler; extensions; }
+  { rank=same; session; files; authority; connection; }
+  { rank=same; model; support; }
+  compose -> views;
+  compose -> butler_entry;
+  compose -> extensions;
+  workspace -> routes [label=" operate / read"];
+  workspace -> delivery [label=" subscribe / acknowledge"];
+  butler -> routes [label=" act / observe"];
+  butler -> connection [label=" route mail", minlen=2];
+  extensions -> routes [label=" call operations"];
+  routes -> session [label=" execute"];
+  routes -> files [label=" authorize and read"];
+  routes -> connection [label=" reach target"];
+  delivery -> session [dir=back, label=" publish request", weight=5];
+  session -> model [style=dashed, label=" uses shared policy"];
+  files -> model [style=dashed];
+  connection -> support [style=dashed];
+  files -> authority [style=invis, weight=6];
+  model -> support [style=invis, weight=4];
+}

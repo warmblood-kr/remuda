@@ -2,5 +2,5 @@
 # "Deploy from a branch → main → /docs". Nothing else is needed — no workflow,
 # no build step. Turning it on is one setting.
 title: remuda
-description: tmux for coding agents — a terminal orchestrator with a programmable layer.
+description: A desktop workspace for coding-agent sessions and project documents.
 theme: jekyll-theme-minimal
