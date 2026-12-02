@@ -5687,10 +5687,9 @@ fn confirmed_close_ends_the_matching_instance() {
 
 #[test]
 fn a_session_exited_hook_still_fires_once_when_ls_and_the_ticker_both_reap() {
-    // `Registry::reap()` removes what it finds and hands it only to whoever
-    // calls first. Whichever of `List` and the ticker reaps the exit, the hook
-    // must fire exactly once. The `List` loop below polls until the exit is
-    // observed; it does not prove `List` reaped before the tick (#651).
+    // The registry gives the exited session to the first reaper. Lua ls, the
+    // daemon's List request and the ticker may all see the exit, but only the
+    // reaper that removed the session can announce it.
     let path = scratch("session-exited-race");
     let _daemon = daemon_at(&path);
 
@@ -5722,20 +5721,24 @@ fn a_session_exited_hook_still_fires_once_when_ls_and_the_ticker_both_reap() {
     // query can still correctly report a short-lived child as alive.
     let reap_deadline = Instant::now() + PATIENCE;
     loop {
+        let listed_by_lua = eval(
+            &path,
+            "for _, row in ipairs(remuda.ls()) do if row.name == 'race-short-lived' then return 'present' end end return 'absent'",
+        );
         let listed = client::request(&path, &Request::List).expect("list");
-        if matches!(&listed, Response::Sessions(sessions) if sessions.iter().all(|session| session.name != "race-short-lived"))
+        if listed_by_lua == "absent"
+            && matches!(&listed, Response::Sessions(sessions) if sessions.iter().all(|session| session.name != "race-short-lived"))
         {
             break;
         }
         assert!(
             Instant::now() < reap_deadline,
-            "List never observed the short-lived session exit: {listed:?}"
+            "session exit was not observed by both list paths: ls={listed_by_lua}, List={listed:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // Give the ticker a full period too, so a double-emit (both paths firing)
-    // would have every chance to show up if the funnel were not idempotent.
+    // Allow another ticker pass before checking that only one hook ran.
     std::thread::sleep(Duration::from_millis(1200));
 
     let names = eval(&path, "return table.concat(remuda._race_exited_names, ',')");

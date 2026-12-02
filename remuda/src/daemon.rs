@@ -24,7 +24,7 @@ pub use crate::connection::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::platform::process::ancestry as process_ancestry;
 use crate::script::image::Image;
 use crate::session::pty::PtyAgent;
-use crate::session::service::SessionService;
+use crate::session::service::{SessionExit, SessionService};
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
 #[cfg(windows)]
@@ -151,13 +151,6 @@ fn shell_or_default(configured: Option<String>) -> String {
         }
         .to_string()
     })
-}
-
-/// Whether a session that ended keeps its entry. Off by default: 정수님,
-/// 2026-09-10, asked that a session go away by itself when its program exits.
-/// Read in the DAEMON's environment, so changing it takes a `remuda stop`.
-pub(crate) fn keep_exited() -> bool {
-    std::env::var("REMUDA_KEEP_EXITED").is_ok_and(|v| v == "1")
 }
 
 /// Where a user's own auto-loaded config lives (XDG `$XDG_CONFIG_HOME`,
@@ -1475,28 +1468,6 @@ impl Drop for SocketOwnership {
 /// daemon, not just a latency ceiling for schedules; see steps/031.
 const TICK_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The one path every reap site (the ticker, `Request::List`, `ls()`) must
-/// go through: `Registry::reap()` hands its answer to whoever calls first, so
-/// notifying anywhere else would race it and silently drop the event.
-pub(crate) fn reap_and_notify(sessions: &SessionService, image: &Image) -> Vec<String> {
-    let registry = sessions.registry();
-    let dead = registry.reap_with_exit_info();
-    for (name, id, instance_id, reason, exit_info) in &dead {
-        notify_exited(image, name, id, instance_id, reason, exit_info.as_ref());
-    }
-    // A host-backed session's child exits inside its host (#713): stop the
-    // host and retire its entry as a close would, then announce it the same way.
-    let hosted = registry.reap_hosted_with_exit_info();
-    for (name, id, instance_id, reason, exit_info) in &hosted {
-        #[cfg(unix)]
-        sessions.hosts().retire_closed(name, instance_id);
-        notify_exited(image, name, id, instance_id, reason, exit_info.as_ref());
-    }
-    let mut dead = dead;
-    dead.extend(hosted);
-    dead.into_iter().map(|(name, _, _, _, _)| name).collect()
-}
-
 fn close(sessions: &SessionService, image: &Image, name: &str) -> Option<AgentResult<()>> {
     let registry = sessions.registry();
     let Some(session) = registry.get(name) else {
@@ -1506,14 +1477,12 @@ fn close(sessions: &SessionService, image: &Image, name: &str) -> Option<AgentRe
     if let Ok(true) = closed {
         // If the reaper removed it first, close returns false and the reaper
         // owns the single notification using the marker's `closed` reason.
-        notify_exited(
-            image,
+        image.publish_session_exit(SessionExit::closed(
             name,
             session.id(),
             session.instance_id(),
-            "closed",
-            session.exit_info().as_ref(),
-        );
+            session.exit_info(),
+        ));
     }
     Some(closed.map(drop))
 }
@@ -1528,7 +1497,7 @@ fn force_close_hosted(
     sessions.hosts().force_close(name, instance)?;
     if let Some(handle) = sessions.registry().remove_hosted_instance(name, instance) {
         let identity = handle.identity();
-        notify_exited(image, name, &identity.id, instance, "closed", None);
+        image.publish_session_exit(SessionExit::closed(name, &identity.id, instance, None));
     }
     Ok(())
 }
@@ -1551,59 +1520,14 @@ fn close_hosted(
         let identity = handle.identity();
         #[cfg(unix)]
         sessions.hosts().retire_closed(name, &identity.instance);
-        notify_exited(
-            image,
+        image.publish_session_exit(SessionExit::closed(
             name,
             &identity.id,
             &identity.instance,
-            "closed",
             None,
-        );
+        ));
     }
     Some(closed.map(drop))
-}
-
-/// `close` stops tracking a session itself, so the reaper never sees it die:
-/// whichever of the two removes the entry fires the one `session_exited`.
-fn notify_exited(
-    image: &Image,
-    name: &str,
-    id: &str,
-    instance_id: &str,
-    reason: &str,
-    exit_info: Option<&remuda_core::session::agent::ExitInfo>,
-) {
-    image.wait_session_output_monitor(id);
-    let mut fields = vec![format!("reason={}", crate::script::mcp::lua_string(reason))];
-    if let Some(exit_info) = exit_info {
-        if let Some(exit_code) = exit_info.exit_code {
-            fields.push(format!("exit_code={exit_code}"));
-        }
-        if reason != "closed" {
-            if let Some(signal) = exit_info.signal {
-                fields.push(format!("signal={signal}"));
-            }
-            if let Some(signal_name) = &exit_info.signal_name {
-                fields.push(format!(
-                    "signal_name={}",
-                    crate::script::mcp::lua_string(signal_name)
-                ));
-            }
-        }
-    }
-    fields.push(format!(
-        "instance_id={}",
-        crate::script::mcp::lua_string(instance_id)
-    ));
-    let details = format!("{{{}}}", fields.join(", "));
-    let _ = image.submit(
-        &format!(
-            "remuda.emit('session_exited', {}, {})",
-            crate::script::mcp::lua_string(name),
-            details,
-        ),
-        None,
-    );
 }
 
 /// Wake the image once a period to run due schedules in separate bounded jobs, and
@@ -1620,9 +1544,7 @@ fn spawn_ticker(
         let ticker = crate::script::tick::Ticker::new(
             move || {
                 let now = for_submit.now().as_secs_f64();
-                if !keep_exited() {
-                    reap_and_notify(&sessions, &image);
-                }
+                sessions.reap_exited(|exit| image.publish_session_exit(exit));
                 image.submit_due_schedules(now)
             },
             clock,
@@ -2273,9 +2195,7 @@ fn handle_request(
             if ACTIVE_NEW_REQUESTS.load(Ordering::SeqCst) != 0 {
                 let _ = caller_context(&stream, registry, accepted);
             }
-            if !keep_exited() {
-                reap_and_notify(sessions, image);
-            }
+            sessions.reap_exited(|exit| image.publish_session_exit(exit));
             reply(&stream, &Response::Sessions(registry.list()))
         }
 
@@ -2752,20 +2672,13 @@ fn close_instance(
         // the close RPC wait for that monitor (notably, ConPTY can take
         // longer to report EOF after Ctrl+\\ detach).
         let image = image.clone();
-        let name = name.to_owned();
-        let id = session.id().to_owned();
-        let instance_id = session.instance_id().to_owned();
-        let exit_info = session.exit_info();
-        std::thread::spawn(move || {
-            notify_exited(
-                &image,
-                &name,
-                &id,
-                &instance_id,
-                "closed",
-                exit_info.as_ref(),
-            );
-        });
+        let exit = SessionExit::closed(
+            name,
+            session.id(),
+            session.instance_id(),
+            session.exit_info(),
+        );
+        std::thread::spawn(move || image.publish_session_exit(exit));
     }
     Some(closed.map(drop))
 }

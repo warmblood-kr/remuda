@@ -1385,9 +1385,7 @@ fn session_list_binding(
     table.set(
         "ls",
         lua.create_function(move |lua, ()| {
-            if !crate::daemon::keep_exited() {
-                crate::daemon::reap_and_notify(&sessions, &image);
-            }
+            sessions.reap_exited(|exit| image.publish_session_exit(exit));
             value(lua, Response::Sessions(sessions.registry().list()))
         })?,
     )
