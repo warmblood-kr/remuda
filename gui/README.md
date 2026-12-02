@@ -6,13 +6,14 @@ installs the CLI and the matching native GUI together. Run
 The native Browser opens the shared Remuda workspace with the SSH host's
 sessions and can receive
 [VFS document-open requests](../README.md#open-a-vfs-document-for-a-browser-reader).
-Browser mode does not need a local daemon or cluster membership. Hosts with
-older Remuda versions and SSH logins that need an interactive prompt use the
-terminal-based connection.
+Browser mode does not need a local daemon or cluster membership. An older
+host without the workspace helper opens the legacy SSH terminal. The shared
+SSH workspace uses a verified host key and noninteractive authentication.
 
-## Local session prototype
+## Open Remuda and work with sessions
 
-From the repository root, run the standalone GPUI prototype:
+Use `remuda gui` on macOS or Windows, or choose **Open Remuda** from the tray.
+To build and run the GUI from a source checkout:
 
 ```sh
 cargo run --locked --manifest-path gui/Cargo.toml
@@ -38,7 +39,7 @@ local session whose program asked for mouse reports, such as a full-screen
 agent, the wheel goes to that program instead, as it does in `remuda attach`.
 Sessions on a peer or over SSH keep scrolling history.
 
-The **Theme** button next to **Find /** cycles System, Light and Dark and
+On the development branch after the December 1 nightly, the **Theme** button next to **Find /** cycles System, Light and Dark and
 applies at once. Light turns the terminal and document side light gray and
 keeps the session and Browser sidebars dark. System follows the OS light or
 dark appearance. The choice is saved in `$XDG_STATE_HOME/remuda/gui-theme`
@@ -46,8 +47,7 @@ dark appearance. The choice is saved in `$XDG_STATE_HOME/remuda/gui-theme`
 on Windows) and restored on the next launch; a missing or unreadable file
 means System. The document reader keeps its light page in both themes.
 
-Use `remuda gui` on macOS or Windows to open this view. With a configured
-cluster, expand an admitted node to browse its sessions. Each node folds
+With a configured cluster, expand an admitted node to browse its sessions. Each node folds
 independently, and folding leaves the open snapshot in place. Use Up and Down
 to move within the tree and Left and Right to fold and unfold. Use **/** to
 find nodes or sessions, **!** for attention rows, and **?** for keyboard help.
@@ -57,15 +57,16 @@ tree. Offline peers retain their last known screen and show its age.
 ## Browser Drive and document opens
 
 **Open Remuda** and **Open Browser** have **Sessions** and **Drive** in their
-sidebar. Open Remuda uses the local account’s VFS access without a Browser
-credential. Open Browser needs a Browser credential for Drive and document
-delivery. The SSH connection supplies the authenticated host’s sessions, and
-the Browser credential supplies the configured document route.
+sidebar. Open Remuda reads Drive via the local daemon. A current SSH
+workspace lists and reads Drive through the SSH gateway, using the remote
+account's workspace permissions. Configure a separate Browser credential
+when using the legacy Browser document route described below.
 
-Use **Side by side** in a wide window and drag the boundary to resize the
-terminal and document. A narrow window uses **Terminal** and **Document** tabs.
-An incoming document can open beside terminal input. In narrow mode, recent
-terminal input keeps the terminal selected and marks the document tab.
+In a wide window, opening a document shows it beside the terminal. Drag the
+divider to resize the panes. Each pane header can maximize its pane and restore
+the split. Narrow windows use **Terminal** and **Document** tabs. An incoming
+document can open beside terminal input. In narrow mode, recent terminal input
+keeps the terminal selected and marks the document tab.
 
 Drive and Butler requests open documents in the same tab list. Opening the
 same URI selects its existing tab. Closing the active tab releases its
@@ -75,7 +76,41 @@ default on macOS and Windows, including self-contained CSS and JavaScript.
 Select **Reader** for the static view. Relative resources use the document's
 VFS read authorization. Large images in the reader can be zoomed and scrolled.
 
-### Provisioning the Browser route
+### Open a document from a session
+
+Write the file and run these commands inside the Remuda session that owns the
+work:
+
+```sh
+remuda vfs put ./design.md remuda:///project/design.md
+remuda browser open-document remuda:///project/design.md
+```
+
+Wait for the upload to succeed. If the deployment requires replicated copies,
+wait for the requested copies before asking readers to open it. Use a path the
+reader is allowed to read. The session route uses the verified session instance
+and source node, and applies the source's file access policy.
+
+With just the URI, the command generates a new request ID. To check or retry
+the same open, use the ID from its receipt:
+
+```sh
+remuda browser open-document --session REQUEST_ID remuda:///project/design.md
+```
+
+With the workspace delivery route, the request reaches eligible active windows,
+including those that subscribe during the discovery window. A configured
+legacy listener handles session requests through its own policy and grants.
+The
+JSON receipt reports `displayed` when every recipient confirms display and
+`partially_displayed` when only some do. Other results include
+`no_active_browser`, `read_failed`, `denied`,
+`busy`, `conflicting_request` or `unknown`. Report the actual status and
+include the URI so a reader can find it in Drive or open it manually.
+`unknown` means the command could not confirm the result, so check the
+existing request before issuing a new one. Give each new open a distinct ID.
+
+### Provisioning the legacy Browser credential route
 
 The Browser service is opt-in. Configure `REMUDA_BROWSER_POLICY` on the
 listener processes and `REMUDA_BROWSER_CLIENT` on the Browser and publisher,
@@ -124,38 +159,42 @@ the same cluster and carry the matching document or directory grant:
 - On Browser-side node B, add `relay_publisher` with A's Base64 node
   public key and give the Browser B's address and pinned public key.
 
-With a live Browser, the Butler coordinator asks the selected session to
-write its document into the granted Drive location. After publication succeeds
-and the session reports the canonical URI, the coordinator runs
-`remuda browser open-document REQUEST_ID VFS_URI` using its publisher
-credential. The command returns structured JSON. Report `displayed` when it
-arrives. For any other status, including `no_active_browser`, `read_failed`,
-`denied`, `busy`, `conflicting_request`, or `unknown`, report the actual result and return the URI so the owner can open it manually.
-Keep only one designated Browser active for a given route. Reuse the request ID
-when checking the outcome of the same request.
-
-For example, a session asked to write and open a design document can run:
+For this route, the writing session can publish the document and hand its URI
+to a Butler coordinator. The coordinator keeps a request ID for that open and
+runs the credential-based form:
 
 ```sh
-remuda vfs put ./design.md 'remuda:///project/design.md'
+remuda browser open-document REQUEST_ID remuda:///project/design.md
 ```
 
-After the upload succeeds, report `remuda:///project/design.md` to the Butler
-coordinator. Choose a path inside the Browser route's approved Drive grant.
-If the deployment requires a specific replication count, follow that
-configuration and wait for the requested copies before reporting readiness.
+Set `REMUDA_BROWSER_CLIENT` to the publisher credential for this form. Reuse
+the request ID to check its result. The legacy listener delivers to windows
+already subscribed with the configured Browser key at publication time. The
+workspace route also allows windows to subscribe during its discovery window.
+Set `"session_publish": false` in the legacy policy to refuse opens from local
+sessions while retaining the separate publisher route.
 
-The Butler coordinator keeps the request ID with the task and invokes:
+## Desktop capture and verification
 
-```sh
-request_id=$(uuidgen)
-remuda browser open-document "$request_id" 'remuda:///project/design.md'
-```
+The README and website images use the real Apple silicon macOS workspace
+from development revision [`f6187071`](https://github.com/warmblood-kr/remuda/commit/f61870715aae1a6cdc3500b0ddb69cf5cdc509be).
+The December 1 nightly (`0817a5e`) includes the workspace and document panes.
+The theme selector shown in the images arrived later on the development
+branch.
 
-Use a distinct ID for each new open and reuse the same ID when checking
-one request again. The coordinator runs with its existing publisher-side
-`REMUDA_BROWSER_CLIENT` configuration. The writing session needs VFS access
-and reports the URI through its existing Butler handoff.
+A scratch build enabled GPUI's macOS image capture and selected two example
+views. Its renderer captured the application content at 1260 × 740 points.
+The GUI used a matching daemon in a private runtime directory, two synthetic
+shell sessions, and a Markdown checklist uploaded to a disposable Drive.
+An open from the writing session generated a request ID and returned
+`displayed`. Retrying from the same session with that ID returned the same
+receipt. The capture GUI and its daemon were stopped after the run.
+
+A separate two-node loopback test rendered a peer's VFS document in the
+cluster TUI and returned `displayed`. The daemon-level fan-out test confirmed
+receipts from two subscribers, including one that subscribed after publication.
+The desktop captures and live GUI check cover Apple silicon macOS. The
+nightly also packages an x64 Windows GUI.
 
 ## Menu bar and system tray
 

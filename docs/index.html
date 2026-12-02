@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111315">
-  <title>Remuda — A terminal for working with agents</title>
+  <title>Remuda · Desktop workspace for coding agents</title>
+  <meta name="description" content="Work with persistent coding-agent sessions and shared documents in the Remuda desktop workspace.">
   <style>
     :root {
       color-scheme: dark;
@@ -49,6 +50,12 @@
     .hero { min-height: 620px; padding-block: clamp(58px, 5vw, 76px); flex-direction: column; align-items: stretch; }
     .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: clamp(40px, 5vw, 72px); }
     .hero-grid > * { min-width: 0; }
+    .product-figure { margin: 0; min-width: 0; }
+    .product-figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+    .product-figure figcaption { margin-top: 10px; color: var(--muted); font-size: 14px; }
+    .product-figure a { text-decoration: underline; text-underline-offset: .15em; }
+    .architecture .lede { margin-bottom: 24px; }
+    .architecture img { background: #fff; }
     .eyebrow { color: var(--accent); text-transform: uppercase; letter-spacing: .15em; font-size: 11px; font-weight: 700; margin: 0 0 22px; }
     h1, h2, h3, p { margin-top: 0; }
     h1 { font-size: clamp(44px, 5.2vw, 72px); line-height: .99; letter-spacing: -.065em; font-weight: 660; max-width: 620px; margin-bottom: 28px; }
@@ -204,7 +211,7 @@
     <div class="wrap nav-inner">
       <a class="wordmark" href="#top" aria-label="Remuda home">Remuda</a>
       <nav class="nav-links" aria-label="Main navigation">
-        <a href="#product">Product</a><a href="#demos">Demos</a><a href="getting-started.html">Docs</a><a href="https://github.com/warmblood-kr/remuda">GitHub</a>
+        <a href="#product">Product</a><a href="#architecture">Architecture</a><a href="getting-started.html">Docs</a><a href="https://github.com/warmblood-kr/remuda">GitHub</a>
       </nav>
       <a class="button primary" href="#install">Get started</a>
     </div>
@@ -214,18 +221,14 @@
     <section class="band hero" id="product">
       <div class="wrap band-inner hero-grid">
         <div>
-          <p class="eyebrow">Persistent terminal sessions for agents</p>
-          <h1>A terminal for working with agents.</h1>
-          <p class="tagline">The terminal for working with agents.</p>
-          <p class="subline">Keep agent terminal sessions visible and interact with them through Remuda. Remuda includes a Lua runtime for extensions.</p>
-          <div class="actions"><a class="button primary" href="#install">Get started</a><a class="button secondary" href="#demos">See demo status</a></div>
+          <h1>A desktop workspace for coding agents.</h1>
+          <p class="subline">Work in running agent terminals and open project documents in the same window. Connect to your local Remuda daemon or reach a remote workspace over SSH.</p>
+          <div class="actions"><a class="button primary" href="#install">Get started</a><a class="button secondary" href="#desktop">See workspace</a></div>
         </div>
-        <div class="capture-player" data-recording="remuda" aria-label="Offline text replay of a scrubbed Remuda terminal session">
-          <div class="capture-top"><span class="capture-title">REMUDA · SESSION REPLAY</span><span>offline text replay · scrubbed</span></div>
-          <div class="capture-screen"><pre class="capture-output"></pre></div>
-          <div class="capture-controls"><button type="button" data-action="play">Play</button><button type="button" data-action="replay">Replay</button><button type="button" data-action="next">Next</button><div class="capture-progress" aria-hidden="true"><span></span></div><output class="capture-step">01 / 03</output></div>
-          <p class="capture-note">Offline text replay from a disposable local session. Names and content are synthetic; displayed dimensions and idle times are illustrative.</p>
-        </div>
+        <figure class="product-figure">
+          <a href="assets/desktop-drive.png"><img src="assets/desktop-drive.png" width="2520" height="1480" alt="Remuda desktop with the Drive tree, a release-check terminal, and a Markdown checklist in adjacent panes."></a>
+          <figcaption>Remuda desktop on macOS, development build with example data.</figcaption>
+        </figure>
       </div>
       <div class="wrap flow-strip" aria-label="Agent process, PTY, and Remuda session flow">
         <div class="flow-node">Agent process<small>interactive CLI</small></div>
@@ -233,6 +236,31 @@
         <div class="flow-node">PTY<small>terminal boundary</small></div>
         <div class="flow-arrow">terminal events<span>session I/O</span></div>
         <div class="flow-node">Remuda<small>persistent terminal session</small></div>
+      </div>
+    </section>
+
+    <section class="band" id="desktop" aria-labelledby="desktop-title">
+      <div class="wrap band-inner hero-grid">
+        <div>
+          <h2 id="desktop-title">Sessions and Drive</h2>
+          <p>Open Remuda to work with local sessions and admitted cluster peers. Use Open Browser or <code>remuda browser --gui HOST</code> to connect over SSH.</p>
+          <p>Pick a session to use its terminal, or open a Drive document in a tab. Wide windows show the terminal beside the document. Use the pane headers to maximize or restore either pane.</p>
+          <p>The reader supports Markdown, HTML, PNG, JPEG, GIF first frames, and WebP. <a href="https://github.com/warmblood-kr/remuda/blob/main/gui/README.md">Read the desktop and Document Browser guide.</a></p>
+        </div>
+        <figure class="product-figure">
+          <a href="assets/desktop-sessions.png"><img src="assets/desktop-sessions.png" width="2520" height="1480" alt="Remuda desktop with two example sessions in the session tree and the selected release-check terminal." loading="lazy"></a>
+        </figure>
+      </div>
+    </section>
+
+    <section class="band architecture" id="architecture" aria-labelledby="architecture-title">
+      <div class="wrap band-inner">
+        <h2 id="architecture-title">Target architecture</h2>
+        <p class="lede">GUI and TUI share workspace contracts today. The target layout shows where session operations, cluster access, document delivery, and Drive converge as connection-specific paths are consolidated.</p>
+        <figure class="product-figure">
+          <a href="assets/target-after-domain-layout.svg"><img src="assets/target-after-domain-layout.png" width="2402" height="1432" alt="Remuda target architecture with workspace entry points above session, document, and cluster domains and their shared foundations." loading="lazy"></a>
+          <figcaption><a href="assets/target-after-domain-layout.svg">Open the full-size architecture diagram</a></figcaption>
+        </figure>
       </div>
     </section>
 
@@ -296,20 +324,23 @@
     </section>
 
     <section class="band" id="demos" aria-labelledby="demos-title">
-      <div class="wrap band-inner">
-        <div class="band-title"><div><p class="eyebrow">Product recordings</p><h2 id="demos-title">Demo videos coming soon.</h2></div><p class="lede">The replays above are offline text examples. Video recordings will be added after each workflow is verified and privacy-reviewed.</p></div>
-        <div class="demo-grid">
-          <article class="demo-card"><h3>Remuda terminal sessions</h3><div class="demo-placeholder">Coming soon<br>Verified video recording</div></article>
-          <article class="demo-card"><h3>Butler task delegation</h3><div class="demo-placeholder">Coming soon<br>Verified video recording</div></article>
-          <article class="demo-card"><h3>Butler session management</h3><div class="demo-placeholder">Coming soon<br>Verified video recording</div></article>
-          <article class="demo-card"><h3>Butler inbox</h3><div class="demo-placeholder">Coming soon<br>Verified video recording</div></article>
+      <div class="wrap band-inner hero-grid">
+        <div>
+          <h2 id="demos-title">Terminal workspace</h2>
+          <p class="lede">Run <code>remuda</code> to browse and attach to sessions from your terminal. This replay shows an example session.</p>
+        </div>
+        <div class="capture-player" data-recording="remuda" aria-label="Offline text replay of a scrubbed Remuda terminal session">
+          <div class="capture-top"><span class="capture-title">REMUDA · SESSION REPLAY</span><span>offline text replay · scrubbed</span></div>
+          <div class="capture-screen"><pre class="capture-output"></pre></div>
+          <div class="capture-controls"><button type="button" data-action="play">Play</button><button type="button" data-action="replay">Replay</button><button type="button" data-action="next">Next</button><div class="capture-progress" aria-hidden="true"><span></span></div><output class="capture-step">01 / 03</output></div>
+          <p class="capture-note">Offline text replay from a disposable local session. Names and content are synthetic; displayed dimensions and idle times are illustrative.</p>
         </div>
       </div>
     </section>
 
     <section class="band" id="install" aria-labelledby="install-title">
       <div class="wrap band-inner install-grid">
-        <div><p class="eyebrow">Nightly channel</p><h2 id="install-title">Install Remuda.</h2><p class="lede">The local Remuda README says a stable release has not been published; the commands below explicitly select nightly.</p><p class="checklist-note">Before installing Butler, check the Remuda runtime version with <code>remuda --version</code>. Butler recommends <code>0.1.0-nightly.20261001000710.0a5f090</code> or later; older cores boot Butler through a fallback (see the Butler README).</p></div>
+        <div><p class="eyebrow">Nightly channel</p><h2 id="install-title">Install Remuda.</h2><p class="lede">The desktop nightly includes the GUI on Apple silicon macOS and x64 Windows. Linux builds provide the CLI and terminal workspace.</p><p class="checklist-note">After installation, run <code>remuda gui</code> to open the desktop workspace or <code>remuda</code> for the terminal workspace.</p></div>
         <div class="install-instructions">
           <h3>Linux and macOS</h3>
           <pre class="install-command"><code>curl -fsSL https://warmblood-kr.github.io/remuda/install.sh | REMUDA_CHANNEL=nightly sh</code></pre>
@@ -324,7 +355,7 @@ remuda butler --agent codex</code></pre>
     </section>
   </main>
 
-  <footer class="foot" id="footer"><div class="wrap"><div class="foot-inner"><a class="wordmark" href="#top">Remuda</a><nav class="foot-links" aria-label="Footer navigation"><a href="getting-started.html">Docs</a><a href="#demos">Demos</a><a href="https://github.com/warmblood-kr/remuda">GitHub</a></nav></div><p class="checklist-note">Static site draft. Demo recordings are coming soon; review the linked READMEs for current details.</p></div></footer>
+  <footer class="foot" id="footer"><div class="wrap"><div class="foot-inner"><a class="wordmark" href="#top">Remuda</a><nav class="foot-links" aria-label="Footer navigation"><a href="getting-started.html">Docs</a><a href="#demos">Demos</a><a href="https://github.com/warmblood-kr/remuda">GitHub</a></nav></div></div></footer>
   <script type="application/json" id="replay-data">
   {
     "remuda": [
