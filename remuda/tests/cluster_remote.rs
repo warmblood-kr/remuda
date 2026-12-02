@@ -7428,6 +7428,141 @@ fn assert_cluster_butler_help(node: &Node) {
 }
 
 #[test]
+#[ignore = "requires a real Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // The same live session owns the conversation and terminal smoke.
+fn native_tui_inbox_sends_reads_replies_and_returns_to_the_same_terminal() {
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let node = Node::start_with_env(
+        "tui-inbox-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        )],
+    );
+    install_butler_mod(&node, &repo);
+    let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
+    let events = node.root.join("terminal-events");
+    let script = format!(
+        r#"
+        printf 'terminal-ready-for-conversation\n'
+        while IFS= read -r line; do
+            case "$line" in
+                'probe '*)
+                    mid="${{line#probe }}"
+                    {command} inbox "$mid" >/dev/null && {command} reply "$mid" '같은 주제에 답장했습니다'
+                    ;;
+                *)
+                    printf '%s\n' "$line" >> '{}'
+                    printf 'terminal-event: %s\n' "$line"
+                    ;;
+            esac
+        done
+    "#,
+        events.display()
+    );
+    let boot = format!(
+        "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+        serde_json::to_string(&script).unwrap(),
+    );
+    eval_node(&node, &boot);
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let list = || -> serde_json::Value {
+        let result = remuda::connection::local::request(
+            &socket,
+            &Request::LocalOperatorInbox(InboxOp::List {
+                session: "butler".into(),
+                instance_id: instance.clone(),
+                node: None,
+                after_seq: None,
+            }),
+        )
+        .unwrap();
+        let Response::Value(json) = result else {
+            panic!("inbox list: {result:?}")
+        };
+        serde_json::from_str(&json).unwrap()
+    };
+
+    let mut tui = RemoteTui::start_with_args(&node, [], 100, 24);
+    let timeout = Duration::from_secs(10);
+    tui.wait_for("F7 conversation", timeout);
+    let f7 = b"\x1b[18~";
+    tui.writer.write_all(f7).unwrap();
+    tui.wait_for("No messages", timeout);
+    tui.writer.write_all(b"m").unwrap();
+    tui.wait_for("Message ›", timeout);
+    tui.writer
+        .write_all("TUI에서 보낸 격리 요청\r".as_bytes())
+        .unwrap();
+    tui.wait_for("Message sent", timeout);
+    let messages = list();
+    let id = messages["messages"][0]["message_id"].as_str().unwrap();
+
+    assert!(matches!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("probe {id}"),
+            }
+        ),
+        Ok(Response::Ok)
+    ));
+    tui.wait_for("Re: Message from operator", timeout);
+    let actual_reply = list()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|message| message["text"] == "같은 주제에 답장했습니다")
+        .unwrap();
+    tui.writer
+        .write_all(&b"\x1b[B".repeat(actual_reply))
+        .unwrap();
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("같은 주제에 답장했습니다", timeout);
+    tui.writer.write_all(b"r").unwrap();
+    tui.wait_for("Reply ›", timeout);
+    tui.writer.write_all("TUI 후속 답장\r".as_bytes()).unwrap();
+    tui.wait_for("Message sent", timeout);
+    let messages = list();
+    let rows = messages["messages"].as_array().unwrap();
+    let answer = rows
+        .iter()
+        .find(|row| row["text"] == "같은 주제에 답장했습니다")
+        .unwrap();
+    assert_eq!(answer["thread_id"], id);
+    assert_eq!(answer["is_read"], true);
+    let followup = rows
+        .iter()
+        .find(|row| row["text"] == "TUI 후속 답장")
+        .unwrap();
+    assert_eq!(followup["thread_id"], id);
+    assert_eq!(followup["in_reply_to"], answer["message_id"]);
+
+    tui.writer.write_all(f7).unwrap();
+    tui.wait_for("terminal-ready-for-conversation", timeout);
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("every key goes to the session", timeout);
+    tui.writer.write_all(b"terminal-probe-only\r").unwrap();
+    tui.wait_for("terminal-event: terminal-probe-only", timeout);
+    tui.writer.write_all(b"\x1cq").unwrap();
+    let contents = fs::read_to_string(events).unwrap();
+    assert!(contents.lines().any(|line| line == "terminal-probe-only"));
+    assert!(
+        !contents.contains("TUI에서 보낸 격리 요청") && !contents.contains("TUI 후속 답장"),
+        "{contents}"
+    );
+}
+
+#[test]
 #[ignore = "requires a remuda-butler checkout with operator mail in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // One actual CLI / IPC scenario shares one isolated daemon.
 fn local_operator_and_registered_session_share_a_durable_mail_thread() {
