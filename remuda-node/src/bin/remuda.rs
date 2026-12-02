@@ -1345,6 +1345,7 @@ enum ClusterCommand {
     RevokeOperator(String),
     Invite {
         client: bool,
+        owner: bool,
         standby: Option<String>,
         terminal: bool,
         documents: bool,
@@ -1435,12 +1436,12 @@ fn cluster_cli_spec() -> remuda::cli_parse::Spec {
                     option("new-identity", None, "Replace this node identity and leave its current cluster", false),
                     option("yes", None, "Confirm identity replacement without prompting", false),
                 ], "remuda cluster init [--no-listen | --new-identity [--yes]]"),
-            verb("revoke-operator", "Revoke an enrolled operator device and its standby access",
+            verb("revoke-operator", "Revoke an enrolled operator device, including any standby access",
                 vec![arg("CLIENT_PUBLIC_KEY", "Base64 device public key", true, false)], vec![],
                 "remuda cluster revoke-operator CLIENT_PUBLIC_KEY"),
             verb("invite", "Create an invitation for another node. Example: remuda cluster invite",
-                vec![], vec![option("bind", Some("IP[:PORT]"), &port, false), option("addr", Some("IP[:PORT]"), "Advertised address for the invitee", false), option("client", None, "Pair a client with terminal input permission and no node membership", false), option("standby", Some("NODE"), "Pair a read-only operator with a standby gateway", false), option("terminal", None, "Allow operator terminal input through the issuer and standby", false), option("documents", None, "Allow operator reads of shared Drive and session workdir files", false)],
-                "remuda cluster invite [--client | --standby NODE [--terminal] [--documents]] [--bind IP[:PORT]] [--addr IP[:PORT]]"),
+                vec![], vec![option("bind", Some("IP[:PORT]"), &port, false), option("addr", Some("IP[:PORT]"), "Advertised address for the invitee", false), option("client", None, "Pair a client with terminal input permission and no node membership", false), option("owner", None, "Pair an owner device for read/write Terminal and Conversation access", false), option("standby", Some("NODE"), "Pair a read-only operator with a standby gateway", false), option("terminal", None, "Allow operator terminal input through the issuer and standby", false), option("documents", None, "Allow operator reads of shared Drive and session workdir files", false)],
+                "remuda cluster invite [--client | --owner | --standby NODE [--terminal] [--documents]] [--bind IP[:PORT]] [--addr IP[:PORT]]"),
             verb("join", "Join using a quoted invitation line; a fingerprint is needed when stdin is not a terminal. Example: remuda cluster join 'remuda-join-v1 …'",
                 vec![arg("FINGERPRINT", "Optional fingerprint for non-terminal use", false, false), arg("JOIN_LINE", "Quoted join line", false, false)],
                 vec![option("bind", Some("IP[:PORT]"), &port, false)],
@@ -1550,6 +1551,39 @@ fn parse_cluster_command(args: &[&str]) -> ClusterCommand {
     parse_cluster_values(verb, values)
 }
 
+fn parse_cluster_invite(
+    values: &serde_json::Map<String, serde_json::Value>,
+) -> Result<ClusterCommand, String> {
+    let owner = cli_flag(values, "owner");
+    let client = cli_flag(values, "client");
+    let standby = cluster_value(values, "standby");
+    let terminal = cli_flag(values, "terminal");
+    let documents = cli_flag(values, "documents");
+    if owner && (client || standby.is_some()) {
+        return Err("--owner, --client, and --standby are mutually exclusive".into());
+    }
+    if client && standby.is_some() {
+        return Err("--client and --standby cannot be combined".into());
+    }
+    if (terminal || documents) && standby.is_none() {
+        return Err("--terminal and --documents require --standby".into());
+    }
+    Ok(ClusterCommand::Invite {
+        client,
+        owner,
+        standby: standby.map(str::to_owned),
+        terminal,
+        documents,
+        bind_addr: cluster_option_addr(values, "bind")?,
+        advertised_addr: cluster_option_addr(values, "addr")?
+            .map(|address| {
+                remuda::cluster::membership::invitation::validate_endpoint(address).map(|_| address)
+            })
+            .transpose()
+            .map_err(|_| "invalid advertised address".to_string())?,
+    })
+}
+
 fn parse_cluster_values(
     verb: &str,
     values: &serde_json::Map<String, serde_json::Value>,
@@ -1573,29 +1607,7 @@ fn parse_cluster_values(
                 .ok_or("missing device public key")?
                 .to_owned(),
         )),
-        "invite" if cli_flag(values, "client") && cluster_value(values, "standby").is_some() => {
-            Err("--client and --standby cannot be combined".into())
-        }
-        "invite"
-            if (cli_flag(values, "terminal") || cli_flag(values, "documents"))
-                && cluster_value(values, "standby").is_none() =>
-        {
-            Err("--terminal and --documents require --standby".into())
-        }
-        "invite" => Ok(ClusterCommand::Invite {
-            client: cli_flag(values, "client"),
-            standby: cluster_value(values, "standby").map(str::to_owned),
-            terminal: cli_flag(values, "terminal"),
-            documents: cli_flag(values, "documents"),
-            bind_addr: cluster_option_addr(values, "bind")?,
-            advertised_addr: cluster_option_addr(values, "addr")?
-                .map(|address| {
-                    remuda::cluster::membership::invitation::validate_endpoint(address)
-                        .map(|_| address)
-                })
-                .transpose()
-                .map_err(|_| "invalid advertised address".to_string())?,
-        }),
+        "invite" => parse_cluster_invite(values),
         "join" => parse_cluster_join(values),
         "nodes" => Ok(ClusterCommand::Nodes),
         "advertise" => Ok(ClusterCommand::Advertise),
@@ -1768,6 +1780,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::RevokeOperator(key) => cluster_revoke_operator(&key),
         ClusterCommand::Invite {
             client,
+            owner,
             standby,
             terminal,
             documents,
@@ -1779,6 +1792,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             bind_addr,
             advertised_addr,
             client,
+            owner,
             standby.as_deref().map(|standby| OperatorInvite {
                 standby,
                 terminal,
@@ -2424,7 +2438,7 @@ fn cluster_revoke_operator(key: &str) -> ExitCode {
     };
     match remuda::cluster::transport::listener::revoke_operator_client(client) {
         Ok(()) => {
-            println!("Operator revoked on the issuer and standby.");
+            println!("Operator device revoked.");
             ExitCode::SUCCESS
         }
         Err(error) => fail(format!("operator revoke: {error}")),
@@ -2443,6 +2457,7 @@ fn cluster_invite(
     bind_addr: Option<std::net::SocketAddr>,
     advertised_addr: Option<std::net::SocketAddr>,
     client: bool,
+    owner: bool,
     operator: Option<OperatorInvite<'_>>,
 ) -> ExitCode {
     with_daemon(server, path, |daemon_path| {
@@ -2488,6 +2503,9 @@ fn cluster_invite(
         {
             remuda::cluster::mint_operator_join_line(advertised_addr, standby, terminal, documents)
                 .and_then(|line| line.encode())
+        } else if owner {
+            remuda::cluster::mint_owner_join_line(advertised_addr)
+                .and_then(|line| line.encode_client())
         } else if client {
             remuda::cluster::mint_client_join_line(advertised_addr)
                 .and_then(|line| line.encode_client())
@@ -4280,6 +4298,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--bind", "192.0.2.4:9443"]),
             ClusterCommand::Invite {
                 client: false,
+                owner: false,
                 standby: None,
                 terminal: false,
                 documents: false,
@@ -4295,6 +4314,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--addr=203.0.113.9:9443"]),
             ClusterCommand::Invite {
                 client: false,
+                owner: false,
                 standby: None,
                 terminal: false,
                 documents: false,
@@ -4312,6 +4332,7 @@ mod cluster_cli_tests {
             ]),
             ClusterCommand::Invite {
                 client: false,
+                owner: false,
                 standby: None,
                 terminal: false,
                 documents: false,
@@ -5006,6 +5027,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--bind", "192.0.2.4"]),
             ClusterCommand::Invite {
                 client: false,
+                owner: false,
                 standby: None,
                 terminal: false,
                 documents: false,
@@ -5230,6 +5252,7 @@ mod cluster_cli_tests {
             parse_cluster_command(&["invite", "--bind=192.0.2.4:9443"]),
             ClusterCommand::Invite {
                 client: false,
+                owner: false,
                 standby: None,
                 terminal: false,
                 documents: false,

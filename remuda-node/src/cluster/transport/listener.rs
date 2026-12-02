@@ -140,6 +140,7 @@ type FrameDispatcher = Arc<dyn Fn(&[u8], &[u8]) -> io::Result<Vec<u8>> + Send + 
 struct ListenerState {
     daemon_path: Option<std::path::PathBuf>,
     browser: Option<Arc<crate::cluster::operator::browser::Service>>,
+    owner_inbox: inbox::Home,
     responder_private: Zeroizing<Vec<u8>>,
     replay: Arc<Mutex<replay::ReplayWindow>>,
     unknown_replay: Arc<Mutex<replay::ReplayWindow>>,
@@ -451,6 +452,7 @@ pub(crate) fn bind_with_security(
         Arc::new(move |peer_static| authorizer_cache.authorize(peer_static));
     let dispatch_path = daemon_path.to_path_buf();
     let dispatch_limiter = Arc::clone(&security.limiter);
+    let owner_inbox = inboxes.operator_home.clone();
     let dispatch: FrameDispatcher = Arc::new(move |payload, peer_static| {
         if let Some(relay) = payload.strip_prefix(inbox::RELAY) {
             let response = inboxes
@@ -480,6 +482,7 @@ pub(crate) fn bind_with_security(
             unknown_replay: Arc::clone(&security.unknown_replay),
             limiter: Arc::clone(&security.limiter),
             join_tokens,
+            owner_inbox,
             admit_join: Arc::new(cluster::admit_join_locked),
             audit: Arc::new(cluster::audit::AuditSink::default_state_dir()),
             browser: crate::cluster::operator::browser::Service::configured(identity_node.node_fp)?
@@ -1927,13 +1930,26 @@ fn paired_control_reply(
     if let Some(payload) = payload.strip_prefix(inbox::CLIENT) {
         let denied =
             || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
-        let response = if !paired_operator_may_read(state, key) {
+        let owner = state.join_tokens.client_owns_workspace(key);
+        let authorized = || {
+            if owner {
+                state.join_tokens.client_owns_workspace(key)
+            } else {
+                paired_operator_may_read(state, key)
+            }
+        };
+        let response = if !authorized() {
             denied()
         } else if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
-            let response = inbox::route(key, payload, dispatch.as_ref()).unwrap_or_else(|error| {
+            let response = if owner {
+                state.owner_inbox.reply_to_owner(payload)
+            } else {
+                inbox::route(key, payload, dispatch.as_ref())
+            };
+            let response = response.unwrap_or_else(|error| {
                 inbox::PairedReply::Outcome(Response::error(error.to_string()))
             });
-            if paired_operator_may_read(state, key) {
+            if authorized() {
                 response
             } else {
                 denied()
@@ -2744,9 +2760,12 @@ fn issue_operator_standby(
     })
 }
 
-/// Revoke a locally enrolled operator and push the durable tombstone to the standby.
+/// Revoke an owner device or an operator enrolled with a standby.
 pub fn revoke_operator_client(client: [u8; 32]) -> io::Result<()> {
     let store = JoinTokenStore::open(Arc::new(crate::platform::clock::SystemWallClock::new()))?;
+    if store.revoke_owner(&client)? {
+        return Ok(());
+    }
     let (standby, update) = store
         .revoke_operator(&client)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "operator enrollment not found"))?;
@@ -3379,6 +3398,7 @@ mod tests {
                 ))),
                 limiter: Arc::new(RequestLimiter::default()),
                 join_tokens,
+                owner_inbox: inbox::Home::default(),
                 admit_join,
                 audit: Arc::new(cluster::audit::AuditSink::Off),
                 browser: None,
@@ -3465,6 +3485,7 @@ mod tests {
                 ))),
                 limiter: Arc::new(RequestLimiter::default()),
                 join_tokens,
+                owner_inbox: inbox::Home::default(),
                 admit_join: Arc::new(cluster::admit_join_locked),
                 audit: Arc::new(cluster::audit::AuditSink::at(&state_dir)),
                 browser: None,

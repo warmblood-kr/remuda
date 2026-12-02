@@ -3780,6 +3780,156 @@ fn assert_paired_write_rejections(
     );
 }
 
+fn redeem_browser_invite(
+    node: &Node,
+    address: SocketAddr,
+    option: &str,
+) -> (
+    remuda::cluster::operator::pairing::PairedConnection,
+    Vec<u8>,
+) {
+    use remuda::cluster::operator::pairing::{PairedConnection, PairedInvitation, PairedProfile};
+
+    let output = node
+        .command()
+        .args(["cluster", "invite", option, "--addr", &address.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "invite failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let invitation =
+        PairedInvitation::decode(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
+    let invitation =
+        PairedInvitation::decode_browser_link(&invitation.browser_link().unwrap()).unwrap();
+    let device = browser_test_key();
+    let issuer = invitation.issuer();
+    invitation
+        .redeem(
+            &issuer.issuer_fingerprint,
+            &device.private,
+            &SystemWallClock::new(),
+        )
+        .unwrap();
+    let key = Zeroizing::new(device.private);
+    let connection = PairedConnection::new(
+        PairedProfile {
+            address: issuer.issuer_addr,
+            issuer: issuer.issuer_fingerprint.clone(),
+            issuer_key: issuer.issuer_static_pubkey,
+            standby: None,
+            standby_fingerprint: None,
+        },
+        Arc::new(SystemWallClock::new()),
+        move || Ok(key.clone()),
+    );
+    (connection, device.public)
+}
+
+#[test]
+#[ignore = "requires Butler mailbox provisioning support in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn tray_owner_pairing_can_type_and_exchange_inbox_mail() {
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let node = Node::start("tray-owner");
+    install_butler_mod(&node, &repo);
+    eval_node(
+        &node,
+        "remuda._butler_argv={'sh','-c','while IFS= read -r line; do printf \"%s\\n\" \"$line\"; done'}; \
+         remuda._butler_skip_relay=true; remuda.exec('butler')",
+    );
+    assert_eq!(
+        eval_node(&node, "return remuda.cluster.owner_mailbox_id() == nil"),
+        "true"
+    );
+    let listener = Listener::start(&node);
+    let (legacy, _) = redeem_browser_invite(&node, listener.address, "--client");
+    let (owner, owner_key) = redeem_browser_invite(&node, listener.address, "--owner");
+    let (tablet, _) = redeem_browser_invite(&node, listener.address, "--owner");
+    let home = owner.inbox_home();
+    let instance = owner
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.issuer)
+        .unwrap()
+        .sessions
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let list = InboxOp::List {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        after_seq: None,
+    };
+    assert!(matches!(
+        legacy.inbox_request(home, &list, None),
+        Ok(Response::Error(reason)) if reason.contains("access denied")
+    ));
+    let send = InboxOp::Send {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        text: "메시지 from one QR".into(),
+        subject: Some("Pairing proof".into()),
+    };
+    let sent = owner
+        .inbox_request(home, &send, Some("owner-proof"))
+        .unwrap();
+    assert!(
+        matches!(&sent, Response::Value(value) if value.contains("message_id")),
+        "{sent:?}"
+    );
+    assert_eq!(
+        owner
+            .inbox_request(home, &send, Some("owner-proof"))
+            .unwrap(),
+        sent
+    );
+    let listed = tablet.inbox_request(home, &list, None).unwrap();
+    assert!(
+        matches!(&listed, Response::Value(value) if value.contains("메시지 from one QR")),
+        "{listed:?}"
+    );
+
+    use remuda::session::input::InputTransport;
+    let terminal = Request::RemoteInputLine {
+        name: "butler".into(),
+        instance_id: instance.clone(),
+        client_id: "0123456789abcdef0123456789abcdef".into(),
+        seq: 1,
+        bytes: b"terminal-from-one-qr".to_vec(),
+    };
+    let mut input = owner.bind(Some(home), "butler", &instance).unwrap();
+    assert_eq!(
+        input.send(&terminal).unwrap(),
+        Response::Ack { duplicate: false }
+    );
+    let revoked = node
+        .command()
+        .args([
+            "cluster",
+            "revoke-operator",
+            &encoding::encode_base64(&owner_key),
+        ])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success(), "revoke failed: {revoked:?}");
+    assert!(matches!(
+        owner.inbox_request(home, &list, None),
+        Ok(Response::Error(reason)) if reason.contains("access denied")
+    ));
+    assert_eq!(tablet.inbox_request(home, &list, None).unwrap(), listed);
+    assert!(!matches!(input.send(&terminal), Ok(Response::Ack { .. })));
+}
+
 #[test]
 #[ignore = "requires the atomic Butler operator mail hook in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // The lost response, replay and delivery share one running mailbox.

@@ -413,6 +413,11 @@ pub fn mint_client_join_line(address: std::net::SocketAddr) -> io::Result<join_l
     mint_invitation(address, join_token::JoinTokenStore::mint_client)
 }
 
+/// Pair an owner device for read/write Terminal and Conversation access.
+pub fn mint_owner_join_line(address: std::net::SocketAddr) -> io::Result<join_line::JoinLine> {
+    mint_invitation(address, join_token::JoinTokenStore::mint_owner)
+}
+
 /// Mint an operator invitation bound to one admitted standby gateway.
 pub fn mint_operator_join_line(
     address: SocketAddr,
