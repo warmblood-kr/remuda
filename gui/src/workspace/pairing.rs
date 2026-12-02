@@ -30,7 +30,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const QR_URL_PREFIX: &str = "remuda-ipad://pair?invite=";
 
 const KEYCHAIN_SERVICE: &str = "dev.remuda.ipad-local.client-key";
 const PROFILES_ACCOUNT: &str = "cluster-profiles-v1";
@@ -182,14 +181,7 @@ pub(super) fn open(
 }
 
 pub(super) fn decode_qr_url(url: &str) -> Option<Invitation> {
-    let encoded = url.strip_prefix(QR_URL_PREFIX)?;
-    if encoded.len() > 768 {
-        return None;
-    }
-    let line = percent_encoding::percent_decode_str(encoded)
-        .decode_utf8()
-        .ok()?;
-    Invitation::decode(&line).ok()
+    Invitation::decode_browser_link(url).ok()
 }
 
 impl Pairing {

@@ -36,6 +36,11 @@ fn main() {
         platform::tray::pick_browser();
         return;
     }
+    #[cfg(any(target_os = "macos", windows))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--browser-invite")) {
+        platform::tray::invite_window();
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tray")) {
         #[cfg(any(target_os = "macos", windows))]
         std::process::exit(platform::tray::main());

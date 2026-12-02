@@ -165,6 +165,10 @@ pub struct Sender {
 }
 
 impl Message {
+    pub fn in_reply_to_id(&self) -> Option<&str> {
+        self.in_reply_to.as_deref()
+    }
+
     pub fn is_reply(&self) -> bool {
         self.in_reply_to.is_some() && self.message_id != self.thread_id
     }

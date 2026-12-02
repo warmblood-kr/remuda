@@ -272,12 +272,22 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
     wait_for(&view, cx, |gui| {
         state(gui).timeline.cursors.last() == Some(&Some(10))
     });
-    assert!(cx.debug_bounds("conversation-open-incoming").is_none());
+    assert!(cx.debug_bounds("topic-original").is_none());
     click(cx, "conversation-older");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.cursors.last() == Some(&None)
     });
     assert!(cx.debug_bounds("line-composer").is_none());
+    click(cx, "topic-original");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("original")
+            && state(gui).timeline.page.is_some()
+    });
+    view.update(cx, |gui, cx| {
+        state(gui).timeline.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    cx.run_until_parked();
     click(cx, "conversation-open-incoming");
     wait_for(&view, cx, |gui| {
         state(gui)
@@ -286,7 +296,7 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
             .as_ref()
             .is_some_and(|message| message.is_read)
     });
-    click(cx, "conversation-reply");
+    click(cx, "thread-reply-incoming");
     set_draft(&view, cx, "답장 draft");
     let position = view.update(cx, |gui, _| {
         let scroll = &state(gui).timeline.scroll;
@@ -393,6 +403,11 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             .message_id
             .clone()
     });
+    click(cx, Box::leak(format!("topic-{original}").into_boxed_str()));
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some(original.as_str())
+            && state(gui).timeline.page.is_some()
+    });
     click(
         cx,
         Box::leak(format!("conversation-open-{reply}").into_boxed_str()),
@@ -402,7 +417,7 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             message.is_read && message.text.contains("registered session answer")
         })
     });
-    click(cx, "conversation-reply");
+    click(cx, Box::leak(format!("thread-reply-{reply}").into_boxed_str()));
     set_draft(&view, cx, "확인했습니다");
     click(cx, "session-mode-terminal");
     assert!(cx.debug_bounds("line-composer").is_some());

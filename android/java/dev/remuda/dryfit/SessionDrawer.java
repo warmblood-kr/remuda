@@ -6,7 +6,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -21,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 
 import dev.remuda.dryfit.MainActivity.Selection;
+import static dev.remuda.dryfit.WorkspaceStyle.*;
 
 /** Session navigation over the authenticated catalog. The active view stays mounted. */
 final class SessionDrawer {
@@ -42,8 +42,13 @@ final class SessionDrawer {
         LinearLayout rows = column();
         int padding = dip(14);
         rows.setPadding(padding, padding, padding, padding);
+        rows.setBackgroundColor(CHROME);
         scroll.setFillViewport(true);
         scroll.addView(rows);
+        LinearLayout bar = line(activity);
+        rows.addView(bar);
+        bar.addView(text(activity, "Sessions", 22, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        bar.addView(iconButton(activity, "×", "Close", dialog::dismiss));
         action(rows, "Drive", () -> {
             dialog.dismiss();
             new DriveView(activity).open(returnToWorkspace);
@@ -59,10 +64,8 @@ final class SessionDrawer {
             window.setGravity(Gravity.START | Gravity.TOP);
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         }
-        label(rows, "Sessions").setTextSize(22);
-        action(rows, "Close", dialog::dismiss);
         TextView status = label(rows, "Loading sessions…");
-        activity.background(MainActivity::catalog, nodes -> {
+        activity.background(activity::catalog, nodes -> {
             if (!dialog.isShowing()) return;
             rows.removeView(status);
             populate(rows, nodes, current, selection -> {
@@ -88,14 +91,18 @@ final class SessionDrawer {
         LinearLayout details = column();
         boolean open = expanded.contains(fingerprint) || (current != null && current.node.equals(fingerprint));
         details.setVisibility(open ? View.VISIBLE : View.GONE);
-        action(rows, name + (sessions == null ? " · Unavailable" : " · Online"), () -> {
+        TextView disclosure = action(rows, nodeTitle(name, open, sessions != null), () -> {});
+        describe(disclosure, name + (sessions == null ? " · Unavailable" : " · Online"));
+        disclosure.setOnClickListener(view -> {
             boolean next = details.getVisibility() != View.VISIBLE;
             if (next) expanded.add(fingerprint);
             else expanded.remove(fingerprint);
             details.setVisibility(next ? View.VISIBLE : View.GONE);
+            disclosure.setText(nodeTitle(name, next, sessions != null));
         });
         rows.addView(details);
-        TextView status = new TextView(activity);
+        details.setPadding(dip(14), 0, 0, dip(4));
+        TextView status = text(activity, "", 14, MUTED, false);
         action(details, "Node health", () -> health(status, fingerprint));
         details.addView(status);
         status.setVisibility(View.GONE);
@@ -109,10 +116,18 @@ final class SessionDrawer {
             visible++;
             String sessionName = entry.getString("name");
             Selection session = new Selection(fingerprint, name, sessionName, instance);
-            action(details, session.equals(current) ? sessionName + " · Selected" : sessionName,
-                    () -> pick.session(session));
+            TextView row = action(details, sessionName, () -> pick.session(session));
+            if (session.equals(current)) {
+                row.setBackground(box(activity, OUTBOUND, BLUE_EDGE, 8));
+                row.setSelected(true);
+                describe(row, sessionName + " · Selected");
+            }
         }
         if (visible == 0) label(details, "No connected sessions");
+    }
+
+    private static String nodeTitle(String name, boolean open, boolean online) {
+        return (open ? "▾  " : "▸  ") + name + (online ? "" : " · Unavailable");
     }
 
     private void health(TextView status, String node) {
@@ -122,7 +137,7 @@ final class SessionDrawer {
     }
 
     private void sampleHealth(TextView status, String node, boolean retry) {
-        activity.background(() -> MainActivity.command(new JSONObject()
+        activity.background(() -> activity.command(new JSONObject()
                 .put("kind", "node_status").put("node", node)), value -> {
             if (value instanceof JSONObject) {
                 HealthSample sample = new HealthSample((JSONObject) value);
@@ -152,7 +167,8 @@ final class SessionDrawer {
 
         String label(boolean stale) {
             long age = Math.max(0, SystemClock.elapsedRealtime() - observedAt) / 1000;
-            return summary + "\n" + (stale ? "Last known · " : "Sampled ") + age + " s ago";
+            if (stale) return summary + "\nLast known · " + (age < 60 ? "<1 min ago" : (age / 60) + " min ago");
+            return summary;
         }
     }
 
@@ -188,17 +204,17 @@ final class SessionDrawer {
         return view;
     }
 
-    private void action(LinearLayout view, String title, Runnable handler) {
-        Button button = new Button(activity);
-        button.setText(title);
-        button.setOnClickListener(ignored -> handler.run());
-        view.addView(button);
+    private TextView action(LinearLayout view, String title, Runnable handler) {
+        TextView button = button(activity, title, false, handler);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dip(5);
+        view.addView(button, size);
+        return button;
     }
 
     private TextView label(LinearLayout view, String text) {
-        TextView label = new TextView(activity);
-        label.setText(text);
-        label.setTextSize(16);
+        TextView label = text(activity, text, 16, TEXT, false);
         view.addView(label);
         return label;
     }

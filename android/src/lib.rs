@@ -7,12 +7,13 @@ use remuda::cluster::membership::join::{generate_client_key, OperatorGateway};
 use remuda::cluster::operator::browser::{DriveReadError, Reply as DriveReply};
 use remuda::cluster::operator::pairing::{PairedConnection, PairedInvitation, PairedProfile};
 use remuda::document::{html, links, markdown};
+use remuda::session::input::{InputTransport, MAX_BATCH};
 use remuda::terminal::links::Target as LinkTarget;
 use remuda::workspace::inbox::{
     Failure, Message, PageMove, PairedInbox, Reply, Request as InboxRequest, Selection,
 };
 use remuda::SystemWallClock;
-use remuda_core::protocol::Response;
+use remuda_core::protocol::{Request as DaemonRequest, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io;
@@ -72,6 +73,15 @@ fn pair(invitation: &str, fingerprint: &str, key: Zeroizing<Vec<u8>>) -> io::Res
     Ok(json!(encoded_profile))
 }
 
+fn inspect_invitation(link: &str) -> io::Result<Value> {
+    let invite = PairedInvitation::decode_browser_link(link)?;
+    Ok(json!({
+        "invitation": invite.encode()?,
+        "address": invite.issuer().issuer_addr,
+        "fingerprint": invite.issuer().issuer_fingerprint,
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -81,6 +91,10 @@ enum Request {
     },
     Preview {
         target: Target,
+    },
+    TerminalLine {
+        target: Target,
+        line: String,
     },
     Inbox {
         target: Target,
@@ -118,6 +132,10 @@ impl From<Target> for Selection {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum InboxAction {
     List {
+        after_seq: Option<u64>,
+    },
+    Thread {
+        thread_id: String,
         after_seq: Option<u64>,
     },
     Open {
@@ -175,6 +193,7 @@ fn request(command: Request) -> io::Result<Value> {
             }
         }
         Request::Inbox { target, action } => inbox(PairedInbox(connection), target.into(), action),
+        Request::TerminalLine { target, line } => terminal_line(&connection, target, line),
         Request::Drive { directory, after } => match connection.list_drive(directory, after)? {
             DriveReply::Directory(listing) => Ok(serde_json::to_value(listing)?),
             DriveReply::Denied => Err(io::ErrorKind::PermissionDenied.into()),
@@ -185,10 +204,71 @@ fn request(command: Request) -> io::Result<Value> {
     }
 }
 
+fn terminal_line(connection: &PairedConnection, target: Target, line: String) -> io::Result<Value> {
+    if line.len() >= MAX_BATCH || line.trim().is_empty() || line.chars().any(char::is_control) {
+        return Ok(json!({"notice": "Enter one line of terminal input."}));
+    }
+    let mut bytes = line.into_bytes();
+    bytes.push(b'\r');
+    let mut terminal = connection
+        .bind(Some(&target.node), &target.session, &target.instance_id)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let request = DaemonRequest::RemoteInputLine {
+        name: target.session,
+        instance_id: target.instance_id,
+        client_id: PairedConnection::new_inbox_request_id()?,
+        seq: 1,
+        bytes,
+    };
+    let notice = match terminal.send(&request) {
+        Ok(Response::Ack { .. }) => return Ok(json!({"applied": true})),
+        Ok(Response::Error(_) | Response::RemoteControlDisabled) => {
+            "Terminal input was refused. Check the device grant and node settings."
+        }
+        Ok(Response::WrongInstance) => "The session has changed. Reopen it before sending input.",
+        Ok(Response::Busy | Response::RateLimited) => "The session is busy. No input was accepted.",
+        _ => "Input outcome unconfirmed. Check the terminal before sending again.",
+    };
+    Ok(json!({"notice": notice}))
+}
+
 fn inbox(inbox: PairedInbox, target: Selection, action: InboxAction) -> io::Result<Value> {
     let result = match action {
         InboxAction::List { after_seq } => {
             InboxRequest::Page(after_seq, PageMove::Current).execute(&inbox, &target)
+        }
+        InboxAction::Thread {
+            thread_id,
+            after_seq,
+        } => {
+            let sender_host = target
+                .peer
+                .as_deref()
+                .filter(|node| *node != inbox.0.inbox_home())
+                .map_or_else(|| "local".to_owned(), |node| format!("cluster:{node}"));
+            return match (InboxRequest::Thread {
+                thread_id,
+                after_seq,
+                movement: PageMove::Current,
+            })
+            .execute(&inbox, &target)
+            .map_err(inbox_error)?
+            {
+                Reply::Page(page) => Ok(json!({
+                    "messages": page.messages.into_iter().map(|message| {
+                        let sender_matches = message.from.host.as_deref() == Some(sender_host.as_str())
+                            && message.from.alias == target.name;
+                        let mut value = message_value(message)?;
+                        if !sender_matches {
+                            value["can_reply"] = json!(false);
+                        }
+                        Ok(value)
+                    })
+                        .collect::<io::Result<Vec<_>>>()?,
+                    "next_after_seq": page.next_after_seq,
+                })),
+                _ => Err(io::Error::other("Unexpected inbox thread response")),
+            };
         }
         InboxAction::Open { message_id } => InboxRequest::Open(message_id).execute(&inbox, &target),
         InboxAction::Submit {
@@ -339,6 +419,19 @@ pub extern "system" fn Java_dev_remuda_dryfit_NativeWorkspace_createKey<'a>(
             return Err(JavaError::JavaException);
         };
         env.byte_array_from_slice(&key)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_dryfit_NativeWorkspace_inspectInvitation<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    link: JString<'a>,
+) -> JString<'a> {
+    env.with_env(|env| {
+        let link = Zeroizing::new(link.to_string());
+        java_reply(env, inspect_invitation(&link))
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

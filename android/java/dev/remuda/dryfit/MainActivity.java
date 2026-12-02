@@ -1,20 +1,21 @@
 package dev.remuda.dryfit;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
-import android.util.TypedValue;
 import android.view.View;
+import android.view.MotionEvent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -26,20 +27,31 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class MainActivity extends Activity {
+import static dev.remuda.dryfit.WorkspaceStyle.*;
+
+public class MainActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private final Conversation conversation = new Conversation(this);
     private final SessionDrawer sessions = new SessionDrawer(this, conversation::resume);
+    private final ConcurrentHashMap<String, String> nodeLabels = new ConcurrentHashMap<>();
     private LinearLayout content;
+    private LinearLayout chrome;
+    private LinearLayout footer;
     private ScrollView scroll;
+    private View readingAnchor;
     private PairingStore store;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         store = new PairingStore(this);
+        if (!openInvitation(getIntent())) startWorkspace();
+    }
+
+    void startWorkspace() {
         if (store.hasProfile()) {
             run("Restoring cluster…", () -> {
                 store.restore();
@@ -48,6 +60,36 @@ public final class MainActivity extends Activity {
         } else {
             showPairing();
         }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openInvitation(intent);
+    }
+
+    private boolean openInvitation(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) {
+            return false;
+        }
+        String link = intent.getDataString();
+        intent.setData(null);
+        try {
+            JSONObject invite = (JSONObject) value(NativeWorkspace.inspectInvitation(link));
+            String fingerprint = invite.getString("fingerprint");
+            String line = invite.getString("invitation");
+            screen("Pair Remuda Browser");
+            label(invite.getString("address"));
+            label(fingerprint).setTextIsSelectable(true);
+            secondary("Compare the fingerprint with the desktop invitation.");
+            if (store.hasProfile()) secondary("Pairing replaces this device’s saved cluster.");
+            LinearLayout controls = actions();
+            action(controls, "Fingerprint matches · Pair", true, () -> pair(line, fingerprint));
+            action(controls, "Cancel", false, this::startWorkspace);
+        } catch (Exception failure) {
+            screen("Invalid Browser invitation");
+            action(actions(), "Back", false, this::startWorkspace);
+        }
+        return true;
     }
 
     private void showPairing() {
@@ -62,26 +104,39 @@ public final class MainActivity extends Activity {
             String line = invite.getText().toString();
             String fingerprint = pin.getText().toString();
             invite.getText().clear();
-            run("Pairing…", () -> {
-                byte[] key = NativeWorkspace.createKey();
-                try {
-                    String profile = (String) value(NativeWorkspace.pair(line, fingerprint, key));
-                    store.save(profile, key);
-                    conversation.reset();
-                } finally {
-                    Arrays.fill(key, (byte) 0);
-                }
-                return catalog();
-            }, this::showSessions, () -> drawFailure(this::showPairing));
+            pair(line, fingerprint);
         });
     }
 
-    static JSONArray catalog() throws Exception {
-        return (JSONArray) value(NativeWorkspace.request("{\"kind\":\"catalog\"}"));
+    private void pair(String line, String fingerprint) {
+        run("Pairing…", () -> {
+            byte[] key = NativeWorkspace.createKey();
+            try {
+                String profile = (String) value(NativeWorkspace.pair(line, fingerprint, key));
+                store.save(profile, key);
+                nodeLabels.clear();
+                conversation.reset();
+            } finally {
+                Arrays.fill(key, (byte) 0);
+            }
+            return catalog();
+        }, this::showSessions, () -> drawFailure(this::showPairing));
     }
 
+    JSONArray catalog() throws Exception {
+        JSONArray nodes = (JSONArray) command(new JSONObject().put("kind", "catalog"));
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject node = nodes.getJSONObject(i);
+            nodeLabels.put("cluster:" + node.getString("fingerprint"), node.getString("label"));
+            if (node.optBoolean("issuer")) nodeLabels.put("local", node.getString("label"));
+        }
+        return nodes;
+    }
+
+    String nodeLabel(String host) { return nodeLabels.getOrDefault(host, host); }
+
     void loadSessions() {
-        run("Loading sessions…", MainActivity::catalog, this::showSessions,
+        run("Loading sessions…", this::catalog, this::showSessions,
                 () -> {
                     screen("Sessions");
                     label("Cluster temporarily unavailable");
@@ -92,10 +147,12 @@ public final class MainActivity extends Activity {
 
     private void showSessions(JSONArray nodes) throws Exception {
         screen("Sessions");
-        action("Drive", () -> new DriveView(this).open(this::loadSessions));
-        action("Refresh", this::loadSessions);
-        action("Pair another cluster", this::showPairing);
+        LinearLayout toolbar = actions();
+        action(toolbar, "Drive", false, () -> new DriveView(this).open(this::loadSessions));
+        iconAction(toolbar, "↻", "Refresh", this::loadSessions);
+        space(content, 9);
         sessions.populate(content, nodes, null, conversation::resume);
+        action(actions(), "Pair another cluster", false, this::showPairing);
     }
 
     void showTerminal(Selection selection) {
@@ -105,23 +162,58 @@ public final class MainActivity extends Activity {
                     "Conversation", () -> conversation.resume(selection));
             StringBuilder terminal = new StringBuilder();
             for (int i = 0; i < rows.length(); i++) terminal.append(rows.getString(i)).append('\n');
-            label(terminal.toString()).setTypeface(Typeface.MONOSPACE);
+            TextView snapshot = label(terminal.toString());
+            snapshot.setTypeface(Typeface.MONOSPACE);
+            snapshot.setTextIsSelectable(true);
+            terminalComposer(selection);
         }, () -> drawFailure(() -> sessionHeader(selection,
                 () -> sessions.open(selection, () -> showTerminal(selection)),
                 "Conversation", () -> conversation.resume(selection))));
     }
 
+    private void terminalComposer(Selection selection) {
+        EditText editor = field(footer, "Terminal input");
+        editor.setSingleLine(true);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        editor.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        TextView status = secondary(footer, "");
+        LinearLayout terminal = content;
+        TextView send = action(actions(footer), "Send line", true, () -> {});
+        send.setOnClickListener(view -> {
+            String text = editor.getText().toString();
+            if (text.trim().isEmpty()) return;
+            send.setEnabled(false);
+            status.setText("Sending…");
+            background(() -> (JSONObject) command(new JSONObject().put("kind", "terminal_line")
+                    .put("target", selection.target()).put("line", text)), result -> {
+                if (content != terminal) return;
+                if (result.optBoolean("applied")) showTerminal(selection);
+                else {
+                    status.setText(result.optString("notice"));
+                    send.setEnabled(true);
+                }
+            }, () -> {
+                if (content != terminal) return;
+                status.setText("Input outcome unconfirmed. Check the terminal before sending again.");
+                send.setEnabled(true);
+            });
+        });
+    }
+
     void sessionHeader(Selection selection, Runnable sessions, String viewName, Runnable otherView) {
-        screen(selection.label + " / " + selection.session);
-        action("Sessions", sessions);
-        action(viewName, otherView);
+        screen("Terminal", true);
+        secondary(chrome, selection.label + " / " + selection.session);
+        LinearLayout tabs = actions(chrome);
+        action(tabs, "Sessions", false, sessions);
+        action(tabs, viewName, false, otherView);
+        space(content, 8);
     }
 
     void openSessions(Selection selection) {
         sessions.open(selection, () -> conversation.resume(selection));
     }
 
-    static Object command(JSONObject command) throws Exception {
+    Object command(JSONObject command) throws Exception {
         return value(NativeWorkspace.request(command.toString()));
     }
 
@@ -173,7 +265,12 @@ public final class MainActivity extends Activity {
 
     <T> void run(String pending, Callable<T> call, ViewResult<T> show, Runnable failed) {
         screen(pending);
-        background(call, show, failed);
+        LinearLayout expected = content;
+        background(call, result -> {
+            if (content == expected) show.show(result);
+        }, () -> {
+            if (content == expected) failed.run();
+        });
     }
 
     <T> void background(Callable<T> call, ViewResult<T> show, Runnable failed) {
@@ -200,60 +297,130 @@ public final class MainActivity extends Activity {
     }
 
     EditText field(String hint) {
+        return field(content, hint);
+    }
+
+    EditText field(LinearLayout container, String hint) {
         EditText field = new EditText(this);
         field.setHint(hint);
         field.setSaveEnabled(false);
-        content.addView(field);
+        field.setTextColor(TEXT);
+        field.setHintTextColor(MUTED);
+        container.addView(field);
         return field;
     }
 
     void action(String title, Runnable listener) {
-        Button button = new Button(this);
-        button.setText(title);
-        button.setOnClickListener(view -> listener.run());
-        content.addView(button);
+        TextView control = button(this, title, false, listener);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(this, 6);
+        content.addView(control, size);
+    }
+
+    LinearLayout actions() {
+        return actions(content);
+    }
+
+    LinearLayout actions(LinearLayout parent) {
+        LinearLayout row = new LinearLayout(this);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(this, 8);
+        parent.addView(row, size);
+        return row;
+    }
+
+    TextView action(LinearLayout row, String title, boolean primary, Runnable listener) {
+        return addControl(row, button(this, title, primary, listener));
+    }
+
+    TextView iconAction(LinearLayout row, String glyph, String label, Runnable listener) {
+        return addControl(row, iconButton(this, glyph, label, listener));
+    }
+
+    private TextView addControl(LinearLayout row, TextView control) {
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, -2);
+        if (row.getChildCount() > 0) size.setMarginStart(dp(this, 8));
+        row.addView(control, size);
+        return control;
     }
 
     TextView label(String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(16);
+        TextView view = text(this, text, 16, TEXT, false);
         content.addView(view);
         return view;
     }
 
+    TextView secondary(String value) {
+        return secondary(content, value);
+    }
+
+    TextView secondary(LinearLayout parent, String value) {
+        TextView label = text(this, value, 13, MUTED, false);
+        parent.addView(label);
+        return label;
+    }
+
+    LinearLayout content() { return content; }
+    LinearLayout chrome() { return chrome; }
+    LinearLayout footer() { return footer; }
+
     void screen(String title) {
+        screen(title, false);
+    }
+
+    void screen(String title, boolean fixedThreadControls) {
         View focused = getCurrentFocus();
         if (focused instanceof EditText) {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
         }
         scroll = new ScrollView(this);
-        content = new LinearLayout(this);
+        readingAnchor = null;
+        LinearLayout root = column(this);
+        root.setBackgroundColor(BACKGROUND);
+        content = column(this);
         content.setFocusableInTouchMode(true);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        content.setPadding(pad, pad, pad, pad);
+        int pad = dp(this, 16);
+        footer = column(this);
+        if (fixedThreadControls) {
+            chrome = column(this);
+            chrome.setBackgroundColor(CHROME);
+            chrome.setPadding(pad, dp(this, 8), pad, dp(this, 8));
+            content.setPadding(pad, 0, pad, dp(this, 8));
+            footer.setPadding(pad, dp(this, 5), pad, dp(this, 5));
+            footer.setBackgroundColor(PANEL);
+            root.addView(chrome, -1, -2);
+            ScrollView timeline = scroll;
+            timeline.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                if (b - t != oldB - oldT) timeline.post(() -> revealReadingAnchor(timeline));
+            });
+            timeline.setOnTouchListener((view, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) readingAnchor = null;
+                return false;
+            });
+        } else {
+            chrome = content;
+            content.setPadding(pad, pad, pad, pad);
+        }
         if (Build.VERSION.SDK_INT >= 35) {
-            LinearLayout container = content;
-            scroll.setOnApplyWindowInsetsListener((view, value) -> {
+            root.setOnApplyWindowInsetsListener((view, value) -> {
                 Insets bars = value.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                container.setPadding(pad + bars.left, pad + bars.top, pad + bars.right, pad + bars.bottom);
+                root.setPadding(bars.left, bars.top, bars.right, bars.bottom);
                 return value;
             });
         }
         scroll.addView(content);
-        setContentView(scroll);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        if (fixedThreadControls) root.addView(footer, -1, -2);
+        setContentView(root);
         styleSystemBars(getWindow());
         content.requestFocus();
-        label(title).setTextSize(23);
+        TextView heading = text(this, title, 24, TEXT, true);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        chrome.addView(heading);
     }
 
     void styleSystemBars(Window window) {
-        TypedValue color = new TypedValue();
-        int background = getTheme().resolveAttribute(android.R.attr.colorBackground, color, true)
-                && color.type >= TypedValue.TYPE_FIRST_COLOR_INT && color.type <= TypedValue.TYPE_LAST_COLOR_INT
-                ? color.data : Color.WHITE;
-        boolean light = Color.luminance(background) > 0.5;
+        int background = BACKGROUND;
         if (Build.VERSION.SDK_INT < 35) {
             window.setStatusBarColor(background);
             window.setNavigationBarColor(Build.VERSION.SDK_INT >= 26 ? background : Color.BLACK);
@@ -263,18 +430,37 @@ public final class MainActivity extends Activity {
             if (controller != null) {
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(light ? mask : 0, mask);
+                controller.setSystemBarsAppearance(0, mask);
             }
         } else {
             int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
             if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             View decor = window.getDecorView();
             int appearance = decor.getSystemUiVisibility() & ~flags;
-            decor.setSystemUiVisibility(light ? appearance | flags : appearance);
+            decor.setSystemUiVisibility(appearance);
         }
     }
 
     int scrollPosition() { return scroll.getScrollY(); }
+
+    void anchorMessage(View message) {
+        readingAnchor = message;
+        ScrollView timeline = scroll;
+        timeline.post(() -> revealReadingAnchor(timeline));
+    }
+
+    private void revealReadingAnchor(ScrollView timeline) {
+        if (timeline != scroll || readingAnchor == null || !readingAnchor.isLaidOut()) return;
+        Rect message = new Rect(0, 0, readingAnchor.getWidth(), readingAnchor.getHeight());
+        timeline.offsetDescendantRectToMyCoords(readingAnchor, message);
+        int height = timeline.getHeight();
+        int top = timeline.getScrollY();
+        if (message.height() > height || message.top < top) {
+            timeline.scrollTo(0, message.top);
+        } else if (message.bottom > top + height) {
+            timeline.scrollTo(0, message.bottom - height);
+        }
+    }
 
     void restoreScroll(int position) {
         if (position == 0) return;

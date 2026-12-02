@@ -4,6 +4,7 @@ use crate::widgets::FullName;
 use crate::workspace::worker::STALE_HELPER;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, Tab, Tabs, Toggle};
 
 fn render_node_metric(
@@ -975,7 +976,7 @@ impl Render for LocalGui {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(sidebar_theme().panel))
+            .bg(rgb(sidebar_theme().browser_sidebar))
             .text_color(rgb(sidebar_theme().fg))
             .p_3()
             .track_focus(&focus)
@@ -1137,7 +1138,7 @@ impl Render for LocalGui {
             .when(narrow, |root| root.flex_col())
             .bg(rgb(theme().bg))
             .text_color(rgb(theme().fg))
-            .when_some(self.platform.font_family, |root, font| root.font_family(font))
+            .when_some(self.platform.font_family, |root, _| root.font_family(".SystemUIFont"))
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.session_menu.take().is_some() {
@@ -1238,11 +1239,13 @@ impl Render for LocalGui {
                                     .flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
-                                        "Sessions"
-                                    } else {
-                                        "Cluster"
-                                    }))
+                                    .when(docs.is_none() || !self.catalog_state.peers.is_empty(), |label| {
+                                        label.child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
+                                            "Sessions"
+                                        } else {
+                                            "Cluster"
+                                        }))
+                                    })
                                     .when(!self.catalog_state.peers.is_empty(), |d| {
                                         d.child(
                                             div()
@@ -1285,7 +1288,9 @@ impl Render for LocalGui {
                             .gap_1()
                             .pb_2()
                             .child(
-                                button("tree-find", "Find /", self.search.is_some()).on_click(
+                                browser::icon_button("tree-find", IconName::Search, "Find a session")
+                                    .when(self.search.is_some(), |button| button.bg(rgb(sidebar_theme().selected)))
+                                    .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         if this.search.is_some() {
                                             this.search = None;
@@ -1297,14 +1302,14 @@ impl Render for LocalGui {
                                 ),
                             )
                             .child(
-                                button("tree-theme", crate::theme::preference().label(), false)
+                                browser::icon_button("tree-theme", IconName::SunMoon, crate::theme::preference().label())
                                     .on_click(|_, _, cx| {
                                         crate::theme::cycle();
                                         cx.refresh_windows();
                                     }),
                             )
                             .child(
-                                sidebar_toggle("tree-filter", "Attention !", filtered)
+                                sidebar_toggle("tree-filter", IconName::CircleAlert, "Attention filter", filtered)
                                     .track_focus(&attention_focus)
                                     .on_change({
                                         let activate = cx.listener(|this, pressed: &bool, window, cx| {
@@ -1318,7 +1323,7 @@ impl Render for LocalGui {
                                     }),
                             )
                             .child(
-                                sidebar_toggle("tree-help", "Keys ?", show_help)
+                                sidebar_toggle("tree-help", IconName::Keyboard, "Keyboard shortcuts", show_help)
                                     .track_focus(&keys_focus)
                                     .on_change({
                                         let activate = cx.listener(|this, pressed: &bool, window, cx| {
@@ -1494,7 +1499,8 @@ impl Render for LocalGui {
                                                 Tabs::new("session-mode")
                                                     .track_focus(&focus)
                                                     .flex()
-                                                    .gap_2()
+                                                    .w(px(280.))
+                                                    .gap_1()
                                                     .pb_2()
                                                     .child(
                                                         tab("session-mode-terminal", "Terminal", !showing_conversation,
@@ -1513,8 +1519,12 @@ impl Render for LocalGui {
                                             )
                                         })
                                         .when(showing_conversation, |pane| {
-                                            pane.child(div().flex().items_center().justify_between().gap_2()
-                                                .child(div().text_lg().truncate().child(if showing_archive { "Archive".into() } else { title.clone() }))
+                                            let thread = self.active_thread_subject();
+                                            pane.child(div().flex().items_start().justify_between().gap_2().py_1()
+                                                .child(div().flex().flex_col().min_w_0()
+                                                    .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).truncate()
+                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else { title.clone() })))
+                                                    .when(thread.is_some(), |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
                                                 .when(showing_archive, |header| header.child(
                                                     action_button("archive-back", "Back", false)
                                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1522,7 +1532,7 @@ impl Render for LocalGui {
                                                             cx.notify();
                                                         })),
                                                 )))
-                                                .child(self.conversation_pane(cx))
+                                                .child(self.conversation_pane(&title, width >= 1200. && !split, cx))
                                         })
                                         .when(!showing_conversation, |pane| {
                                             pane.child(
@@ -1823,9 +1833,11 @@ pub(super) fn action_button(
         .child(text.into())
 }
 
-fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle {
+fn sidebar_toggle(id: &'static str, icon: IconName, label: &'static str, pressed: bool) -> Toggle {
     Toggle::new(id)
         .debug_selector(move || id.into())
+        .accessibility_label(label)
+        .tooltip(move |_, cx| cx.new(|_| FullName(label.into())).into())
         .pressed(pressed)
         .styles(|styles| styles.pressed(|style| style.bg(rgb(sidebar_theme().selected))))
         .flex_none()
@@ -1842,27 +1854,7 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
             d.bg(rgb(sidebar_theme().control_hover))
                 .text_color(rgb(sidebar_theme().on_control))
         })
-        .child(text)
-}
-
-fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex_none()
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .text_xs()
-        .bg(rgb(if active {
-            sidebar_theme().selected
-        } else {
-            sidebar_theme().surface
-        }))
-        .text_color(rgb(sidebar_theme().fg))
-        .cursor_pointer()
-        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
-        .child(text)
+        .child(icon)
 }
 
 #[cfg(test)]

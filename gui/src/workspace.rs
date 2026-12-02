@@ -60,6 +60,7 @@ gpui_kit::assets::icon_assets!(
         Square,
         ChevronDown,
         ChevronRight,
+        CircleAlert,
         Close,
         Database,
         Download,
@@ -68,10 +69,14 @@ gpui_kit::assets::icon_assets!(
         FileImage,
         FileText,
         Folder,
+        Keyboard,
         Maximize,
         MessageSquare,
         Minimize,
         RefreshCw,
+        Search,
+        SunMoon,
+        Terminal,
         Image,
         ZoomIn,
     ]
@@ -702,9 +707,12 @@ impl LocalGui {
         if let Some(documents) = &self.documents {
             let was_document = documents.read(cx).showing_document();
             documents.update(cx, |docs, cx| docs.tick(window, cx));
-            if self.phone.compact(window) && !was_document && documents.read(cx).showing_document()
-            {
-                self.phone.close();
+            if !was_document && documents.read(cx).showing_document() {
+                if self.phone.compact(window) {
+                    self.phone.close();
+                } else if browser::Browser::wide(window) && self.showing_conversation(window) {
+                    self.keep_latest_reply_visible();
+                }
             }
         }
         self.drain();

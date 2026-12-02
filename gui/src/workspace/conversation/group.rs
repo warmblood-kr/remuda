@@ -20,6 +20,10 @@ pub(super) struct Composition {
 }
 
 impl Composition {
+    pub(super) fn allows_empty_body(&self) -> bool {
+        matches!(self.kind, Kind::Forward(_))
+    }
+
     pub(super) fn has_targets(&self) -> bool {
         matches!(self.kind, Kind::ReplyAll(_))
             || self

@@ -25,6 +25,7 @@
 			<string>dev.remuda.ipad-local.invitation</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
+				<string>remuda-browser</string>
 				<string>remuda-ipad</string>
 			</array>
 		</dict>

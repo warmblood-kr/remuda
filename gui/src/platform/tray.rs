@@ -7,12 +7,17 @@ use std::{
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod invitation;
 mod picker;
 #[cfg(windows)]
 mod windows;
 
 pub fn pick_browser() {
     picker::open();
+}
+
+pub fn invite_window() {
+    invitation::open();
 }
 
 pub fn main() -> i32 {
@@ -211,6 +216,10 @@ fn open_remuda() {
 
 fn open_browser() {
     launch(&["--browser-auto"]);
+}
+
+fn invite_browser() {
+    launch(&["--browser-invite"]);
 }
 
 fn launch(args: &[&str]) {

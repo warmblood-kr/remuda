@@ -42,6 +42,46 @@ impl PairedInvitation {
         }
     }
 
+    pub fn encode(&self) -> io::Result<String> {
+        match self {
+            Self::Client(invite) => invite.encode_client(),
+            Self::Operator(invite) => invite.encode(),
+        }
+    }
+
+    /// A camera can hand this link to the installed Browser without putting the
+    /// invitation on the clipboard or in a web request.
+    pub fn browser_link(&self) -> io::Result<Zeroizing<String>> {
+        let invitation = Zeroizing::new(self.encode()?);
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("invite", &invitation)
+            .finish();
+        Ok(Zeroizing::new(format!("remuda-browser://pair?{query}")))
+    }
+
+    pub fn decode_browser_link(link: &str) -> io::Result<Self> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid Browser invitation link",
+            )
+        };
+        if link.len() > 1024 {
+            return Err(invalid());
+        }
+        let query = link
+            .strip_prefix("remuda-browser://pair?")
+            .or_else(|| link.strip_prefix("remuda-ipad://pair?"))
+            .filter(|query| !query.contains(['#', '\r', '\n']))
+            .ok_or_else(invalid)?;
+        let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+        let (name, invitation) = pairs.next().ok_or_else(invalid)?;
+        if name != "invite" || pairs.next().is_some() {
+            return Err(invalid());
+        }
+        Self::decode(&invitation)
+    }
+
     /// Use the issuer fingerprint confirmed by the enrolling host.
     pub fn redeem(
         &self,
@@ -568,6 +608,54 @@ mod tests {
     use super::*;
     use crate::cluster::identity::encoding::encode_base64;
     use crate::drive::store::sha256_hex;
+
+    #[test]
+    fn browser_invitation_links_preserve_scope_and_legacy_ipad_links() {
+        let issuer_key = [7; 32];
+        let issuer = JoinLine {
+            issuer_addr: "192.168.1.10:7337".parse().unwrap(),
+            issuer_fingerprint: crate::cluster::identity::encoding::fingerprint(&issuer_key),
+            issuer_static_pubkey: issuer_key,
+            token: Zeroizing::new(encode_base64(&[9; 32])),
+        };
+        let standby = crate::cluster::identity::encoding::fingerprint(&[8; 32]);
+        for invite in [
+            PairedInvitation::Client(issuer.clone()),
+            PairedInvitation::Operator(OperatorJoinLine {
+                invitation: issuer.clone(),
+                standby_fingerprint: standby,
+            }),
+        ] {
+            let line = invite.encode().unwrap();
+            let link = invite.browser_link().unwrap();
+            assert_eq!(
+                PairedInvitation::decode_browser_link(&link)
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                line
+            );
+            let legacy = link
+                .replacen("remuda-browser", "remuda-ipad", 1)
+                .replace('+', "%20");
+            assert_eq!(
+                PairedInvitation::decode_browser_link(&legacy)
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                line
+            );
+            assert!(PairedInvitation::decode_browser_link(&format!(
+                "{}&invite=other",
+                link.as_str()
+            ))
+            .is_err());
+            assert!(
+                PairedInvitation::decode_browser_link(&format!("{}#fragment", link.as_str()))
+                    .is_err()
+            );
+        }
+    }
     use remuda_core::clock::ManualWallClock;
     use std::sync::atomic::AtomicUsize;
 

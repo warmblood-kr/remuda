@@ -102,51 +102,51 @@ pub(crate) struct Theme {
 }
 
 pub(crate) const DARK: Theme = Theme {
-    bg: 0x101216,
-    fg: 0xe8eaf0,
-    panel: 0x191d24,
-    surface: 0x252d38,
-    divider: 0x262e3a,
-    track: 0x282f38,
-    hover: 0x2a3340,
-    focus: 0x303a49,
-    control_hover: 0x34445a,
-    border: 0x354454,
-    selected: 0x233e57,
-    browser_sidebar: 0x232834,
-    browser_sidebar_fg: 0xebeff8,
-    split: 0x354055,
-    handle: 0x63768d,
-    accent: 0x799ebe,
-    input: 0x233145,
-    primary: 0x346a9f,
-    on_primary: 0xffffff,
-    on_control: 0xffffff,
-    selection: 0x386491,
-    on_selection: 0xffffff,
-    link: 0x8bc3ff,
-    muted: 0xb5beca,
-    subtle: 0x9bb0c6,
-    info: 0xadcceb,
+    bg: 0x171719,
+    fg: 0xefeff1,
+    panel: 0x202022,
+    surface: 0x28282b,
+    divider: 0x35353a,
+    track: 0x27272b,
+    hover: 0x303238,
+    focus: 0x293544,
+    control_hover: 0x343b46,
+    border: 0x3b3b40,
+    selected: 0x273342,
+    browser_sidebar: 0x1d2530,
+    browser_sidebar_fg: 0xefeff1,
+    split: 0x34343a,
+    handle: 0x495b70,
+    accent: 0x91aac1,
+    input: 0x202022,
+    primary: 0xbce9a8,
+    on_primary: 0x172517,
+    on_control: 0xefeff1,
+    selection: 0x354760,
+    on_selection: 0xefeff1,
+    link: 0xa9bdd2,
+    muted: 0xb0b0b7,
+    subtle: 0x94949c,
+    info: 0xa9bdd2,
     danger: 0xffad9f,
-    warning: 0xe7c279,
-    success: 0x7bdda8,
-    running: 0x65d89b,
-    unavailable: 0xd1a163,
-    thumb: 0x647083,
-    thumb_hover: 0x8a9bb2,
-    on_selected: 0xf4f6fc,
-    doc_hover: 0x52647a,
-    doc_selected: 0x365370,
-    doc_tab: 0xd7dcde,
-    doc_bar: 0xe5e8e8,
-    doc_paper: 0xf7f7f5,
-    doc_ink: 0x1c2327,
-    doc_rule: 0xa8b5c2,
-    doc_muted: 0x465565,
-    doc_code: 0xe8edf1,
-    doc_quote: 0xf1f4f7,
-    doc_link: 0x235495,
+    warning: 0xeac88a,
+    success: 0xa4b9ce,
+    running: 0xa4b9ce,
+    unavailable: 0x94949c,
+    thumb: 0x55555e,
+    thumb_hover: 0x777783,
+    on_selected: 0xefeff1,
+    doc_hover: 0x303238,
+    doc_selected: 0x273342,
+    doc_tab: 0x28282b,
+    doc_bar: 0x202022,
+    doc_paper: 0x171719,
+    doc_ink: 0xefeff1,
+    doc_rule: 0x3b3b40,
+    doc_muted: 0xb0b0b7,
+    doc_code: 0x28282b,
+    doc_quote: 0x202022,
+    doc_link: 0xa9bdd2,
     ansi: [
         0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
         0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
@@ -192,7 +192,18 @@ pub(crate) const LIGHT: Theme = Theme {
         0x000000, 0xcd3131, 0x107c10, 0x7a6a00, 0x0451a5, 0xbc05bc, 0x00728f, 0x555555, 0x666666,
         0xb52a2a, 0x1a7f37, 0x8a6d00, 0x1a5fb4, 0xa626a4, 0x007a8c, 0x8a8a8a,
     ],
-    // The document reader is already a light page; it looks the same in both.
+    on_selected: 0xf4f6fc,
+    doc_hover: 0x52647a,
+    doc_selected: 0x365370,
+    doc_tab: 0xd7dcde,
+    doc_bar: 0xe5e8e8,
+    doc_paper: 0xf7f7f5,
+    doc_ink: 0x1c2327,
+    doc_rule: 0xa8b5c2,
+    doc_muted: 0x465565,
+    doc_code: 0xe8edf1,
+    doc_quote: 0xf1f4f7,
+    doc_link: 0x235495,
     ..DARK
 };
 
@@ -432,66 +443,20 @@ mod tests {
     }
 
     #[test]
-    fn dark_palette_keeps_its_original_colors() {
+    fn dark_palette_preserves_legibility_and_terminal_ansi() {
         let t = &DARK;
-        let ui = [
-            t.bg,
-            t.fg,
-            t.panel,
-            t.surface,
-            t.divider,
-            t.track,
-            t.hover,
-            t.focus,
-            t.control_hover,
-            t.border,
-            t.selected,
-            t.browser_sidebar,
-            t.browser_sidebar_fg,
-            t.split,
-            t.handle,
-            t.accent,
-            t.input,
-            t.primary,
-            t.on_primary,
-            t.on_control,
-            t.selection,
-            t.on_selection,
-            t.link,
-            t.muted,
-            t.subtle,
-            t.info,
-            t.danger,
-            t.warning,
-            t.success,
-            t.running,
-            t.unavailable,
-            t.thumb,
-            t.thumb_hover,
-            t.on_selected,
-            t.doc_hover,
-            t.doc_selected,
-            t.doc_tab,
-            t.doc_bar,
-            t.doc_paper,
-            t.doc_ink,
-            t.doc_rule,
-            t.doc_muted,
-            t.doc_code,
-            t.doc_quote,
-            t.doc_link,
-        ];
-        assert_eq!(
-            ui,
-            [
-                0x101216, 0xe8eaf0, 0x191d24, 0x252d38, 0x262e3a, 0x282f38, 0x2a3340, 0x303a49,
-                0x34445a, 0x354454, 0x233e57, 0x232834, 0xebeff8, 0x354055, 0x63768d, 0x799ebe,
-                0x233145, 0x346a9f, 0xffffff, 0xffffff, 0x386491, 0xffffff, 0x8bc3ff, 0xb5beca,
-                0x9bb0c6, 0xadcceb, 0xffad9f, 0xe7c279, 0x7bdda8, 0x65d89b, 0xd1a163, 0x647083,
-                0x8a9bb2, 0xf4f6fc, 0x52647a, 0x365370, 0xd7dcde, 0xe5e8e8, 0xf7f7f5, 0x1c2327,
-                0xa8b5c2, 0x465565, 0xe8edf1, 0xf1f4f7, 0x235495,
-            ]
-        );
+        let text = [("foreground", t.fg), ("muted", t.muted), ("link", t.link)];
+        let surfaces = [t.bg, t.panel, t.surface, t.selected, t.browser_sidebar];
+        let mut pairs: Vec<_> = text
+            .into_iter()
+            .flat_map(|(name, value)| {
+                surfaces
+                    .into_iter()
+                    .map(move |surface| (name, value, surface))
+            })
+            .collect();
+        pairs.push(("primary action", t.on_primary, t.primary));
+        assert_eq!(failures(&pairs, 4.5), Vec::<String>::new());
         assert_eq!(
             t.ansi,
             [
@@ -563,24 +528,17 @@ mod tests {
     }
 
     #[test]
-    fn document_reader_looks_the_same_in_both_themes() {
-        let doc = |t: &Theme| {
-            [
-                t.on_selected,
-                t.doc_hover,
-                t.doc_selected,
-                t.doc_tab,
-                t.doc_bar,
-                t.doc_paper,
-                t.doc_ink,
-                t.doc_rule,
-                t.doc_muted,
-                t.doc_code,
-                t.doc_quote,
-                t.doc_link,
-            ]
-        };
-        assert_eq!(doc(&LIGHT), doc(&DARK));
+    fn document_reader_text_is_legible_in_both_themes() {
+        for theme in [&LIGHT, &DARK] {
+            let pairs = [
+                ("body", theme.doc_ink, theme.doc_paper),
+                ("secondary", theme.doc_muted, theme.doc_paper),
+                ("link", theme.doc_link, theme.doc_paper),
+                ("tab", theme.doc_ink, theme.doc_tab),
+                ("selected tab", theme.on_selected, theme.doc_selected),
+            ];
+            assert_eq!(failures(&pairs, 4.5), Vec::<String>::new());
+        }
     }
 
     #[test]

@@ -2,13 +2,14 @@
 
 pub(super) use remuda::workspace::inbox;
 mod group;
+mod presentation;
 #[cfg(test)]
 mod tests;
 
 use super::{session_tree::action_button, LocalGui, Selection};
 use crate::theme::theme;
 use gpui::{
-    div, prelude::*, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, ScrollHandle,
+    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, ScrollHandle,
     Window,
 };
 use gpui_kit::base::{
@@ -292,14 +293,14 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = self
-            .conversation_state_mut()
-            .filter(|state| state.behind_thread.is_none())
-        {
-            state.behind_thread = Some(std::mem::replace(
-                &mut state.timeline,
-                Timeline::new(Some(thread_id)),
-            ));
+        if let Some(state) = self.conversation_state_mut() {
+            if state.timeline.thread_id.as_deref() == Some(thread_id.as_str()) {
+                return;
+            }
+            let previous = std::mem::replace(&mut state.timeline, Timeline::new(Some(thread_id)));
+            if state.behind_thread.is_none() {
+                state.behind_thread = Some(previous);
+            }
             self.tick_conversation(window, cx);
         }
     }
@@ -426,7 +427,48 @@ impl LocalGui {
         }
     }
 
-    pub(super) fn conversation_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn active_thread_subject(&self) -> Option<String> {
+        let state = self
+            .selection
+            .as_ref()
+            .and_then(|key| self.conversation.drafts.get(key))?;
+        let timeline = &state.timeline;
+        presentation::topic(timeline.page.as_ref()?, timeline.thread_id.as_deref()?)
+    }
+
+    fn choose_reply(&mut self, message: &Message, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.conversation_state_mut() {
+            state.reply_to = Some(message.clone());
+            state
+                .editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+            self.platform.request_keyboard(window);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn keep_latest_reply_visible(&mut self) {
+        if let Some(state) = self.conversation_state_mut() {
+            let latest = state.timeline.page.as_ref().and_then(|page| {
+                page.messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.receipt_of.is_none())
+            });
+            if state.reply_to.as_ref().zip(latest).is_some_and(|(reply, latest)| {
+                reply.message_id == latest.message_id
+            }) {
+                state.timeline.scroll.scroll_to_bottom();
+            }
+        }
+    }
+
+    pub(super) fn conversation_pane(
+        &self,
+        title: &str,
+        use_rail: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let archive = self.conversation.archive_visible;
         let state = if archive {
             self.conversation.archive.as_ref()
@@ -435,7 +477,12 @@ impl LocalGui {
                 .as_ref()
                 .and_then(|key| self.conversation.drafts.get(key))
         };
+        let exact_session = self
+            .selection
+            .as_ref()
+            .map(|selection| selection.name.as_str());
         let busy = self.conversation.pending;
+        let recipient = title.to_owned();
         let current = archive
             || self
                 .selection
@@ -461,14 +508,46 @@ impl LocalGui {
                 })
             })
             .when_some(state, |pane, state| {
-                pane.child(conversation_toolbar(state, busy || !current, cx))
-                    .child(conversation_messages(
-                        state,
-                        busy || !current,
-                        self.documents.is_some(),
-                        !archive,
-                        cx,
-                    ))
+                let in_thread = state.timeline.thread_id.is_some();
+                let may_send = !state.editor.read(cx).value().trim().is_empty()
+                    || state
+                        .group
+                        .as_ref()
+                        .is_some_and(group::Composition::allows_empty_body);
+                let main = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap_2()
+                    .child(conversation_toolbar(state, busy || !current, cx))
+                    .when(in_thread, |pane| {
+                        pane.child(presentation::thread_messages(
+                            state,
+                            exact_session,
+                            busy || !current,
+                            self.documents.is_some(),
+                            !archive,
+                            cx,
+                        ))
+                    })
+                    .when(
+                        !in_thread && state.timeline.opened.is_none() && !archive,
+                        |pane| pane.child(presentation::topic_list(state, busy || !current, cx)),
+                    )
+                    .when(
+                        !in_thread && (state.timeline.opened.is_some() || archive),
+                        |pane| {
+                            pane.child(conversation_messages(
+                                state,
+                                busy || !current,
+                                self.documents.is_some(),
+                                !archive,
+                                cx,
+                            ))
+                        },
+                    )
                     .when_some(state.group.as_ref(), |pane, composition| {
                         pane.child(self.group_fields(composition, busy || state.unconfirmed, cx))
                     })
@@ -479,14 +558,13 @@ impl LocalGui {
                                 .items_center()
                                 .gap_2()
                                 .min_w_0()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .child(format!("Replying to {}", parent.subject)),
-                                )
+                                .child(div().flex_1().min_w_0().truncate().text_sm().child(
+                                    format!(
+                                        "Replying to {} · {}",
+                                        parent.from.alias,
+                                        parent.text.chars().take(110).collect::<String>()
+                                    ),
+                                ))
                                 .child(
                                     action_button("conversation-new-message", "New message", false)
                                         .disabled(busy)
@@ -532,9 +610,15 @@ impl LocalGui {
                         pane.child(
                             div()
                                 .flex()
-                                .items_end()
+                                .flex_col()
                                 .gap_2()
                                 .min_w_0()
+                                .w_full()
+                                .max_w(px(746.))
+                                .mx_auto()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(rgb(theme().border))
                                 .child(
                                     div()
                                         .id("conversation-draft")
@@ -542,38 +626,90 @@ impl LocalGui {
                                         .flex_1()
                                         .min_w_0()
                                         .bg(rgb(theme().input))
+                                        .p_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(theme().border))
                                         .on_click(cx.listener(|gui, _, window, _| {
                                             gui.platform.request_keyboard(window);
                                         }))
                                         .child(Textarea::new(&state.editor)),
                                 )
                                 .child(
-                                    action_button(
-                                        "conversation-send",
-                                        state.group.as_ref().map_or(
-                                            if state.reply_to.is_some() {
-                                                "Send reply"
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .truncate()
+                                                .text_color(rgb(theme().muted))
+                                                .child(format!("To · {recipient}")),
+                                        )
+                                        .child(
+                                            action_button(
+                                                "conversation-send",
+                                                state.group.as_ref().map_or(
+                                                    if state.reply_to.is_some() {
+                                                        "Send reply"
+                                                    } else {
+                                                        "Send"
+                                                    },
+                                                    group::Composition::button_label,
+                                                ),
+                                                true,
+                                            )
+                                            .bg(rgb(if may_send {
+                                                theme().primary
                                             } else {
-                                                "Send"
-                                            },
-                                            group::Composition::button_label,
+                                                theme().surface
+                                            }))
+                                            .text_color(rgb(if may_send {
+                                                theme().on_primary
+                                            } else {
+                                                theme().muted
+                                            }))
+                                            .px_4()
+                                            .py_2()
+                                            .disabled(
+                                                !may_send
+                                                    || busy
+                                                    || !current
+                                                    || state.unconfirmed
+                                                    || state
+                                                        .group
+                                                        .as_ref()
+                                                        .is_some_and(|group| !group.has_targets()),
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.send_conversation(window, cx)
+                                                }),
+                                            ),
                                         ),
-                                        true,
-                                    )
-                                    .disabled(
-                                        busy || !current
-                                            || state.unconfirmed
-                                            || state
-                                                .group
-                                                .as_ref()
-                                                .is_some_and(|group| !group.has_targets()),
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| this.send_conversation(window, cx),
-                                    )),
                                 ),
                         )
-                    })
+                    });
+                pane.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .gap_4()
+                        .child(main)
+                        .when(use_rail && in_thread && !archive, |layout| {
+                            layout.child(presentation::context_panel(
+                                state,
+                                busy || !current,
+                                cx,
+                            ))
+                        }),
+                )
             })
     }
 }
@@ -590,7 +726,9 @@ fn conversation_toolbar(
         .gap_2()
         .when(state.behind_thread.is_some(), |toolbar| {
             toolbar.child(
-                action_button("conversation-back-from-thread", "All messages", false)
+                action_button("conversation-back-from-thread", "‹ All topics", false)
+                    .bg(rgb(theme().bg))
+                    .text_color(rgb(theme().link))
                     .disabled(disabled)
                     .on_click(cx.listener(|gui, _, _, cx| {
                         if let Some(state) = gui.conversation_state_mut() {
@@ -602,15 +740,18 @@ fn conversation_toolbar(
                     })),
             )
         })
-        .when(state.group.is_none(), |toolbar| {
-            toolbar.child(
-                action_button("conversation-group-message", "New group", false)
-                    .disabled(disabled || state.unconfirmed)
-                    .on_click(cx.listener(|gui, _, window, cx| {
-                        gui.start_group(group::Kind::New, window, cx);
-                    })),
-            )
-        })
+        .when(
+            state.group.is_none() && state.timeline.thread_id.is_none(),
+            |toolbar| {
+                toolbar.child(
+                    action_button("conversation-group-message", "New group", false)
+                        .disabled(disabled || state.unconfirmed)
+                        .on_click(cx.listener(|gui, _, window, cx| {
+                            gui.start_group(group::Kind::New, window, cx);
+                        })),
+                )
+            },
+        )
         .child(
             action_button("conversation-refresh", "Refresh", false)
                 .disabled(disabled)
@@ -700,22 +841,30 @@ fn conversation_messages(
                                     )
                                     .child(
                                         div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
                                             .text_xs()
                                             .text_color(rgb(theme().muted))
-                                            .truncate()
-                                            .child(format!(
-                                                "{} · {}{}",
-                                                message.from.alias,
-                                                message.created_at,
-                                                if message.is_reply() { " · Reply" } else { "" }
-                                            )),
+                                            .child(div().truncate().child(message.from.alias.clone()))
+                                            .child(presentation::meta_label(
+                                                &message.message_id,
+                                                message.created_at.clone(),
+                                                presentation::time(message),
+                                            ))
+                                            .when(!message.is_read, |metadata| {
+                                                metadata.child(presentation::unread_dot(
+                                                    format!("archive-unread-{}", message.message_id),
+                                                    "Unread message".into(),
+                                                ))
+                                            }),
                                     ),
                             )
                             .child(
                                 action_button(
                                     format!("conversation-open-{id}"),
-                                    if message.is_read { "Open" } else { "Unread" },
-                                    !message.is_read,
+                                    "Open",
+                                    false,
                                 )
                                 .disabled(disabled)
                                 .on_click(cx.listener(
@@ -795,10 +944,11 @@ fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoEleme
             let name = uri.rsplit('/').next().unwrap_or_default();
             action_button(
                 format!("conversation-document-{index}"),
-                format!("Open {name}"),
+                name.to_owned(),
                 false,
             )
-            .text_color(rgb(theme().link))
+            .accessibility_label(format!("Open {name}"))
+            .text_color(rgb(theme().fg))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(documents) = &this.documents {
                     if this.phone.compact(window) {
