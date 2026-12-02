@@ -7713,3 +7713,152 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
     assert_eq!(read(&sender, "inbox").matches("Read receipt:").count(), 1);
     assert!(read(&sender, "inbox").contains(message_id));
 }
+
+#[test]
+#[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // Exercise the user's entire two-node round trip.
+fn peer_inbox_owner_and_managed_cli_round_trip() {
+    use remuda_core::workspace::inbox::InboxOp;
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let mut owner = Node::start_with_env(
+        "peerowner",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        )],
+    );
+    let agent = Node::start("peermember");
+    admit_pair(&owner, &agent);
+    let owner_listener = Listener::start(&owner);
+    let agent_listener = Listener::start(&agent);
+    register_endpoint(&owner, &agent, agent_listener.address);
+    register_endpoint(&agent, &owner, owner_listener.address);
+
+    let boot = |node: &Node, script: &str| {
+        install_butler_mod(node, &repo);
+        let boot = format!(
+            "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+            serde_json::to_string(script).unwrap()
+        );
+        let started = node.command().args(["-e", &boot]).output().unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    boot(&owner, "sleep 100");
+    let agent_cli = format!(r#"'{}' -s '{}' butler"#, agent.binary.display(), agent.name);
+    let script = format!(
+        r#"while read -r action; do
+            case "$action" in
+                'probe '*)
+                    mid="${{action#probe }}"
+                    {agent_cli} inbox "$mid" > '{}/opened' 2>&1
+                    {agent_cli} reply "$mid" '원격 세션 회신' > '{}/replied' 2>&1
+                    printf '%s' "$?" > '{}/reply.code'
+                    ;;
+            esac
+        done"#,
+        agent.root.display(),
+        agent.root.display(),
+        agent.root.display(),
+    );
+    boot(&agent, &script);
+    let socket = remuda::daemon::socket_path_in(&agent.runtime, &agent.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let node = agent.fingerprint();
+    let run = |owner: &Node, request: &serde_json::Value| -> serde_json::Value {
+        let script = format!(
+            "return remuda.json.encode(remuda._butler_operator_mail(remuda.json.decode([==[{request}]==])))"
+        );
+        let result = owner.command().args(["-e", &script]).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let sent = serde_json::json!({"kind":"send", "node":node, "session":"butler", "instance_id":instance,
+        "request_id":"f5-native-proof", "text":"피어로 보낸 사용자 요청", "subject":"같은 대화"});
+    let oversize = format!(
+        r#"local q=remuda.json.decode([==[{sent}]==]); q.request_id='oversize-escape'; q.text=string.rep('"',40000); return remuda._butler_operator_mail(q)"#
+    );
+    let rejected = owner.command().args(["-e", &oversize]).output().unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("cluster wire limit"));
+    let first = run(&owner, &sent);
+    let original = first["message_id"].as_str().unwrap();
+    assert_eq!(first["delivery"], "queued");
+    assert!(wait_for_marker(
+        || {
+            let current = run(&owner, &sent);
+            assert_eq!(current["message_id"], original);
+            current["delivery"] == "accepted"
+        },
+        Duration::from_secs(15),
+        Duration::from_millis(100)
+    ));
+    assert!(matches!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("probe {original}")
+            },
+        ),
+        Ok(Response::Ok)
+    ));
+    assert!(wait_for_marker(
+        || fs::metadata(agent.root.join("reply.code")).is_ok_and(|m| m.len() > 0),
+        Duration::from_secs(10),
+        Duration::from_millis(100)
+    ));
+    let reply = fs::read_to_string(agent.root.join("replied")).unwrap();
+    assert_eq!(
+        fs::read_to_string(agent.root.join("reply.code")).unwrap(),
+        "0",
+        "{reply}"
+    );
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    assert!(fs::read_to_string(agent.root.join("opened"))
+        .unwrap()
+        .contains("피어로 보낸 사용자 요청"));
+    let list =
+        serde_json::json!({"kind":"list", "node":node, "session":"butler", "instance_id":instance});
+    assert!(wait_for_marker(
+        || run(&owner, &list)["messages"]
+            .as_array()
+            .is_some_and(|messages| messages.len() == 2),
+        Duration::from_secs(15),
+        Duration::from_millis(100)
+    ));
+    let assert_thread = |owner: &Node| {
+        let socket = remuda::daemon::socket_path_in(&owner.runtime, &owner.name);
+        let response = remuda::connection::local::request(
+            &socket,
+            &Request::LocalOperatorInbox(InboxOp::List {
+                node: Some(node.clone()),
+                session: "butler".into(),
+                instance_id: instance.clone(),
+                after_seq: None,
+            }),
+        )
+        .unwrap();
+        let Response::Value(page) = response else {
+            panic!("unexpected remote conversation response: {response:?}");
+        };
+        let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2, "{page}");
+        assert_eq!(messages[0]["message_id"], original);
+        assert_eq!(messages[1]["message_id"], reply_id);
+        assert_eq!(messages[1]["thread_id"], original);
+        assert_eq!(messages[1]["in_reply_to"], original);
+        assert_eq!(messages[1]["text"], "원격 세션 회신");
+    };
+    assert_thread(&owner);
+    owner.restart_daemon();
+    let loaded = owner.command().args(["-e", "remuda._butler_argv={'sh','-c','sleep 100'}; remuda._butler_skip_relay=true; remuda.exec('butler')"]).output().unwrap();
+    assert!(loaded.status.success(), "{loaded:?}");
+    assert_thread(&owner);
+    assert_eq!(run(&owner, &sent)["message_id"], original);
+}
