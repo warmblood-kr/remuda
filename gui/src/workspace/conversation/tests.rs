@@ -126,24 +126,34 @@ fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
         gui.conversation
             .archive
             .as_ref()
-            .is_some_and(|state| state.page.is_some())
+            .is_some_and(|state| state.timeline.page.is_some())
     });
     click(cx, "conversation-open-archived");
     wait_for(&view, cx, |gui| {
         gui.conversation
             .archive
             .as_ref()
-            .and_then(|state| state.opened.as_ref())
+            .and_then(|state| state.timeline.opened.as_ref())
             .is_some_and(|message| message.is_read)
     });
     assert!(cx.debug_bounds("conversation-draft").is_none());
     assert!(cx.debug_bounds("conversation-reply").is_none());
+    click(cx, "conversation-show-thread");
+    wait_for(&view, cx, |gui| {
+        let timeline = &gui.conversation.archive.as_ref().unwrap().timeline;
+        timeline.thread_id.as_deref() == Some("archived") && timeline.page.is_some()
+    });
+    click(cx, "conversation-back-from-thread");
+    assert!(view.read_with(cx, |gui, _| {
+        let timeline = &gui.conversation.archive.as_ref().unwrap().timeline;
+        timeline.thread_id.is_none() && timeline.opened.is_some()
+    }));
     click(cx, "archive-back");
     assert!(cx.debug_bounds("conversation-pane").is_none());
     assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
     assert!(matches!(
         requests.lock().unwrap().as_slice(),
-        [InboxOp::Archive { .. }, InboxOp::Open { .. }]
+        [InboxOp::Archive { .. }, InboxOp::Open { .. }, InboxOp::Archive { thread_id: Some(id), .. }] if id == "archived"
     ));
 }
 
@@ -178,11 +188,23 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
     cx.simulate_resize(gpui::size(px(1100.), px(700.)));
     click(cx, "mailbox-archive");
     wait_for(&view, cx, |gui| {
-        gui.conversation.archive.as_ref().unwrap().page.is_some()
+        gui.conversation
+            .archive
+            .as_ref()
+            .unwrap()
+            .timeline
+            .page
+            .is_some()
     });
     click(cx, "conversation-open-archived");
     wait_for(&view, cx, |gui| {
-        gui.conversation.archive.as_ref().unwrap().opened.is_some()
+        gui.conversation
+            .archive
+            .as_ref()
+            .unwrap()
+            .timeline
+            .opened
+            .is_some()
     });
     click(cx, "conversation-forward");
     click(cx, "group-recipient-0-To");
@@ -245,18 +267,21 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
     assert!(cx.debug_bounds("preview").is_some());
     let target = view.read_with(cx, |gui, _| gui.selection.clone().unwrap());
     click(cx, "session-mode-conversation");
-    wait_for(&view, cx, |gui| state(gui).page.is_some());
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
     click(cx, "conversation-newer");
     wait_for(&view, cx, |gui| {
-        state(gui).cursors.last() == Some(&Some(10))
+        state(gui).timeline.cursors.last() == Some(&Some(10))
     });
     assert!(cx.debug_bounds("conversation-open-incoming").is_none());
     click(cx, "conversation-older");
-    wait_for(&view, cx, |gui| state(gui).cursors.last() == Some(&None));
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.cursors.last() == Some(&None)
+    });
     assert!(cx.debug_bounds("line-composer").is_none());
     click(cx, "conversation-open-incoming");
     wait_for(&view, cx, |gui| {
         state(gui)
+            .timeline
             .opened
             .as_ref()
             .is_some_and(|message| message.is_read)
@@ -264,7 +289,7 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
     click(cx, "conversation-reply");
     set_draft(&view, cx, "답장 draft");
     let position = view.update(cx, |gui, _| {
-        let scroll = &state(gui).scroll;
+        let scroll = &state(gui).timeline.scroll;
         scroll.set_offset(gpui::point(px(0.), px(-40.)));
         scroll.offset()
     });
@@ -284,7 +309,7 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
     view.read_with(cx, |gui, app| {
         assert_eq!(gui.selection.as_ref(), Some(&target));
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft");
-        assert_eq!(state(gui).scroll.offset(), position);
+        assert_eq!(state(gui).timeline.scroll.offset(), position);
     });
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| state(gui).unconfirmed);
@@ -322,17 +347,18 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| gui_for(window, cx, row));
     cx.simulate_resize(gpui::size(px(1100.), px(700.)));
     click(cx, "session-mode-conversation");
-    wait_for(&view, cx, |gui| state(gui).page.is_some());
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
     set_draft(&view, cx, "실제 결재 요청");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
         state(gui)
+            .timeline
             .page
             .as_ref()
             .is_some_and(|page| page.messages.len() == 1)
     });
     let original = view.read_with(cx, |gui, _| {
-        state(gui).page.as_ref().unwrap().messages[0]
+        state(gui).timeline.page.as_ref().unwrap().messages[0]
             .message_id
             .clone()
     });
@@ -346,6 +372,7 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     let answer = "registered session answer";
     wait_for(&view, cx, |gui| {
         state(gui)
+            .timeline
             .page
             .as_ref()
             .unwrap()
@@ -355,6 +382,7 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     });
     let reply = view.read_with(cx, |gui, _| {
         state(gui)
+            .timeline
             .page
             .as_ref()
             .unwrap()
@@ -370,7 +398,7 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
         Box::leak(format!("conversation-open-{reply}").into_boxed_str()),
     );
     wait_for(&view, cx, |gui| {
-        state(gui).opened.as_ref().is_some_and(|message| {
+        state(gui).timeline.opened.as_ref().is_some_and(|message| {
             message.is_read && message.text.contains("registered session answer")
         })
     });
@@ -390,6 +418,7 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     let follow_up = "확인했습니다";
     wait_for(&view, cx, |gui| {
         state(gui)
+            .timeline
             .page
             .as_ref()
             .unwrap()
@@ -399,6 +428,7 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     });
     let sent = view.read_with(cx, |gui, _| {
         state(gui)
+            .timeline
             .page
             .as_ref()
             .unwrap()
@@ -604,11 +634,12 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     assert!(cx.debug_bounds("session-sidebar").is_none());
     assert!(cx.debug_bounds("conversation-pane").is_some());
     assert!(cx.debug_bounds("preview").is_none());
-    wait_for(&view, cx, |gui| state(gui).page.is_some());
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
     set_draft(&view, cx, "Create a plan");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
         state(gui)
+            .timeline
             .page
             .as_ref()
             .is_some_and(|page| !page.messages.is_empty())
@@ -616,6 +647,7 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     click(cx, "conversation-open-peer-answer");
     wait_for(&view, cx, |gui| {
         state(gui)
+            .timeline
             .opened
             .as_ref()
             .is_some_and(|message| message.is_read)
@@ -623,8 +655,11 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     click(cx, "conversation-reply");
     set_draft(&view, cx, "Proceed with the plan");
     let position = view.update(cx, |gui, _| {
-        state(gui).scroll.set_offset(gpui::point(px(0.), px(-12.)));
-        state(gui).scroll.offset()
+        state(gui)
+            .timeline
+            .scroll
+            .set_offset(gpui::point(px(0.), px(-12.)));
+        state(gui).timeline.scroll.offset()
     });
     assert!(position.y < px(0.));
     click(cx, "conversation-document-0");
@@ -635,9 +670,9 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
             state(gui).editor.read(app).value().as_ref(),
             "Proceed with the plan"
         );
-        assert_eq!(state(gui).scroll.offset(), position);
+        assert_eq!(state(gui).timeline.scroll.offset(), position);
         assert_eq!(
-            state(gui).opened.as_ref().unwrap().message_id,
+            state(gui).timeline.opened.as_ref().unwrap().message_id,
             "peer-answer"
         );
     });

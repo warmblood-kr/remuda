@@ -82,6 +82,11 @@ pub enum PageMove {
 #[derive(Clone)]
 pub enum Request {
     Page(Option<u64>, PageMove),
+    Thread {
+        thread_id: String,
+        after_seq: Option<u64>,
+        movement: PageMove,
+    },
     Open(String),
     Send {
         text: String,
@@ -99,7 +104,7 @@ pub struct Page {
 #[derive(Clone, Deserialize)]
 pub struct Message {
     pub message_id: String,
-    thread_id: String,
+    pub thread_id: String,
     in_reply_to: Option<String>,
     pub from: Sender,
     pub subject: String,
@@ -166,6 +171,18 @@ impl Failure {
 }
 
 impl Request {
+    pub fn page_movement(&self) -> Option<(Option<u64>, PageMove)> {
+        match self {
+            Self::Page(cursor, movement)
+            | Self::Thread {
+                after_seq: cursor,
+                movement,
+                ..
+            } => Some((*cursor, *movement)),
+            _ => None,
+        }
+    }
+
     pub fn sent_text(&self) -> Option<&str> {
         match self {
             Self::Send { text, .. }
@@ -181,7 +198,7 @@ impl Request {
         match self {
             Self::Send { .. } => true,
             Self::Group(command) => command.is_write(),
-            Self::Open(_) | Self::Page(_, _) => false,
+            Self::Open(_) | Self::Page(_, _) | Self::Thread { .. } => false,
         }
     }
 
@@ -220,6 +237,7 @@ impl Request {
                 text: text.clone(),
             },
             Self::Group(command) => command.clone(),
+            Self::Thread { .. } => return self.execute_archive(inbox),
         };
         self.execute_command(inbox, command)
     }
@@ -230,6 +248,15 @@ impl Request {
                 after_seq: *after_seq,
                 member_id: None,
                 thread_id: None,
+            },
+            Self::Thread {
+                thread_id,
+                after_seq,
+                ..
+            } => InboxOp::Archive {
+                after_seq: *after_seq,
+                member_id: None,
+                thread_id: Some(thread_id.clone()),
             },
             Self::Open(message_id) => InboxOp::Open {
                 message_id: message_id.clone(),
@@ -276,7 +303,9 @@ impl Request {
             delivery: Option<String>,
         }
         match self {
-            Self::Page(_, _) => serde_json::from_str(json).ok().map(Reply::Page),
+            Self::Page(_, _) | Self::Thread { .. } => {
+                serde_json::from_str(json).ok().map(Reply::Page)
+            }
             Self::Open(id) => serde_json::from_str::<Message>(json)
                 .ok()
                 .filter(|message| &message.message_id == id)

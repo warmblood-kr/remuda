@@ -45,16 +45,22 @@ type ResultPage = (
 
 struct Conversation {
     editor: Entity<TextareaState>,
+    timeline: Timeline,
+    behind_thread: Option<Timeline>,
+    reply_to: Option<Message>,
+    group: Option<group::Composition>,
+    notice: Option<String>,
+    unconfirmed: bool,
+}
+
+struct Timeline {
+    thread_id: Option<String>,
     scroll: ScrollHandle,
     page: Option<Page>,
     cursors: Vec<Option<u64>>,
     opened: Option<Message>,
     opened_links: Vec<String>,
-    reply_to: Option<Message>,
-    group: Option<group::Composition>,
     next_refresh: Instant,
-    notice: Option<String>,
-    unconfirmed: bool,
 }
 
 impl WorkspaceConversation {
@@ -147,8 +153,8 @@ impl WorkspaceConversation {
             let state = self
                 .archive
                 .get_or_insert_with(|| Conversation::new(window, cx));
-            if Instant::now() >= state.next_refresh {
-                let request = state.refresh();
+            if Instant::now() >= state.timeline.next_refresh {
+                let request = state.timeline.refresh();
                 self.request(None, request);
             }
             return;
@@ -158,8 +164,8 @@ impl WorkspaceConversation {
         };
         self.ensure(selection, window, cx);
         let state = &self.drafts[selection];
-        if Instant::now() >= state.next_refresh {
-            self.request(Some(selection), state.refresh());
+        if Instant::now() >= state.timeline.next_refresh {
+            self.request(Some(selection), state.timeline.refresh());
         }
     }
 }
@@ -174,21 +180,13 @@ impl Conversation {
                     .placeholder("Write a message")
                     .submit_on_enter(false)
             }),
-            scroll: ScrollHandle::new(),
-            page: None,
-            cursors: vec![None],
-            opened: None,
-            opened_links: Vec::new(),
+            timeline: Timeline::new(None),
+            behind_thread: None,
             reply_to: None,
             group: None,
-            next_refresh: Instant::now(),
             notice: None,
             unconfirmed: false,
         }
-    }
-
-    fn refresh(&self) -> Request {
-        Request::Page(*self.cursors.last().unwrap(), inbox::PageMove::Current)
     }
 
     fn complete(
@@ -198,33 +196,21 @@ impl Conversation {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.next_refresh = Instant::now() + Duration::from_secs(4);
+        self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
         match result {
             Ok(inbox::Reply::Page(page)) => {
-                if let Request::Page(cursor, movement) = request {
-                    match movement {
-                        inbox::PageMove::Current => {}
-                        inbox::PageMove::Newer => self.cursors.push(cursor),
-                        inbox::PageMove::Older => {
-                            self.cursors.pop();
-                        }
-                    }
-                    if movement != inbox::PageMove::Current {
-                        self.scroll.set_offset(gpui::Point::default());
-                    }
-                }
-                self.page = Some(page);
+                self.timeline.replace_page(&request, page);
             }
             Ok(inbox::Reply::Opened(message)) => {
-                if let Some(row) = self.page.as_mut().and_then(|page| {
+                if let Some(row) = self.timeline.page.as_mut().and_then(|page| {
                     page.messages
                         .iter_mut()
                         .find(|row| row.message_id == message.message_id)
                 }) {
                     row.is_read = message.is_read;
                 }
-                self.opened_links = links::document_links(&message.text);
-                self.opened = Some(message);
+                self.timeline.opened_links = links::document_links(&message.text);
+                self.timeline.opened = Some(message);
             }
             Ok(inbox::Reply::Sent { queued }) => {
                 if let Some(text) = request.sent_text() {
@@ -243,7 +229,7 @@ impl Conversation {
                 } else {
                     "Message sent".into()
                 });
-                self.next_refresh = Instant::now();
+                self.timeline.next_refresh = Instant::now();
             }
             Err(error) => {
                 if !self.unconfirmed {
@@ -255,7 +241,70 @@ impl Conversation {
     }
 }
 
+impl Timeline {
+    fn new(thread_id: Option<String>) -> Self {
+        Self {
+            thread_id,
+            scroll: ScrollHandle::new(),
+            page: None,
+            cursors: vec![None],
+            opened: None,
+            opened_links: Vec::new(),
+            next_refresh: Instant::now(),
+        }
+    }
+
+    fn page_request(&self, cursor: Option<u64>, movement: inbox::PageMove) -> Request {
+        match &self.thread_id {
+            Some(thread_id) => Request::Thread {
+                thread_id: thread_id.clone(),
+                after_seq: cursor,
+                movement,
+            },
+            None => Request::Page(cursor, movement),
+        }
+    }
+
+    fn refresh(&self) -> Request {
+        self.page_request(*self.cursors.last().unwrap(), inbox::PageMove::Current)
+    }
+
+    fn replace_page(&mut self, request: &Request, page: Page) {
+        if let Some((cursor, movement)) = request.page_movement() {
+            match movement {
+                inbox::PageMove::Current => {}
+                inbox::PageMove::Newer => self.cursors.push(cursor),
+                inbox::PageMove::Older => {
+                    self.cursors.pop();
+                }
+            }
+            if movement != inbox::PageMove::Current {
+                self.scroll.set_offset(gpui::Point::default());
+            }
+        }
+        self.page = Some(page);
+    }
+}
+
 impl LocalGui {
+    fn open_conversation_thread(
+        &mut self,
+        thread_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self
+            .conversation_state_mut()
+            .filter(|state| state.behind_thread.is_none())
+        {
+            state.behind_thread = Some(std::mem::replace(
+                &mut state.timeline,
+                Timeline::new(Some(thread_id)),
+            ));
+            self.tick_conversation(window, cx);
+        }
+    }
+
     fn conversation_state_mut(&mut self) -> Option<&mut Conversation> {
         if self.conversation.archive_visible {
             self.conversation.archive.as_mut()
@@ -534,10 +583,25 @@ fn conversation_toolbar(
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
-    let request = state.refresh();
+    let timeline = &state.timeline;
+    let request = timeline.refresh();
     div()
         .flex()
         .gap_2()
+        .when(state.behind_thread.is_some(), |toolbar| {
+            toolbar.child(
+                action_button("conversation-back-from-thread", "All messages", false)
+                    .disabled(disabled)
+                    .on_click(cx.listener(|gui, _, _, cx| {
+                        if let Some(state) = gui.conversation_state_mut() {
+                            if let Some(timeline) = state.behind_thread.take() {
+                                state.timeline = timeline;
+                                cx.notify();
+                            }
+                        }
+                    })),
+            )
+        })
         .when(state.group.is_none(), |toolbar| {
             toolbar.child(
                 action_button("conversation-group-message", "New group", false)
@@ -555,33 +619,27 @@ fn conversation_toolbar(
                 })),
         )
         .when_some(
-            state.cursors.iter().rev().nth(1).copied(),
+            timeline.cursors.iter().rev().nth(1).copied(),
             |toolbar, previous| {
+                let request = timeline.page_request(previous, inbox::PageMove::Older);
                 toolbar.child(
                     action_button("conversation-older", "Older", false)
                         .disabled(disabled)
                         .on_click(cx.listener(move |gui, _, window, cx| {
-                            gui.conversation_action(
-                                Request::Page(previous, inbox::PageMove::Older),
-                                window,
-                                cx,
-                            )
+                            gui.conversation_action(request.clone(), window, cx)
                         })),
                 )
             },
         )
         .when_some(
-            state.page.as_ref().and_then(|page| page.next_after_seq),
+            timeline.page.as_ref().and_then(|page| page.next_after_seq),
             |toolbar, next| {
+                let request = timeline.page_request(Some(next), inbox::PageMove::Newer);
                 toolbar.child(
                     action_button("conversation-newer", "Newer", false)
                         .disabled(disabled)
                         .on_click(cx.listener(move |gui, _, window, cx| {
-                            gui.conversation_action(
-                                Request::Page(Some(next), inbox::PageMove::Newer),
-                                window,
-                                cx,
-                            )
+                            gui.conversation_action(request.clone(), window, cx)
                         })),
                 )
             },
@@ -595,6 +653,7 @@ fn conversation_messages(
     can_reply: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let timeline = &state.timeline;
     let content = div()
         .id("conversation-messages")
         .flex()
@@ -602,8 +661,8 @@ fn conversation_messages(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .track_scroll(&state.scroll)
-        .when_some(state.page.as_ref(), |list, page| {
+        .track_scroll(&timeline.scroll)
+        .when_some(timeline.page.as_ref(), |list, page| {
             list.when(page.messages.is_empty(), |list| {
                 list.child(
                     div()
@@ -614,7 +673,7 @@ fn conversation_messages(
             })
             .children(page.messages.iter().map(|message| {
                 let id = message.message_id.clone();
-                let opened = state
+                let opened = timeline
                     .opened
                     .as_ref()
                     .filter(|opened| opened.message_id == id);
@@ -695,8 +754,18 @@ fn conversation_messages(
                             ),
                     )
                     .when_some(opened, |row, message| {
-                        row.when(has_reader && !state.opened_links.is_empty(), |row| {
-                            row.child(document_links(&state.opened_links, cx))
+                        let thread = message.thread_id.clone();
+                        row.when(has_reader && !timeline.opened_links.is_empty(), |row| {
+                            row.child(document_links(&timeline.opened_links, cx))
+                        })
+                        .when(timeline.thread_id.is_none(), |row| {
+                            row.child(
+                                action_button("conversation-show-thread", "Open thread", false)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |gui, _, window, cx| {
+                                        gui.open_conversation_thread(thread.clone(), window, cx);
+                                    })),
+                            )
                         })
                         .child(group::message_actions(
                             message,
@@ -713,7 +782,7 @@ fn conversation_messages(
                     })
             }))
         });
-    crate::widgets::scroll_area(&state.scroll, ScrollbarMode::Scrolling, theme(), content)
+    crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content)
 }
 
 fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {
