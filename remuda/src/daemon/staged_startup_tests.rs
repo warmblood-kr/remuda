@@ -360,15 +360,15 @@ fn staged_startup_preserves_occupied_symlink() {
 
 #[test]
 fn staged_startup_over_budget_path_mutates_nothing() {
-    use crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
+    use crate::connection::ipc::UNIX_SOCKET_PATH_LIMIT;
     let scratch = Scratch::new();
     // Public path sits exactly at the limit; the staging path (extra stage
     // component) cannot fit, so preflight must refuse before any mutation.
-    let dir_len = SOCKET_PATH_LIMIT - scratch.0.as_os_str().len() - "/".len() - "/p".len();
+    let dir_len = UNIX_SOCKET_PATH_LIMIT - scratch.0.as_os_str().len() - "/".len() - "/p".len();
     let dir = scratch.0.join("d".repeat(dir_len));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let public = dir.join("p");
-    assert_eq!(public.as_os_str().len(), SOCKET_PATH_LIMIT);
+    assert_eq!(public.as_os_str().len(), UNIX_SOCKET_PATH_LIMIT);
     assert!(staged_startup_listener(&public, &Controls::default()).is_err());
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
 }
@@ -500,10 +500,10 @@ fn staged_startup_rejects_bad_leaf_before_any_mutation() {
 
 /// Staging path is `<dir>/.r660-<8hex>-<16hex>/s` = dir + 1 + 31 + 2 bytes.
 fn exact_budget_dir(scratch: &Scratch, glyph: &str, slack: usize) -> PathBuf {
-    use crate::daemon::socket_publication::SOCKET_PATH_LIMIT;
+    use crate::connection::ipc::UNIX_SOCKET_PATH_LIMIT;
     let fixed =
         scratch.0.as_os_str().len() + "/".len() + "/.r660-00000000-0000000000000000/s".len();
-    let room = SOCKET_PATH_LIMIT + slack - fixed;
+    let room = UNIX_SOCKET_PATH_LIMIT + slack - fixed;
     let dir = scratch.0.join(format!(
         "{}{}",
         glyph.repeat(room / glyph.len()),
