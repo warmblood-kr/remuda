@@ -12,14 +12,14 @@ use super::store::{
 use crate::cluster;
 use crate::cluster::membership::registry::NodeState;
 use crate::cluster::membership::registry::Registry;
-use crate::cluster::remote::{ClientTimeouts, ClusterClient};
+use crate::cluster::transport::peer_link::{request_replication_peer, OLD_BUILD_REFUSALS};
 use base64::Engine;
 use remuda_core::drive::{self as rules, VfsEntry};
 use remuda_core::protocol::{Request, Response};
 use repair::RepairQueue;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Index entries per sync page and per update request.
@@ -368,50 +368,10 @@ pub(super) fn live_placement(entry: &VfsEntry, members: &Members) -> Vec<String>
 // Talking to peers.
 
 pub(super) fn request_peer(peer_fp: &str, request: &Request) -> Result<Response, String> {
-    let result = request_peer_inner(peer_fp, request);
+    let result = request_replication_peer(peer_fp, request, REQUEST_TIMEOUT)
+        .map_err(|error| error.to_string());
     record_health(peer_fp, result.is_ok());
     result
-}
-
-fn request_peer_inner(peer_fp: &str, request: &Request) -> Result<Response, String> {
-    request_peer_within(peer_fp, request, REQUEST_TIMEOUT)
-}
-
-/// [`request_peer`] with its own answer timeout and no health record.
-pub(crate) fn request_peer_within(
-    peer_fp: &str,
-    request: &Request,
-    timeout: Duration,
-) -> Result<Response, String> {
-    let material =
-        cluster::replication::peer_material(peer_fp).map_err(|error| error.to_string())?;
-    let client = ClusterClient::with_timeouts(
-        Arc::new(crate::platform::clock::SystemWallClock::new()),
-        ClientTimeouts {
-            connect: Duration::from_secs(3),
-            read: timeout,
-            total: timeout,
-        },
-    );
-    for attempt in 0..20 {
-        let response = client
-            .request(
-                material.endpoint,
-                &material.peer_key,
-                &material.local_private,
-                request,
-            )
-            .map_err(|error| error.to_string())?;
-        match response {
-            Response::Error(reason)
-                if reason == crate::cluster::transport::listener::VFS_RATE_LIMITED =>
-            {
-                std::thread::sleep(Duration::from_millis(50 * (attempt + 1)));
-            }
-            response => return Ok(response),
-        }
-    }
-    Err("peer kept refusing: rate limited".into())
 }
 
 #[derive(Clone, Debug)]
@@ -491,9 +451,6 @@ fn batch_entries(entries: &[VfsEntry]) -> Vec<String> {
 static LEGACY_PEERS: std::sync::Mutex<BTreeMap<String, Instant>> =
     std::sync::Mutex::new(BTreeMap::new());
 const LEGACY_RETRY: Duration = Duration::from_secs(3600);
-/// What a listener answers to a request it cannot decode (an older build).
-pub(crate) const OLD_BUILD_REFUSALS: [&str; 2] =
-    ["invalid remote request", "invalid cluster request"];
 
 /// Pull what `peer` changed since our cursor; fall back to the whole-index
 /// digest pull for a peer that does not know change cursors.

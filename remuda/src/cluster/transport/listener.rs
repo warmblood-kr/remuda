@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
+pub use super::peer_link::VFS_RATE_LIMITED;
+
 pub const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub const MAX_HEADER_COUNT: usize = 64;
@@ -47,8 +49,6 @@ const PREAUTH_EVICT_MIN_AGE: Duration = Duration::from_millis(250);
 pub const MAX_HELD_REQUEST: Duration = Duration::from_secs(30);
 const MAX_REGISTRY_UPDATE_JSON_BYTES: usize = 48 * 1024;
 const MAX_REGISTRY_PAGE_ENTRIES: usize = 32;
-/// Error text a peer retries on, like the registry's rate-limit message.
-pub const VFS_RATE_LIMITED: &str = "vfs rate limit exceeded";
 const MAX_REGISTRY_RATE_BUCKETS: usize = cluster::registry::MAX_REGISTRY_ENTRIES;
 const SOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST_READ_TIME: Duration = Duration::from_secs(5);

@@ -1,5 +1,8 @@
 //! Bounded asynchronous registry replication over authenticated cluster peers.
 
+use super::addressing::{
+    replication_peer_denied, resolve_admitted_peer, resolve_replication_endpoint, ResolvedTarget,
+};
 use crate::cluster::identity;
 use crate::cluster::membership::registry;
 use crate::cluster::membership::registry::AuthorizedNode;
@@ -43,10 +46,9 @@ struct WorkPool {
     wake: Condvar,
 }
 
-pub(crate) struct PeerMaterial {
-    pub(crate) endpoint: SocketAddr,
-    pub(crate) peer_key: Vec<u8>,
-    pub(crate) local_private: Zeroizing<Vec<u8>>,
+struct PeerMaterial {
+    target: ResolvedTarget,
+    local_private: Zeroizing<Vec<u8>>,
     registry: Registry,
 }
 
@@ -353,7 +355,7 @@ fn worker_loop(pool: Arc<WorkPool>) {
     }
 }
 
-pub(crate) fn peer_material(peer_fp: &str) -> io::Result<PeerMaterial> {
+fn peer_material(peer_fp: &str) -> io::Result<PeerMaterial> {
     peer_material_for_revocation(peer_fp, false)
 }
 
@@ -363,32 +365,22 @@ fn peer_material_for_revocation(
 ) -> io::Result<PeerMaterial> {
     let (_, registry) = crate::cluster::membership::nodes::load()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cluster is not initialized"))?;
-    let peer = registry
-        .authorized_nodes
-        .iter()
-        .find(|node| {
-            node.node_fp == peer_fp
-                && (node.state == NodeState::Admitted
-                    || (allow_revoked_target && node.state == NodeState::Revoked))
-        })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "peer is not admitted for this replication operation",
-            )
-        })?;
-    let endpoint = peer.endpoint.as_deref().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "peer has no configured endpoint")
-    })?;
-    let endpoint = endpoint
-        .parse::<SocketAddr>()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "peer endpoint is invalid"))?;
-    let public = crate::cluster::identity::encoding::decode_base64(&peer.static_pubkey)?;
-    let private = identity::load_static_private_key()?;
+    let target = if allow_revoked_target {
+        // The control path rechecks that the target is revoked before sending
+        // its tombstone. Ordinary connections always use the admitted resolver.
+        let peer = registry
+            .authorized_nodes
+            .iter()
+            .find(|node| node.node_fp == peer_fp)
+            .ok_or_else(replication_peer_denied)?;
+        resolve_replication_endpoint(peer)?
+    } else {
+        resolve_admitted_peer(&registry, peer_fp)?
+    };
+    let local_private = identity::load_static_private_key()?;
     Ok(PeerMaterial {
-        endpoint,
-        peer_key: public,
-        local_private: private,
+        target,
+        local_private,
         registry,
     })
 }
@@ -407,8 +399,8 @@ fn replicate_peer_until(peer_fp: &str, push: bool, deadline: Instant) -> io::Res
         push_registry_snapshot(peer_fp, &material, deadline, false)?;
     }
     fetch_peer(
-        material.endpoint,
-        &material.peer_key,
+        material.target.address,
+        &material.target.pinned_static_key,
         &material.local_private,
         peer_fp,
         &material.registry,
@@ -455,8 +447,8 @@ fn push_registry_snapshot(
             ));
         }
         match request_with_rate_retry(
-            material.endpoint,
-            &material.peer_key,
+            material.target.address,
+            &material.target.pinned_static_key,
             &material.local_private,
             &Request::ClusterRegistryUpdate { update_json },
             deadline,
