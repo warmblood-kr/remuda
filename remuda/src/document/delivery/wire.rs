@@ -32,6 +32,21 @@ impl Reply {
             _ => None,
         }
     }
+
+    /// A transport reply confirms a receipt only when the listener accepted it.
+    pub fn confirm_receipt(self) -> io::Result<()> {
+        match self {
+            Self::Accepted => Ok(()),
+            Self::Denied => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "document receipt refused",
+            )),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid document receipt reply",
+            )),
+        }
+    }
 }
 
 const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
@@ -139,7 +154,7 @@ pub fn finish(
         request,
         outcome,
     })
-    .map(|_| ())
+    .and_then(Reply::confirm_receipt)
 }
 
 pub fn decode_reply(response: Response) -> io::Result<Reply> {
@@ -157,6 +172,36 @@ pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_distinguishes_acceptance_refusal_and_invalid_replies() {
+        let submit = |reply| {
+            finish(
+                "window",
+                (
+                    DocumentRequest {
+                        id: "open-test".into(),
+                        uri: "remuda:///shared/test.md".into(),
+                        origin: None,
+                    },
+                    Outcome::Displayed,
+                ),
+                |_| Ok(reply),
+            )
+        };
+
+        assert!(submit(Reply::Accepted).is_ok());
+        assert_eq!(
+            submit(Reply::Denied).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        for reply in [Reply::Invalid, Reply::Event(None)] {
+            assert_eq!(
+                submit(reply).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
 
     #[test]
     fn workspace_operator_subscribers_are_stable_and_device_scoped() {

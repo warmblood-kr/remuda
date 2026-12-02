@@ -120,6 +120,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
     use remuda::cluster::operator::browser::{
         Client, DocumentRequest, DriveReadError, Operation, Outcome, Reply, DELIVERY_TTL,
     };
+    use remuda::document::delivery::trace_request;
     use remuda_core::protocol::{Request, Response};
     use std::time::{Duration, Instant};
 
@@ -151,7 +152,10 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
             Some(client) => match client.send(&operation) {
                 Ok(Reply::Outcome(outcome)) => Some(outcome),
                 Ok(_) => None,
-                Err(_) => Some(Outcome::Unknown),
+                Err(error) => {
+                    trace_request(id, format_args!("publisher transport failed: {error:?}"));
+                    Some(Outcome::Unknown)
+                }
             },
             None => match remuda::connection::local::request_with_deadline(
                 &socket,
@@ -173,7 +177,10 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
                     None
                 }
                 Ok(_) => None,
-                Err(_) => Some(Outcome::Unknown),
+                Err(error) => {
+                    trace_request(id, format_args!("publisher IPC failed: {:?}", error.kind()));
+                    Some(Outcome::Unknown)
+                }
             },
         };
         match outcome {
@@ -194,6 +201,7 @@ fn publish_document(id: &str, uri: &str, session_only: bool) -> ExitCode {
             None => break "denied",
         }
     };
+    trace_request(id, format_args!("publisher outcome {result}"));
     let mut receipt = serde_json::json!({ "request_id": id, "uri": uri, "status": result });
     if let Some(origin) = origin {
         receipt["origin"] = serde_json::json!(origin);

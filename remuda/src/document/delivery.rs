@@ -3,7 +3,7 @@
 mod subscription;
 pub mod wire;
 
-pub use subscription::{subscribe, DocumentSource, Receipt};
+pub use subscription::{subscribe, trace_request, DocumentSource, Receipt};
 
 pub use remuda_core::protocol::{BrowserDocumentOrigin, BrowserDocumentOutcome as Outcome};
 use std::collections::{HashMap, VecDeque};
