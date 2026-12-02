@@ -19,6 +19,15 @@ use std::path::{Path, PathBuf};
 pub use interprocess::local_socket::{Listener, Stream};
 pub use interprocess::TryClone;
 
+#[cfg(unix)]
+// Usable sun_path bytes (excluding NUL); mirrors `ipc::name`'s limits.
+pub(crate) const UNIX_SOCKET_PATH_LIMIT: usize =
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        107
+    } else {
+        103
+    };
+
 /// Where a node's socket lives. Prefer `$XDG_RUNTIME_DIR`; Android falls back
 /// to its process temp directory, while other Unix systems keep their old path.
 pub fn socket_path(server: &str) -> PathBuf {

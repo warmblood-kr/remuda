@@ -1,7 +1,9 @@
 //! Inactive building blocks for staged Unix socket publication.
 #![allow(dead_code)]
 
-use std::ffi::{CString, OsStr, OsString};
+use crate::connection::ipc::UNIX_SOCKET_PATH_LIMIT;
+use crate::platform::fs::rename::{component_cstr, rename_noreplace, rename_noreplace_between};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -29,7 +31,7 @@ struct NodeReceipt {
 impl NodeReceipt {
     #[allow(clippy::unnecessary_cast)] // libc's stat field types vary across Unix targets.
     fn capture(parent: &File, name: &OsStr) -> io::Result<Self> {
-        let name = c_name(name)?;
+        let name = component_cstr(name)?;
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         if unsafe {
             libc::fstatat(
@@ -69,26 +71,6 @@ impl NodeReceipt {
     fn matches(self, parent: &File, name: &OsStr) -> bool {
         Self::capture(parent, name).is_ok_and(|current| current == self)
     }
-}
-
-const NAME_MAX: usize = 255;
-
-/// Names passed to the `*at` helpers must be one relative path component.
-fn c_name(name: &OsStr) -> io::Result<CString> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > NAME_MAX
-        || bytes == b"."
-        || bytes == b".."
-        || bytes.contains(&b'/')
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is not a single relative component",
-        ));
-    }
-    CString::new(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path component contains NUL"))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,7 +192,7 @@ fn create_stream_socket() -> io::Result<OwnedFd> {
 
 /// Mode change that never follows the leaf; fails closed when unsupported.
 fn fchmodat_nofollow(parent: &File, name: &OsStr, mode: u32) -> io::Result<()> {
-    let name = c_name(name)?;
+    let name = component_cstr(name)?;
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
         any(
@@ -310,94 +292,11 @@ fn chmod_socket_nofollow(
     chmod_receipted(parent, name, expected, mode)
 }
 
-pub(crate) fn rename_noreplace(parent: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
-    rename_noreplace_between(parent, from, parent, to)
-}
-
-fn rename_noreplace_between(
-    from_dir: &File,
-    from: &OsStr,
-    to_dir: &File,
-    to: &OsStr,
-) -> io::Result<()> {
-    let from = c_name(from)?;
-    let to = c_name(to)?;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            from_dir.as_raw_fd(),
-            from.as_ptr(),
-            to_dir.as_raw_fd(),
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        ) as libc::c_int
-    };
-    #[cfg(target_os = "macos")]
-    let result = unsafe {
-        renameatx_np(
-            from_dir.as_raw_fd(),
-            from.as_ptr(),
-            to_dir.as_raw_fd(),
-            to.as_ptr(),
-            0x0000_0004,
-        )
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let result: libc::c_int = return Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "exclusive rename is unsupported on this platform",
-    ));
-    if result < 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ENOSYS) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "exclusive rename is unsupported by this kernel",
-            ));
-        }
-        Err(error)
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn exchange(from_dir: &File, from: &OsStr, to_dir: &File, to: &OsStr) -> io::Result<()> {
-    let from = c_name(from)?;
-    let to = c_name(to)?;
-    // SAFETY: both directory descriptors and NUL-terminated names are live.
-    if unsafe {
-        renameatx_np(
-            from_dir.as_raw_fd(),
-            from.as_ptr(),
-            to_dir.as_raw_fd(),
-            to.as_ptr(),
-            0x0000_0002,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn renameatx_np(
-        from_fd: libc::c_int,
-        from: *const libc::c_char,
-        to_fd: libc::c_int,
-        to: *const libc::c_char,
-        flags: libc::c_uint,
-    ) -> libc::c_int;
-}
-
 fn unlink_if_matches(parent: &File, name: &OsStr, receipt: NodeReceipt) -> io::Result<bool> {
     if !receipt.matches(parent, name) {
         return Ok(false);
     }
-    let name = c_name(name)?;
+    let name = component_cstr(name)?;
     if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -501,14 +400,6 @@ impl Lifecycle {
     }
 }
 
-// Usable sun_path bytes (excluding NUL); mirrors `ipc::name`'s limits.
-pub(crate) const SOCKET_PATH_LIMIT: usize = if cfg!(any(target_os = "linux", target_os = "android"))
-{
-    107
-} else {
-    103
-};
-
 /// Reject a bind path that cannot fit sun_path, before any mutation. Counts
 /// encoded bytes, so non-ASCII components are measured as the kernel sees them.
 fn preflight_socket_path(path: &std::path::Path) -> io::Result<()> {
@@ -519,11 +410,11 @@ fn preflight_socket_path(path: &std::path::Path) -> io::Result<()> {
             "socket path contains NUL",
         ));
     }
-    if len > SOCKET_PATH_LIMIT {
+    if len > UNIX_SOCKET_PATH_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "staged socket path too long ({len} bytes, limit {SOCKET_PATH_LIMIT})\n\
+                "staged socket path too long ({len} bytes, limit {UNIX_SOCKET_PATH_LIMIT})\n\
                  Next: set a shorter REMUDA_RUNTIME_DIR"
             ),
         ));
@@ -532,7 +423,7 @@ fn preflight_socket_path(path: &std::path::Path) -> io::Result<()> {
 }
 
 fn mkdir_exclusive(parent: &File, name: &OsStr) -> io::Result<()> {
-    let c = c_name(name)?;
+    let c = component_cstr(name)?;
     if unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), 0o700) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -542,7 +433,7 @@ fn mkdir_exclusive(parent: &File, name: &OsStr) -> io::Result<()> {
 /// Open and validate a receipted staging directory: no-follow, CLOEXEC, ours
 /// and private. An inaccessible mode is repaired through the no-follow adapter.
 fn open_staging_dir(parent: &File, name: &OsStr, receipt: NodeReceipt) -> io::Result<File> {
-    let c = c_name(name)?;
+    let c = component_cstr(name)?;
     if receipt.kind != NodeKind::Directory {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -603,7 +494,7 @@ fn remove_dir_if_matches(parent: &File, name: &OsStr, receipt: NodeReceipt) -> i
     if !receipt.matches(parent, name) {
         return Ok(Residue::Preserved);
     }
-    let c = c_name(name)?;
+    let c = component_cstr(name)?;
     if unsafe { libc::unlinkat(parent.as_raw_fd(), c.as_ptr(), libc::AT_REMOVEDIR) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -818,8 +709,8 @@ mod tests {
         std::fs::write(scratch.0.join("source"), b"source").unwrap();
         std::fs::write(scratch.0.join("destination"), b"sentinel").unwrap();
         let (from, to) = (
-            c_name(OsStr::new("source")),
-            c_name(OsStr::new("destination")),
+            component_cstr(OsStr::new("source")),
+            component_cstr(OsStr::new("destination")),
         );
         let (from, to) = (from.unwrap(), to.unwrap());
         // Plain renameat is the no-flags rename: it replaces the destination.
@@ -990,17 +881,6 @@ mod tests {
     }
 
     #[test]
-    fn at_helpers_reject_non_single_components() {
-        for bad in ["", ".", "..", "a/b", "/abs", "../x"] {
-            assert!(c_name(OsStr::new(bad)).is_err(), "{bad:?}");
-        }
-        assert!(c_name(OsStr::new("ok")).is_ok());
-        assert!(c_name(OsStr::new(&"a".repeat(NAME_MAX))).is_ok());
-        assert!(c_name(OsStr::new(&"a".repeat(NAME_MAX + 1))).is_err());
-        assert!(c_name(OsStr::new("a\0b")).is_err());
-    }
-
-    #[test]
     fn chmod_executes_on_a_valid_socket_and_publish_is_exclusive() {
         let scratch = Scratch::new();
         let parent = scratch.parent();
@@ -1069,13 +949,13 @@ mod tests {
     #[test]
     fn preflight_counts_encoded_bytes_at_the_limit() {
         let at_limit =
-            std::path::PathBuf::from("/".to_string() + &"a".repeat(SOCKET_PATH_LIMIT - 1));
+            std::path::PathBuf::from("/".to_string() + &"a".repeat(UNIX_SOCKET_PATH_LIMIT - 1));
         preflight_socket_path(&at_limit).unwrap();
-        let over = std::path::PathBuf::from("/".to_string() + &"a".repeat(SOCKET_PATH_LIMIT));
+        let over = std::path::PathBuf::from("/".to_string() + &"a".repeat(UNIX_SOCKET_PATH_LIMIT));
         assert!(preflight_socket_path(&over).is_err());
         // "é" is 2 bytes: a char count under the limit still overflows in bytes.
         let wide =
-            std::path::PathBuf::from("/".to_string() + &"é".repeat(SOCKET_PATH_LIMIT / 2 + 1));
+            std::path::PathBuf::from("/".to_string() + &"é".repeat(UNIX_SOCKET_PATH_LIMIT / 2 + 1));
         assert!(preflight_socket_path(&wide).is_err());
     }
 

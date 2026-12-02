@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn staged_name_is_part_of_the_budget() {
         // Public fits, the longer staged path does not: still refused.
-        let room = super::super::SOCKET_PATH_LIMIT - "/tmp/".len() - "/s".len();
+        let room = crate::connection::ipc::UNIX_SOCKET_PATH_LIMIT - "/tmp/".len() - "/s".len();
         let long = Path::new("/tmp").join("y".repeat(room)).join("s");
         assert!(preflight_socket_path(&long).is_ok());
         assert_eq!(qualify(&long), Err(Unsupported::SunPathBudget));

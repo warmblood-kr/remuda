@@ -223,7 +223,7 @@ fn run(public: &Path, controls: &Controls, residue: &mut Vec<String>) -> io::Res
     let stage_name = format!(".r660-{:08x}-{:016x}", std::process::id(), unique());
     let staged_path = parent_path.join(&stage_name).join("s");
     // Everything is validated before any mutation, leaf and NUL included.
-    super::c_name(leaf)?;
+    crate::platform::fs::rename::component_cstr(leaf)?;
     preflight_socket_path(public)?;
     preflight_socket_path(&staged_path)?;
     let parent = open_dir_nofollow(parent_path)?;
