@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod configuration;
 pub mod identity;
+pub(crate) mod inbox;
 pub mod membership;
 pub mod operator;
 pub mod queries;

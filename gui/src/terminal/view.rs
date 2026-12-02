@@ -28,7 +28,17 @@ pub(crate) type LinkHandler = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)
 
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 17.;
-const FONT: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
+#[cfg(target_os = "ios")]
+use crate::platform::ios::terminal_font;
+
+#[cfg(not(target_os = "ios"))]
+fn terminal_font() -> &'static str {
+    if cfg!(windows) {
+        "Consolas"
+    } else {
+        "Menlo"
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Screen {
@@ -132,7 +142,7 @@ impl Screen {
             .id("selectable-terminal")
             .debug_selector(|| "selectable-terminal".into())
             .relative()
-            .font_family(FONT)
+            .font_family(terminal_font())
             .text_size(px(FONT_SIZE))
             .line_height(px(line_height))
             .text_color(rgb(theme().fg))
@@ -550,7 +560,7 @@ pub(crate) fn measure(viewport: Viewport) -> impl IntoElement {
     canvas(
         move |bounds, _, cx| {
             let text = cx.text_system();
-            let font_id = text.resolve_font(&font(FONT));
+            let font_id = text.resolve_font(&font(terminal_font()));
             if let Ok(cell) = text.advance(font_id, px(FONT_SIZE), 'M') {
                 let cols = (f32::from(bounds.size.width) / f32::from(cell.width)) as u16;
                 let rows = (f32::from(bounds.size.height) / LINE_HEIGHT) as u16;

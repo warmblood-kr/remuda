@@ -776,6 +776,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::ClusterListener(_) => Err(refusal("ClusterListener")),
         Request::Shutdown { .. } => Err(refusal("Shutdown")),
         Request::Eval { .. } => Err(refusal("Eval")),
+        Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),
         Request::SecretAnswer { .. } => Err(refusal("SecretAnswer")),
@@ -809,6 +810,9 @@ mod tests {
                 since: 0,
                 timeout_ms: 100,
             },
+            Request::LocalOperatorInbox(remuda_core::workspace::inbox::InboxOp::Open {
+                message_id: "private-message".into(),
+            }),
             Request::RenderedSessionList { width: 80 },
         ];
         let mut input = Vec::new();
@@ -838,6 +842,7 @@ mod tests {
             &responses[..],
             [
                 Response::Ok,
+                Response::Error(_),
                 Response::Error(_),
                 Response::Error(_),
                 Response::Ok
@@ -1063,6 +1068,12 @@ mod tests {
             code: "return 1".into(),
             name: None
         })
+        .is_err());
+        assert!(authorize(&Request::LocalOperatorInbox(
+            remuda_core::workspace::inbox::InboxOp::Open {
+                message_id: "example".into(),
+            }
+        ))
         .is_err());
         assert!(authorize(&Request::Send {
             name: "dev".into(),

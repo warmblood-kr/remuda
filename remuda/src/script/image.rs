@@ -20,6 +20,7 @@ use crate::script;
 use crate::session::service::{ExitReason, SessionExit, SessionService};
 use mlua::debug::Debug;
 use mlua::{HookTriggers, Lua, Thread, VmState};
+use remuda_core::workspace::inbox::InboxOp;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -27,7 +28,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
@@ -225,12 +226,33 @@ struct Job {
     reply: Option<Sender<Result<String, String>>>,
 }
 
+struct PairedInbox {
+    mailbox: String,
+    request_id: Option<String>,
+}
+
+enum InboxRequest {
+    Operator {
+        operation: InboxOp,
+        paired: Option<PairedInbox>,
+    },
+    Peer {
+        envelope: crate::cluster::inbox::PeerEnvelope,
+        source: String,
+    },
+}
+
 enum JobKind {
     Eval {
         code: String,
         name: Option<String>,
         allow_pending: bool,
         caller: CallerContext,
+    },
+    Inbox {
+        request: InboxRequest,
+        caller: CallerContext,
+        _permit: InboxPermit,
     },
     RenderSessionView {
         sessions: Vec<remuda_core::SessionSummary>,
@@ -266,6 +288,16 @@ enum JobKind {
     },
 }
 
+const MAX_INBOX_JOBS: usize = 32;
+
+struct InboxPermit(Arc<AtomicUsize>);
+
+impl Drop for InboxPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 static RENDER_VIEW_BUSY: AtomicBool = AtomicBool::new(false);
 struct RenderViewPermit;
 impl Drop for RenderViewPermit {
@@ -286,6 +318,8 @@ pub(crate) struct CallerContext {
 pub(crate) enum CallerKind {
     Session,
     Outside,
+    PairedInbox,
+    PeerInbox,
     Unknown,
 }
 
@@ -415,6 +449,7 @@ fn deliver_session_output(lua: &Lua, notifier: &SessionOutputNotifier, version: 
 #[derive(Clone)]
 pub struct Image {
     jobs: Sender<Job>,
+    inbox_jobs: Arc<AtomicUsize>,
     user_config: Arc<Mutex<Option<Result<(), String>>>>,
     pending: crate::daemon::pending::PendingReplies,
     http: crate::connection::http::HttpClient,
@@ -449,6 +484,7 @@ impl Image {
         let socket: PathBuf = socket.to_path_buf();
         let image = Self {
             jobs,
+            inbox_jobs: Arc::new(AtomicUsize::new(0)),
             user_config: Arc::new(Mutex::new(None)),
             pending: crate::daemon::pending::PendingReplies::default(),
             http: crate::connection::http::HttpClient::default(),
@@ -845,6 +881,83 @@ impl Image {
             .map_err(|_| "the image stopped without answering".to_string())?
     }
 
+    /// Use the same FIFO as existing Butler CLI and peer mail jobs.
+    pub(crate) fn local_operator_inbox(
+        &self,
+        operation: InboxOp,
+        caller: CallerContext,
+    ) -> Result<String, String> {
+        if !matches!(caller.kind, CallerKind::Outside) {
+            return Err("workspace inbox requires the local operator".into());
+        }
+        self.operator_inbox(operation, caller, None)
+    }
+
+    pub(crate) fn paired_inbox(
+        &self,
+        operation: InboxOp,
+        mailbox: String,
+        request_id: Option<&str>,
+    ) -> Result<String, String> {
+        script::inbox::validate_paired_id(&operation, request_id)?;
+        let caller = CallerContext {
+            kind: CallerKind::PairedInbox,
+            ..CallerContext::default()
+        };
+        self.operator_inbox(
+            operation,
+            caller,
+            Some(PairedInbox {
+                mailbox,
+                request_id: request_id.map(str::to_owned),
+            }),
+        )
+    }
+
+    fn operator_inbox(
+        &self,
+        operation: InboxOp,
+        caller: CallerContext,
+        paired: Option<PairedInbox>,
+    ) -> Result<String, String> {
+        script::inbox::validate(&operation)?;
+        self.submit_inbox(InboxRequest::Operator { operation, paired }, caller)
+    }
+
+    pub(crate) fn peer_inbox(
+        &self,
+        envelope: crate::cluster::inbox::PeerEnvelope,
+        source: String,
+    ) -> Result<String, String> {
+        let caller = CallerContext {
+            kind: CallerKind::PeerInbox,
+            ..CallerContext::default()
+        };
+        self.submit_inbox(InboxRequest::Peer { envelope, source }, caller)
+    }
+
+    fn submit_inbox(&self, request: InboxRequest, caller: CallerContext) -> Result<String, String> {
+        self.inbox_jobs
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_INBOX_JOBS).then_some(count + 1)
+            })
+            .map_err(|_| "workspace inbox is busy".to_owned())?;
+        let (reply, answer) = channel();
+        self.jobs
+            .send(Job {
+                kind: JobKind::Inbox {
+                    request,
+                    caller,
+                    _permit: InboxPermit(Arc::clone(&self.inbox_jobs)),
+                },
+                reply: Some(reply),
+            })
+            .map_err(|_| "the image is not running".to_owned())?;
+        answer
+            .recv()
+            .map_err(|_| "the image stopped without answering".to_owned())?
+    }
+
     /// One bounded view job at a time, including jobs whose caller timed out.
     pub(crate) fn render_session_view(
         &self,
@@ -937,6 +1050,26 @@ fn process_job(
                     answer
                 }
             }
+            JobKind::Inbox {
+                request,
+                caller: request_caller,
+                ..
+            } => {
+                *caller.borrow_mut() = request_caller.clone();
+                let result = budget.run(lua, || match request {
+                    InboxRequest::Operator { operation, paired } => {
+                        let context = paired
+                            .as_ref()
+                            .map(|p| (p.mailbox.as_str(), p.request_id.as_deref()));
+                        script::inbox::run(lua, operation, context)
+                    }
+                    InboxRequest::Peer { envelope, source } => {
+                        script::inbox::receive_peer(lua, envelope.json(), source)
+                    }
+                });
+                *caller.borrow_mut() = CallerContext::default();
+                result
+            }
             JobKind::RenderSessionView {
                 sessions, width, ..
             } => {
@@ -1002,6 +1135,8 @@ fn process_job(
                 let kind = match &caller.kind {
                     CallerKind::Session => "session",
                     CallerKind::Outside => "outside",
+                    CallerKind::PairedInbox => "paired_inbox",
+                    CallerKind::PeerInbox => "peer_inbox",
                     CallerKind::Unknown => "unknown",
                 };
                 Ok(format!(

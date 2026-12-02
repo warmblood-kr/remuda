@@ -4,8 +4,10 @@
 use super::{frame, replay};
 use crate::cluster;
 use crate::cluster::identity;
+use crate::cluster::inbox as peer_inbox;
 use crate::cluster::membership::join_token::JoinTokenStore;
 use crate::cluster::membership::registry::NodeState;
+use crate::cluster::operator::inbox;
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp, INVALID_REMOTE_REQUEST};
 use remuda_core::session::agent::Color;
 use remuda_core::WallClock;
@@ -403,13 +405,20 @@ pub fn validate_bind_address(address: SocketAddr, allow_public: bool) -> io::Res
 /// Bind the configured address after confirming that this node is initialized.
 pub fn bind(config: ListenerConfig, daemon_path: &Path) -> io::Result<Listener> {
     let security = ListenerSecurityResources::new();
-    bind_with_security(config, daemon_path, &security)
+    bind_with_security(config, daemon_path, &security, Default::default())
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct InboxServices {
+    pub operator_home: inbox::Home,
+    pub peer_receiver: Option<peer_inbox::PeerReceiver>,
 }
 
 pub(crate) fn bind_with_security(
     config: ListenerConfig,
     daemon_path: &Path,
     security: &ListenerSecurityResources,
+    inboxes: InboxServices,
 ) -> io::Result<Listener> {
     validate_bind_address(config.bind_addr, config.allow_unspecified)?;
     let (identity_node, registry) = cluster::membership::nodes::load()?.ok_or_else(|| {
@@ -443,6 +452,23 @@ pub(crate) fn bind_with_security(
     let dispatch_path = daemon_path.to_path_buf();
     let dispatch_limiter = Arc::clone(&security.limiter);
     let dispatch: FrameDispatcher = Arc::new(move |payload, peer_static| {
+        if let Some(relay) = payload.strip_prefix(inbox::RELAY) {
+            let response = inboxes
+                .operator_home
+                .reply(peer_static, relay)
+                .unwrap_or_else(|error| Response::error(error.to_string()));
+            return serde_json::to_vec(&response).map_err(io::Error::other);
+        }
+        for channel in [peer_inbox::PEER, peer_inbox::GROUP] {
+            if let Some(delivery) = payload.strip_prefix(channel) {
+                return peer_inbox::receive(
+                    inboxes.peer_receiver.as_ref(),
+                    peer_static,
+                    delivery,
+                    channel,
+                );
+            }
+        }
         dispatch_payload(payload, peer_static, &dispatch_path, &dispatch_limiter)
     });
     let listener = Listener {
@@ -1786,9 +1812,16 @@ fn paired_operator_may_read_documents(state: &ListenerState, client: &[u8]) -> b
     store.permits_documents(&writer, client).unwrap_or(false)
 }
 
+fn paired_client_may_read_catalog(state: &ListenerState, key: &[u8]) -> bool {
+    state.join_tokens.client_is_paired(key) || paired_operator_may_read(state, key)
+}
+
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use crate::cluster::membership::join;
     let payload = opened.payload.as_slice();
+    if payload.starts_with(inbox::CLIENT) {
+        return paired_operator_may_read(state, &opened.peer_static);
+    }
     if payload.starts_with(join::CLIENT_WORKSPACE_DOCUMENT) {
         return paired_operator_may_read_documents(state, &opened.peer_static);
     }
@@ -1800,19 +1833,15 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
             .flatten()
             .is_some();
     }
-    if (payload == join::CLIENT_CLUSTER_SESSIONS
-        || payload.starts_with(join::CLIENT_TERMINAL_SCREEN))
+    if payload == join::CLIENT_CLUSTER_SESSIONS || payload.starts_with(join::CLIENT_NODE_STATUS) {
+        return paired_client_may_read_catalog(state, &opened.peer_static);
+    }
+    if payload.starts_with(join::CLIENT_TERMINAL_SCREEN)
         && paired_operator_may_read(state, &opened.peer_static)
     {
         return true;
     }
-    if [
-        join::CLIENT_CONNECT,
-        join::CLIENT_SESSIONS,
-        join::CLIENT_CLUSTER_SESSIONS,
-    ]
-    .contains(&payload)
-    {
+    if [join::CLIENT_CONNECT, join::CLIENT_SESSIONS].contains(&payload) {
         return state.join_tokens.client_is_paired(&opened.peer_static);
     }
     if payload.starts_with(join::CLIENT_TERMINAL_INPUT) {
@@ -1879,6 +1908,9 @@ fn handle_unadmitted_peer(
         )
     });
     if let Some(response) = response {
+        if opened.payload.starts_with(inbox::CLIENT) {
+            return send_dispatched_response(stream, opened, &response, &state.limiter, peer_fp);
+        }
         return send_encrypted_response(stream, opened, &response);
     }
     handle_unknown_peer_join(stream, state, opened);
@@ -1892,6 +1924,25 @@ fn paired_control_reply(
 ) -> Option<Vec<u8>> {
     let key = opened.peer_static.as_slice();
     let payload = opened.payload.as_slice();
+    if let Some(payload) = payload.strip_prefix(inbox::CLIENT) {
+        let denied =
+            || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
+        let response = if !paired_operator_may_read(state, key) {
+            denied()
+        } else if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
+            let response = inbox::route(key, payload, dispatch.as_ref()).unwrap_or_else(|error| {
+                inbox::PairedReply::Outcome(Response::error(error.to_string()))
+            });
+            if paired_operator_may_read(state, key) {
+                response
+            } else {
+                denied()
+            }
+        } else {
+            inbox::PairedReply::Outcome(Response::RateLimited)
+        };
+        return serde_json::to_vec(&response).ok();
+    }
     if let Some(payload) =
         payload.strip_prefix(crate::cluster::membership::join::CLIENT_WORKSPACE_DOCUMENT)
     {
@@ -1945,6 +1996,12 @@ fn paired_workspace_reply(
     payload: &[u8],
     dispatch: &FrameDispatcher,
 ) -> Option<Vec<u8>> {
+    if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_NODE_STATUS)
+    {
+        let reply = client_node_status_reply(state, key, peer_fp, payload, dispatch);
+        return Some(serde_json::to_vec(&reply).unwrap_or_default());
+    }
     if let Some(payload) =
         payload.strip_prefix(crate::cluster::membership::join::CLIENT_TERMINAL_INPUT)
     {
@@ -2007,6 +2064,33 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     None
+}
+
+fn client_node_status_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    use crate::cluster::membership::join::{ClientNodeStatus, NODE_STATUS_DENIED};
+    if !paired_client_may_read_catalog(state, key) {
+        return Response::error(NODE_STATUS_DENIED);
+    }
+    let Ok(target) = serde_json::from_slice::<ClientNodeStatus>(payload) else {
+        return Response::error("invalid node status request");
+    };
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return Response::RateLimited;
+    };
+    let reply = client_workspace_request(&target.node, &Request::NodeStatus, key, dispatch);
+    if !paired_client_may_read_catalog(state, key) {
+        return Response::error(NODE_STATUS_DENIED);
+    }
+    match reply {
+        reply @ (Response::NodeStatus(_) | Response::Error(_) | Response::RateLimited) => reply,
+        _ => Response::error("node status unavailable"),
+    }
 }
 
 fn client_terminal_read_reply(
@@ -2208,8 +2292,7 @@ fn client_cluster_sessions_reply(
     dispatch: &FrameDispatcher,
 ) -> crate::cluster::membership::join::ClientClusterSessionsReply {
     use crate::cluster::membership::join::{ClientClusterSessionsReply, ClientNodeSessions};
-    let can_read =
-        || state.join_tokens.client_is_paired(key) || paired_operator_may_read(state, key);
+    let can_read = || paired_client_may_read_catalog(state, key);
     if !can_read() {
         return ClientClusterSessionsReply::Denied;
     }
@@ -2501,27 +2584,37 @@ fn handle_admitted_request(
     // remote-control front must refuse. Decode and authorize them here,
     // after the member check above, instead of using that front's combined
     // decode-and-authorize boundary.
-    let request = match decode_cluster_request(&opened.payload) {
-        Ok(request) => request,
-        Err(reason) => {
-            let response = encode_error(&reason);
-            return send_encrypted_response(stream, opened, &response);
+    let inbox_delivery = [inbox::RELAY, peer_inbox::PEER, peer_inbox::GROUP]
+        .iter()
+        .any(|prefix| opened.payload.starts_with(prefix));
+    let request = if inbox_delivery {
+        // Inbox frames stay on the authenticated listener and use its member limits.
+        None
+    } else {
+        match decode_cluster_request(&opened.payload) {
+            Ok(request) => Some(request),
+            Err(reason) => {
+                let response = encode_error(&reason);
+                return send_encrypted_response(stream, opened, &response);
+            }
         }
     };
     // Session-changing requests are recorded with the authenticated peer,
     // whatever their outcome. Input bytes are never part of the record.
-    let audited = cluster::audit::action(&request);
+    let audited = request.as_ref().and_then(cluster::audit::action);
     let audit = |outcome| {
         if let Some(action) = &audited {
             state.audit.record(&peer_fp, action, outcome);
         }
     };
-    if let Err(response) = authorize_remote_request_with_source(&request, &control_source) {
-        audit(cluster::audit::Outcome::Refused);
-        let response = serde_json::to_vec(&response).unwrap_or_else(|_| b"null".to_vec());
-        return send_encrypted_response(stream, opened, &response);
+    if let Some(request) = request.as_ref() {
+        if let Err(response) = authorize_remote_request_with_source(request, &control_source) {
+            audit(cluster::audit::Outcome::Refused);
+            let response = serde_json::to_vec(&response).unwrap_or_else(|_| b"null".to_vec());
+            return send_encrypted_response(stream, opened, &response);
+        }
     }
-    if let Some(bytes) = remote_input_bytes(&request) {
+    if let Some(bytes) = request.as_ref().and_then(remote_input_bytes) {
         if !state.limiter.allow_remote_input(&peer_fp, bytes) {
             audit(cluster::audit::Outcome::Limited);
             let response =
@@ -2539,7 +2632,7 @@ fn handle_admitted_request(
     };
     // A granted leave revokes the caller, so only the check before dispatch
     // applies to it.
-    let leaving = matches!(request, Request::ClusterLeave);
+    let leaving = matches!(request, Some(Request::ClusterLeave));
     let payload = opened.payload.clone();
     let peer_static = opened.peer_static.clone();
     let dispatch_worker = dispatch.clone();

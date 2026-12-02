@@ -1,0 +1,735 @@
+use super::*;
+use crate::terminal::line_input::LineInput;
+use crate::workspace::Session;
+use gpui::{px, Modifiers, TestAppContext, VisualTestContext};
+use remuda_core::{
+    protocol::{Request as DaemonRequest, Response},
+    workspace::inbox::InboxOp,
+};
+use serde_json::json;
+use std::{io, sync::Mutex};
+
+struct Fixture {
+    requests: Arc<Mutex<Vec<InboxOp>>>,
+    message: serde_json::Value,
+}
+
+impl Inbox for Fixture {
+    fn supports(&self, selection: &Selection) -> bool {
+        selection.peer.is_none()
+    }
+
+    fn request(&self, request: InboxOp) -> io::Result<Response> {
+        self.requests.lock().unwrap().push(request.clone());
+        let response = match request {
+            InboxOp::List {
+                after_seq: Some(10),
+                ..
+            } => json!({ "messages": [] }),
+            InboxOp::List { .. } | InboxOp::Archive { .. } => {
+                json!({ "messages": [self.message.clone()], "next_after_seq": 10 })
+            }
+            InboxOp::Open { .. } => {
+                let mut message = self.message.clone();
+                message["is_read"] = json!(true);
+                message
+            }
+            InboxOp::Reply { .. } => return Ok(Response::Uncertain),
+            InboxOp::Send { .. }
+            | InboxOp::SendMany { .. }
+            | InboxOp::ReplyAll { .. }
+            | InboxOp::Forward { .. } => json!({ "message_id": "sent" }),
+        };
+        Ok(Response::Value(response.to_string()))
+    }
+}
+
+fn gui_for(window: &mut Window, cx: &mut Context<LocalGui>, row: Session) -> LocalGui {
+    let mut gui = LocalGui::new();
+    gui.catalog_state.sessions.replace(vec![row.clone()]);
+    gui.preview_refresh.select(&Selection {
+        peer: None,
+        name: "unused".into(),
+        instance: "unused".into(),
+    });
+    gui.preview_refresh.start_now().unwrap();
+    gui.preview_refresh.invalidate();
+    gui.select_session(None, row);
+    let editor = LineInput::with_history(Default::default(), gui.platform.composer, window, cx);
+    editor.insert("terminal draft", window, cx);
+    gui.line_input = Some(editor);
+    gui
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let button = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(button.center(), Modifiers::none());
+}
+
+fn state(gui: &LocalGui) -> &Conversation {
+    &gui.conversation.drafts[gui.selection.as_ref().unwrap()]
+}
+
+fn wait_for(
+    view: &Entity<LocalGui>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&LocalGui) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if view.read_with(cx, |gui, _| ready(gui)) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "conversation action timed out");
+        std::thread::sleep(Duration::from_millis(10));
+        view.update_in(cx, |gui, window, cx| {
+            gui.tick_conversation(window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+}
+
+fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
+    view.update_in(cx, |gui, window, cx| {
+        state(gui)
+            .editor
+            .update(cx, |editor, cx| editor.set_value(value, window, cx));
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "archived",
+                "thread_id": "archived",
+                "from": {"alias": "finished-agent", "kind": "agent"},
+                "subject": "Finished task",
+                "created_at": "2026-12-02T20:00:42+09:00",
+                "text": "Saved result",
+                "is_read": false,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "mailbox-archive");
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .archive
+            .as_ref()
+            .is_some_and(|state| state.timeline.page.is_some())
+    });
+    click(cx, "conversation-open-archived");
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .archive
+            .as_ref()
+            .and_then(|state| state.timeline.opened.as_ref())
+            .is_some_and(|message| message.is_read)
+    });
+    assert!(cx.debug_bounds("conversation-draft").is_none());
+    assert!(cx.debug_bounds("conversation-reply").is_none());
+    click(cx, "conversation-show-thread");
+    wait_for(&view, cx, |gui| {
+        let timeline = &gui.conversation.archive.as_ref().unwrap().timeline;
+        timeline.thread_id.as_deref() == Some("archived") && timeline.page.is_some()
+    });
+    click(cx, "conversation-back-from-thread");
+    assert!(view.read_with(cx, |gui, _| {
+        let timeline = &gui.conversation.archive.as_ref().unwrap().timeline;
+        timeline.thread_id.is_none() && timeline.opened.is_some()
+    }));
+    click(cx, "archive-back");
+    assert!(cx.debug_bounds("conversation-pane").is_none());
+    assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
+    assert!(matches!(
+        requests.lock().unwrap().as_slice(),
+        [InboxOp::Archive { .. }, InboxOp::Open { .. }, InboxOp::Archive { thread_id: Some(id), .. }] if id == "archived"
+    ));
+}
+
+#[gpui::test]
+fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
+    cx: &mut TestAppContext,
+) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.sessions.replace(vec![Session {
+            name: "butler".into(),
+            instance_id: Some("current-butler".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        }]);
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "archived", "thread_id": "archived",
+                "from": {"alias": "finished-agent", "kind": "agent"},
+                "subject": "Finished task", "created_at": "2026-12-02T20:00:42+09:00",
+                "text": "Saved result", "is_read": true,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "mailbox-archive");
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .archive
+            .as_ref()
+            .unwrap()
+            .timeline
+            .page
+            .is_some()
+    });
+    click(cx, "conversation-open-archived");
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .archive
+            .as_ref()
+            .unwrap()
+            .timeline
+            .opened
+            .is_some()
+    });
+    click(cx, "conversation-forward");
+    click(cx, "group-recipient-0-To");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        gui.conversation.archive.as_ref().unwrap().group.is_none()
+    });
+    assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|command| matches!(command,
+        InboxOp::Forward { message_id, recipients, text: None } if message_id == "archived"
+            && recipients.len() == 1 && recipients[0].session == "butler"
+            && recipients[0].instance_id == "current-butler")));
+}
+
+#[gpui::test]
+fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut TestAppContext) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("instance-one".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "incoming",
+                "thread_id": "original",
+                "in_reply_to": "original",
+                "from": {"alias": "agent", "kind": "agent"},
+                "subject": "Re: Inquiry",
+                "created_at": "2026-12-02 20:00:00",
+                "text": "Answer\n".repeat(100),
+                "is_read": false,
+            }),
+        });
+        #[cfg(unix)]
+        {
+            gui.live = Some(crate::terminal::live_session::LiveSession::scripted(
+                "printf 'remuda-input-v1\n'; while IFS= read -r value; do :; done",
+            ));
+        }
+        gui.line_submission.queued(b"terminal draft\r".to_vec());
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    assert!(cx.debug_bounds("preview").is_some());
+    let target = view.read_with(cx, |gui, _| gui.selection.clone().unwrap());
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    click(cx, "conversation-newer");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.cursors.last() == Some(&Some(10))
+    });
+    assert!(cx.debug_bounds("topic-original").is_none());
+    click(cx, "conversation-older");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.cursors.last() == Some(&None)
+    });
+    assert!(cx.debug_bounds("line-composer").is_none());
+    click(cx, "topic-original");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("original")
+            && state(gui).timeline.page.is_some()
+    });
+    view.update(cx, |gui, cx| {
+        state(gui).timeline.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "conversation-open-incoming");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .opened
+            .as_ref()
+            .is_some_and(|message| message.is_read)
+    });
+    click(cx, "thread-reply-incoming");
+    set_draft(&view, cx, "답장 draft");
+    let position = view.update(cx, |gui, _| {
+        let scroll = &state(gui).timeline.scroll;
+        scroll.set_offset(gpui::point(px(0.), px(-40.)));
+        scroll.offset()
+    });
+    assert!(position.y < px(0.));
+    click(cx, "session-mode-terminal");
+    assert!(cx.debug_bounds("line-composer").is_some());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.selection.as_ref(), Some(&target));
+        assert!(gui.live.is_none());
+        assert!(gui.live_notice.unwrap().contains("unconfirmed"));
+        assert_eq!(
+            gui.line_input.as_ref().unwrap().bytes(app).unwrap(),
+            b"terminal draft\r"
+        );
+    });
+    click(cx, "session-mode-conversation");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.selection.as_ref(), Some(&target));
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft");
+        assert_eq!(state(gui).timeline.scroll.offset(), position);
+    });
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| state(gui).unconfirmed);
+    click(cx, "conversation-send");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft")
+    });
+    let requests = requests.lock().unwrap();
+    let replies = requests
+        .iter()
+        .filter(|op| matches!(op, InboxOp::Reply { .. }))
+        .collect::<Vec<_>>();
+    assert!(matches!(replies.as_slice(), [InboxOp::Reply {
+        session, instance_id, message_id, text, node: None
+    }] if session == "agent" && instance_id == "instance-one" && message_id == "incoming" && text == "답장 draft"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires an isolated default daemon running the Butler mailbox fixture"]
+fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
+    assert!(std::env::var_os("REMUDA_GUI_INBOX_ACCEPTANCE").is_some());
+    let socket = remuda::daemon::socket_path("default");
+    let request = |request| {
+        remuda::connection::local::request_with_timeout(&socket, &request, Duration::from_secs(2))
+            .unwrap()
+    };
+    let Response::Sessions(rows) = request(DaemonRequest::List) else {
+        panic!("fixture daemon not available");
+    };
+    let row = crate::workspace::session::session_rows(rows, None)
+        .into_iter()
+        .find(|session| session.name == "butler" && session.alive)
+        .unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| gui_for(window, cx, row));
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    set_draft(&view, cx, "실제 결재 요청");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .is_some_and(|page| page.messages.len() == 1)
+    });
+    let original = view.read_with(cx, |gui, _| {
+        state(gui).timeline.page.as_ref().unwrap().messages[0]
+            .message_id
+            .clone()
+    });
+    assert!(matches!(
+        request(DaemonRequest::SendLine {
+            name: "butler".into(),
+            text: format!("probe {original}")
+        }),
+        Response::Ok
+    ));
+    let answer = "registered session answer";
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|message| message.text == answer)
+    });
+    let reply = view.read_with(cx, |gui, _| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.text == answer)
+            .unwrap()
+            .message_id
+            .clone()
+    });
+    click(cx, Box::leak(format!("topic-{original}").into_boxed_str()));
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some(original.as_str())
+            && state(gui).timeline.page.is_some()
+    });
+    click(
+        cx,
+        Box::leak(format!("conversation-open-{reply}").into_boxed_str()),
+    );
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.opened.as_ref().is_some_and(|message| {
+            message.is_read && message.text.contains("registered session answer")
+        })
+    });
+    click(
+        cx,
+        Box::leak(format!("thread-reply-{reply}").into_boxed_str()),
+    );
+    set_draft(&view, cx, "확인했습니다");
+    click(cx, "session-mode-terminal");
+    assert!(cx.debug_bounds("line-composer").is_some());
+    click(cx, "session-mode-conversation");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "확인했습니다");
+        assert_eq!(
+            gui.line_input.as_ref().unwrap().bytes(app).unwrap(),
+            b"terminal draft\r"
+        );
+    });
+    click(cx, "conversation-send");
+    let follow_up = "확인했습니다";
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|message| message.text == follow_up)
+    });
+    let sent = view.read_with(cx, |gui, _| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.text == follow_up)
+            .unwrap()
+            .message_id
+            .clone()
+    });
+    let Response::Value(opened) = request(DaemonRequest::LocalOperatorInbox(InboxOp::Open {
+        message_id: sent,
+    })) else {
+        panic!("typed inbox did not return the follow-up");
+    };
+    let message: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    assert_eq!(message["in_reply_to"], reply);
+    assert_eq!(message["thread_id"], original);
+    assert_eq!(message["text"], "확인했습니다");
+}
+
+#[gpui::test]
+fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.phone = crate::workspace::phone::PhoneNavigation::paired();
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1080.), px(780.)));
+    assert!(cx.debug_bounds("session-drawer-toggle").is_none());
+    assert!(cx.debug_bounds("preview").is_some());
+    cx.simulate_resize(gpui::size(px(874.), px(402.)));
+    assert!(cx.debug_bounds("session-drawer-toggle").is_some());
+    assert!(cx.debug_bounds("preview").is_none());
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+}
+
+/// The inbox connection is a stand-in. VFS reading and the shared Browser are real.
+#[gpui::test]
+#[ignore = "requires an isolated VFS cluster state"]
+fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppContext) {
+    use crate::{
+        platform::WorkspacePlatform,
+        workspace::{
+            catalog::{DisconnectedCatalog, PeerSessions},
+            node_operations::{NodeOperations, NodeTarget},
+            phone::PhoneNavigation,
+            Peer,
+        },
+    };
+    use remuda_core::protocol::NodeMetrics;
+
+    struct PhoneInbox(Arc<Mutex<Vec<InboxOp>>>);
+
+    impl Inbox for PhoneInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            let mut requests = self.0.lock().unwrap();
+            let sent = requests.iter().any(|op| matches!(op, InboxOp::Send { .. }));
+            let mut message = json!({
+                "message_id": "peer-answer",
+                "thread_id": "thread-root",
+                "in_reply_to": "thread-root",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Re: Design",
+                "created_at": "2026-12-02 20:00:00",
+                "text": format!("See [the plan](remuda:///phone/plan.md).\n{}", "Detail\n".repeat(100)),
+                "is_read": false,
+            });
+            let reply = match &request {
+                InboxOp::List { .. } if sent => json!({ "messages": [message] }),
+                InboxOp::List { .. } => json!({ "messages": [] }),
+                InboxOp::Open { .. } => {
+                    message["is_read"] = json!(true);
+                    message
+                }
+                _ => json!({ "message_id": "thread-root" }),
+            };
+            requests.push(request);
+            Ok(Response::Value(reply.to_string()))
+        }
+    }
+
+    struct NodeSample;
+    impl NodeOperations for NodeSample {
+        fn can_force_close(&self, _: &NodeTarget) -> bool {
+            false
+        }
+        fn force_close(&self, _: NodeTarget, _: String, _: String) -> io::Result<Response> {
+            unreachable!("acceptance fixture only reads node status")
+        }
+        fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {
+            assert!(target == NodeTarget::Peer("peer-node".into()));
+            Ok(Some(NodeMetrics {
+                age_ms: 0,
+                cpu_percent: Some(17),
+                memory: None,
+                system_disk: None,
+                daemon_version: Some("test-paired-daemon".into()),
+                cli_version: Some("test-cli".into()),
+                host_inventory_in_temp: None,
+                host_sockets_in_temp: None,
+            }))
+        }
+    }
+
+    assert!(std::env::var_os("REMUDA_GUI_PHONE_ACCEPTANCE").is_some());
+    remuda::drive::store::VfsStore::open_default()
+        .unwrap()
+        .put(
+            "phone/plan.md",
+            b"# Shared plan\n\nDecisions for the next run.",
+            1,
+            "fixture",
+        )
+        .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut gui = LocalGui::with_platform(WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        }));
+        gui.catalog = Box::new(DisconnectedCatalog);
+        gui.phone = PhoneNavigation::paired();
+        gui.node_operations = Some(Arc::new(NodeSample));
+        gui.conversation = WorkspaceConversation::with_inbox(PhoneInbox(Arc::clone(&requests)));
+        let focus = cx.focus_handle();
+        gui.live_focus = Some(focus.clone());
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        let session = |id: &str| Session {
+            name: "worker".into(),
+            instance_id: Some(id.into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        gui.catalog_state
+            .sessions
+            .replace(vec![session("local-instance")]);
+        gui.catalog_state.peers = vec![Peer {
+            fingerprint: "peer-node".into(),
+            label: "Peer node".into(),
+            admitted: true,
+        }];
+        let mut peer = PeerSessions::default();
+        peer.observe_rows(Ok::<_, ()>(vec![session("remote-instance")]))
+            .unwrap();
+        peer.status.state = crate::workspace::cluster_status::Reachability::Reachable;
+        gui.catalog_state
+            .remote_sessions
+            .insert("peer-node".into(), peer);
+        gui.catalog_state.pause_peer_worker();
+        gui.preview_refresh.select(&Selection {
+            peer: None,
+            name: "unused".into(),
+            instance: "unused".into(),
+        });
+        gui.preview_refresh.start_now().unwrap();
+        gui.preview_refresh.invalidate();
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    assert!(cx.debug_bounds("session-sidebar").is_some());
+    click(cx, "node-peer-0");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert!(cx.debug_bounds("selected-node-status").is_some());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !view.read_with(cx, |gui, _| {
+        gui.selected_node_status
+            .details_for(&NodeTarget::Peer("peer-node".into()))
+            .version_lines()
+            .iter()
+            .any(|line| line.contains("test-paired-daemon"))
+    }) {
+        assert!(Instant::now() < deadline, "node sample did not arrive");
+        view.update_in(cx, |gui, window, cx| gui.tick(window, cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    click(cx, "session-drawer-toggle");
+    assert!(cx.debug_bounds("session-0").is_some());
+    click(cx, "peer-session-0-0");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    assert!(cx.debug_bounds("preview").is_none());
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    set_draft(&view, cx, "Create a plan");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .is_some_and(|page| !page.messages.is_empty())
+    });
+    click(cx, "conversation-open-peer-answer");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .opened
+            .as_ref()
+            .is_some_and(|message| message.is_read)
+    });
+    click(cx, "conversation-reply");
+    set_draft(&view, cx, "Proceed with the plan");
+    let position = view.update(cx, |gui, _| {
+        state(gui)
+            .timeline
+            .scroll
+            .set_offset(gpui::point(px(0.), px(-12.)));
+        state(gui).timeline.scroll.offset()
+    });
+    assert!(position.y < px(0.));
+    click(cx, "conversation-document-0");
+    wait_for_layout(&view, cx, "browser-document-body");
+    click(cx, "local-conversation-tab");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Proceed with the plan"
+        );
+        assert_eq!(state(gui).timeline.scroll.offset(), position);
+        assert_eq!(
+            state(gui).timeline.opened.as_ref().unwrap().message_id,
+            "peer-answer"
+        );
+    });
+
+    click(cx, "session-drawer-toggle");
+    click(cx, "local-drive-tab");
+    wait_for_layout(&view, cx, "drive:remuda:///phone");
+    click(cx, "drive:remuda:///phone");
+    wait_for_layout(&view, cx, "drive:remuda:///phone/plan.md");
+    click(cx, "drive:remuda:///phone/plan.md");
+    wait_for_layout(&view, cx, "browser-document-body");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    click(cx, "local-conversation-tab");
+
+    click(cx, "local-terminal-tab");
+    assert!(cx.debug_bounds("preview").is_some());
+    click(cx, "local-conversation-tab");
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Message sent")
+    });
+    let requests = requests.lock().unwrap();
+    assert!(requests.iter().any(|command| matches!(command, InboxOp::List {
+        session, instance_id, node, ..
+    } if node.as_deref() == Some("peer-node") && session == "worker" && instance_id == "remote-instance")));
+    assert!(requests.iter().any(|command| matches!(command, InboxOp::Reply {
+        instance_id, message_id, text, node, ..
+    } if node.as_deref() == Some("peer-node") && instance_id == "remote-instance" && message_id == "peer-answer" && text == "Proceed with the plan")));
+}
+
+fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector: &'static str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.debug_bounds(selector).is_none() {
+        assert!(Instant::now() < deadline, "missing {selector}");
+        view.update_in(cx, |gui, window, cx| {
+            gui.tick(window, cx);
+            cx.notify();
+        });
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

@@ -4,6 +4,7 @@ use crate::widgets::FullName;
 use crate::workspace::worker::STALE_HELPER;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, Tab, Tabs, Toggle};
 
 fn render_node_metric(
@@ -306,6 +307,9 @@ impl LocalGui {
                 self.move_tree(&key.key);
                 if matches!(self.focused_row, TreeRow::Node(_)) {
                     self.open_node_details(cx);
+                    if key.key == "enter" {
+                        self.phone.close();
+                    }
                 } else {
                     self.node_details_requested = false;
                 }
@@ -389,6 +393,7 @@ impl LocalGui {
     }
 
     fn open_node_details(&mut self, cx: &mut Context<Self>) {
+        self.conversation.archive_visible = false;
         self.node_details_requested = true;
         if let Some(documents) = &self.documents {
             documents.update(cx, |docs, cx| docs.select_terminal(cx));
@@ -657,6 +662,7 @@ impl LocalGui {
                         }
                         this.focused_row = TreeRow::Node(fp.clone());
                         this.open_node_details(cx);
+                        this.phone.close();
                         if !filtering {
                             this.set_expanded(fp.clone(), !this.is_expanded(fp.as_deref()));
                         }
@@ -874,7 +880,9 @@ impl Render for LocalGui {
         let visible = self.platform.viewport(window);
         let visible_height = visible.size.height;
         let width = f32::from(viewport.width);
-        let narrow = width < 700.;
+        let compact = self.phone.compact(window);
+        let drawer_visible = self.phone.visible(compact);
+        let narrow = compact || width < 700.;
         let touch_dividers = self.platform.touch_dividers;
         let sidebar_divider = if touch_dividers { 20. } else { 5. };
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
@@ -968,7 +976,7 @@ impl Render for LocalGui {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(sidebar_theme().panel))
+            .bg(rgb(sidebar_theme().browser_sidebar))
             .text_color(rgb(sidebar_theme().fg))
             .p_3()
             .track_focus(&focus)
@@ -983,7 +991,7 @@ impl Render for LocalGui {
         let open_terminal_link = docs.as_ref().map(|docs| {
             browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
         });
-        let workspace_wide = browser::Browser::wide(window);
+        let workspace_wide = !compact && browser::Browser::wide(window);
         let document_selected = docs
             .as_ref()
             .is_some_and(|docs| docs.read(cx).showing_document());
@@ -1044,6 +1052,17 @@ impl Render for LocalGui {
             .content_tabs_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
+        let showing_conversation = self.showing_conversation(window);
+        let showing_archive = self.conversation.archive_visible;
+        let conversation_available = self.conversation.supports(self.selection.as_ref());
+        let session_mode =
+            (!showing_archive && conversation_available && (workspace_wide || docs.is_none()))
+                .then(|| {
+                    self.conversation
+                        .controls
+                        .get_or_insert_with(|| cx.focus_handle())
+                        .clone()
+                });
         let content_tabs = docs.as_ref().filter(|_| !workspace_wide).map(|docs| {
             let unread = docs.read(cx).unseen_document();
             div().flex().gap_2().px_3().py_1().child(
@@ -1055,12 +1074,15 @@ impl Render for LocalGui {
                         tab(
                             "local-terminal-tab",
                             "Terminal",
-                            !document_selected,
+                            !showing_conversation && !document_selected,
                             gpui_kit::assets::IconName::Terminal,
                             theme(),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.node_details_requested = false;
+                            if this.showing_conversation(window) {
+                                this.select_conversation(false, window, cx);
+                            }
                             if let Some(docs) = &this.documents {
                                 docs.update(cx, |docs, cx| docs.select_terminal(cx));
                             }
@@ -1068,6 +1090,22 @@ impl Render for LocalGui {
                             cx.notify();
                         })),
                     )
+                    .when(conversation_available, |tabs| {
+                        tabs.child(
+                            tab(
+                                "local-conversation-tab",
+                                "Conversation",
+                                showing_conversation && !showing_archive && !document_selected,
+                                gpui_kit::assets::IconName::MessageSquare,
+                                theme(),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_conversation(true, window, cx);
+                                },
+                            )),
+                        )
+                    })
                     .child(
                         tab(
                             "local-document-tab",
@@ -1100,7 +1138,7 @@ impl Render for LocalGui {
             .when(narrow, |root| root.flex_col())
             .bg(rgb(theme().bg))
             .text_color(rgb(theme().fg))
-            .when_some(self.platform.font_family, |root, font| root.font_family(font))
+            .when_some(self.platform.font_family, |root, _| root.font_family(".SystemUIFont"))
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.session_menu.take().is_some() {
@@ -1135,7 +1173,28 @@ impl Render for LocalGui {
                     }
                 }),
             )
-            .child(
+            .when(compact, |root| {
+                root.child(
+                    div().flex_none().px_3().pt_1().child(
+                        action_button(
+                            "session-drawer-toggle",
+                            if drawer_visible { "Hide Sidebar" } else { "Sessions & Drive" },
+                            drawer_visible,
+                        )
+                        .min_h(px(42.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.phone.toggle() {
+                                window.dismiss_virtual_keyboard();
+                                if let Some(focus) = &this.tree_focus {
+                                    focus.focus(window, cx);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                    )
+                )
+            })
+            .when(drawer_visible, |root| root.child(
                 tree.when(docs.is_some(), |tree| {
                     tree.child(
                         Tabs::new("local-sidebar-tabs")
@@ -1180,11 +1239,13 @@ impl Render for LocalGui {
                                     .flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
-                                        "Sessions"
-                                    } else {
-                                        "Cluster"
-                                    }))
+                                    .when(docs.is_none() || !self.catalog_state.peers.is_empty(), |label| {
+                                        label.child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
+                                            "Sessions"
+                                        } else {
+                                            "Cluster"
+                                        }))
+                                    })
                                     .when(!self.catalog_state.peers.is_empty(), |d| {
                                         d.child(
                                             div()
@@ -1195,6 +1256,12 @@ impl Render for LocalGui {
                                         )
                                     }),
                             )
+                            .when(self.conversation.has_inbox(), |header| {
+                                header.child(action_button("mailbox-archive", "Archive", showing_archive)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.select_archive(window, cx);
+                                    })))
+                            })
                             .child(
                                 browser::icon_button(
                                     "refresh",
@@ -1221,7 +1288,9 @@ impl Render for LocalGui {
                             .gap_1()
                             .pb_2()
                             .child(
-                                button("tree-find", "Find /", self.search.is_some()).on_click(
+                                browser::icon_button("tree-find", IconName::Search, "Find a session")
+                                    .when(self.search.is_some(), |button| button.bg(rgb(sidebar_theme().selected)))
+                                    .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         if this.search.is_some() {
                                             this.search = None;
@@ -1233,14 +1302,14 @@ impl Render for LocalGui {
                                 ),
                             )
                             .child(
-                                button("tree-theme", crate::theme::preference().label(), false)
+                                browser::icon_button("tree-theme", IconName::SunMoon, crate::theme::preference().label())
                                     .on_click(|_, _, cx| {
                                         crate::theme::cycle();
                                         cx.refresh_windows();
                                     }),
                             )
                             .child(
-                                sidebar_toggle("tree-filter", "Attention !", filtered)
+                                sidebar_toggle("tree-filter", IconName::CircleAlert, "Attention filter", filtered)
                                     .track_focus(&attention_focus)
                                     .on_change({
                                         let activate = cx.listener(|this, pressed: &bool, window, cx| {
@@ -1254,7 +1323,7 @@ impl Render for LocalGui {
                                     }),
                             )
                             .child(
-                                sidebar_toggle("tree-help", "Keys ?", show_help)
+                                sidebar_toggle("tree-help", IconName::Keyboard, "Keyboard shortcuts", show_help)
                                     .track_focus(&keys_focus)
                                     .on_change({
                                         let activate = cx.listener(|this, pressed: &bool, window, cx| {
@@ -1352,7 +1421,7 @@ impl Render for LocalGui {
                         ))
                     })
                 }),
-            )
+            ))
             .when(!narrow, |root| {
                 root.child(
                     div()
@@ -1425,7 +1494,48 @@ impl Render for LocalGui {
                                         .flex()
                                         .flex_col()
                                         .p_4()
-                                        .child(
+                                        .when_some(session_mode, |pane, focus| {
+                                            pane.child(
+                                                Tabs::new("session-mode")
+                                                    .track_focus(&focus)
+                                                    .flex()
+                                                    .w(px(280.))
+                                                    .gap_1()
+                                                    .pb_2()
+                                                    .child(
+                                                        tab("session-mode-terminal", "Terminal", !showing_conversation,
+                                                            gpui_kit::assets::IconName::Terminal, theme())
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.select_conversation(false, window, cx);
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        tab("session-mode-conversation", "Conversation", showing_conversation,
+                                                            gpui_kit::assets::IconName::MessageSquare, theme())
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.select_conversation(true, window, cx);
+                                                            })),
+                                                    ),
+                                            )
+                                        })
+                                        .when(showing_conversation, |pane| {
+                                            let thread = self.active_thread_subject();
+                                            pane.child(div().flex().items_start().justify_between().gap_2().py_1()
+                                                .child(div().flex().flex_col().min_w_0()
+                                                    .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).truncate()
+                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else { title.clone() })))
+                                                    .when(thread.is_some(), |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
+                                                .when(showing_archive, |header| header.child(
+                                                    action_button("archive-back", "Back", false)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.conversation.archive_visible = false;
+                                                            cx.notify();
+                                                        })),
+                                                )))
+                                                .child(self.conversation_pane(&title, width >= 1200. && !split, cx))
+                                        })
+                                        .when(!showing_conversation, |pane| {
+                                            pane.child(
                                             div()
                                                 .flex()
                                                 .items_start()
@@ -1527,9 +1637,11 @@ impl Render for LocalGui {
                                                             .track_focus(&session_action_focus)
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
-                                                                    this.attach_input(
-                                                                        window, cx, true,
-                                                                    )
+                                                                    if this.line_input.is_some() {
+                                                                        this.focus_terminal_input(window, cx);
+                                                                    } else {
+                                                                        this.attach_input(window, cx, true);
+                                                                    }
                                                                 },
                                                             )),
                                                     )
@@ -1600,7 +1712,8 @@ impl Render for LocalGui {
                                                 .when_some(self.line_input.as_ref(), |d, editor| {
                                                     d.child(composer::view(editor, cx))
                                                 }),
-                                        ),
+                                        )
+                                        }),
                                 )
                             })
                             .when(split, |d| {
@@ -1691,7 +1804,11 @@ fn tab(
         .child(text)
 }
 
-fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bool) -> Button {
+pub(super) fn action_button(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    emphasized: bool,
+) -> Button {
     let id = id.into();
     Button::new(id.clone())
         .debug_selector(move || id.to_string())
@@ -1713,12 +1830,14 @@ fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bo
             d.bg(rgb(theme().control_hover))
                 .text_color(rgb(theme().on_control))
         })
-        .child(text)
+        .child(text.into())
 }
 
-fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle {
+fn sidebar_toggle(id: &'static str, icon: IconName, label: &'static str, pressed: bool) -> Toggle {
     Toggle::new(id)
         .debug_selector(move || id.into())
+        .accessibility_label(label)
+        .tooltip(move |_, cx| cx.new(|_| FullName(label.into())).into())
         .pressed(pressed)
         .styles(|styles| styles.pressed(|style| style.bg(rgb(sidebar_theme().selected))))
         .flex_none()
@@ -1735,27 +1854,7 @@ fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle
             d.bg(rgb(sidebar_theme().control_hover))
                 .text_color(rgb(sidebar_theme().on_control))
         })
-        .child(text)
-}
-
-fn button(id: &'static str, text: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex_none()
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .text_xs()
-        .bg(rgb(if active {
-            sidebar_theme().selected
-        } else {
-            sidebar_theme().surface
-        }))
-        .text_color(rgb(sidebar_theme().fg))
-        .cursor_pointer()
-        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
-        .child(text)
+        .child(icon)
 }
 
 #[cfg(test)]

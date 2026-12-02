@@ -206,6 +206,8 @@ pub enum Request {
         source: String,
         envelope: String,
     },
+    /// Local human operator inbox. The daemon derives the caller from IPC.
+    LocalOperatorInbox(crate::workspace::inbox::InboxOp),
     WorkspaceDocument(WorkspaceDocumentOp),
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {

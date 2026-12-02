@@ -3529,6 +3529,435 @@ fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
     ipad_operator_standby_case(false, true);
 }
 
+const INBOX_TEST_OWNER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+fn write_private_cluster_file(node: &Node, file: &str, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = node.state.join("remuda/cluster").join(file);
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+struct PairedInboxFixture {
+    primary: Node,
+    standby: Node,
+    home: Node,
+    profile: remuda::cluster::operator::pairing::PairedProfile,
+    device: snow::Keypair,
+}
+
+impl PairedInboxFixture {
+    fn start(home: Node) -> Self {
+        use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
+        use remuda::cluster::operator::pairing::PairedProfile;
+        use remuda_core::WallClock;
+
+        let primary = Node::start("inbox-issuer");
+        let standby = Node::start("inbox-standby");
+        admit_nodes(&[&primary, &standby, &home]);
+        let primary_listener = Listener::start(&primary);
+        let standby_listener = Listener::start(&standby);
+        let home_listener = Listener::start(&home);
+        point_client_at(&primary, &standby, &standby_listener);
+        point_client_at(&primary, &home, &home_listener);
+        point_client_at(&standby, &home, &home_listener);
+        write_private_cluster_file(&standby, "operator-grant-writer", &primary.public);
+        let invited = primary
+            .command()
+            .args([
+                "cluster",
+                "invite",
+                "--standby",
+                &standby.fingerprint(),
+                "--addr",
+                &primary_listener.address.to_string(),
+                "--terminal",
+                "--documents",
+            ])
+            .output()
+            .unwrap();
+        assert!(invited.status.success(), "{invited:?}");
+        let invite =
+            OperatorJoinLine::decode(std::str::from_utf8(&invited.stdout).unwrap().trim()).unwrap();
+        let device = browser_test_key();
+        let key = &device.private;
+        let lease = join::pair_operator(
+            &invite,
+            &primary.fingerprint(),
+            key,
+            SystemWallClock::new().unix_seconds() as i64,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(lease.terminal_input && lease.documents);
+        let profile = PairedProfile {
+            address: primary_listener.address,
+            issuer: primary.fingerprint(),
+            issuer_key: primary.public.as_slice().try_into().unwrap(),
+            standby: Some(lease.clone()),
+            standby_fingerprint: Some(standby.fingerprint()),
+        };
+        Self {
+            primary,
+            standby,
+            home,
+            profile,
+            device,
+        }
+    }
+
+    fn allow_routes(&self) {
+        let device = encoding::fingerprint(&self.device.public);
+        let home = self.home.fingerprint();
+        let routes = serde_json::to_vec(&serde_json::json!({"routes": {device: home}})).unwrap();
+        write_private_cluster_file(&self.primary, "operator-inbox.json", &routes);
+        write_private_cluster_file(&self.standby, "operator-inbox.json", &routes);
+    }
+
+    fn allow_gateways(&self, gateways: Vec<String>) {
+        let device = encoding::fingerprint(&self.device.public);
+        let grant = serde_json::to_vec(&serde_json::json!({
+            "mailboxes": {device: {"mailbox_id": INBOX_TEST_OWNER, "gateways": gateways}}
+        }))
+        .unwrap();
+        write_private_cluster_file(&self.home, "operator-inbox.json", &grant);
+    }
+
+    fn client(&self, address: SocketAddr) -> remuda::cluster::operator::pairing::PairedConnection {
+        use remuda::cluster::operator::pairing::PairedConnection;
+        let key = self.device.private.clone();
+        PairedConnection::new(
+            self.profile_at(address),
+            Arc::new(SystemWallClock::new()),
+            move || Ok(Zeroizing::new(key.clone())),
+        )
+    }
+
+    fn profile_at(&self, address: SocketAddr) -> remuda::cluster::operator::pairing::PairedProfile {
+        remuda::cluster::operator::pairing::PairedProfile {
+            address,
+            issuer: self.profile.issuer.clone(),
+            issuer_key: self.profile.issuer_key,
+            standby: self.profile.standby.clone(),
+            standby_fingerprint: self.profile.standby_fingerprint.clone(),
+        }
+    }
+}
+
+#[test]
+fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
+    use remuda::cluster::operator::pairing::PairedConnection;
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let mut fixture = PairedInboxFixture::start(Node::start("inbox-home"));
+    let client = fixture.client(fixture.profile.address);
+    let unknown = PairedConnection::new(
+        fixture.profile_at(fixture.profile.address),
+        Arc::new(SystemWallClock::new()),
+        move || Ok(zeroize::Zeroizing::new(browser_test_key().private)),
+    );
+    let source = fixture.home.fingerprint();
+    let operation = InboxOp::List {
+        node: None,
+        session: "butler".into(),
+        instance_id: "exact-instance".into(),
+        after_seq: Some(7),
+    };
+    let list =
+        |client: &PairedConnection, target: &str| client.inbox_request(target, &operation, None);
+    let denied = |result: std::io::Result<Response>| {
+        assert!(
+            matches!(&result, Ok(Response::Error(reason)) if reason.contains("operator inbox access denied")),
+            "{result:?}"
+        );
+    };
+    denied(list(&client, &source));
+
+    fixture.allow_routes();
+    denied(list(&client, &source));
+    let installed = fixture
+        .home
+        .command()
+        .args([
+            "-e",
+            r#"
+        remuda._butler_paired_inbox = function(request, mailbox_id)
+            assert(remuda.caller().kind == "paired_inbox")
+            assert(request.kind == "list" and request.session == "butler")
+            assert(request.instance_id == "exact-instance")
+            assert(mailbox_id == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            if request.after_seq == 8 then return { body = string.rep("x", 70 * 1024) } end
+            assert(request.after_seq == 7)
+            return { thread_id = "authorized-home-only" }
+        end
+    "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    fixture.allow_gateways(vec![fixture.standby.fingerprint()]);
+    // The issuer is still available. Its denial does not fall through to standby.
+    denied(list(&client, &source));
+    fixture.allow_gateways(vec![
+        fixture.primary.fingerprint(),
+        fixture.standby.fingerprint(),
+    ]);
+    let expected = Response::Value(r#"{"thread_id":"authorized-home-only"}"#.into());
+    assert_eq!(list(&client, &source).unwrap(), expected);
+    denied(list(&client, &fixture.standby.fingerprint()));
+    denied(list(&unknown, &source));
+    fixture.primary.stop_daemon();
+    assert_eq!(list(&client, &source).unwrap(), expected);
+    let large = client
+        .inbox_request(
+            &source,
+            &InboxOp::List {
+                node: None,
+                session: "butler".into(),
+                instance_id: "exact-instance".into(),
+                after_seq: Some(8),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        large,
+        Response::Value(format!(r#"{{"body":"{}"}}"#, "x".repeat(70 * 1024)))
+    );
+    write_private_cluster_file(&fixture.home, "operator-inbox.json", b"{}");
+    denied(list(&client, &source));
+    fixture.allow_gateways(vec![fixture.standby.fingerprint()]);
+    fixture.home.stop_daemon();
+    assert!(matches!(list(&client, &source), Err(error)
+        if error.kind() == std::io::ErrorKind::NotConnected));
+}
+
+fn drop_next_gateway_response(upstream: SocketAddr) -> (SocketAddr, std::thread::JoinHandle<()>) {
+    use std::net::Shutdown;
+
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap();
+    let loss = std::thread::spawn(move || {
+        let (mut client, _) = proxy.accept().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut gateway = TcpStream::connect(upstream).unwrap();
+        gateway
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        std::io::copy(&mut client, &mut gateway).unwrap();
+        gateway.shutdown(Shutdown::Write).unwrap();
+        let mut discarded = Vec::new();
+        gateway.read_to_end(&mut discarded).unwrap();
+        assert!(discarded.starts_with(b"HTTP/1.1 200 "));
+        // Drop the generated reply before the client observes any authenticated acknowledgment.
+    });
+    (address, loss)
+}
+
+fn assert_paired_write_rejections(
+    client: &remuda::cluster::operator::pairing::PairedConnection,
+    home: &str,
+    send: &impl Fn(&str) -> remuda_core::workspace::inbox::InboxOp,
+    valid_id: &str,
+) {
+    let oversized = "X".repeat(64 * 1024);
+    assert!(
+        matches!(client.inbox_request(home, &send(&oversized), Some(valid_id)),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    assert!(
+        matches!(client.inbox_request(home, &send("ignored"), None).unwrap(),
+        Response::Error(error) if error.contains("paired inbox writes require a request ID"))
+    );
+    assert!(
+        matches!(client.inbox_request(home, &send("ignored"), Some("x:y")).unwrap(),
+        Response::Error(error) if error.contains("invalid operator mail request ID"))
+    );
+}
+
+#[test]
+#[ignore = "requires the atomic Butler operator mail hook in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // The lost response, replay and delivery share one running mailbox.
+fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = Node::start_with_env(
+        "paired-mail-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    install_butler_mod(&home, &repo);
+    let command = format!(r#"'{}' -s '{}' butler"#, home.binary.display(), home.name);
+    let root = home.root.display();
+    let agent = serde_json::to_string(&format!(
+        r#"while IFS= read -r line; do
+            case "$line" in
+                'probe '*)
+                    mid="${{line#probe }}"
+                    {command} inbox "$mid" > '{root}/paired-original' 2>&1
+                    {command} reply "$mid" 'paired reply' > '{root}/paired-reply' 2>&1
+                    ;;
+            esac
+        done"#
+    ))
+    .unwrap();
+    eval_node(&home, &format!(
+        "remuda._butler_argv={{'sh','-c',{agent}}}; remuda._butler_skip_relay=true; remuda.exec('butler')"
+    ));
+    eval_node(
+        &home,
+        r#"
+        local hook = remuda._butler_paired_inbox
+        local notify = remuda._butler_notify
+        remuda._test_paired_send_ids = {}
+        remuda._test_paired_notice_ids = {}
+        remuda._butler_paired_inbox = function(request, mailbox)
+            local result = hook(request, mailbox)
+            if request.kind == 'send' then table.insert(remuda._test_paired_send_ids, result.message_id) end
+            return result
+        end
+        remuda._butler_notify = function(alias, text, id, ...)
+            table.insert(remuda._test_paired_notice_ids, id)
+            return notify(alias, text, id, ...)
+        end
+    "#,
+    );
+    let fixture = PairedInboxFixture::start(home);
+    fixture.allow_routes();
+    fixture.allow_gateways(vec![
+        fixture.primary.fingerprint(),
+        fixture.standby.fingerprint(),
+    ]);
+    let home = fixture.home.fingerprint();
+    let socket = remuda::daemon::socket_path_in(&fixture.home.runtime, &fixture.home.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let operation = |text: &str| InboxOp::Send {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        text: text.into(),
+        subject: None,
+    };
+    let json = |response| {
+        let Response::Value(value) = response else {
+            panic!("unexpected response: {response:?}")
+        };
+        serde_json::from_str::<serde_json::Value>(&value).unwrap()
+    };
+    let normal = fixture.client(fixture.profile.address);
+    let key = remuda::cluster::operator::pairing::PairedConnection::new_inbox_request_id().unwrap();
+    assert_paired_write_rejections(&normal, &home, &operation, &key);
+
+    let (address, loss) = drop_next_gateway_response(fixture.profile.address);
+    let client = fixture.client(address);
+    let body = "한 번만 전달되는 요청";
+    let outcome = json(
+        client
+            .inbox_request(&home, &operation(body), Some(&key))
+            .unwrap(),
+    );
+    loss.join().unwrap();
+    let id = outcome["message_id"].as_str().unwrap();
+    assert_eq!(
+        eval_node(
+            &fixture.home,
+            "return table.concat(remuda._test_paired_send_ids, ' ' )"
+        ),
+        format!("{id} {id}")
+    );
+    assert_eq!(
+        eval_node(
+            &fixture.home,
+            "return table.concat(remuda._test_paired_notice_ids, ' ' )"
+        ),
+        id
+    );
+    assert!(
+        matches!(normal.inbox_request(&home, &operation("different"), Some(&key)).unwrap(),
+        Response::Error(error) if error.contains("request ID already has different content"))
+    );
+
+    assert!(matches!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("probe {id}"),
+            }
+        ),
+        Ok(Response::Ok)
+    ));
+    let reply_path = fixture.home.root.join("paired-reply");
+    wait_for("registered session reply", Duration::from_secs(8), || {
+        fs::read_to_string(&reply_path).is_ok_and(|reply| !reply.trim().is_empty())
+    });
+    let original = fs::read_to_string(fixture.home.root.join("paired-original")).unwrap();
+    assert!(
+        original.contains(body) && original.contains(id),
+        "{original}"
+    );
+    let reply = fs::read_to_string(reply_path).unwrap();
+    assert!(reply.starts_with("queued "), "{reply}");
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    let opened = json(
+        normal
+            .inbox_request(
+                &home,
+                &InboxOp::Open {
+                    message_id: reply_id.into(),
+                },
+                None,
+            )
+            .unwrap(),
+    );
+    assert_eq!(opened["thread_id"], id);
+    assert_eq!(opened["in_reply_to"], id);
+    assert_eq!(opened["text"], "paired reply");
+    assert_eq!(opened["is_read"], true);
+    let follow_up = InboxOp::Reply {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        message_id: reply_id.into(),
+        text: "follow-up".into(),
+    };
+    let follow_up_id = Some("verifiable-press-2");
+    let first = normal
+        .inbox_request(&home, &follow_up, follow_up_id)
+        .unwrap();
+    let second = normal
+        .inbox_request(&home, &follow_up, follow_up_id)
+        .unwrap();
+    assert_eq!(first, second);
+    let follow_up = json(first);
+    assert!(follow_up["message_id"].is_string());
+    let list = InboxOp::List {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance,
+        after_seq: None,
+    };
+    let listed = json(normal.inbox_request(&home, &list, None).unwrap());
+    let rows = listed["messages"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["text"] == body).count(), 1);
+    let follow_up = rows
+        .iter()
+        .find(|row| row["message_id"] == follow_up["message_id"])
+        .unwrap();
+    assert_eq!(follow_up["thread_id"], id);
+    assert_eq!(follow_up["in_reply_to"], reply_id);
+}
+
 // Keep issuance, outage, the selected operation and the final revocation in one fixture.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 fn ipad_operator_standby_case(terminal: bool, documents: bool) {
@@ -3700,6 +4129,22 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     assert_eq!(acknowledged.terminal_input, terminal);
     assert_eq!(acknowledged.documents, documents);
     assert_eq!(&acknowledged.public_key, read_pin);
+    let read_only_status = (!terminal && !documents).then(|| {
+        let client_key = Zeroizing::new(key.to_vec());
+        let connection = PairedConnection::new(
+            PairedProfile {
+                address: primary_invite.issuer_addr,
+                issuer: primary_invite.issuer_fingerprint.clone(),
+                issuer_key: primary_invite.issuer_static_pubkey,
+                standby: Some(acknowledged.clone()),
+                standby_fingerprint: Some(standby.fingerprint()),
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(client_key.clone()),
+        );
+        assert_paired_node_sample(&connection, Some(&fingerprint));
+        connection
+    });
     let recovered_lease = join::operator_standby_status(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey,
@@ -3957,6 +4402,13 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         snapshot.rows
     });
     primary.stop_daemon();
+    if let Some(connection) = &read_only_status {
+        assert_paired_node_sample(connection, Some(&target.node));
+        assert!(
+            connection.node_status(None).is_err(),
+            "standby's own sample must not substitute for the unavailable issuer"
+        );
+    }
     assert!(list(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey
@@ -4179,10 +4631,15 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         list(standby_listener.address, read_pin),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
     ));
+    if let Some(connection) = &read_only_status {
+        assert!(matches!(
+            connection.node_status(Some(&standby.fingerprint())),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+    }
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Legacy connection, terminal and document share the fixture.
 fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda::cluster::membership::invitation::JoinLine;
     use remuda::cluster::membership::join;
@@ -4190,7 +4647,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda_core::WallClock;
 
     let gateway = Node::start("ipad-gateway");
-    let peer = Node::start_with_env(
+    let mut peer = Node::start_with_env(
         "ipad-peer",
         vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())],
     );
@@ -4198,19 +4655,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     let gateway_listener = Listener::start(&gateway);
     let peer_listener = Listener::start(&peer);
     point_client_at(&gateway, &peer, &peer_listener);
-    let work = peer.root.join("workdir");
-    fs::create_dir(&work).unwrap();
-    let doc = work.join("welcome.md");
-    fs::write(&doc, b"# Peer document").unwrap();
-    let url = url::Url::from_file_path(&doc).unwrap();
-    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
-    let lua = format!(
-        "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
-        serde_json::to_string(script).unwrap(),
-        serde_json::to_string(&work).unwrap()
-    );
-    let started = peer.command().args(["-e", &lua]).output().unwrap();
-    assert!(started.status.success(), "peer session failed to start");
+    let url = start_paired_proof_session(&peer);
 
     let output = gateway
         .command()
@@ -4238,31 +4683,41 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         assert!(output.status.success(), "{output:?}");
     }
     gateway.start_named_session("gateway-proof", "sleep 20");
-    let connection = PairedConnection::new(
-        PairedProfile {
-            address: invite.issuer_addr,
-            issuer: invite.issuer_fingerprint.clone(),
-            issuer_key: invite.issuer_static_pubkey,
-            standby: None,
-            standby_fingerprint: None,
-        },
-        Arc::new(SystemWallClock::new()),
-        move || Ok(key.clone()),
-    );
+    let connect = |key: Zeroizing<Vec<u8>>| {
+        PairedConnection::new(
+            PairedProfile {
+                address: invite.issuer_addr,
+                issuer: invite.issuer_fingerprint.clone(),
+                issuer_key: invite.issuer_static_pubkey,
+                standby: None,
+                standby_fingerprint: None,
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(key.clone()),
+        )
+    };
+    let connection = connect(key.clone());
+    assert_paired_node_sample(&connection, None);
+    assert_paired_node_sample(&connection, Some(&peer.fingerprint()));
+    assert!(matches!(
+        ClusterClient::system().request(
+            invite.issuer_addr,
+            &invite.issuer_static_pubkey,
+            &key,
+            &Request::HostStoragePaths,
+        ),
+        Err(_) | Ok(Response::Error(_))
+    ));
+    assert!(matches!(
+        connect(join::generate_client_key().unwrap()).node_status(Some(&peer.fingerprint())),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert!(matches!(
+        connection.node_status(Some(&peer.name)),
+        Err(error) if error.to_string().contains("not admitted")
+    ));
     let nodes = connection.list().unwrap();
-    for node in &nodes {
-        if node.issuer || node.fingerprint == peer.fingerprint() {
-            let view = node
-                .view
-                .as_ref()
-                .expect("paired session list includes display metadata");
-            assert!(view.entries().iter().any(|entry| {
-                (0..entry.lines.len())
-                    .filter_map(|line| entry.plain_line(line))
-                    .any(|line| line.contains("MODEL-CONTEXT-PROOF"))
-            }));
-        }
-    }
+    assert_paired_session_metadata(&nodes, &peer.fingerprint());
     let fingerprint = peer.fingerprint();
     let node = nodes
         .iter()
@@ -4276,13 +4731,59 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
+    check_paired_drive(&connection, &gateway);
+    peer.stop_daemon();
+    assert!(connection.node_status(Some(&fingerprint)).is_err());
+    assert_paired_node_sample(&connection, None);
+}
+
+fn start_paired_proof_session(peer: &Node) -> url::Url {
+    let work = peer.root.join("workdir");
+    fs::create_dir(&work).unwrap();
+    let doc = work.join("welcome.md");
+    fs::write(&doc, b"# Peer document").unwrap();
+    let url = url::Url::from_file_path(&doc).unwrap();
+    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let lua = format!(
+        "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
+        serde_json::to_string(script).unwrap(),
+        serde_json::to_string(&work).unwrap()
+    );
+    let started = peer.command().args(["-e", &lua]).output().unwrap();
+    assert!(started.status.success(), "peer session failed to start");
+    url
+}
+
+fn assert_paired_session_metadata(
+    nodes: &[remuda::cluster::membership::join::ClientNodeSessions],
+    fingerprint: &str,
+) {
+    for node in nodes {
+        if node.issuer || node.fingerprint == fingerprint {
+            let view = node
+                .view
+                .as_ref()
+                .expect("paired session list includes display metadata");
+            assert!(view.entries().iter().any(|entry| {
+                (0..entry.lines.len())
+                    .filter_map(|line| entry.plain_line(line))
+                    .any(|line| line.contains("MODEL-CONTEXT-PROOF"))
+            }));
+        }
+    }
+}
+
+fn check_paired_drive(
+    connection: &remuda::cluster::operator::pairing::PairedConnection,
+    gateway: &Node,
+) {
     use remuda::cluster::operator::browser::Reply;
     let listing = |directory| connection.list_drive(directory, None).unwrap();
     assert!(matches!(listing(None), Reply::Denied));
     let file_path = gateway.root.join("drive.md");
     fs::write(&file_path, b"# Shared Drive document").unwrap();
-    put_fixture_doc(&gateway, &file_path, "remuda:///shared/drive.md", false);
-    put_fixture_doc(&gateway, &file_path, "remuda:///other/private.md", false);
+    put_fixture_doc(gateway, &file_path, "remuda:///shared/drive.md", false);
+    put_fixture_doc(gateway, &file_path, "remuda:///other/private.md", false);
     let policy_dir = gateway.root.join("config/remuda");
     fs::create_dir_all(&policy_dir).unwrap();
     use std::os::unix::fs::OpenOptionsExt;
@@ -4329,6 +4830,18 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
     );
+}
+
+fn assert_paired_node_sample(
+    connection: &remuda::cluster::operator::pairing::PairedConnection,
+    fingerprint: Option<&str>,
+) {
+    wait_for("paired node sample", Duration::from_secs(4), || {
+        matches!(
+            connection.node_status(fingerprint),
+            Ok(Some(sample)) if sample.daemon_version.is_some() && sample.cli_version.is_some()
+        )
+    });
 }
 
 fn check_paired_session(
@@ -6693,6 +7206,201 @@ fn lua_session_reference(
 }
 
 #[test]
+fn threaded_peer_inbox_uses_the_authenticated_source_and_ack() {
+    let sender = Node::start("thread-mail-sender");
+    let receiver = Node::start("thread-mail-receiver");
+    admit_pair(&sender, &receiver);
+    let listener = Listener::start(&receiver);
+    point_client_at(&sender, &receiver, &listener);
+
+    let description = "text with \"quotes\" and a line\nreturn 1 -- 안녕하세요";
+    let message_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let recipient_id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    let expected_source = serde_json::to_string(&sender.fingerprint()).unwrap();
+    let expected_body = serde_json::to_string(description).unwrap();
+    eval_node(
+        &receiver,
+        &format!(
+            r#"
+        remuda._test_peer_received = 0
+        remuda._butler_peer_inbox = function(message, source)
+            assert(remuda.caller().kind == 'peer_inbox')
+            assert(source == {expected_source})
+            assert(message.version == 2 and message.kind == 'send')
+            assert(message.thread_id == message.id and message.to.instance_id == 'exact-instance')
+            assert(message.text == {expected_body})
+            remuda._test_peer_received = remuda._test_peer_received + 1
+            return {{message_id = message.id, recipient_id = '{recipient_id}'}}
+        end
+    "#
+        ),
+    );
+    assert_eq!(
+        eval_node(
+            &receiver,
+            "return (pcall(remuda._butler_peer_inbox, {}, 'pretend-source'))"
+        ),
+        "false"
+    );
+    let envelope = serde_json::json!({
+        "version":2,"kind":"send","id":message_id,"thread_id":message_id,
+        "subject":"Typed two-node dry-fit","text":description,"created_at":"2026-12-02T00:00:00Z",
+        "from":{"kind":"operator","id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","session":"operator"},
+        "to":{"kind":"session","session":"butler","instance_id":"exact-instance"},
+    })
+    .to_string();
+    let target = serde_json::to_string(&receiver.fingerprint()).unwrap();
+    assert_raw_peer_inbox_denied(&receiver, listener.address, &envelope);
+    assert_eq!(
+        eval_node(&receiver, "return remuda._test_peer_received"),
+        "0"
+    );
+
+    let json = serde_json::to_string(&envelope).unwrap();
+    assert_peer_inbox_preflight(&sender, &target, &json);
+    let job = eval_node(
+        &sender,
+        &format!("return remuda.cluster._peer_inbox_start({target}, {json})"),
+    );
+    let job = job.parse::<u64>().unwrap();
+    let mut finished = None;
+    wait_for(
+        "authenticated peer inbox acknowledgment",
+        Duration::from_secs(12),
+        || {
+            let poll = eval_node(
+                &sender,
+                &format!(
+                    r#"
+            local ack, err = remuda.cluster._peer_inbox_poll({job})
+            assert(not err, err)
+            return ack or 'pending'
+        "#
+                ),
+            );
+            if poll != "pending" {
+                finished = Some(poll);
+            }
+            finished.is_some()
+        },
+    );
+    let ack: serde_json::Value = serde_json::from_str(&finished.unwrap()).unwrap();
+    assert_eq!(
+        ack,
+        serde_json::json!({"message_id": message_id,"recipient_id":recipient_id})
+    );
+    assert_eq!(
+        eval_node(&receiver, "return remuda._test_peer_received"),
+        "1"
+    );
+    assert_eq!(
+        eval_node(&receiver, "return remuda.caller().kind"),
+        "outside"
+    );
+}
+
+fn assert_peer_inbox_preflight(sender: &Node, target: &str, json: &str) {
+    assert_eq!(
+        eval_node(
+            sender,
+            &format!("return remuda.cluster._peer_inbox_validate({json})")
+        ),
+        "true"
+    );
+    assert_eq!(
+        eval_node(
+            sender,
+            "return (pcall(remuda.cluster._peer_inbox_validate, string.rep('x', 65536)))"
+        ),
+        "false"
+    );
+    assert_eq!(
+        eval_node(
+            sender,
+            &format!(
+                r#"
+        return (pcall(remuda.cluster._peer_inbox_start, {target}, string.rep('x', 65536)))
+    "#
+            )
+        ),
+        "false"
+    );
+}
+
+fn assert_raw_peer_inbox_denied(receiver: &Node, address: SocketAddr, envelope: &str) {
+    use remuda_core::WallClock;
+
+    let unadmitted = browser_test_key();
+    let mut payload = b"remuda-butler-peer-inbox-v2\n".to_vec();
+    payload.extend_from_slice(envelope.as_bytes());
+    let request = remuda::cluster::transport::frame::seal_request(
+        &unadmitted.private,
+        &receiver.public,
+        SystemWallClock::new().unix_seconds() as i64,
+        &payload,
+    )
+    .unwrap();
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "POST /cluster HTTP/1.1\r\nHost: peer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        request.message.len(),
+    )
+    .unwrap();
+    socket.write_all(&request.message).unwrap();
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reply = Vec::new();
+    socket.read_to_end(&mut reply).unwrap();
+    assert!(reply.starts_with(b"HTTP/1.1 403 "), "{reply:?}");
+}
+
+#[test]
+fn workspace_inbox_local_ipc_passes_typed_data_to_the_daemon_hook() {
+    use remuda_core::workspace::inbox::InboxOp;
+    let node = Node::start("mail");
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    let send = |text: &str| {
+        remuda::connection::local::request(
+            &socket,
+            &Request::LocalOperatorInbox(InboxOp::Send {
+                node: None,
+                session: "worker".into(),
+                instance_id: "test-instance".into(),
+                text: text.to_owned(),
+                subject: None,
+            }),
+        )
+        .unwrap()
+    };
+    assert!(matches!(send("안녕하세요"), Response::Error(error) if error.contains("unavailable")));
+
+    let lua = r#"
+        remuda._butler_operator_mail = function(request)
+            assert(remuda.caller().kind == 'outside')
+            assert(request.kind == 'send')
+            assert(request.session == 'worker' and request.instance_id == 'test-instance')
+            assert(request.subject == nil)
+            return {body = request.text}
+        end
+    "#;
+    assert!(node.command().args(["-e", lua]).status().unwrap().success());
+    let message = "'한글'\0\nreturn os.execute('must remain data')";
+    let Response::Value(result) = send(message) else {
+        panic!("daemon did not answer the local operator");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap()["body"],
+        message
+    );
+    assert!(
+        matches!(send(&"x".repeat(65_537)), Response::Error(error) if error.contains("fields"))
+    );
+}
+
+#[test]
 fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     let sender = Node::start("mail-sender");
     let receiver = Node::start("mail-receiver");
@@ -6735,6 +7443,326 @@ fn assert_cluster_butler_help(node: &Node) {
             "{help:?}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires a real Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // The same live session owns the conversation and terminal smoke.
+fn native_tui_inbox_sends_reads_replies_and_returns_to_the_same_terminal() {
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let node = Node::start_with_env(
+        "tui-inbox-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        )],
+    );
+    install_butler_mod(&node, &repo);
+    let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
+    let events = node.root.join("terminal-events");
+    let script = format!(
+        r#"
+        printf 'terminal-ready-for-conversation\n'
+        while IFS= read -r line; do
+            case "$line" in
+                'probe '*)
+                    mid="${{line#probe }}"
+                    {command} inbox "$mid" >/dev/null && {command} reply "$mid" '같은 주제에 답장했습니다'
+                    ;;
+                *)
+                    printf '%s\n' "$line" >> '{}'
+                    printf 'terminal-event: %s\n' "$line"
+                    ;;
+            esac
+        done
+    "#,
+        events.display()
+    );
+    let boot = format!(
+        "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+        serde_json::to_string(&script).unwrap(),
+    );
+    eval_node(&node, &boot);
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let list = || -> serde_json::Value {
+        let result = remuda::connection::local::request(
+            &socket,
+            &Request::LocalOperatorInbox(InboxOp::List {
+                session: "butler".into(),
+                instance_id: instance.clone(),
+                node: None,
+                after_seq: None,
+            }),
+        )
+        .unwrap();
+        let Response::Value(json) = result else {
+            panic!("inbox list: {result:?}")
+        };
+        serde_json::from_str(&json).unwrap()
+    };
+
+    let mut tui = RemoteTui::start_with_args(&node, [], 100, 24);
+    let timeout = Duration::from_secs(10);
+    tui.wait_for("F7 conversation", timeout);
+    let f7 = b"\x1b[18~";
+    tui.writer.write_all(f7).unwrap();
+    tui.wait_for("No messages", timeout);
+    tui.writer.write_all(b"m").unwrap();
+    tui.wait_for("Message ›", timeout);
+    tui.writer
+        .write_all("TUI에서 보낸 격리 요청\r".as_bytes())
+        .unwrap();
+    tui.wait_for("Message sent", timeout);
+    let messages = list();
+    let id = messages["messages"][0]["message_id"].as_str().unwrap();
+
+    assert!(matches!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("probe {id}"),
+            }
+        ),
+        Ok(Response::Ok)
+    ));
+    tui.wait_for("Re: Message from operator", timeout);
+    let actual_reply = list()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|message| message["text"] == "같은 주제에 답장했습니다")
+        .unwrap();
+    tui.writer
+        .write_all(&b"\x1b[B".repeat(actual_reply))
+        .unwrap();
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("같은 주제에 답장했습니다", timeout);
+    tui.writer.write_all(b"r").unwrap();
+    tui.wait_for("Reply ›", timeout);
+    tui.writer.write_all("TUI 후속 답장\r".as_bytes()).unwrap();
+    tui.wait_for("Message sent", timeout);
+    let messages = list();
+    let rows = messages["messages"].as_array().unwrap();
+    let answer = rows
+        .iter()
+        .find(|row| row["text"] == "같은 주제에 답장했습니다")
+        .unwrap();
+    assert_eq!(answer["thread_id"], id);
+    assert_eq!(answer["is_read"], true);
+    let followup = rows
+        .iter()
+        .find(|row| row["text"] == "TUI 후속 답장")
+        .unwrap();
+    assert_eq!(followup["thread_id"], id);
+    assert_eq!(followup["in_reply_to"], answer["message_id"]);
+
+    tui.writer.write_all(f7).unwrap();
+    tui.wait_for("terminal-ready-for-conversation", timeout);
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("every key goes to the session", timeout);
+    tui.writer.write_all(b"terminal-probe-only\r").unwrap();
+    tui.wait_for("terminal-event: terminal-probe-only", timeout);
+    tui.writer.write_all(b"\x1cq").unwrap();
+    let contents = fs::read_to_string(events).unwrap();
+    assert!(contents.lines().any(|line| line == "terminal-probe-only"));
+    assert!(
+        !contents.contains("TUI에서 보낸 격리 요청") && !contents.contains("TUI 후속 답장"),
+        "{contents}"
+    );
+}
+
+#[test]
+#[ignore = "requires a remuda-butler checkout with operator mail in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // One actual CLI / IPC scenario shares one isolated daemon.
+fn local_operator_and_registered_session_share_a_durable_mail_thread() {
+    use remuda_core::workspace::inbox::InboxOp;
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let mut node = Node::start_with_env(
+        "human-mail",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        )],
+    );
+    install_butler_mod(&node, &repo);
+    let command = format!(r#"'{}' -s '{}' butler"#, node.binary.display(), node.name);
+    let root = node.root.display();
+    let script = format!(
+        r#"while IFS= read -r action; do
+            case "$action" in
+                'probe '*)
+                    mid="${{action#probe }}"
+                    {command} inbox "$mid" > '{root}/original' 2>&1
+                    {command} reply "$mid" '등록 세션의 실제 회신' > '{root}/reply' 2>&1
+                    printf '%s' "$?" > '{root}/reply.status'
+                    ;;
+                'deny '*)
+                    {command} inbox "${{action#deny }}" > '{root}/denial' 2>&1
+                    printf '%s' "$?" > '{root}/denial.status'
+                    ;;
+                quit) exit 0 ;;
+            esac
+        done"#
+    );
+    let boot = format!(
+        "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+        serde_json::to_string(&script).unwrap()
+    );
+    let started = node.command().args(["-e", &boot]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let request_text = "사용자가 보낸 격리 요청";
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let request = |operation| {
+        remuda::connection::local::request(&socket, &Request::LocalOperatorInbox(operation))
+            .unwrap()
+    };
+    let json = |response| {
+        let Response::Value(value) = response else {
+            panic!("unexpected inbox reply: {response:?}");
+        };
+        serde_json::from_str::<serde_json::Value>(&value).unwrap()
+    };
+    let sent = json(request(InboxOp::Send {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        text: request_text.into(),
+        subject: Some("작업 요청".into()),
+    }));
+    let id = sent["message_id"].as_str().unwrap();
+    let send_line = |text| {
+        assert!(matches!(
+            remuda::connection::local::request(
+                &socket,
+                &Request::SendLine {
+                    name: "butler".into(),
+                    text,
+                }
+            ),
+            Ok(Response::Ok)
+        ));
+    };
+    let wait_file = |path: &str| {
+        assert!(wait_for_marker(
+            || fs::metadata(node.root.join(path)).is_ok_and(|m| m.len() > 0),
+            Duration::from_secs(8),
+            Duration::from_millis(100)
+        ));
+        fs::read_to_string(node.root.join(path)).unwrap()
+    };
+    send_line(format!("probe {id}"));
+    let status = wait_file("reply.status");
+    let reply = fs::read_to_string(node.root.join("reply")).unwrap();
+    assert_eq!(status, "0", "{reply}");
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    let body = fs::read_to_string(node.root.join("original")).unwrap();
+    assert!(body.contains(request_text) && body.contains(id), "{body}");
+
+    send_line(format!("deny {reply_id}"));
+    assert_ne!(wait_file("denial.status"), "0");
+    assert!(fs::read_to_string(node.root.join("denial"))
+        .unwrap()
+        .contains("not delivered to you"));
+
+    let conversation = |instance_id| {
+        request(InboxOp::List {
+            node: None,
+            session: "butler".into(),
+            instance_id,
+            after_seq: None,
+        })
+    };
+    assert!(matches!(
+        conversation("stale-instance".into()),
+        Response::Error(error) if error.contains("not the current registered Butler instance")
+    ));
+    let value = json(conversation(instance.clone()));
+    let messages = value["messages"].as_array().unwrap();
+    let request_item = messages
+        .iter()
+        .find(|message| message["message_id"] == id)
+        .unwrap();
+    let reply_item = messages
+        .iter()
+        .find(|message| message["message_id"] == reply_id)
+        .unwrap();
+    assert_eq!(request_item["thread_id"], id);
+    assert_eq!(request_item["is_read"], true);
+    assert_eq!(reply_item["thread_id"], id);
+    assert_eq!(reply_item["in_reply_to"], id);
+    assert_eq!(reply_item["is_read"], false);
+    let read = json(request(InboxOp::Open {
+        message_id: reply_id.into(),
+    }));
+    assert_eq!(read["is_read"], true);
+    let follow_up = |instance_id| {
+        request(InboxOp::Reply {
+            node: None,
+            session: "butler".into(),
+            instance_id,
+            message_id: reply_id.into(),
+            text: "사용자 후속 요청".into(),
+        })
+    };
+    assert!(matches!(
+        follow_up("stale-instance".into()),
+        Response::Error(error) if error.contains("not the current registered Butler instance")
+    ));
+    let follow_up_id = json(follow_up(instance))["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let follow_up_message = json(request(InboxOp::Open {
+        message_id: follow_up_id,
+    }));
+    assert_eq!(follow_up_message["thread_id"], id);
+    assert_eq!(follow_up_message["in_reply_to"], reply_id);
+
+    let inbox = |node: &Node, id: &str| {
+        let fetched = node
+            .command()
+            .args(["butler", "inbox", id])
+            .output()
+            .unwrap();
+        assert!(fetched.status.success(), "{fetched:?}");
+        String::from_utf8(fetched.stdout).unwrap()
+    };
+    let check_reply = |node: &Node| {
+        let fetched = inbox(node, reply_id);
+        assert!(fetched.contains("등록 세션의 실제 회신"), "{fetched}");
+        assert!(
+            fetched.contains(&format!("in reply to {id} (thread {id})")),
+            "{fetched}"
+        );
+        assert!(inbox(node, id).contains(request_text));
+    };
+    check_reply(&node);
+
+    send_line("quit".into());
+    assert!(wait_for_marker(
+        || local_rows(&socket)
+            .iter()
+            .all(|row| row.name != "butler" || !row.alive),
+        Duration::from_secs(5),
+        Duration::from_millis(100)
+    ));
+    node.restart_daemon();
+    check_reply(&node);
 }
 
 #[test]
@@ -6837,4 +7865,221 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
     );
     assert_eq!(read(&sender, "inbox").matches("Read receipt:").count(), 1);
     assert!(read(&sender, "inbox").contains(message_id));
+}
+
+#[test]
+#[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // Exercise the user's entire two-node round trip.
+fn peer_inbox_owner_and_managed_cli_round_trip() {
+    use remuda_core::workspace::inbox::InboxOp;
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let mut owner = Node::start_with_env(
+        "peerowner",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        )],
+    );
+    let agent = Node::start("peermember");
+    admit_pair(&owner, &agent);
+    let owner_listener = Listener::start(&owner);
+    let agent_listener = Listener::start(&agent);
+    register_endpoint(&owner, &agent, agent_listener.address);
+    register_endpoint(&agent, &owner, owner_listener.address);
+
+    let boot = |node: &Node, script: &str| {
+        install_butler_mod(node, &repo);
+        let boot = format!(
+            "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+            serde_json::to_string(script).unwrap()
+        );
+        let started = node.command().args(["-e", &boot]).output().unwrap();
+        assert!(started.status.success(), "{started:?}");
+    };
+    boot(&owner, "sleep 100");
+    let agent_cli = format!(r#"'{}' -s '{}' butler"#, agent.binary.display(), agent.name);
+    let script = format!(
+        r#"printf 'PEER_INBOX_TERMINAL_READY\n'
+        while read -r action; do
+            case "$action" in
+                'probe '*)
+                    mid="${{action#probe }}"
+                    {agent_cli} inbox "$mid" > '{}/opened' 2>&1
+                    {agent_cli} reply "$mid" '원격 세션 회신' > '{}/replied' 2>&1
+                    printf '%s' "$?" > '{}/reply.code'
+                    ;;
+                tui-terminal-probe) printf 'PEER_INBOX_TERMINAL_ACK\n' ;;
+            esac
+        done"#,
+        agent.root.display(),
+        agent.root.display(),
+        agent.root.display(),
+    );
+    boot(&agent, &script);
+    let socket = remuda::daemon::socket_path_in(&agent.runtime, &agent.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let node = agent.fingerprint();
+    let run = |owner: &Node, request: &serde_json::Value| -> serde_json::Value {
+        let script = format!(
+            "return remuda.json.encode(remuda._butler_operator_mail(remuda.json.decode([==[{request}]==])))"
+        );
+        let result = owner.command().args(["-e", &script]).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let sent = serde_json::json!({"kind":"send", "node":node, "session":"butler", "instance_id":instance,
+        "request_id":"f5-native-proof", "text":"피어로 보낸 사용자 요청", "subject":"같은 대화"});
+    let oversize = format!(
+        r#"local q=remuda.json.decode([==[{sent}]==]); q.request_id='oversize-escape'; q.text=string.rep('"',40000); return remuda._butler_operator_mail(q)"#
+    );
+    let rejected = owner.command().args(["-e", &oversize]).output().unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("cluster wire limit"));
+    let first = run(&owner, &sent);
+    let original = first["message_id"].as_str().unwrap();
+    assert_eq!(first["delivery"], "queued");
+    assert!(wait_for_marker(
+        || {
+            let current = run(&owner, &sent);
+            assert_eq!(current["message_id"], original);
+            current["delivery"] == "accepted"
+        },
+        Duration::from_secs(15),
+        Duration::from_millis(100)
+    ));
+    assert!(matches!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("probe {original}")
+            },
+        ),
+        Ok(Response::Ok)
+    ));
+    assert!(wait_for_marker(
+        || fs::metadata(agent.root.join("reply.code")).is_ok_and(|m| m.len() > 0),
+        Duration::from_secs(10),
+        Duration::from_millis(100)
+    ));
+    let reply = fs::read_to_string(agent.root.join("replied")).unwrap();
+    assert_eq!(
+        fs::read_to_string(agent.root.join("reply.code")).unwrap(),
+        "0",
+        "{reply}"
+    );
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    assert!(fs::read_to_string(agent.root.join("opened"))
+        .unwrap()
+        .contains("피어로 보낸 사용자 요청"));
+    let list =
+        serde_json::json!({"kind":"list", "node":node, "session":"butler", "instance_id":instance});
+    assert!(wait_for_marker(
+        || run(&owner, &list)["messages"]
+            .as_array()
+            .is_some_and(|messages| messages.len() == 2),
+        Duration::from_secs(15),
+        Duration::from_millis(100)
+    ));
+    let assert_thread = |owner: &Node| {
+        let socket = remuda::daemon::socket_path_in(&owner.runtime, &owner.name);
+        let response = remuda::connection::local::request(
+            &socket,
+            &Request::LocalOperatorInbox(InboxOp::List {
+                node: Some(node.clone()),
+                session: "butler".into(),
+                instance_id: instance.clone(),
+                after_seq: None,
+            }),
+        )
+        .unwrap();
+        let Response::Value(page) = response else {
+            panic!("unexpected remote conversation response: {response:?}");
+        };
+        let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2, "{page}");
+        assert_eq!(messages[0]["message_id"], original);
+        assert_eq!(messages[1]["message_id"], reply_id);
+        assert_eq!(messages[1]["thread_id"], original);
+        assert_eq!(messages[1]["in_reply_to"], original);
+        assert_eq!(messages[1]["text"], "원격 세션 회신");
+    };
+    assert_thread(&owner);
+    owner.restart_daemon();
+    let loaded = owner.command().args(["-e", "remuda._butler_argv={'sh','-c','sleep 100'}; remuda._butler_skip_relay=true; remuda.exec('butler')"]).output().unwrap();
+    assert!(loaded.status.success(), "{loaded:?}");
+    assert_thread(&owner);
+    assert_eq!(run(&owner, &sent)["message_id"], original);
+    assert_native_cluster_conversation(&owner, &agent, &instance, &run, &list);
+}
+
+fn assert_native_cluster_conversation(
+    owner: &Node,
+    agent: &Node,
+    instance: &str,
+    request: &impl Fn(&Node, &serde_json::Value) -> serde_json::Value,
+    query: &serde_json::Value,
+) {
+    let control = agent
+        .command()
+        .args(["cluster", "control", "on"])
+        .output()
+        .unwrap();
+    assert!(
+        control.status.success(),
+        "remote fixture control: {control:?}"
+    );
+    let node = remuda::cluster::membership::addressing::node_label(&agent.fingerprint());
+    let target = format!("{node}/butler");
+    let mut tui = RemoteTui::start(owner, Some(&target));
+    let timeout = Duration::from_secs(12);
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.wait_for("F7 conversation", timeout);
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    tui.wait_for(&format!("Conversation · butler · {node}"), timeout);
+    tui.wait_for("Re: 같은 대화", timeout);
+    tui.writer.write_all(b"\x1b[B\r").unwrap();
+    tui.wait_for("원격 세션 회신", timeout);
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.wait_for("m compose", timeout);
+    tui.writer.write_all(b"m").unwrap();
+    tui.wait_for("Message ›", timeout);
+    let body = "클러스터 TUI에서 보낸 별도 요청";
+    tui.writer
+        .write_all(format!("{body}\r").as_bytes())
+        .unwrap();
+    tui.wait_for("Message queued", timeout);
+    let page = request(owner, query);
+    let submitted = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["text"] == body)
+        .unwrap();
+    let id = submitted["message_id"].as_str().unwrap();
+    wait_for(
+        "native cluster mailbox reaches the pinned peer",
+        timeout,
+        || {
+            let lookup = format!("local a=remuda._butler_bus.agents.butler; local row=remuda._butler_mail.operator_message(a.id,'{id}'); return row and row.body or ''");
+            eval_node(agent, &lookup) == body
+        },
+    );
+    assert_eq!(
+        eval_node(agent, "return remuda._butler_bus.agents.butler.instance_id"),
+        instance
+    );
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    tui.wait_for("PEER_INBOX_TERMINAL_READY", timeout);
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"tui-terminal-probe\r").unwrap();
+    tui.wait_for("PEER_INBOX_TERMINAL_ACK", timeout);
 }

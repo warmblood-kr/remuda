@@ -9,7 +9,9 @@ use crate::cluster::operator::browser::{self, Operation};
 use crate::cluster::remote::ClientError;
 use crate::document::delivery::wire::Reply;
 use crate::session::input::InputTransport;
-use remuda_core::protocol::{BrowserDocumentOrigin, Request, Response, WorkspaceDocumentOp};
+use remuda_core::protocol::{
+    BrowserDocumentOrigin, NodeMetrics, Request, Response, WorkspaceDocumentOp,
+};
 use remuda_core::WallClock;
 use std::io;
 use std::net::SocketAddr;
@@ -38,6 +40,46 @@ impl PairedInvitation {
             Self::Client(invite) => invite,
             Self::Operator(invite) => &invite.invitation,
         }
+    }
+
+    pub fn encode(&self) -> io::Result<String> {
+        match self {
+            Self::Client(invite) => invite.encode_client(),
+            Self::Operator(invite) => invite.encode(),
+        }
+    }
+
+    /// A camera can hand this link to the installed Browser without putting the
+    /// invitation on the clipboard or in a web request.
+    pub fn browser_link(&self) -> io::Result<Zeroizing<String>> {
+        let invitation = Zeroizing::new(self.encode()?);
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("invite", &invitation)
+            .finish();
+        Ok(Zeroizing::new(format!("remuda-browser://pair?{query}")))
+    }
+
+    pub fn decode_browser_link(link: &str) -> io::Result<Self> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid Browser invitation link",
+            )
+        };
+        if link.len() > 1024 {
+            return Err(invalid());
+        }
+        let query = link
+            .strip_prefix("remuda-browser://pair?")
+            .or_else(|| link.strip_prefix("remuda-ipad://pair?"))
+            .filter(|query| !query.contains(['#', '\r', '\n']))
+            .ok_or_else(invalid)?;
+        let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+        let (name, invitation) = pairs.next().ok_or_else(invalid)?;
+        if name != "invite" || pairs.next().is_some() {
+            return Err(invalid());
+        }
+        Self::decode(&invitation)
     }
 
     /// Use the issuer fingerprint confirmed by the enrolling host.
@@ -143,6 +185,45 @@ impl PairedConnection {
         self.route().primary_label
     }
 
+    /// The mailbox home for profiles enrolled directly with their mailbox node.
+    pub fn inbox_home(&self) -> &str {
+        &self.0.profile.issuer
+    }
+
+    /// Create one opaque ID per logical Inbox submission. Reuse it after an
+    /// uncertain outcome and keep the original request fields.
+    pub fn new_inbox_request_id() -> io::Result<String> {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// Access the mailbox through an admitted gateway. Reuse the request ID when retrying a write.
+    /// Each request hop must fit one Noise frame. An oversized request returns `InvalidInput`.
+    /// Responses use the shared cluster client's chunked-response path.
+    pub fn inbox_request(
+        &self,
+        home: &str,
+        operation: &remuda_core::workspace::inbox::InboxOp,
+        request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        let request = super::inbox::InboxRequest {
+            home,
+            operation: operation.clone(),
+            request_id,
+        };
+        self.exchange(|exchange| {
+            join::operator_inbox_request(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                &request,
+                exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
     /// Apply only the authenticated catalog's issuer row. Return whether the
     /// primary changed, so a view can invalidate its prior local selection.
     pub fn observe_primary(&self, node: &ClientNodeSessions) -> bool {
@@ -184,6 +265,21 @@ impl PairedConnection {
 
     pub fn bind_document(&self, origin: &BrowserDocumentOrigin) -> Option<BoundPairedSession> {
         self.bind(Some(&origin.node), &origin.session, &origin.instance_id)
+    }
+
+    /// Sample the selected catalog node. A standby relays the same fingerprint.
+    pub fn node_status(&self, node: Option<&str>) -> io::Result<Option<NodeMetrics>> {
+        self.exchange(|exchange| {
+            let target = node.unwrap_or(&exchange.route.primary);
+            join::client_node_status_with_standby(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                target,
+                exchange.route.standby.as_ref(),
+            )
+        })
     }
 
     pub fn list(&self) -> io::Result<Vec<ClientNodeSessions>> {
@@ -251,7 +347,12 @@ impl PairedConnection {
     }
 
     pub fn read_drive(&self, uri: &str) -> io::Result<Vec<u8>> {
-        self.read_drive_via(uri, Self::drive_operation)
+        self.read_drive_bounded(uri, crate::drive::store::MAX_BLOB_BYTES)
+    }
+
+    /// Use the shared revision-pinned reader with a renderer's resource budget.
+    pub fn read_drive_bounded(&self, uri: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
+        self.read_drive_via(uri, max_bytes, Self::drive_operation)
     }
 
     fn drive_operation(exchange: &Exchange<'_>, operation: &Operation) -> io::Result<Reply> {
@@ -268,10 +369,11 @@ impl PairedConnection {
     fn read_drive_via(
         &self,
         uri: &str,
+        max_bytes: u64,
         mut send: impl FnMut(&Exchange<'_>, &Operation) -> io::Result<Reply>,
     ) -> io::Result<Vec<u8>> {
         self.with_client_key(|key| {
-            browser::drive::read_file_using(uri, |operation| {
+            browser::drive::read_file_using_limit(uri, max_bytes, |operation| {
                 // The reader pins the URI and revision. Each operation uses the
                 // currently accepted gateway lease, including legacy fallback.
                 self.exchange_context(key)
@@ -504,6 +606,54 @@ mod tests {
     use super::*;
     use crate::cluster::identity::encoding::encode_base64;
     use crate::drive::store::sha256_hex;
+
+    #[test]
+    fn browser_invitation_links_preserve_scope_and_legacy_ipad_links() {
+        let issuer_key = [7; 32];
+        let issuer = JoinLine {
+            issuer_addr: "192.168.1.10:7337".parse().unwrap(),
+            issuer_fingerprint: crate::cluster::identity::encoding::fingerprint(&issuer_key),
+            issuer_static_pubkey: issuer_key,
+            token: Zeroizing::new(encode_base64(&[9; 32])),
+        };
+        let standby = crate::cluster::identity::encoding::fingerprint(&[8; 32]);
+        for invite in [
+            PairedInvitation::Client(issuer.clone()),
+            PairedInvitation::Operator(OperatorJoinLine {
+                invitation: issuer.clone(),
+                standby_fingerprint: standby,
+            }),
+        ] {
+            let line = invite.encode().unwrap();
+            let link = invite.browser_link().unwrap();
+            assert_eq!(
+                PairedInvitation::decode_browser_link(&link)
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                line
+            );
+            let legacy = link
+                .replacen("remuda-browser", "remuda-ipad", 1)
+                .replace('+', "%20");
+            assert_eq!(
+                PairedInvitation::decode_browser_link(&legacy)
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                line
+            );
+            assert!(PairedInvitation::decode_browser_link(&format!(
+                "{}&invite=other",
+                link.as_str()
+            ))
+            .is_err());
+            assert!(
+                PairedInvitation::decode_browser_link(&format!("{}#fragment", link.as_str()))
+                    .is_err()
+            );
+        }
+    }
     use remuda_core::clock::ManualWallClock;
     use std::sync::atomic::AtomicUsize;
 
@@ -654,22 +804,26 @@ mod tests {
         let result = fixture
             .connection
             .clone()
-            .read_drive_via(uri, |exchange, operation| {
-                let Operation::ReadChunk {
-                    uri: requested_uri,
-                    offset,
-                    revision,
-                } = operation
-                else {
-                    panic!("expected a Drive chunk read");
-                };
-                assert_eq!(requested_uri, uri);
-                Ok(Reply::Chunk(fixture.chunk(
-                    exchange,
-                    *offset,
-                    revision.as_deref(),
-                )))
-            })
+            .read_drive_via(
+                uri,
+                crate::drive::store::MAX_BLOB_BYTES,
+                |exchange, operation| {
+                    let Operation::ReadChunk {
+                        uri: requested_uri,
+                        offset,
+                        revision,
+                    } = operation
+                    else {
+                        panic!("expected a Drive chunk read");
+                    };
+                    assert_eq!(requested_uri, uri);
+                    Ok(Reply::Chunk(fixture.chunk(
+                        exchange,
+                        *offset,
+                        revision.as_deref(),
+                    )))
+                },
+            )
             .unwrap();
         fixture.assert_complete(result);
     }

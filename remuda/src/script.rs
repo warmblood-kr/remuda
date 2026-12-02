@@ -21,6 +21,7 @@ pub(crate) mod db;
 pub(crate) mod drive;
 mod http;
 pub mod image;
+mod inbox;
 pub mod json;
 pub mod mcp;
 pub mod packages;
@@ -1068,6 +1069,8 @@ fn caller_binding(
             let kind = match caller.kind {
                 crate::script::image::CallerKind::Session => "session",
                 crate::script::image::CallerKind::Outside => "outside",
+                crate::script::image::CallerKind::PairedInbox => "paired_inbox",
+                crate::script::image::CallerKind::PeerInbox => "peer_inbox",
                 crate::script::image::CallerKind::Unknown => "unknown",
             };
             value.set("kind", kind)?;

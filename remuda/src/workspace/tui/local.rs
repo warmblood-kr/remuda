@@ -28,7 +28,10 @@ use crate::terminal::input::{
     to_bytes, BracketedPasteCapture,
 };
 use crate::terminal::output::{render_styled_row, visible_width};
-use crate::workspace::tui::documents as tui_documents;
+use crate::workspace::{
+    inbox::{Inbox, NativeInbox},
+    tui::{conversation, documents as tui_documents},
+};
 use remuda_core::protocol::{Request, Response};
 #[cfg(test)]
 use remuda_core::session::agent::Color;
@@ -37,7 +40,7 @@ use remuda_core::session::identity::{
     observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
 use remuda_core::session::registry::SessionSummary;
-use remuda_core::workspace::catalog::CatalogSnapshot;
+use remuda_core::workspace::catalog::{CatalogSnapshot, Selection};
 use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane};
 use remuda_core::Size;
 use std::collections::HashMap;
@@ -92,6 +95,7 @@ pub enum Action {
     Nothing,
     Quit,
     BrowseCluster,
+    Conversation(Selection),
     Restart,
     /// Bytes for the focused session's pty, already encoded.
     Type(Vec<u8>),
@@ -144,6 +148,7 @@ pub struct Ui {
     node_selected: bool,
     node_status: crate::daemon::status::Status,
     cluster_browser: bool,
+    inbox_available: bool,
     pub sessions: CatalogSnapshot<SessionSummary>,
     catalog_refresh: RefreshLane,
     pub selected: usize,
@@ -231,6 +236,7 @@ impl Ui {
             node_selected: false,
             node_status: crate::daemon::status::Status::default(),
             cluster_browser: false,
+            inbox_available: false,
             sessions: CatalogSnapshot::new(sessions),
             catalog_refresh: RefreshLane::default(),
             selected: 0,
@@ -935,6 +941,9 @@ impl Ui {
         }
         if let Some(action) = self.list_binding(key) {
             return action;
+        }
+        if self.inbox_available && key.code == KeyCode::F(7) && key.modifiers.is_empty() {
+            return self.conversation_action();
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -3007,6 +3016,17 @@ fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String
             None => format!("↑↓/jk select   ⏎ enter   n new   x kill   {binding_help}   q quit"),
         },
     };
+    let status = if ui.inbox_available
+        && ui.focus == Focus::List
+        && ui.mode == Mode::Browse
+        && !ui.visual
+        && ui.notice.is_none()
+        && ui.selected().is_some()
+    {
+        format!("F7 conversation · {status}")
+    } else {
+        status
+    };
     let status = match &ui.keymap.diagnostic {
         Some(diagnostic) => {
             let diagnostic: String = diagnostic
@@ -3191,6 +3211,27 @@ fn refresh<P: SessionPort + ?Sized>(
 impl Ui {
     fn catalog_writes_allowed(&self) -> bool {
         self.sessions.is_current() && self.node_stale.is_none() && self.daemon_gone.is_none()
+    }
+
+    fn conversation_action(&mut self) -> Action {
+        let target = self.selected().and_then(|session| {
+            let instance = session.instance_id.as_deref()?;
+            matches!(
+                self.session_state(&session.name, Some(instance)),
+                SelectedSession::Current(_)
+            )
+            .then(|| Selection {
+                peer: None,
+                name: session.name.clone(),
+                instance: instance.into(),
+            })
+        });
+        if let Some(target) = target {
+            Action::Conversation(target)
+        } else {
+            self.notice = Some("Select an available session to open its conversation".into());
+            Action::Nothing
+        }
     }
 
     fn session_state(&self, name: &str, instance: Option<&str>) -> SelectedSession {
@@ -3648,6 +3689,13 @@ enum NodeEndpoint<'a> {
 }
 
 impl NodeEndpoint<'_> {
+    fn inbox(self, local_port: bool) -> Option<Arc<dyn Inbox>> {
+        match self {
+            Self::Daemon(path) if local_port => Some(Arc::new(NativeInbox::new(path))),
+            _ => None,
+        }
+    }
+
     fn keymap(self) -> Result<crate::terminal::keybindings::Snapshot, String> {
         match self {
             Self::Daemon(path) => crate::terminal::keybindings::fetch(path, Duration::from_secs(3)),
@@ -3723,14 +3771,14 @@ fn run_node_port<P: SessionPort + ?Sized>(
     // failure if nothing else already explains why nothing works.
     let mut ui = Ui::new(sessions, &shell, notice.or(list_err));
     ui.set_keymap(keymap);
-    if let Some(cluster_browser) = browser {
-        ui.cluster_browser = cluster_browser;
-        ui.node_header = true;
-    }
+    ui.cluster_browser = browser.unwrap_or_default();
+    ui.node_header = browser.is_some();
     let remote = port.remote_node();
     ui.node_header_label = remote
         .as_ref()
         .map_or(ui.node_header_label, |_| "Remote node");
+    let mut conversations = conversation::Conversations::new(endpoint.inbox(remote.is_none()));
+    ui.inbox_available = conversations.is_available();
     let mut painted = String::new();
     let mut documents = documents.map(HerdDocuments::new);
     // The exclusive hold on the focused session, and the name it was taken on.
@@ -3922,6 +3970,17 @@ fn run_node_port<P: SessionPort + ?Sized>(
             Action::Nothing => {}
             Action::Quit => return Ok(false),
             Action::BrowseCluster => return Ok(true),
+            Action::Conversation(target) => {
+                held = None;
+                paste_capture.set(true)?;
+                if matches!(
+                    conversations.open(target, &ui.keymap)?,
+                    conversation::Exit::Quit
+                ) {
+                    return Ok(false);
+                }
+                painted.clear();
+            }
             Action::Restart if !path.restartable() => {
                 ui.notice = Some(format!("restart remuda on {} itself", path.label()));
             }

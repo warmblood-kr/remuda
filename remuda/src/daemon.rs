@@ -289,8 +289,6 @@ fn serve_from(
         claim_vfs();
     }
     let anti_entropy = Arc::new(AntiEntropyTask::start()?);
-    let listener_task = Arc::new(DaemonListenerControl::new(ListenerTask::start(path)));
-
     let sessions = Arc::new(SessionService::for_socket(path, Arc::new(Registry::new())));
     // The image starts with the daemon and lives exactly as long (step 007).
     // It is started *after* the bind, so the `remuda` table it binds points at
@@ -298,6 +296,7 @@ fn serve_from(
     // race the listener it will talk to.
     let counters = Arc::new(crate::script::tick::Counters::default());
     let image = Image::spawn_with_sessions(path, Arc::clone(&sessions), Arc::clone(&counters));
+    let listener_task = Arc::new(DaemonListenerControl::new(path, image.clone()));
     // Hosts that outlived an earlier daemon come back as checked handles
     // (#713). It reads only this daemon's own private inventory.
     #[cfg(unix)]
@@ -578,10 +577,16 @@ const LISTENER_HOST_LOCK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 type BrowserServiceSlot = Arc<Mutex<Option<Arc<crate::cluster::operator::browser::Service>>>>;
 
+#[derive(Clone, Default)]
+struct ListenerServices {
+    browser: BrowserServiceSlot,
+    inboxes: crate::cluster::transport::listener::InboxServices,
+}
+
 pub struct ListenerTask {
     daemon_path: PathBuf,
     status: Arc<Mutex<ListenerStatus>>,
-    browser: BrowserServiceSlot,
+    services: ListenerServices,
     stop: std::sync::mpsc::Sender<()>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -596,6 +601,7 @@ impl ListenerTask {
             daemon_path,
             retry_interval,
             Arc::new(crate::cluster::transport::advertise_addr::auto_advertise_addr),
+            ListenerServices::default(),
         )
     }
 
@@ -605,6 +611,7 @@ impl ListenerTask {
             daemon_path,
             LISTENER_HOST_LOCK_RETRY_INTERVAL,
             detector,
+            ListenerServices::default(),
         )
     }
 
@@ -612,10 +619,10 @@ impl ListenerTask {
         daemon_path: &Path,
         retry_interval: Duration,
         detector: AutoAddressDetector,
+        services: ListenerServices,
     ) -> Self {
         let status = Arc::new(Mutex::new(ListenerStatus::Off));
-        let browser = BrowserServiceSlot::default();
-        let browser_for_thread = browser.clone();
+        let services_for_thread = services.clone();
         let (stop, stopped) = std::sync::mpsc::channel();
         let (ready, startup) = std::sync::mpsc::channel();
         let status_for_thread = Arc::clone(&status);
@@ -632,7 +639,7 @@ impl ListenerTask {
                     retry_interval,
                     detector,
                     &ready,
-                    &browser_for_thread,
+                    &services_for_thread,
                 );
                 if let Err(reason) = result {
                     set_listener_status(&status_for_thread, ListenerStatus::Failed(reason));
@@ -653,7 +660,7 @@ impl ListenerTask {
         let task = Self {
             daemon_path,
             status,
-            browser,
+            services,
             stop,
             thread: Mutex::new(thread),
         };
@@ -675,9 +682,15 @@ impl ListenerTask {
 
     fn restart(&mut self) -> ListenerStatus {
         let daemon_path = self.daemon_path.clone();
+        let services = self.services.clone();
         self.stop_and_join();
         set_listener_status(&self.status, ListenerStatus::Off);
-        *self = Self::start(&daemon_path);
+        *self = Self::start_with_retry_interval_and_detector(
+            &daemon_path,
+            LISTENER_HOST_LOCK_RETRY_INTERVAL,
+            Arc::new(crate::cluster::transport::advertise_addr::auto_advertise_addr),
+            services,
+        );
         self.status()
     }
 
@@ -752,7 +765,27 @@ struct DaemonListenerControl {
 }
 
 impl DaemonListenerControl {
-    fn new(task: ListenerTask) -> Self {
+    fn new(path: &Path, image: Image) -> Self {
+        let operator = image.clone();
+        let services = ListenerServices {
+            inboxes: crate::cluster::transport::listener::InboxServices {
+                operator_home: crate::cluster::operator::inbox::Home::new(
+                    move |operation, mailbox, request_id| {
+                        operator.paired_inbox(operation, mailbox, request_id)
+                    },
+                ),
+                peer_receiver: Some(Arc::new(move |envelope, source| {
+                    image.peer_inbox(envelope, source)
+                })),
+            },
+            ..ListenerServices::default()
+        };
+        let task = ListenerTask::start_with_retry_interval_and_detector(
+            path,
+            LISTENER_HOST_LOCK_RETRY_INTERVAL,
+            Arc::new(crate::cluster::transport::advertise_addr::auto_advertise_addr),
+            services,
+        );
         Self {
             task: Mutex::new(task),
             workspace_documents: Mutex::default(),
@@ -770,6 +803,7 @@ impl DaemonListenerControl {
         self.task
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .services
             .browser
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -905,7 +939,7 @@ fn start_listener(
     retry_interval: Duration,
     detector: AutoAddressDetector,
     ready: &std::sync::mpsc::Sender<()>,
-    browser: &BrowserServiceSlot,
+    services: &ListenerServices,
 ) -> Result<(), String> {
     let stopped = Arc::new(Mutex::new(stopped));
     let security = crate::cluster::transport::listener::ListenerSecurityResources::new();
@@ -961,13 +995,20 @@ fn start_listener(
             },
             daemon_path,
             &security,
+            services.inboxes.clone(),
         )
         .map_err(|error| format!("bind cluster listener: {error}"))?;
-        *browser.lock().unwrap_or_else(|error| error.into_inner()) = listener.browser_service();
+        *services
+            .browser
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = listener.browser_service();
         let result = serve_bound_listener(
             listener, host_lock, auto, status, &stopped, ready, &detector,
         );
-        *browser.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        *services
+            .browser
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         if result? {
             continue;
         }
@@ -2605,6 +2646,14 @@ fn handle_request(
         Request::Mkdir { path: dir } => reply(&stream, &mkdir(&dir)),
         Request::RemoveDirAll { path: dir } => reply(&stream, &remove_dir_all(&dir)),
 
+        Request::LocalOperatorInbox(operation) => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = match image.local_operator_inbox(operation, caller) {
+                Ok(value) => Response::Value(value),
+                Err(error) => Response::error(error),
+            };
+            reply(&stream, &response)
+        }
         Request::LocalButlerMail { source, envelope } => {
             let response = crate::script::cluster::receive_butler_mail(image, &source, &envelope);
             reply(&stream, &response)

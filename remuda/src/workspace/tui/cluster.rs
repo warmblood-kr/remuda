@@ -11,7 +11,7 @@ use crate::workspace::catalog::remote::{
     RemoteInputTransport, RemoteNodeSnapshot, RemoteSelection as RemotePollSelection,
     RemoteSessionSnapshot, RemoteSnapshot, RemoteSource, RemoteState,
 };
-use crate::workspace::tui::documents as tui_documents;
+use crate::workspace::tui::{conversation, documents as tui_documents};
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
 use confirm::{Confirmation, Decision};
@@ -26,7 +26,7 @@ use remuda_core::session::identity::{
     SnapshotFreshness,
 };
 use remuda_core::session::registry::{RemoteTeamLeader, SessionSummary};
-use remuda_core::workspace::catalog::CatalogSnapshot;
+use remuda_core::workspace::catalog::{CatalogSnapshot, Selection};
 use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use remuda_core::workspace::session_view::{SessionView, ViewEntry};
 use sender::InputSender;
@@ -198,6 +198,7 @@ pub struct ClusterUi {
     composer: LineComposer,
     keymap: crate::terminal::keybindings::Snapshot,
     composer_focused: bool,
+    inbox_available: bool,
     composer_target: Option<(String, String)>,
     input_sender: InputSender,
     input_queue: InputQueue,
@@ -578,6 +579,7 @@ impl ClusterUi {
             composer: LineComposer::default(),
             keymap: crate::terminal::keybindings::Snapshot::default(),
             composer_focused: false,
+            inbox_available: false,
             composer_target: None,
             input_sender,
             input_queue: InputQueue::default(),
@@ -915,6 +917,70 @@ impl ClusterUi {
             &session.wire_name == wire_name && &session.instance_id == instance_id
         })?;
         Some((snapshot, session))
+    }
+
+    fn conversation_key(&self, key: crossterm::event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyEventKind};
+        self.inbox_available
+            && self.ended.is_none()
+            && DocumentPreview::terminal_navigation(self)
+            && self.drive.as_ref().is_none_or(|sidebar| !sidebar.visible)
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::F(7)
+            && key.modifiers.is_empty()
+            && self.keymap.resolve("cluster.tree", key).is_none()
+            && self.keymap.resolve("cluster.runtime", key).is_none()
+    }
+
+    fn select_conversation_target(&mut self) -> Option<Selection> {
+        match self.current_tree_selection() {
+            TreeSelection::LocalSession(index) => {
+                let row = self.sessions.get(index)?;
+                let instance = row.instance_id.as_ref()?;
+                if !matches!(
+                    self.local_session_state(&row.name, instance),
+                    SelectedSession::Current(_)
+                ) {
+                    return None;
+                }
+                let target = Selection {
+                    peer: None,
+                    name: row.name.clone(),
+                    instance: instance.clone(),
+                };
+                self.active = index;
+                self.remote_active = None;
+                Some(target)
+            }
+            TreeSelection::RemoteSession {
+                node,
+                name,
+                wire_name,
+                instance_id,
+            } => {
+                let preview = RemoteSelection::Session {
+                    node,
+                    name,
+                    wire_name,
+                    instance_id,
+                };
+                let (peer, row) = self.remote_session(&preview)?;
+                if !matches!(
+                    peer.session_state(&row.wire_name, &row.instance_id),
+                    SelectedSession::Current(_)
+                ) {
+                    return None;
+                }
+                let target = Selection {
+                    peer: Some(peer.registry_key.clone()),
+                    name: row.wire_name.clone(),
+                    instance: row.instance_id.clone(),
+                };
+                self.remote_active = Some(preview);
+                Some(target)
+            }
+            TreeSelection::LocalNode | TreeSelection::RemoteNode(_) => None,
+        }
     }
 
     fn current_tree_selection(&self) -> TreeSelection {
@@ -3365,6 +3431,11 @@ impl ClusterUi {
         } else {
             hint
         };
+        let hint = if self.conversation_key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE)) {
+            format!("F7 conversation · {hint}")
+        } else {
+            hint
+        };
         let drive_key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
         if self.drive.as_ref().is_some_and(|sidebar| !sidebar.visible)
             && self.keymap.resolve("cluster.tree", drive_key).is_none()
@@ -5101,6 +5172,7 @@ enum WorkspaceEvent {
     Ignored,
     Handled,
     PreviewChanged,
+    Quit,
 }
 
 fn workspace_event(
@@ -5137,6 +5209,33 @@ fn workspace_event(
             WorkspaceEvent::PreviewChanged
         }
     }
+}
+
+fn conversation_event(
+    ui: &mut ClusterUi,
+    event: &crossterm::event::Event,
+    conversations: &mut conversation::Conversations,
+    paste: &mut BracketedPasteCapture<std::io::Stdout>,
+    now: Duration,
+) -> io::Result<WorkspaceEvent> {
+    let crossterm::event::Event::Key(key) = event else {
+        return Ok(WorkspaceEvent::Ignored);
+    };
+    if !ui.conversation_key(*key) {
+        return Ok(WorkspaceEvent::Ignored);
+    }
+    let Some(target) = ui.select_conversation_target() else {
+        ui.notice = Some((
+            "Select an available session to open its conversation".into(),
+            now,
+        ));
+        return Ok(WorkspaceEvent::Handled);
+    };
+    paste.set(true)?;
+    Ok(match conversations.open(target, &ui.keymap)? {
+        conversation::Exit::Terminal => WorkspaceEvent::PreviewChanged,
+        conversation::Exit::Quit => WorkspaceEvent::Quit,
+    })
 }
 
 fn is_file_link(cell: &vt100::Cell) -> bool {
@@ -5194,6 +5293,8 @@ fn run_loop(
     ui.file_link_hits = true;
     let document_connection = endpoint.documents();
     ui.drive = Some(drive::Sidebar::new(document_connection.clone()));
+    let mut conversations = conversation::Conversations::new(endpoint.inbox());
+    ui.inbox_available = conversations.is_available();
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
@@ -5315,20 +5416,32 @@ fn run_loop(
             ui.input_wait(Instant::now()),
         )? {
             let event = crossterm::event::read()?;
-            match workspace_event(
+            let effect = workspace_event(
                 &mut ui,
                 &mut file_preview,
                 &event,
                 rows,
                 &file_loading,
                 &document_connection,
-            ) {
+            );
+            let effect = match effect {
+                WorkspaceEvent::Ignored => conversation_event(
+                    &mut ui,
+                    &event,
+                    &mut conversations,
+                    runtime.paste_capture,
+                    clock.now(),
+                )?,
+                other => other,
+            };
+            match effect {
                 WorkspaceEvent::Ignored => {}
                 WorkspaceEvent::Handled => continue,
                 WorkspaceEvent::PreviewChanged => {
                     previous = None;
                     continue;
                 }
+                WorkspaceEvent::Quit => return Ok(()),
             }
             if let crossterm::event::Event::Mouse(mouse) = event {
                 use crossterm::event::{MouseButton, MouseEventKind};

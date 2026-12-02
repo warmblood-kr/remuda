@@ -14,10 +14,12 @@ use std::{
 
 pub(crate) mod catalog;
 mod composer;
+mod conversation;
 pub(crate) mod layout;
 mod node_operations;
 #[cfg(target_os = "ios")]
 mod pairing;
+mod phone;
 pub(crate) mod session;
 mod session_tree;
 pub(crate) mod worker;
@@ -58,6 +60,7 @@ gpui_kit::assets::icon_assets!(
         Square,
         ChevronDown,
         ChevronRight,
+        CircleAlert,
         Close,
         Database,
         Download,
@@ -66,10 +69,14 @@ gpui_kit::assets::icon_assets!(
         FileImage,
         FileText,
         Folder,
+        Keyboard,
         Maximize,
         MessageSquare,
         Minimize,
         RefreshCw,
+        Search,
+        SunMoon,
+        Terminal,
         Image,
         ZoomIn,
     ]
@@ -115,6 +122,8 @@ struct LocalGui {
     resize_start: Option<(f32, f32)>,
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
+    conversation: conversation::WorkspaceConversation,
+    phone: phone::PhoneNavigation,
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
@@ -160,12 +169,14 @@ impl LocalGui {
     }
 
     fn with_platform(platform: WorkspacePlatform) -> Self {
-        Self::with_components(
+        let mut gui = Self::with_components(
             platform,
             WorkspaceTerminal::native(),
             Box::new(SplitCatalog(WorkerCatalog)),
             Some(Arc::new(NativeNodeOperations)),
-        )
+        );
+        gui.conversation = conversation::WorkspaceConversation::native();
+        gui
     }
 
     fn with_ssh(connection: &SshWorkspace) -> Self {
@@ -201,6 +212,8 @@ impl LocalGui {
             resize_start: None,
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
+            conversation: conversation::WorkspaceConversation::unavailable(),
+            phone: phone::PhoneNavigation::default(),
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
@@ -321,6 +334,8 @@ impl LocalGui {
             }
             return;
         }
+        self.phone.close();
+        self.conversation.archive_visible = false;
         if self.selection.as_ref() == Some(&s) {
             return;
         }
@@ -392,6 +407,10 @@ impl LocalGui {
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
+        if self.showing_conversation(window) {
+            self.tick_conversation(window, cx);
+            return;
+        }
         if self.platform.composer.drafts_without_connection() && self.line_input.is_none() {
             if let Some(selection) = self.selection.clone() {
                 self.stop_input_transport();
@@ -414,7 +433,7 @@ impl LocalGui {
     }
 
     fn attach_input(&mut self, window: &mut Window, cx: &mut Context<Self>, compose: bool) {
-        if self.selected_peer_offline() {
+        if self.showing_conversation(window) || self.selected_peer_offline() {
             return;
         }
         if let Some(selection) = self
@@ -686,9 +705,21 @@ impl LocalGui {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(documents) = &self.documents {
+            let was_document = documents.read(cx).showing_document();
             documents.update(cx, |docs, cx| docs.tick(window, cx));
+            if !was_document && documents.read(cx).showing_document() {
+                if self.phone.compact(window) {
+                    self.phone.close();
+                } else if browser::Browser::wide(window) && self.showing_conversation(window) {
+                    self.keep_latest_reply_visible();
+                }
+            }
         }
         self.drain();
+        if self.live.is_some() && self.showing_conversation(window) {
+            self.stop_terminal_for_conversation();
+        }
+        self.tick_conversation(window, cx);
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
         let offline = self.selected_peer_offline();
@@ -717,6 +748,7 @@ impl LocalGui {
             &self.keys_focus,
             &self.session_action_focus,
             &self.terminal_layout_focus,
+            &self.conversation.controls,
         ]
         .into_iter()
         .flatten()
@@ -733,6 +765,7 @@ impl LocalGui {
             self.detach();
         }
         if !reading_document
+            && !self.showing_conversation(window)
             && self.line_input.is_some()
             && self
                 .live_focus
@@ -1542,7 +1575,7 @@ mod tests {
                 b"draft\r"
             );
         });
-        cx.simulate_keystrokes("tab tab tab tab end");
+        cx.simulate_keystrokes("tab tab tab tab tab end");
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .content_tabs_focus
@@ -1554,7 +1587,7 @@ mod tests {
             assert!(!gui.drive_selected);
             assert!(!gui.documents.as_ref().unwrap().read(app).showing_document());
         });
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .sidebar_tabs_focus

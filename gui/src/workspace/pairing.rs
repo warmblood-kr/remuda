@@ -30,8 +30,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const QR_URL_PREFIX: &str = "remuda-ipad://pair?invite=";
-
 const KEYCHAIN_SERVICE: &str = "dev.remuda.ipad-local.client-key";
 const PROFILES_ACCOUNT: &str = "cluster-profiles-v1";
 const ITEM_NOT_FOUND: i32 = -25300;
@@ -138,7 +136,8 @@ pub(super) fn open(
     bounds: Bounds<Pixels>,
     links: async_channel::Receiver<Invitation>,
 ) {
-    gpui_kit::init(cx);
+    crate::widgets::init_kit(cx);
+    crate::platform::ios::register_terminal_font(cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -177,18 +176,11 @@ pub(super) fn open(
             })
         },
     )
-    .expect("open iPad pairing window");
+    .expect("open iOS pairing window");
 }
 
 pub(super) fn decode_qr_url(url: &str) -> Option<Invitation> {
-    let encoded = url.strip_prefix(QR_URL_PREFIX)?;
-    if encoded.len() > 768 {
-        return None;
-    }
-    let line = percent_encoding::percent_decode_str(encoded)
-        .decode_utf8()
-        .ok()?;
-    Invitation::decode(&line).ok()
+    Invitation::decode_browser_link(url).ok()
 }
 
 impl Pairing {
@@ -525,7 +517,7 @@ impl Pairing {
                             view.status.clear();
                         }
                         Err(error) => {
-                            eprintln!("remuda iPad: cluster open at {address}: {error}");
+                            eprintln!("remuda iOS: cluster open at {address}: {error}");
                             view.status = format!("Could not open cluster. {error}");
                         }
                     }
@@ -703,9 +695,9 @@ impl Pairing {
                         .px_2()
                         .pb_2()
                         .child(if has_key {
-                            "Remove the client key from this iPad? You’ll need to pair again."
+                            "Remove the client key from this device? You’ll need to pair again."
                         } else {
-                            "Remove this saved cluster from the iPad?"
+                            "Remove this saved cluster from this device?"
                         })
                         .child(
                             div()
@@ -941,8 +933,12 @@ fn paired_browser(
         crate::platform::WorkspacePlatform::current().edge_to_edge(),
         WorkspaceTerminal::paired(connection.clone()),
         Box::new(catalog),
-        None,
+        Some(Arc::new(connection.clone())),
     );
+    gui.conversation = super::conversation::WorkspaceConversation::with_inbox(
+        super::conversation::inbox::PairedInbox(connection.clone()),
+    );
+    gui.phone = super::phone::PhoneNavigation::paired();
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =

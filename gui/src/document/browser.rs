@@ -83,7 +83,7 @@ impl DriveSource {
             Self::Paired(drive) => match drive.list_drive(directory, after) {
                 Ok(Reply::Directory(listing)) => Ok(listing),
                 Ok(Reply::Denied) => {
-                    Err("This node has not shared that Drive folder with the iPad.".into())
+                    Err("This node has not shared that Drive folder with this device.".into())
                 }
                 Ok(_) => Err("Could not load Drive.".into()),
                 Err(error) => Err(error.to_string()),
@@ -796,7 +796,12 @@ impl Browser {
                         cx.notify();
                         break;
                     }
-                    Err(error) if matches!(drive.last_action, Some(DriveAction::OpenFile(..))) => {
+                    Err(error)
+                        if matches!(
+                            drive.last_action,
+                            Some(DriveAction::Open(_) | DriveAction::OpenFile(..))
+                        ) =>
+                    {
                         self.link_error = Some(error);
                         self.active = Content::Document;
                         self.maximized = None;
@@ -1025,6 +1030,26 @@ impl Browser {
         }
     }
 
+    /// Open an explicit VFS link through the same scoped reader as the Drive list.
+    pub(crate) fn open_drive_link(&mut self, uri: &str) {
+        use remuda::terminal::links::Target;
+        if !matches!(Target::parse(uri), Some(Target::Drive(_))) {
+            return;
+        }
+        let error = match &self.drive {
+            None => "This connection cannot read Drive documents.",
+            Some(drive) if drive.pending => "A document is already loading. Try again.",
+            Some(_) => {
+                self.visit(uri.to_owned(), false);
+                return;
+            }
+        };
+        self.link_error = Some(error.into());
+        self.active = Content::Document;
+        self.maximized = None;
+        self.split = false;
+    }
+
     fn visit(&mut self, uri: String, directory: bool) {
         if let Some(drive) = &mut self.drive {
             drive.selected = Some(uri.clone());
@@ -1202,8 +1227,10 @@ impl Browser {
                 };
                 let selected = drive.selected.as_ref() == Some(&uri);
                 let full_name = uri.clone();
+                let row_id = format!("drive:{uri}");
                 div()
-                    .id(gpui::SharedString::from(format!("drive:{uri}")))
+                    .id(gpui::SharedString::from(row_id.clone()))
+                    .debug_selector(move || row_id.clone())
                     .ml(px((*depth).min(12) as f32 * 12.))
                     .flex()
                     .items_center()
@@ -1332,7 +1359,7 @@ impl Browser {
             match Target::parse(uri) {
                 Some(Target::Drive(_)) => {
                     let _ = browser.update(cx, |this, cx| {
-                        this.visit(uri.to_owned(), false);
+                        this.open_drive_link(uri);
                         cx.notify();
                     });
                 }

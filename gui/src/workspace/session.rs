@@ -2,14 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The exact selected instance within this workspace, independent of its route.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Selection {
-    /// Paired workspaces pin a fingerprint even for the node at the tree root.
-    pub(crate) peer: Option<String>,
-    pub(crate) name: String,
-    pub(crate) instance: String,
-}
+pub(crate) use remuda_core::workspace::catalog::Selection;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Session {

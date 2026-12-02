@@ -38,10 +38,11 @@ fn sample_loop(cache: &Mutex<Sample>, host_storage: impl Fn() -> (Option<bool>, 
     let mut system = System::new();
     let mut disks = Disks::new();
     let mount = system_mount();
-    let cli_path = std::env::current_exe().ok().map(|path| {
-        // Linux can append this suffix when the installed file was replaced
-        // before the first status request.
-        #[cfg(target_os = "linux")]
+    let cli_path = std::env::current_exe().ok();
+    // Linux can append this suffix when the installed file was replaced
+    // before the first status request.
+    #[cfg(target_os = "linux")]
+    let cli_path = cli_path.map(|path| {
         if let Some(original) = path
             .to_str()
             .and_then(|path| path.strip_suffix(" (deleted)"))
