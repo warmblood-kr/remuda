@@ -18,6 +18,7 @@ pub mod reload;
 #[cfg(unix)]
 pub(crate) mod socket_publication;
 pub mod status;
+mod workspace_document;
 use crate::connection::ipc::{self, Listener, Stream, TryClone};
 pub use crate::connection::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::platform::process::ancestry as process_ancestry;
@@ -2637,17 +2638,14 @@ fn handle_request(
         }
         Request::WorkspaceDocument(operation) => reply(
             &stream,
-            &crate::document::delivery::wire::respond_local(
-                &listener_task.workspace_documents,
-                operation,
-            ),
+            &workspace_document::respond_local(&listener_task.workspace_documents, operation),
         ),
         Request::WorkspaceOperatorDocument {
             operator_key,
             operation,
         } => reply(
             &stream,
-            &crate::document::delivery::wire::respond_operator(
+            &workspace_document::respond_operator(
                 &listener_task.workspace_documents,
                 &operator_key,
                 operation,

@@ -4,6 +4,7 @@ pub mod chunk;
 pub mod commands;
 pub mod directory_sync;
 pub mod http;
+pub mod listing;
 pub mod publish;
 pub mod replication;
 pub mod status;

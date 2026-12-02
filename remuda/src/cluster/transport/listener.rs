@@ -1642,7 +1642,7 @@ fn operator_document_reply(
             .map(|node| node.node_fp.clone())
             .collect();
         return Ok(Response::Value(serde_json::to_string(
-            &crate::cluster::operator::browser::Reply::WorkspacePeers(nodes),
+            &crate::document::delivery::wire::Reply::WorkspacePeers(nodes),
         )?));
     }
     let source = request.source.ok_or_else(permission_denied)?;

@@ -1,12 +1,38 @@
 //! IPC compatibility for workspace document requests and replies.
 
-use super::{valid_id, Delivery, DocumentRequest, Receipt};
-use crate::cluster::operator::browser::{self, Operation, Reply};
+use super::{valid_id, Delivery, DocumentRequest, Outcome, Receipt};
+use crate::drive::{chunk::DriveChunk, listing::DriveListing};
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    Outcome(Outcome),
+    Event(Option<DocumentRequest>),
+    Document(String),
+    Directory(DriveListing),
+    WorkspacePeers(Vec<String>),
+    Chunk(DriveChunk),
+    DocumentChanged,
+    Accepted,
+    Denied,
+    Invalid,
+    ReadFailed,
+}
+
+impl Reply {
+    /// Only an event response may deliver a request to the subscription.
+    pub fn into_polled_document(self) -> Option<DocumentRequest> {
+        match self {
+            Self::Event(request) => request,
+            _ => None,
+        }
+    }
+}
 
 const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
 
@@ -54,52 +80,12 @@ pub(crate) fn respond_operator(
             *instance = principal;
             respond(delivery, operation)
         }
-        WorkspaceDocumentOp::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => encode_reply(browser::paired_drive(Operation::ReadChunk {
-            uri,
-            offset,
-            revision,
-        })),
         _ => encode_reply(Reply::Denied),
     }
 }
 
 fn respond(delivery: &Mutex<Delivery>, operation: WorkspaceDocumentOp) -> Response {
     let answer = match operation {
-        WorkspaceDocumentOp::Peers => {
-            let peers = crate::cluster::membership::nodes::load()
-                .ok()
-                .flatten()
-                .map_or_else(Vec::new, |(local, registry)| {
-                    registry
-                        .authorized_nodes
-                        .into_iter()
-                        .filter(|peer| {
-                            peer.node_fp != local.node_fp
-                                && peer.endpoint.is_some()
-                                && peer.state
-                                    == crate::cluster::membership::registry::NodeState::Admitted
-                        })
-                        .take(16)
-                        .map(|peer| peer.node_fp)
-                        .collect()
-                });
-            Reply::WorkspacePeers(peers)
-        }
-        WorkspaceDocumentOp::List { directory, after } => {
-            match browser::list_local_drive(directory.as_deref(), after.as_deref()) {
-                Ok(listing) => Reply::Directory(listing),
-                Err(_) => Reply::ReadFailed,
-            }
-        }
-        WorkspaceDocumentOp::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => browser::workspace_document_read(&uri, offset, revision.as_deref()),
         WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
             let mut delivery = delivery
                 .lock()
@@ -128,7 +114,7 @@ fn respond(delivery: &Mutex<Delivery>, operation: WorkspaceDocumentOp) -> Respon
     encode_reply(answer)
 }
 
-fn encode_reply(answer: Reply) -> Response {
+pub(crate) fn encode_reply(answer: Reply) -> Response {
     serde_json::to_string(&answer)
         .map_or_else(|error| Response::error(error.to_string()), Response::Value)
 }
@@ -171,7 +157,6 @@ pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::delivery::Outcome;
 
     #[test]
     fn workspace_operator_subscribers_are_stable_and_device_scoped() {

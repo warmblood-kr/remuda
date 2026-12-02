@@ -1,5 +1,6 @@
 use super::{pad_to, truncate};
-use crate::cluster::operator::browser::{DriveEntry, DriveListing, DriveReadError};
+use crate::drive::chunk::DriveReadError;
+use crate::drive::listing::{DriveEntry, DriveListing};
 use crate::workspace::tui::documents::TerminalConnection;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};

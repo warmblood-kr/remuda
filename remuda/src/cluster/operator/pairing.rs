@@ -5,8 +5,9 @@ use crate::cluster::membership::invitation::{JoinLine, OperatorJoinLine};
 use crate::cluster::membership::join::{
     self, ClientNodeSessions, ClientTerminalInput, ClientTerminalTarget, OperatorGateway,
 };
-use crate::cluster::operator::browser::{self, Operation, Reply};
+use crate::cluster::operator::browser::{self, Operation};
 use crate::cluster::remote::ClientError;
+use crate::document::delivery::wire::Reply;
 use crate::session::input::InputTransport;
 use remuda_core::protocol::{BrowserDocumentOrigin, Request, Response, WorkspaceDocumentOp};
 use remuda_core::WallClock;
