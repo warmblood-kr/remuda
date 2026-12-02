@@ -3801,9 +3801,13 @@ fn run_node_port<P: SessionPort + ?Sized>(
             && (ui.catalog_writes_allowed() || line_in_flight.is_some()))
         .then(|| pump_lines(path, &mut line_sender, &mut line_queue, &mut line_in_flight))
         .flatten();
-        ui.composer.apply_receipts(&mut line_queue);
+        let line_outcome = ui.composer.apply_receipts(&mut line_queue);
         if let Some(event) = due {
-            ui.notice = line_notice(event).or(ui.notice.take());
+            ui.notice = line_outcome
+                .and_then(|outcome| outcome.failure_notice())
+                .map(str::to_owned)
+                .or_else(|| line_notice(event))
+                .or(ui.notice.take());
             force_refresh = true;
         }
 

@@ -2,6 +2,7 @@ use super::queue::{InputQueue, InputTarget, PendingBatch, QueueEvent, SendOutcom
 use crate::connection::gateway::MAX_REMOTE_INPUT_BATCH_BYTES;
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::input::{InputError, InputOutcome, MAX_INPUT_BYTES};
+use remuda_core::workspace::line_submission::LineOutcome;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
@@ -376,6 +377,7 @@ impl InputSender {
         outcome: SendOutcome,
         now: Instant,
     ) -> Option<QueueEvent> {
+        let line_outcome = outcome.line_outcome(batch);
         let mut event = queue.finish_batch(batch, outcome, now);
         if matches!(event, Some(QueueEvent::Sent { .. })) {
             self.partial_input_targets.remove(&(
@@ -389,6 +391,20 @@ impl InputSender {
                 event,
                 Some(QueueEvent::Uncertain { .. } | QueueEvent::Failed { .. })
             );
+        let unconfirmed_line = line_outcome == Some(LineOutcome::Unconfirmed)
+            && event
+                .as_ref()
+                .is_some_and(|event| !matches!(event, QueueEvent::RetryScheduled { .. }));
+        if batch.remote_node.is_some()
+            && (unconfirmed_line
+                || (remote_target_failed && !matches!(line_outcome, Some(LineOutcome::Refused(_)))))
+        {
+            self.partial_input_targets.insert((
+                batch.remote_node.clone(),
+                batch.name.clone(),
+                batch.instance_id.clone(),
+            ));
+        }
         if remote_target_failed {
             queue.drop_waiting_target(
                 batch.remote_node.as_deref(),
@@ -396,11 +412,6 @@ impl InputSender {
                 &batch.instance_id,
                 "remote input stopped after a failed chunk",
             );
-            self.partial_input_targets.insert((
-                batch.remote_node.clone(),
-                batch.name.clone(),
-                batch.instance_id.clone(),
-            ));
             let reason = match event.take().expect("terminal paste event exists") {
                 QueueEvent::Uncertain { reason, .. } | QueueEvent::Failed { reason, .. } => reason,
                 _ => unreachable!("remote target failure is uncertain or failed"),

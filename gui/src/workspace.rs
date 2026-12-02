@@ -763,35 +763,28 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            live_session::Event::Applied => {
-                if let (Some(bytes), Some(editor)) =
-                    (self.line_submission.acknowledge(), &mut self.line_input)
-                {
-                    editor.acknowledge(&bytes, window, cx);
-                }
-                self.live_notice = None;
-                self.terminal.start_preview();
-            }
-            live_session::Event::WheelUnavailable => {}
+        use remuda_core::workspace::line_submission::LineOutcome;
+
+        let outcome = match event {
+            live_session::Event::Applied => LineOutcome::Written,
+            live_session::Event::LineRejected(reason) => LineOutcome::Refused(reason),
+            live_session::Event::NotAcknowledged => LineOutcome::Unconfirmed,
+            live_session::Event::WheelUnavailable => return,
             live_session::Event::PasteUnavailable => {
                 self.live_notice = Some("The terminal does not accept bracketed paste");
+                return;
             }
-            live_session::Event::LineRejected(reason) => {
-                use remuda_core::workspace::line_submission::LineRejection;
-
-                self.line_submission.reject_before_write();
-                self.suspend_input();
-                self.live_notice = Some(match reason {
-                    LineRejection::Busy => "Line was not sent · session input busy",
-                    LineRejection::RateLimited => "Line was not sent · input rate limited",
-                });
+        };
+        let acknowledged = self.line_submission.settle(outcome);
+        if let Some(notice) = outcome.failure_notice() {
+            self.suspend_input();
+            self.live_notice = Some(notice);
+        } else {
+            if let (Some(bytes), Some(editor)) = (acknowledged, &mut self.line_input) {
+                editor.acknowledge(&bytes, window, cx);
             }
-            live_session::Event::NotAcknowledged => {
-                self.suspend_input();
-                self.live_notice =
-                    Some("Input outcome unconfirmed · check the terminal before retrying");
-            }
+            self.live_notice = None;
+            self.terminal.start_preview();
         }
     }
 

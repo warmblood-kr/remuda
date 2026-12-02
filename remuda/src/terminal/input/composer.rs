@@ -1,7 +1,7 @@
 use super::queue::{BatchIdentity, InputQueue, InputTarget, QueueState};
 use super::sender::InputSender;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use remuda_core::workspace::line_submission::LineSubmission;
+use remuda_core::workspace::line_submission::{LineOutcome, LineSubmission};
 use std::{collections::HashMap, io, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -105,28 +105,28 @@ impl LineComposer {
         Ok(())
     }
 
-    pub(crate) fn apply_receipts(&mut self, queue: &mut InputQueue) {
-        let receipts = queue.take_line_acknowledgements();
-        let mut acknowledged = Vec::new();
-        self.pending.retain(|key, (receipt, submission)| {
-            if receipts.contains(receipt) {
-                if let Some(bytes) = submission.acknowledge() {
-                    acknowledged.push((key.clone(), bytes));
+    pub(crate) fn apply_receipts(&mut self, queue: &mut InputQueue) -> Option<LineOutcome> {
+        let mut settled = None;
+        for (receipt, outcome) in queue.take_line_receipts() {
+            let key = self
+                .pending
+                .iter()
+                .find_map(|(key, (identity, _))| (identity == &receipt).then(|| key.clone()));
+            if let Some(key) = key {
+                let (_, mut submission) = self.pending.remove(&key).expect("matched pending line");
+                if let Some(bytes) = submission.settle(outcome) {
+                    self.acknowledge_draft(&key, &bytes);
                 }
-                return false;
+                settled = Some(outcome);
             }
-            let pending = queue.items().any(|batch| {
+        }
+        self.pending.retain(|_, (receipt, _)| {
+            queue.items().any(|batch| {
                 batch.line_receipt.as_ref() == Some(receipt)
                     && matches!(batch.state, QueueState::Waiting | QueueState::Sending)
-            });
-            if !pending {
-                submission.interrupt();
-            }
-            pending
+            })
         });
-        for (key, bytes) in acknowledged {
-            self.acknowledge_draft(&key, &bytes);
-        }
+        settled
     }
 
     fn acknowledge_draft(&mut self, key: &str, bytes: &[u8]) {

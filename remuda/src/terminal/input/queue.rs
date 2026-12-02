@@ -1,3 +1,4 @@
+use remuda_core::workspace::line_submission::{LineOutcome, LineRejection};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,27 @@ impl PendingBatch {
             self.seq,
         )
     }
+
+    fn take_line_receipt(
+        &mut self,
+        outcome: Option<LineOutcome>,
+        event: &mut Option<QueueEvent>,
+    ) -> Option<(BatchIdentity, LineOutcome)> {
+        if matches!(self.state, QueueState::Waiting | QueueState::Sending) {
+            return None;
+        }
+        let outcome = outcome?;
+        let identity = self.line_receipt.take()?;
+        if outcome == LineOutcome::Unconfirmed
+            && matches!(self.state, QueueState::Failed | QueueState::Dropped)
+        {
+            mark_uncertain(self, "delivery uncertain after an earlier attempt".into());
+            if let Some(QueueEvent::Failed { reason, .. }) = event {
+                reason.clone_from(&self.status);
+            }
+        }
+        Some((identity, outcome))
+    }
 }
 
 pub struct InputTarget {
@@ -65,6 +87,23 @@ pub enum SendOutcome {
     UnsupportedRequest(String),
     Error(String),
     IoFailure(String),
+}
+
+impl SendOutcome {
+    pub(super) fn line_outcome(&self, batch: &PendingBatch) -> Option<LineOutcome> {
+        if !batch.line_submit {
+            return None;
+        }
+        Some(match self {
+            Self::Ack { .. } => LineOutcome::Written,
+            // A later refusal cannot establish the result of an earlier write.
+            _ if batch.has_uncertain_attempt() => LineOutcome::Unconfirmed,
+            Self::Busy => LineOutcome::Refused(LineRejection::Busy),
+            Self::RateLimited => LineOutcome::Refused(LineRejection::RateLimited),
+            Self::Uncertain | Self::IoFailure(_) => LineOutcome::Unconfirmed,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,8 +128,8 @@ pub const MAX_QUEUED_BATCHES: usize = 128;
 #[derive(Default)]
 pub struct InputQueue {
     batches: VecDeque<PendingBatch>,
-    // Composer acknowledgements survive pruning of terminal display rows.
-    acknowledged_lines: Vec<BatchIdentity>,
+    // Composer receipts survive pruning of terminal display rows.
+    line_receipts: Vec<(BatchIdentity, LineOutcome)>,
 }
 
 impl InputQueue {
@@ -160,13 +199,13 @@ impl InputQueue {
     pub fn can_enqueue(&self, count: usize) -> bool {
         self.batches
             .len()
-            .saturating_add(self.acknowledged_lines.len())
+            .saturating_add(self.line_receipts.len())
             .saturating_add(count)
             <= MAX_QUEUED_BATCHES
     }
 
-    pub(super) fn take_line_acknowledgements(&mut self) -> Vec<BatchIdentity> {
-        std::mem::take(&mut self.acknowledged_lines)
+    pub(super) fn take_line_receipts(&mut self) -> Vec<(BatchIdentity, LineOutcome)> {
+        std::mem::take(&mut self.line_receipts)
     }
 
     pub fn items(&self) -> impl DoubleEndedIterator<Item = &PendingBatch> {
@@ -293,13 +332,11 @@ impl InputQueue {
                 .iter_mut()
                 .find(|batch| batch.state == QueueState::Sending && matches(batch))?;
             let seq = batch.seq;
-            match outcome {
+            let line_outcome = outcome.line_outcome(batch);
+            let mut event = match outcome {
                 SendOutcome::Ack { duplicate } => {
                     batch.state = QueueState::Sent;
                     batch.status = "sent".into();
-                    if let Some(receipt) = batch.line_receipt.take() {
-                        self.acknowledged_lines.push(receipt);
-                    }
                     Some(QueueEvent::Sent { seq, duplicate })
                 }
                 SendOutcome::Uncertain => {
@@ -376,7 +413,10 @@ impl InputQueue {
                     batch.status = reason.clone();
                     Some(QueueEvent::Failed { seq, reason })
                 }
-            }
+            };
+            self.line_receipts
+                .extend(batch.take_line_receipt(line_outcome, &mut event));
+            event
         };
         self.prune_finished();
         event
