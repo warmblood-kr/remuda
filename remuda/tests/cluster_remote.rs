@@ -6905,6 +6905,27 @@ fn local_operator_and_registered_session_share_a_durable_mail_thread() {
     assert_eq!(reply_item["is_read"], false);
     let read = json(request(InboxOp::Open { message_id: reply_id.into() }));
     assert_eq!(read["is_read"], true);
+    let follow_up = |instance_id| {
+        request(InboxOp::Reply {
+            session: "butler".into(),
+            instance_id,
+            message_id: reply_id.into(),
+            text: "사용자 후속 요청".into(),
+        })
+    };
+    assert!(matches!(
+        follow_up("stale-instance".into()),
+        Response::Error(error) if error.contains("not the current registered Butler instance")
+    ));
+    let follow_up_id = json(follow_up(instance))["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let follow_up_message = json(request(InboxOp::Open {
+        message_id: follow_up_id,
+    }));
+    assert_eq!(follow_up_message["thread_id"], id);
+    assert_eq!(follow_up_message["in_reply_to"], reply_id);
 
     let inbox = |node: &Node, id: &str| {
         let fetched = node
