@@ -198,10 +198,8 @@ impl PairedConnection {
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Access the same mailbox home through either admitted gateway.
-    /// Preserve the request ID when retrying an uncertain write. Both request
-    /// hops must fit a single Noise frame, including serialized fields and the
-    /// relay envelope. Oversize requests return `InvalidInput` before sending.
+    /// Access the mailbox through an admitted gateway. Reuse the request ID when retrying a write.
+    /// Each request hop must fit one Noise frame. An oversized request returns `InvalidInput`.
     /// Responses use the shared cluster client's chunked-response path.
     pub fn inbox_request(
         &self,
