@@ -1,0 +1,165 @@
+package dev.remuda.dryfit;
+
+import android.app.Dialog;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.HashSet;
+import java.util.Set;
+
+import dev.remuda.dryfit.MainActivity.Selection;
+
+/** Session navigation over the authenticated catalog. The active view stays mounted. */
+final class SessionDrawer {
+    interface Pick { void session(Selection selection); }
+
+    private final MainActivity activity;
+    private final Pick select;
+    private final Set<String> expanded = new HashSet<>();
+
+    SessionDrawer(MainActivity activity, Pick select) {
+        this.activity = activity;
+        this.select = select;
+    }
+
+    void open(Selection current) {
+        Dialog dialog = new Dialog(activity);
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout rows = column();
+        int padding = dip(14);
+        rows.setPadding(padding, padding, padding, padding);
+        scroll.setFillViewport(true);
+        scroll.addView(rows);
+        dialog.setContentView(scroll);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            int available = activity.getResources().getDisplayMetrics().widthPixels;
+            window.setLayout(Math.min(dip(350), available * 86 / 100),
+                    WindowManager.LayoutParams.MATCH_PARENT);
+            window.setGravity(Gravity.START | Gravity.TOP);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        }
+        label(rows, "Sessions").setTextSize(22);
+        action(rows, "Close", dialog::dismiss);
+        TextView status = label(rows, "Loading sessions…");
+        activity.background(MainActivity::catalog, nodes -> {
+            if (!dialog.isShowing()) return;
+            rows.removeView(status);
+            populate(rows, nodes, current, selection -> {
+                dialog.dismiss();
+                select.session(selection);
+            });
+        }, () -> {
+            if (dialog.isShowing()) status.setText("Cluster temporarily unavailable");
+        });
+    }
+
+    void populate(LinearLayout rows, JSONArray nodes, Selection current, Pick pick) throws JSONException {
+        if (nodes.length() == 0) label(rows, "No cluster nodes");
+        for (int i = 0; i < nodes.length(); i++) {
+            node(rows, nodes.getJSONObject(i), current, pick);
+        }
+    }
+
+    private void node(LinearLayout rows, JSONObject node, Selection current, Pick pick) throws JSONException {
+        String fingerprint = node.getString("fingerprint");
+        String name = node.getString("label");
+        JSONArray sessions = node.optJSONArray("sessions");
+        LinearLayout details = column();
+        boolean open = expanded.contains(fingerprint) || (current != null && current.node.equals(fingerprint));
+        details.setVisibility(open ? View.VISIBLE : View.GONE);
+        action(rows, name + (sessions == null ? " · Unavailable" : " · Online"), () -> {
+            boolean next = details.getVisibility() != View.VISIBLE;
+            if (next) expanded.add(fingerprint);
+            else expanded.remove(fingerprint);
+            details.setVisibility(next ? View.VISIBLE : View.GONE);
+        });
+        rows.addView(details);
+        TextView status = new TextView(activity);
+        action(details, "Node health", () -> health(status, fingerprint));
+        details.addView(status);
+        status.setVisibility(View.GONE);
+        if (sessions == null) return;
+        int visible = 0;
+        for (int i = 0; i < sessions.length(); i++) {
+            JSONObject entry = sessions.getJSONObject(i);
+            String instance = entry.optString("instance_id", "");
+            if (instance.isEmpty() || !entry.optBoolean("alive")
+                    || entry.optBoolean("unavailable")) continue;
+            visible++;
+            String sessionName = entry.getString("name");
+            Selection session = new Selection(fingerprint, name, sessionName, instance);
+            action(details, session.equals(current) ? sessionName + " · Selected" : sessionName,
+                    () -> pick.session(session));
+        }
+        if (visible == 0) label(details, "No connected sessions");
+    }
+
+    private void health(TextView status, String node) {
+        status.setText("Loading node health…");
+        status.setVisibility(View.VISIBLE);
+        activity.background(() -> MainActivity.command(new JSONObject()
+                .put("kind", "node_status").put("node", node)), value -> {
+            status.setText(value instanceof JSONObject ? healthSummary((JSONObject) value)
+                    : "Node health unavailable");
+        }, () -> status.setText("Node health unavailable"));
+    }
+
+    private static String healthSummary(JSONObject status) {
+        StringBuilder lines = new StringBuilder();
+        if (!status.isNull("cpu_percent")) {
+            lines.append("CPU ").append(status.optInt("cpu_percent")).append("%\n");
+        }
+        usage(lines, "Memory", status.optJSONObject("memory"));
+        usage(lines, "Disk", status.optJSONObject("system_disk"));
+        add(lines, "Daemon", status.optString("daemon_version", ""));
+        add(lines, "CLI", status.optString("cli_version", ""));
+        if (status.optBoolean("host_inventory_in_temp")) lines.append("Temporary host inventory\n");
+        if (status.optBoolean("host_sockets_in_temp")) lines.append("Temporary host sockets\n");
+        return lines.length() == 0 ? "Node reachable" : lines.toString().trim();
+    }
+
+    private static void usage(StringBuilder lines, String name, JSONObject usage) {
+        if (usage == null || usage.optLong("total_bytes") <= 0) return;
+        int percent = (int) Math.round(100.0 * usage.optLong("used_bytes") / usage.optLong("total_bytes"));
+        add(lines, name, percent + "%");
+    }
+
+    private static void add(StringBuilder lines, String label, String value) {
+        if (!value.isEmpty()) lines.append(label).append(' ').append(value).append('\n');
+    }
+
+    private int dip(int n) { return Math.round(n * activity.getResources().getDisplayMetrics().density); }
+
+    private LinearLayout column() {
+        LinearLayout view = new LinearLayout(activity);
+        view.setOrientation(LinearLayout.VERTICAL);
+        return view;
+    }
+
+    private void action(LinearLayout view, String title, Runnable handler) {
+        Button button = new Button(activity);
+        button.setText(title);
+        button.setOnClickListener(ignored -> handler.run());
+        view.addView(button);
+    }
+
+    private TextView label(LinearLayout view, String text) {
+        TextView label = new TextView(activity);
+        label.setText(text);
+        label.setTextSize(16);
+        view.addView(label);
+        return label;
+    }
+}
