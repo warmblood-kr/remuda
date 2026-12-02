@@ -14,6 +14,7 @@ use std::{
 
 pub(crate) mod catalog;
 mod composer;
+mod conversation;
 pub(crate) mod layout;
 mod node_operations;
 #[cfg(target_os = "ios")]
@@ -115,6 +116,7 @@ struct LocalGui {
     resize_start: Option<(f32, f32)>,
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
+    conversation: conversation::WorkspaceConversation,
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
@@ -160,12 +162,14 @@ impl LocalGui {
     }
 
     fn with_platform(platform: WorkspacePlatform) -> Self {
-        Self::with_components(
+        let mut gui = Self::with_components(
             platform,
             WorkspaceTerminal::native(),
             Box::new(SplitCatalog(WorkerCatalog)),
             Some(Arc::new(NativeNodeOperations)),
-        )
+        );
+        gui.conversation = conversation::WorkspaceConversation::native();
+        gui
     }
 
     fn with_ssh(connection: &SshWorkspace) -> Self {
@@ -201,6 +205,7 @@ impl LocalGui {
             resize_start: None,
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
+            conversation: conversation::WorkspaceConversation::unavailable(),
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
@@ -392,6 +397,9 @@ impl LocalGui {
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
+        if self.showing_conversation() {
+            return;
+        }
         if self.platform.composer.drafts_without_connection() && self.line_input.is_none() {
             if let Some(selection) = self.selection.clone() {
                 self.stop_input_transport();
@@ -414,7 +422,7 @@ impl LocalGui {
     }
 
     fn attach_input(&mut self, window: &mut Window, cx: &mut Context<Self>, compose: bool) {
-        if self.selected_peer_offline() {
+        if self.showing_conversation() || self.selected_peer_offline() {
             return;
         }
         if let Some(selection) = self
@@ -689,6 +697,7 @@ impl LocalGui {
             documents.update(cx, |docs, cx| docs.tick(window, cx));
         }
         self.drain();
+        self.tick_conversation();
         self.update_selected_node_status();
         self.tick_catalog(Instant::now());
         let offline = self.selected_peer_offline();
@@ -717,6 +726,7 @@ impl LocalGui {
             &self.keys_focus,
             &self.session_action_focus,
             &self.terminal_layout_focus,
+            &self.conversation.controls,
         ]
         .into_iter()
         .flatten()
@@ -733,6 +743,7 @@ impl LocalGui {
             self.detach();
         }
         if !reading_document
+            && !self.showing_conversation()
             && self.line_input.is_some()
             && self
                 .live_focus

@@ -1044,6 +1044,11 @@ impl Render for LocalGui {
             .content_tabs_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
+        let showing_conversation = self.showing_conversation();
+        let conversation_available = self.conversation.supports(self.selection.as_ref());
+        let session_mode = (conversation_available && (workspace_wide || docs.is_none())).then(|| {
+            self.conversation.controls.get_or_insert_with(|| cx.focus_handle()).clone()
+        });
         let content_tabs = docs.as_ref().filter(|_| !workspace_wide).map(|docs| {
             let unread = docs.read(cx).unseen_document();
             div().flex().gap_2().px_3().py_1().child(
@@ -1055,12 +1060,15 @@ impl Render for LocalGui {
                         tab(
                             "local-terminal-tab",
                             "Terminal",
-                            !document_selected,
+                            !showing_conversation && !document_selected,
                             gpui_kit::assets::IconName::Terminal,
                             theme(),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.node_details_requested = false;
+                            if this.showing_conversation() {
+                                this.select_conversation(false, window, cx);
+                            }
                             if let Some(docs) = &this.documents {
                                 docs.update(cx, |docs, cx| docs.select_terminal(cx));
                             }
@@ -1068,6 +1076,14 @@ impl Render for LocalGui {
                             cx.notify();
                         })),
                     )
+                    .when(conversation_available, |tabs| {
+                        tabs.child(tab(
+                            "local-conversation-tab", "Conversation", showing_conversation && !document_selected,
+                            gpui_kit::assets::IconName::MessageSquare, theme(),
+                        ).on_click(cx.listener(|this, _, window, cx| {
+                            this.select_conversation(true, window, cx);
+                        })))
+                    })
                     .child(
                         tab(
                             "local-document-tab",
@@ -1425,7 +1441,35 @@ impl Render for LocalGui {
                                         .flex()
                                         .flex_col()
                                         .p_4()
-                                        .child(
+                                        .when_some(session_mode, |pane, focus| {
+                                            pane.child(
+                                                Tabs::new("session-mode")
+                                                    .track_focus(&focus)
+                                                    .flex()
+                                                    .gap_2()
+                                                    .pb_2()
+                                                    .child(
+                                                        tab("session-mode-terminal", "Terminal", !showing_conversation,
+                                                            gpui_kit::assets::IconName::Terminal, theme())
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.select_conversation(false, window, cx);
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        tab("session-mode-conversation", "Conversation", showing_conversation,
+                                                            gpui_kit::assets::IconName::MessageSquare, theme())
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.select_conversation(true, window, cx);
+                                                            })),
+                                                    ),
+                                            )
+                                        })
+                                        .when(showing_conversation, |pane| {
+                                            pane.child(div().text_lg().truncate().child(title.clone()))
+                                                .child(self.conversation_pane(cx))
+                                        })
+                                        .when(!showing_conversation, |pane| {
+                                            pane.child(
                                             div()
                                                 .flex()
                                                 .items_start()
@@ -1527,9 +1571,11 @@ impl Render for LocalGui {
                                                             .track_focus(&session_action_focus)
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
-                                                                    this.attach_input(
-                                                                        window, cx, true,
-                                                                    )
+                                                                    if this.line_input.is_some() {
+                                                                        this.focus_terminal_input(window, cx);
+                                                                    } else {
+                                                                        this.attach_input(window, cx, true);
+                                                                    }
                                                                 },
                                                             )),
                                                     )
@@ -1600,7 +1646,8 @@ impl Render for LocalGui {
                                                 .when_some(self.line_input.as_ref(), |d, editor| {
                                                     d.child(composer::view(editor, cx))
                                                 }),
-                                        ),
+                                        )
+                                        }),
                                 )
                             })
                             .when(split, |d| {
@@ -1691,7 +1738,7 @@ fn tab(
         .child(text)
 }
 
-fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bool) -> Button {
+pub(super) fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bool) -> Button {
     let id = id.into();
     Button::new(id.clone())
         .debug_selector(move || id.to_string())
