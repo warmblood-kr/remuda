@@ -226,6 +226,11 @@ struct Job {
     reply: Option<Sender<Result<String, String>>>,
 }
 
+struct PairedInbox {
+    mailbox: String,
+    request_id: Option<String>,
+}
+
 enum JobKind {
     Eval {
         code: String,
@@ -236,7 +241,7 @@ enum JobKind {
     OperatorInbox {
         operation: InboxOp,
         caller: CallerContext,
-        mailbox: Option<String>,
+        paired: Option<PairedInbox>,
         _permit: InboxPermit,
     },
     RenderSessionView {
@@ -877,26 +882,32 @@ impl Image {
         self.operator_inbox(operation, caller, None)
     }
 
-    pub(crate) fn paired_inbox_list(
+    pub(crate) fn paired_inbox(
         &self,
         operation: InboxOp,
         mailbox: String,
+        request_id: Option<&str>,
     ) -> Result<String, String> {
-        if !matches!(operation, InboxOp::List { .. }) {
-            return Err("paired inbox requires a list operation".into());
-        }
+        script::inbox::validate_paired_id(&operation, request_id)?;
         let caller = CallerContext {
             kind: CallerKind::PairedInbox,
             ..CallerContext::default()
         };
-        self.operator_inbox(operation, caller, Some(mailbox))
+        self.operator_inbox(
+            operation,
+            caller,
+            Some(PairedInbox {
+                mailbox,
+                request_id: request_id.map(str::to_owned),
+            }),
+        )
     }
 
     fn operator_inbox(
         &self,
         operation: InboxOp,
         caller: CallerContext,
-        mailbox: Option<String>,
+        paired: Option<PairedInbox>,
     ) -> Result<String, String> {
         script::inbox::validate(&operation)?;
         self.inbox_jobs
@@ -910,7 +921,7 @@ impl Image {
                 kind: JobKind::OperatorInbox {
                     operation,
                     caller,
-                    mailbox,
+                    paired,
                     _permit: InboxPermit(Arc::clone(&self.inbox_jobs)),
                 },
                 reply: Some(reply),
@@ -1016,12 +1027,15 @@ fn process_job(
             JobKind::OperatorInbox {
                 operation,
                 caller: request_caller,
-                mailbox,
+                paired,
                 ..
             } => {
                 *caller.borrow_mut() = request_caller.clone();
                 let result = budget.run(lua, || {
-                    script::inbox::run(lua, operation, mailbox.as_deref())
+                    let context = paired
+                        .as_ref()
+                        .map(|p| (p.mailbox.as_str(), p.request_id.as_deref()));
+                    script::inbox::run(lua, operation, context)
                 });
                 *caller.borrow_mut() = CallerContext::default();
                 result

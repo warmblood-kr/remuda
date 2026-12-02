@@ -255,22 +255,29 @@ fn is_screen_transport_failure(error: &io::Error) -> bool {
 }
 
 /// The home address in the payload remains fixed when retrying via standby.
-pub(in crate::cluster) fn operator_inbox_list(
+pub(in crate::cluster) fn operator_inbox_request(
     address: SocketAddr,
     issuer_public: &[u8; 32],
     initiator_private: &[u8],
     timestamp_seconds: i64,
-    request: &crate::cluster::operator::inbox::ListRequest<'_>,
+    request: &crate::cluster::operator::inbox::InboxRequest<'_>,
     standby: Option<&OperatorGateway>,
 ) -> io::Result<remuda_core::protocol::Response> {
-    let mut payload = crate::cluster::operator::inbox::CLIENT.to_vec();
-    serde_json::to_writer(&mut payload, request)?;
+    use crate::cluster::operator::inbox::{encode_request, PairedReply};
+
+    let payload = encode_request(request)?;
     read_with_standby(timestamp_seconds, standby, |route, now| {
         let (address, key) = route.map_or((address, issuer_public), |gateway| {
             (gateway.address, &gateway.public_key)
         });
         let reply = workspace_exchange(address, key, initiator_private, now, &payload)?;
-        serde_json::from_slice(&reply).map_err(io::Error::other)
+        match serde_json::from_slice(&reply).map_err(io::Error::other)? {
+            PairedReply::Outcome(response) => Ok(response),
+            PairedReply::HomeConnectionLost => Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "lost the connection to the configured mailbox home",
+            )),
+        }
     })
     .map(|(reply, _)| reply)
 }

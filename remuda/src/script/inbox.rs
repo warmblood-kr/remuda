@@ -1,4 +1,4 @@
-//! Dispatch the local workspace inbox to the Butler image as data.
+//! Dispatch the workspace inbox to the Butler image as data.
 
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::inbox::InboxOp;
@@ -50,9 +50,31 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     }
 }
 
-pub(super) fn run(lua: &Lua, operation: &InboxOp, mailbox: Option<&str>) -> mlua::Result<String> {
+pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Result<(), String> {
+    match id {
+        Some(value)
+            if value.is_empty()
+                || value.len() > 128
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) =>
+        {
+            Err("invalid operator mail request ID".into())
+        }
+        None if matches!(operation, InboxOp::Send { .. } | InboxOp::Reply { .. }) => {
+            Err("paired inbox writes require a request ID".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn run(
+    lua: &Lua,
+    operation: &InboxOp,
+    paired: Option<(&str, Option<&str>)>,
+) -> mlua::Result<String> {
     let remuda: Table = lua.globals().get("remuda")?;
-    let name = if mailbox.is_some() {
+    let name = if paired.is_some() {
         "_butler_paired_inbox"
     } else {
         "_butler_operator_mail"
@@ -64,8 +86,11 @@ pub(super) fn run(lua: &Lua, operation: &InboxOp, mailbox: Option<&str>) -> mlua
     let encode: Function = json.get("encode")?;
     let input = serde_json::to_string(operation).map_err(mlua::Error::external)?;
     let request: Table = decode.call(input)?;
-    let result: Table = match mailbox {
-        Some(id) => hook.call((request, id))?,
+    let result: Table = match paired {
+        Some((mailbox, request_id)) => {
+            request.set("request_id", request_id)?;
+            hook.call((request, mailbox))?
+        }
         None => hook.call(request)?,
     };
     encode.call((Value::Table(result), Value::Nil))

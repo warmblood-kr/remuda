@@ -143,24 +143,32 @@ impl PairedConnection {
         self.route().primary_label
     }
 
-    /// List a mailbox at its configured home, even when the ingress changes.
-    pub fn inbox_list(
+    /// Create one opaque ID per logical Inbox submission. Reuse it after an
+    /// uncertain outcome and keep the original request fields.
+    pub fn new_inbox_request_id() -> io::Result<String> {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// Access the same mailbox home through either admitted gateway.
+    /// Preserve the request ID when retrying an uncertain write. Both request
+    /// hops must fit a single Noise frame, including serialized fields and the
+    /// relay envelope. Oversize requests return `InvalidInput` before sending.
+    /// Responses use the shared cluster client's chunked-response path.
+    pub fn inbox_request(
         &self,
         home: &str,
-        session: String,
-        instance_id: String,
-        after_seq: Option<u64>,
+        operation: &remuda_core::workspace::inbox::InboxOp,
+        request_id: Option<&str>,
     ) -> io::Result<Response> {
-        let request = super::inbox::ListRequest {
+        let request = super::inbox::InboxRequest {
             home,
-            operation: remuda_core::workspace::inbox::InboxOp::List {
-                session,
-                instance_id,
-                after_seq,
-            },
+            operation: operation.clone(),
+            request_id,
         };
         self.exchange(|exchange| {
-            join::operator_inbox_list(
+            join::operator_inbox_request(
                 exchange.address,
                 exchange.issuer_key,
                 exchange.client_key,

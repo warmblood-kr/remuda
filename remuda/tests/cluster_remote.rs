@@ -3529,77 +3529,141 @@ fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
     ipad_operator_standby_case(false, true);
 }
 
-#[test]
-#[allow(clippy::too_many_lines)] // Gateway admission, same-home fallback and denials share one fixture.
-fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
-    use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
-    use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
-    use remuda_core::WallClock;
-    use std::os::unix::fs::PermissionsExt;
+const INBOX_TEST_OWNER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
-    let mut primary = Node::start("inbox-issuer");
-    let standby = Node::start("inbox-standby");
-    let mut home = Node::start("inbox-home");
-    admit_nodes(&[&primary, &standby, &home]);
-    let primary_listener = Listener::start(&primary);
-    let standby_listener = Listener::start(&standby);
-    let home_listener = Listener::start(&home);
-    point_client_at(&primary, &standby, &standby_listener);
-    point_client_at(&primary, &home, &home_listener);
-    point_client_at(&standby, &home, &home_listener);
-    let private = |node: &Node, file: &str, bytes: &[u8]| {
-        let path = node.state.join("remuda/cluster").join(file);
-        fs::write(&path, bytes).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    };
-    private(&standby, "operator-grant-writer", &primary.public);
-    let invited = primary
-        .command()
-        .args([
-            "cluster",
-            "invite",
-            "--standby",
-            &standby.fingerprint(),
-            "--addr",
-            &primary_listener.address.to_string(),
-            "--terminal",
-            "--documents",
-        ])
-        .output()
+fn write_private_cluster_file(node: &Node, file: &str, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = node.state.join("remuda/cluster").join(file);
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+struct PairedInboxFixture {
+    primary: Node,
+    standby: Node,
+    home: Node,
+    profile: remuda::cluster::operator::pairing::PairedProfile,
+    device: snow::Keypair,
+}
+
+impl PairedInboxFixture {
+    fn start(home: Node) -> Self {
+        use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
+        use remuda::cluster::operator::pairing::PairedProfile;
+        use remuda_core::WallClock;
+
+        let primary = Node::start("inbox-issuer");
+        let standby = Node::start("inbox-standby");
+        admit_nodes(&[&primary, &standby, &home]);
+        let primary_listener = Listener::start(&primary);
+        let standby_listener = Listener::start(&standby);
+        let home_listener = Listener::start(&home);
+        point_client_at(&primary, &standby, &standby_listener);
+        point_client_at(&primary, &home, &home_listener);
+        point_client_at(&standby, &home, &home_listener);
+        write_private_cluster_file(&standby, "operator-grant-writer", &primary.public);
+        let invited = primary
+            .command()
+            .args([
+                "cluster",
+                "invite",
+                "--standby",
+                &standby.fingerprint(),
+                "--addr",
+                &primary_listener.address.to_string(),
+                "--terminal",
+                "--documents",
+            ])
+            .output()
+            .unwrap();
+        assert!(invited.status.success(), "{invited:?}");
+        let invite =
+            OperatorJoinLine::decode(std::str::from_utf8(&invited.stdout).unwrap().trim()).unwrap();
+        let device = browser_test_key();
+        let key = &device.private;
+        let lease = join::pair_operator(
+            &invite,
+            &primary.fingerprint(),
+            key,
+            SystemWallClock::new().unix_seconds() as i64,
+        )
+        .unwrap()
         .unwrap();
-    assert!(invited.status.success(), "{invited:?}");
-    let invite =
-        OperatorJoinLine::decode(std::str::from_utf8(&invited.stdout).unwrap().trim()).unwrap();
-    let device = browser_test_key();
-    let key = &device.private;
-    let device_fp = remuda::cluster::identity::encoding::fingerprint(&device.public);
-    let lease = join::pair_operator(
-        &invite,
-        &primary.fingerprint(),
-        key,
-        SystemWallClock::new().unix_seconds() as i64,
-    )
-    .unwrap()
-    .unwrap();
-    assert!(lease.terminal_input && lease.documents);
-    let profile = || PairedProfile {
-        address: primary_listener.address,
-        issuer: primary.fingerprint(),
-        issuer_key: primary.public.as_slice().try_into().unwrap(),
-        standby: Some(lease.clone()),
-        standby_fingerprint: Some(standby.fingerprint()),
+        assert!(lease.terminal_input && lease.documents);
+        let profile = PairedProfile {
+            address: primary_listener.address,
+            issuer: primary.fingerprint(),
+            issuer_key: primary.public.as_slice().try_into().unwrap(),
+            standby: Some(lease.clone()),
+            standby_fingerprint: Some(standby.fingerprint()),
+        };
+        Self {
+            primary,
+            standby,
+            home,
+            profile,
+            device,
+        }
+    }
+
+    fn allow_routes(&self) {
+        let device = encoding::fingerprint(&self.device.public);
+        let home = self.home.fingerprint();
+        let routes = serde_json::to_vec(&serde_json::json!({"routes": {device: home}})).unwrap();
+        write_private_cluster_file(&self.primary, "operator-inbox.json", &routes);
+        write_private_cluster_file(&self.standby, "operator-inbox.json", &routes);
+    }
+
+    fn allow_gateways(&self, gateways: Vec<String>) {
+        let device = encoding::fingerprint(&self.device.public);
+        let grant = serde_json::to_vec(&serde_json::json!({
+            "mailboxes": {device: {"mailbox_id": INBOX_TEST_OWNER, "gateways": gateways}}
+        }))
+        .unwrap();
+        write_private_cluster_file(&self.home, "operator-inbox.json", &grant);
+    }
+
+    fn client(&self, address: SocketAddr) -> remuda::cluster::operator::pairing::PairedConnection {
+        use remuda::cluster::operator::pairing::PairedConnection;
+        let key = self.device.private.clone();
+        PairedConnection::new(
+            self.profile_at(address),
+            Arc::new(SystemWallClock::new()),
+            move || Ok(Zeroizing::new(key.clone())),
+        )
+    }
+
+    fn profile_at(&self, address: SocketAddr) -> remuda::cluster::operator::pairing::PairedProfile {
+        remuda::cluster::operator::pairing::PairedProfile {
+            address,
+            issuer: self.profile.issuer.clone(),
+            issuer_key: self.profile.issuer_key,
+            standby: self.profile.standby.clone(),
+            standby_fingerprint: self.profile.standby_fingerprint.clone(),
+        }
+    }
+}
+
+#[test]
+fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
+    use remuda::cluster::operator::pairing::PairedConnection;
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let mut fixture = PairedInboxFixture::start(Node::start("inbox-home"));
+    let client = fixture.client(fixture.profile.address);
+    let unknown = PairedConnection::new(
+        fixture.profile_at(fixture.profile.address),
+        Arc::new(SystemWallClock::new()),
+        move || Ok(zeroize::Zeroizing::new(browser_test_key().private)),
+    );
+    let source = fixture.home.fingerprint();
+    let operation = InboxOp::List {
+        session: "butler".into(),
+        instance_id: "exact-instance".into(),
+        after_seq: Some(7),
     };
-    let key_for_client = key.clone();
-    let client = PairedConnection::new(profile(), Arc::new(SystemWallClock::new()), move || {
-        Ok(zeroize::Zeroizing::new(key_for_client.clone()))
-    });
-    let unknown = PairedConnection::new(profile(), Arc::new(SystemWallClock::new()), move || {
-        Ok(zeroize::Zeroizing::new(browser_test_key().private))
-    });
-    let source = home.fingerprint();
-    let list = |client: &PairedConnection, target: &str| {
-        client.inbox_list(target, "butler".into(), "exact-instance".into(), Some(7))
-    };
+    let list =
+        |client: &PairedConnection, target: &str| client.inbox_request(target, &operation, None);
     let denied = |result: std::io::Result<Response>| {
         assert!(
             matches!(&result, Ok(Response::Error(reason)) if reason.contains("operator inbox access denied")),
@@ -3608,12 +3672,10 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
     };
     denied(list(&client, &source));
 
-    let routes =
-        serde_json::to_vec(&serde_json::json!({"routes": {(&device_fp): source}})).unwrap();
-    private(&primary, "operator-inbox.json", &routes);
-    private(&standby, "operator-inbox.json", &routes);
+    fixture.allow_routes();
     denied(list(&client, &source));
-    let installed = home
+    let installed = fixture
+        .home
         .command()
         .args([
             "-e",
@@ -3621,8 +3683,10 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
         remuda._butler_paired_inbox = function(request, mailbox_id)
             assert(remuda.caller().kind == "paired_inbox")
             assert(request.kind == "list" and request.session == "butler")
-            assert(request.instance_id == "exact-instance" and request.after_seq == 7)
+            assert(request.instance_id == "exact-instance")
             assert(mailbox_id == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            if request.after_seq == 8 then return { body = string.rep("x", 70 * 1024) } end
+            assert(request.after_seq == 7)
             return { thread_id = "authorized-home-only" }
         end
     "#,
@@ -3630,38 +3694,263 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
         .output()
         .unwrap();
     assert!(installed.status.success(), "{installed:?}");
-    let grant = |gateways: Vec<String>| {
-        serde_json::to_vec(&serde_json::json!({
-        "mailboxes": {(&device_fp): {"mailbox_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "gateways": gateways}}
-    })).unwrap()
-    };
-    private(
-        &home,
-        "operator-inbox.json",
-        &grant(vec![standby.fingerprint()]),
-    );
+    fixture.allow_gateways(vec![fixture.standby.fingerprint()]);
     // The issuer is still available. Its denial does not fall through to standby.
     denied(list(&client, &source));
-    private(
-        &home,
-        "operator-inbox.json",
-        &grant(vec![primary.fingerprint(), standby.fingerprint()]),
-    );
+    fixture.allow_gateways(vec![
+        fixture.primary.fingerprint(),
+        fixture.standby.fingerprint(),
+    ]);
     let expected = Response::Value(r#"{"thread_id":"authorized-home-only"}"#.into());
     assert_eq!(list(&client, &source).unwrap(), expected);
-    denied(list(&client, &standby.fingerprint()));
+    denied(list(&client, &fixture.standby.fingerprint()));
     denied(list(&unknown, &source));
-    primary.stop_daemon();
+    fixture.primary.stop_daemon();
     assert_eq!(list(&client, &source).unwrap(), expected);
-    private(&home, "operator-inbox.json", b"{}");
-    denied(list(&client, &source));
-    private(
-        &home,
-        "operator-inbox.json",
-        &grant(vec![standby.fingerprint()]),
+    let large = client
+        .inbox_request(
+            &source,
+            &InboxOp::List {
+                session: "butler".into(),
+                instance_id: "exact-instance".into(),
+                after_seq: Some(8),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        large,
+        Response::Value(format!(r#"{{"body":"{}"}}"#, "x".repeat(70 * 1024)))
     );
-    home.stop_daemon();
-    assert!(!matches!(list(&client, &source), Ok(Response::Value(_))));
+    write_private_cluster_file(&fixture.home, "operator-inbox.json", b"{}");
+    denied(list(&client, &source));
+    fixture.allow_gateways(vec![fixture.standby.fingerprint()]);
+    fixture.home.stop_daemon();
+    assert!(matches!(list(&client, &source), Err(error)
+        if error.kind() == std::io::ErrorKind::NotConnected));
+}
+
+fn drop_next_gateway_response(upstream: SocketAddr) -> (SocketAddr, std::thread::JoinHandle<()>) {
+    use std::net::Shutdown;
+
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap();
+    let loss = std::thread::spawn(move || {
+        let (mut client, _) = proxy.accept().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut gateway = TcpStream::connect(upstream).unwrap();
+        gateway
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        std::io::copy(&mut client, &mut gateway).unwrap();
+        gateway.shutdown(Shutdown::Write).unwrap();
+        let mut discarded = Vec::new();
+        gateway.read_to_end(&mut discarded).unwrap();
+        assert!(discarded.starts_with(b"HTTP/1.1 200 "));
+        // Drop the generated reply before the client observes any authenticated acknowledgment.
+    });
+    (address, loss)
+}
+
+fn assert_paired_write_rejections(
+    client: &remuda::cluster::operator::pairing::PairedConnection,
+    home: &str,
+    send: &impl Fn(&str) -> remuda_core::workspace::inbox::InboxOp,
+    valid_id: &str,
+) {
+    let oversized = "X".repeat(64 * 1024);
+    assert!(
+        matches!(client.inbox_request(home, &send(&oversized), Some(valid_id)),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    assert!(
+        matches!(client.inbox_request(home, &send("ignored"), None).unwrap(),
+        Response::Error(error) if error.contains("paired inbox writes require a request ID"))
+    );
+    assert!(
+        matches!(client.inbox_request(home, &send("ignored"), Some("x:y")).unwrap(),
+        Response::Error(error) if error.contains("invalid operator mail request ID"))
+    );
+}
+
+#[test]
+#[ignore = "requires the atomic Butler operator mail hook in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // The lost response, replay and delivery share one running mailbox.
+fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = Node::start_with_env(
+        "paired-mail-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    install_butler_mod(&home, &repo);
+    let command = format!(r#"'{}' -s '{}' butler"#, home.binary.display(), home.name);
+    let root = home.root.display();
+    let agent = serde_json::to_string(&format!(
+        r#"while IFS= read -r line; do
+            case "$line" in
+                'probe '*)
+                    mid="${{line#probe }}"
+                    {command} inbox "$mid" > '{root}/paired-original' 2>&1
+                    {command} reply "$mid" 'paired reply' > '{root}/paired-reply' 2>&1
+                    ;;
+            esac
+        done"#
+    ))
+    .unwrap();
+    eval_node(&home, &format!(
+        "remuda._butler_argv={{'sh','-c',{agent}}}; remuda._butler_skip_relay=true; remuda.exec('butler')"
+    ));
+    eval_node(
+        &home,
+        r#"
+        local hook = remuda._butler_paired_inbox
+        local notify = remuda._butler_notify
+        remuda._test_paired_send_ids = {}
+        remuda._test_paired_notice_ids = {}
+        remuda._butler_paired_inbox = function(request, mailbox)
+            local result = hook(request, mailbox)
+            if request.kind == 'send' then table.insert(remuda._test_paired_send_ids, result.message_id) end
+            return result
+        end
+        remuda._butler_notify = function(alias, text, id, ...)
+            table.insert(remuda._test_paired_notice_ids, id)
+            return notify(alias, text, id, ...)
+        end
+    "#,
+    );
+    let fixture = PairedInboxFixture::start(home);
+    fixture.allow_routes();
+    fixture.allow_gateways(vec![
+        fixture.primary.fingerprint(),
+        fixture.standby.fingerprint(),
+    ]);
+    let home = fixture.home.fingerprint();
+    let socket = remuda::daemon::socket_path_in(&fixture.home.runtime, &fixture.home.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let operation = |text: &str| InboxOp::Send {
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        text: text.into(),
+        subject: None,
+    };
+    let json = |response| {
+        let Response::Value(value) = response else {
+            panic!("unexpected response: {response:?}")
+        };
+        serde_json::from_str::<serde_json::Value>(&value).unwrap()
+    };
+    let normal = fixture.client(fixture.profile.address);
+    let key = remuda::cluster::operator::pairing::PairedConnection::new_inbox_request_id().unwrap();
+    assert_paired_write_rejections(&normal, &home, &operation, &key);
+
+    let (address, loss) = drop_next_gateway_response(fixture.profile.address);
+    let client = fixture.client(address);
+    let body = "한 번만 전달되는 요청";
+    let outcome = json(
+        client
+            .inbox_request(&home, &operation(body), Some(&key))
+            .unwrap(),
+    );
+    loss.join().unwrap();
+    let id = outcome["message_id"].as_str().unwrap();
+    assert_eq!(
+        eval_node(
+            &fixture.home,
+            "return table.concat(remuda._test_paired_send_ids, ' ' )"
+        ),
+        format!("{id} {id}")
+    );
+    assert_eq!(
+        eval_node(
+            &fixture.home,
+            "return table.concat(remuda._test_paired_notice_ids, ' ' )"
+        ),
+        id
+    );
+    assert!(
+        matches!(normal.inbox_request(&home, &operation("different"), Some(&key)).unwrap(),
+        Response::Error(error) if error.contains("request ID already has different content"))
+    );
+
+    assert!(matches!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("probe {id}"),
+            }
+        ),
+        Ok(Response::Ok)
+    ));
+    let reply_path = fixture.home.root.join("paired-reply");
+    wait_for("registered session reply", Duration::from_secs(8), || {
+        fs::read_to_string(&reply_path).is_ok_and(|reply| !reply.trim().is_empty())
+    });
+    let original = fs::read_to_string(fixture.home.root.join("paired-original")).unwrap();
+    assert!(
+        original.contains(body) && original.contains(id),
+        "{original}"
+    );
+    let reply = fs::read_to_string(reply_path).unwrap();
+    assert!(reply.starts_with("queued "), "{reply}");
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    let opened = json(
+        normal
+            .inbox_request(
+                &home,
+                &InboxOp::Open {
+                    message_id: reply_id.into(),
+                },
+                None,
+            )
+            .unwrap(),
+    );
+    assert_eq!(opened["thread_id"], id);
+    assert_eq!(opened["in_reply_to"], id);
+    assert_eq!(opened["text"], "paired reply");
+    assert_eq!(opened["is_read"], true);
+    let follow_up = InboxOp::Reply {
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        message_id: reply_id.into(),
+        text: "follow-up".into(),
+    };
+    let follow_up_id = Some("verifiable-press-2");
+    let first = normal
+        .inbox_request(&home, &follow_up, follow_up_id)
+        .unwrap();
+    let second = normal
+        .inbox_request(&home, &follow_up, follow_up_id)
+        .unwrap();
+    assert_eq!(first, second);
+    let follow_up = json(first);
+    assert!(follow_up["message_id"].is_string());
+    let list = InboxOp::List {
+        session: "butler".into(),
+        instance_id: instance,
+        after_seq: None,
+    };
+    let listed = json(normal.inbox_request(&home, &list, None).unwrap());
+    let rows = listed["messages"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["text"] == body).count(), 1);
+    let follow_up = rows
+        .iter()
+        .find(|row| row["message_id"] == follow_up["message_id"])
+        .unwrap();
+    assert_eq!(follow_up["thread_id"], id);
+    assert_eq!(follow_up["in_reply_to"], reply_id);
 }
 
 // Keep issuance, outage, the selected operation and the final revocation in one fixture.

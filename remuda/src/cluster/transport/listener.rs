@@ -1907,19 +1907,21 @@ fn paired_control_reply(
     let key = opened.peer_static.as_slice();
     let payload = opened.payload.as_slice();
     if let Some(payload) = payload.strip_prefix(inbox::CLIENT) {
-        let denied = || Response::error("operator inbox access denied");
+        let denied =
+            || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
         let response = if !paired_operator_may_read(state, key) {
             denied()
         } else if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
-            let response = inbox::route(key, payload, dispatch.as_ref())
-                .unwrap_or_else(|error| Response::error(error.to_string()));
+            let response = inbox::route(key, payload, dispatch.as_ref()).unwrap_or_else(|error| {
+                inbox::PairedReply::Outcome(Response::error(error.to_string()))
+            });
             if paired_operator_may_read(state, key) {
                 response
             } else {
                 denied()
             }
         } else {
-            Response::RateLimited
+            inbox::PairedReply::Outcome(Response::RateLimited)
         };
         return serde_json::to_vec(&response).ok();
     }
