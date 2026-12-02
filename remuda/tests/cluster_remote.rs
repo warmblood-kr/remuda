@@ -7232,17 +7232,6 @@ fn threaded_peer_inbox_uses_the_authenticated_source_and_ack() {
     })
     .to_string();
     let target = serde_json::to_string(&receiver.fingerprint()).unwrap();
-    assert_eq!(
-        eval_node(
-            &sender,
-            &format!(
-                r#"
-        return (pcall(remuda.cluster._peer_inbox_start, {target}, string.rep('x', 65536)))
-    "#
-            )
-        ),
-        "false"
-    );
     assert_raw_peer_inbox_denied(&receiver, listener.address, &envelope);
     assert_eq!(
         eval_node(&receiver, "return remuda._test_peer_received"),
@@ -7250,6 +7239,7 @@ fn threaded_peer_inbox_uses_the_authenticated_source_and_ack() {
     );
 
     let json = serde_json::to_string(&envelope).unwrap();
+    assert_peer_inbox_preflight(&sender, &target, &json);
     let job = eval_node(
         &sender,
         &format!("return remuda.cluster._peer_inbox_start({target}, {json})"),
@@ -7288,6 +7278,34 @@ fn threaded_peer_inbox_uses_the_authenticated_source_and_ack() {
     assert_eq!(
         eval_node(&receiver, "return remuda.caller().kind"),
         "outside"
+    );
+}
+
+fn assert_peer_inbox_preflight(sender: &Node, target: &str, json: &str) {
+    assert_eq!(
+        eval_node(
+            sender,
+            &format!("return remuda.cluster._peer_inbox_validate({json})")
+        ),
+        "true"
+    );
+    assert_eq!(
+        eval_node(
+            sender,
+            "return (pcall(remuda.cluster._peer_inbox_validate, string.rep('x', 65536)))"
+        ),
+        "false"
+    );
+    assert_eq!(
+        eval_node(
+            sender,
+            &format!(
+                r#"
+        return (pcall(remuda.cluster._peer_inbox_start, {target}, string.rep('x', 65536)))
+    "#
+            )
+        ),
+        "false"
     );
 }
 

@@ -170,6 +170,14 @@ fn peer_inbox_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
     let jobs = Rc::new(PeerJobs::new());
     let completed = jobs.clone();
     cluster.set(
+        "_peer_inbox_validate",
+        lua.create_function(|_, serialized: String| {
+            cluster::inbox::PeerEnvelope::parse(serialized)
+                .map(|_| true)
+                .map_err(mlua::Error::external)
+        })?,
+    )?;
+    cluster.set(
         "_peer_inbox_start",
         lua.create_function(move |_, (target, serialized): (String, String)| {
             let envelope =
