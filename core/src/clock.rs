@@ -70,7 +70,7 @@ impl WallClock for ManualWallClock {
     }
 }
 
-// The real clock lives in `remuda-native`, not here. It sat behind a `native`
+// The real clock lives in `remuda`, not here. It sat behind a `native`
 // feature in the first cut — but a feature you can forget to disable is a
 // weaker wall than a crate that cannot name `std::time::Instant` at all.
 // `clippy.toml` beside this crate's manifest denies that path by name.

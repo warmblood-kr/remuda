@@ -1,0 +1,54 @@
+name: Rust dependency graph
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [devel, main]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Graphviz
+        run: |
+          supports_force_layouts() {
+            for engine in fdp sfdp; do
+              printf 'graph { a -- b; }\n' | dot -K"$engine" -Tsvg >/dev/null 2>&1 || return 1
+            done
+          }
+          if ! supports_force_layouts; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y graphviz
+            if ! supports_force_layouts; then
+              sudo apt-get install --no-install-recommends -y libgvplugin-neato-layout8
+            fi
+          fi
+          supports_force_layouts
+      - name: Test graph resolution
+        run: cargo test --locked --manifest-path tools/dependency-graph/Cargo.toml
+      - name: Generate dependency report
+        run: |
+          cargo run --locked --manifest-path tools/dependency-graph/Cargo.toml -- "$RUNNER_TEMP/rust-dependency-graph"
+          for file in dependencies.json dependencies.tsv modules.tsv internal.svg internal.png external.svg external.png; do
+            test -s "$RUNNER_TEMP/rust-dependency-graph/$file"
+          done
+      - name: Generate combined dependency graphs
+        run: |
+          out="$RUNNER_TEMP/rust-dependency-graph/combined"
+          scripts/render-dependencies.sh "$out"
+          for name in file-dependencies module-dependencies; do
+            for format in tsv dot svg png; do
+              test -s "$out/$name.$format"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-dependency-graph
+          path: ${{ runner.temp }}/rust-dependency-graph/
+          if-no-files-found: error

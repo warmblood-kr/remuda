@@ -1,0 +1,102 @@
+//! Workspace inbox operations shared by views and transports.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InboxOp {
+    List {
+        session: String,
+        instance_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_seq: Option<u64>,
+    },
+    Archive {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        member_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+    },
+    Send {
+        session: String,
+        instance_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+    },
+    Open {
+        message_id: String,
+    },
+    Reply {
+        session: String,
+        instance_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        message_id: String,
+        text: String,
+    },
+    SendMany {
+        recipients: Vec<GroupRecipient>,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+    },
+    ReplyAll {
+        message_id: String,
+        text: String,
+    },
+    Forward {
+        message_id: String,
+        recipients: Vec<GroupRecipient>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupRecipient {
+    pub session: String,
+    pub instance_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    pub role: RecipientRole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipientRole {
+    To,
+    Cc,
+}
+
+impl InboxOp {
+    pub fn is_write(&self) -> bool {
+        !matches!(
+            self,
+            Self::List { .. } | Self::Archive { .. } | Self::Open { .. }
+        )
+    }
+}
+
+// Request diagnostics must never print a private inbox message.
+impl std::fmt::Debug for InboxOp {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::List { .. } => "InboxOp::List",
+            Self::Archive { .. } => "InboxOp::Archive",
+            Self::Send { .. } => "InboxOp::Send",
+            Self::Open { .. } => "InboxOp::Open",
+            Self::Reply { .. } => "InboxOp::Reply",
+            Self::SendMany { .. } => "InboxOp::SendMany",
+            Self::ReplyAll { .. } => "InboxOp::ReplyAll",
+            Self::Forward { .. } => "InboxOp::Forward",
+        })
+    }
+}

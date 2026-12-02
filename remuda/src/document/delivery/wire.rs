@@ -1,0 +1,259 @@
+//! IPC compatibility for workspace document requests and replies.
+
+use super::{valid_id, Delivery, DocumentRequest, Outcome, Receipt};
+use crate::drive::{chunk::DriveChunk, listing::DriveListing};
+use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    Outcome(Outcome),
+    Event(Option<DocumentRequest>),
+    Document(String),
+    Directory(DriveListing),
+    WorkspacePeers(Vec<String>),
+    Chunk(DriveChunk),
+    DocumentChanged,
+    Accepted,
+    Denied,
+    Invalid,
+    ReadFailed,
+}
+
+impl Reply {
+    /// Only an event response may deliver a request to the subscription.
+    pub fn into_polled_document(self) -> Option<DocumentRequest> {
+        match self {
+            Self::Event(request) => request,
+            _ => None,
+        }
+    }
+
+    /// A transport reply confirms a receipt only when the listener accepted it.
+    pub fn confirm_receipt(self) -> io::Result<()> {
+        match self {
+            Self::Accepted => Ok(()),
+            Self::Denied => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "document receipt refused",
+            )),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid document receipt reply",
+            )),
+        }
+    }
+}
+
+const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
+
+fn operator_subscriber_id(key: &[u8; 32], window: &str) -> Option<String> {
+    use std::fmt::Write as _;
+
+    if !valid_id(window) {
+        return None;
+    }
+    let mut instance = OPERATOR_SUBSCRIBER_PREFIX.to_owned();
+    for byte in key {
+        write!(instance, "{byte:02x}").expect("formatting into a String cannot fail");
+    }
+    instance.push('-');
+    instance.push_str(window);
+    valid_id(&instance).then_some(instance)
+}
+
+pub(crate) fn respond_local(
+    delivery: &Mutex<Delivery>,
+    operation: WorkspaceDocumentOp,
+) -> Response {
+    if matches!(&operation,
+        WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. }
+            if instance.starts_with(OPERATOR_SUBSCRIBER_PREFIX)
+    ) {
+        return encode_reply(Reply::Denied);
+    }
+    respond(delivery, operation)
+}
+
+pub(crate) fn respond_operator(
+    delivery: &Mutex<Delivery>,
+    operator_key: &[u8; 32],
+    mut operation: WorkspaceDocumentOp,
+) -> Response {
+    match operation {
+        WorkspaceDocumentOp::Poll { ref mut instance }
+        | WorkspaceDocumentOp::Finish {
+            ref mut instance, ..
+        } => {
+            let Some(principal) = operator_subscriber_id(operator_key, instance) else {
+                return encode_reply(Reply::Invalid);
+            };
+            *instance = principal;
+            respond(delivery, operation)
+        }
+        _ => encode_reply(Reply::Denied),
+    }
+}
+
+fn respond(delivery: &Mutex<Delivery>, operation: WorkspaceDocumentOp) -> Response {
+    let answer = match operation {
+        WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
+            let mut delivery = delivery
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match delivery.poll(&instance, std::time::Instant::now()) {
+                Ok(event) => Reply::Event(event),
+                Err(outcome) => Reply::Outcome(outcome),
+            }
+        }
+        WorkspaceDocumentOp::Finish {
+            instance,
+            request,
+            outcome,
+        } if valid_id(&instance) => {
+            let mut delivery = delivery
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if delivery.finish(&instance, &request, outcome, std::time::Instant::now()) {
+                Reply::Accepted
+            } else {
+                Reply::Denied
+            }
+        }
+        _ => Reply::Invalid,
+    };
+    encode_reply(answer)
+}
+
+pub(crate) fn encode_reply(answer: Reply) -> Response {
+    serde_json::to_string(&answer)
+        .map_or_else(|error| Response::error(error.to_string()), Response::Value)
+}
+
+pub fn poll(
+    instance: &str,
+    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> io::Result<Option<DocumentRequest>> {
+    send(WorkspaceDocumentOp::Poll {
+        instance: instance.to_owned(),
+    })
+    .map(Reply::into_polled_document)
+}
+
+pub fn finish(
+    instance: &str,
+    (request, outcome): Receipt,
+    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> io::Result<()> {
+    send(WorkspaceDocumentOp::Finish {
+        instance: instance.to_owned(),
+        request,
+        outcome,
+    })
+    .and_then(Reply::confirm_receipt)
+}
+
+pub fn decode_reply(response: Response) -> io::Result<Reply> {
+    match response {
+        Response::Value(value) => serde_json::from_str(&value).map_err(io::Error::other),
+        Response::Error(error) => Err(io::Error::other(error)),
+        _ => Err(io::Error::other("unexpected workspace document response")),
+    }
+}
+
+pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> {
+    crate::connection::local::request_with_timeout(socket, request, Duration::from_secs(3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_distinguishes_acceptance_refusal_and_invalid_replies() {
+        let submit = |reply| {
+            finish(
+                "window",
+                (
+                    DocumentRequest {
+                        id: "open-test".into(),
+                        uri: "remuda:///shared/test.md".into(),
+                        origin: None,
+                    },
+                    Outcome::Displayed,
+                ),
+                |_| Ok(reply),
+            )
+        };
+
+        assert!(submit(Reply::Accepted).is_ok());
+        assert_eq!(
+            submit(Reply::Denied).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        for reply in [Reply::Invalid, Reply::Event(None)] {
+            assert_eq!(
+                submit(reply).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_operator_subscribers_are_stable_and_device_scoped() {
+        let id = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
+        assert_eq!(
+            id,
+            super::operator_subscriber_id(&[1; 32], "window-1").unwrap()
+        );
+        assert_ne!(
+            id,
+            super::operator_subscriber_id(&[2; 32], "window-1").unwrap()
+        );
+        assert_ne!(
+            id,
+            super::operator_subscriber_id(&[1; 32], "window-2").unwrap()
+        );
+        assert!(id.starts_with(super::OPERATOR_SUBSCRIBER_PREFIX));
+        assert!(super::operator_subscriber_id(&[1; 32], "").is_none());
+        assert!(super::operator_subscriber_id(&[1; 32], "path/window").is_none());
+        assert!(super::operator_subscriber_id(&[1; 32], &"x".repeat(55)).is_none());
+
+        let delivery = Mutex::new(Delivery::default());
+        let request = DocumentRequest {
+            id: "open-1".into(),
+            uri: "remuda:///shared/test.md".into(),
+            origin: None,
+        };
+        let poll = |instance: &str| WorkspaceDocumentOp::Poll {
+            instance: instance.into(),
+        };
+        let finish = |instance: &str| WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request: request.clone(),
+            outcome: Outcome::Displayed,
+        };
+        let operator = |key, operation| {
+            decode_reply(respond_operator(&delivery, &[key; 32], operation)).unwrap()
+        };
+        let local = |operation| decode_reply(respond_local(&delivery, operation)).unwrap();
+        assert!(matches!(local(poll(&id)), Reply::Denied));
+        assert!(matches!(operator(1, poll("window-1")), Reply::Event(None)));
+        assert_eq!(
+            delivery
+                .lock()
+                .unwrap()
+                .publish_workspace(request.clone(), std::time::Instant::now()),
+            Outcome::Pending
+        );
+        assert!(matches!(operator(1, poll("window-1")), Reply::Event(Some(got)) if got == request));
+        assert!(matches!(local(finish(&id)), Reply::Denied));
+        assert!(matches!(operator(2, finish("window-1")), Reply::Denied));
+        assert!(matches!(operator(1, finish("window-1")), Reply::Accepted));
+        assert!(matches!(operator(1, poll("window-1")), Reply::Event(None)));
+    }
+}

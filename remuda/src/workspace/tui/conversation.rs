@@ -1,0 +1,481 @@
+//! Terminal representation of the shared workspace Inbox.
+
+use crate::terminal::{
+    input::composer::{ComposerAction, LineComposer},
+    keybindings::Snapshot,
+    text::strip_terminal_controls,
+};
+use crate::workspace::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    sync::{mpsc, Arc},
+    time::{Duration, Instant},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+const POLL: Duration = Duration::from_millis(60);
+const REFRESH: Duration = Duration::from_secs(4);
+
+pub(super) struct Conversations {
+    inbox: Option<Arc<dyn Inbox>>,
+    panels: HashMap<Selection, Conversation>,
+}
+
+impl Conversations {
+    pub(super) fn new(inbox: Option<Arc<dyn Inbox>>) -> Self {
+        Self {
+            inbox,
+            panels: HashMap::new(),
+        }
+    }
+
+    pub(super) fn is_available(&self) -> bool {
+        self.inbox.is_some()
+    }
+
+    pub(super) fn open(&mut self, target: Selection, keymap: &Snapshot) -> io::Result<Exit> {
+        let Some(inbox) = self.inbox.as_ref().filter(|inbox| inbox.supports(&target)) else {
+            return Ok(Exit::Terminal);
+        };
+        self.panels
+            .entry(target.clone())
+            .or_default()
+            .run(&target, inbox, keymap)
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Messages,
+    Reading,
+    Composing,
+}
+
+struct Pending {
+    request: Request,
+    result: mpsc::Receiver<Result<Reply, Failure>>,
+}
+
+#[derive(Default)]
+struct Conversation {
+    mode: Mode,
+    page: Option<Page>,
+    cursors: Vec<Option<u64>>,
+    selected: usize,
+    opened: Option<Message>,
+    scroll: usize,
+    draft: LineComposer,
+    reply_to: Option<String>,
+    pending: Option<Pending>,
+    notice: String,
+    unconfirmed: bool,
+}
+
+pub(super) enum Exit {
+    Terminal,
+    Quit,
+}
+
+impl Conversation {
+    /// The parent already owns the alternate screen and mouse/paste handling.
+    /// Only this loop reads events while the Inbox is on screen.
+    fn run(
+        &mut self,
+        target: &Selection,
+        inbox: &Arc<dyn Inbox>,
+        keymap: &Snapshot,
+    ) -> io::Result<Exit> {
+        let mut previous = String::new();
+        let mut refresh_at = Instant::now();
+        let mut stdout = io::stdout();
+        loop {
+            self.finish_request();
+            if self.mode == Mode::Messages && Instant::now() >= refresh_at && self.pending.is_none()
+            {
+                self.start(
+                    inbox,
+                    target,
+                    Request::Page(self.cursor(), PageMove::Current),
+                );
+                refresh_at = Instant::now() + REFRESH;
+            }
+            let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+            let frame = self.render(target, width, height);
+            if frame != previous {
+                stdout.write_all(frame.as_bytes())?;
+                stdout.flush()?;
+                previous = frame;
+            }
+            if !event::poll(POLL)? {
+                continue;
+            }
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if let Some(exit) = self.key(key, keymap, inbox, target, &mut refresh_at) {
+                        return Ok(exit);
+                    }
+                }
+                Event::Paste(text) if self.mode == Mode::Composing && self.pending.is_none() => {
+                    self.draft.insert_text(&text);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn cursor(&self) -> Option<u64> {
+        self.cursors.last().copied().flatten()
+    }
+
+    fn message(&self) -> Option<&Message> {
+        self.page.as_ref()?.messages.get(self.selected)
+    }
+
+    fn start(&mut self, inbox: &Arc<dyn Inbox>, target: &Selection, request: Request) {
+        if self.pending.is_some() {
+            return;
+        }
+        if !matches!(request, Request::Page(_, _)) {
+            self.notice.clear();
+        }
+        let (reply, result) = mpsc::channel();
+        let job = request.clone();
+        let inbox = Arc::clone(inbox);
+        let target = target.clone();
+        match std::thread::Builder::new().spawn(move || {
+            let _ = reply.send(job.execute(&*inbox, &target));
+        }) {
+            Ok(_) => self.pending = Some(Pending { request, result }),
+            Err(error) => self.notice = format!("Could not start inbox request: {error}"),
+        }
+    }
+
+    fn finish_request(&mut self) {
+        let Some(pending) = &self.pending else { return };
+        let result = match pending.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(Failure {
+                message: "Inbox request stopped. Check the conversation before retrying.".into(),
+                uncertain: matches!(pending.request, Request::Send { .. }),
+            }),
+        };
+        let request = self.pending.take().unwrap().request;
+        match result {
+            Ok(Reply::Page(page)) => self.set_page(request, page),
+            Ok(Reply::Opened(message)) => {
+                if let Some(row) = self.page.as_mut().and_then(|page| {
+                    page.messages
+                        .iter_mut()
+                        .find(|row| row.message_id == message.message_id)
+                }) {
+                    row.is_read = message.is_read;
+                }
+                self.opened = Some(*message);
+                self.scroll = 0;
+                self.mode = Mode::Reading;
+            }
+            Ok(Reply::Sent { queued }) => {
+                if matches!(request, Request::Send { text, .. } if self.draft.text() == text) {
+                    self.draft.clear();
+                }
+                self.reply_to = None;
+                self.mode = Mode::Messages;
+                self.notice = if queued {
+                    "Message queued"
+                } else {
+                    "Message sent"
+                }
+                .into();
+            }
+            Err(failure) => {
+                self.unconfirmed |= failure.uncertain;
+                self.notice = failure.message;
+            }
+        }
+    }
+
+    fn set_page(&mut self, request: Request, page: Page) {
+        let Request::Page(cursor, movement) = request else {
+            return;
+        };
+        let selected = match movement {
+            PageMove::Current => self.message().and_then(|message| {
+                page.messages
+                    .iter()
+                    .position(|row| row.message_id == message.message_id)
+            }),
+            PageMove::Older => {
+                self.cursors.pop();
+                None
+            }
+            PageMove::Newer => {
+                self.cursors.push(cursor);
+                None
+            }
+        };
+        self.selected = selected.unwrap_or(0);
+        self.page = Some(page);
+    }
+
+    fn key(
+        &mut self,
+        key: KeyEvent,
+        keymap: &Snapshot,
+        inbox: &Arc<dyn Inbox>,
+        target: &Selection,
+        refresh_at: &mut Instant,
+    ) -> Option<Exit> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('c' | 'C') if ctrl => return Some(Exit::Quit),
+            KeyCode::F(7) if key.modifiers.is_empty() => return Some(Exit::Terminal),
+            KeyCode::F(5) if key.modifiers.is_empty() && self.mode == Mode::Messages => {
+                *refresh_at = Instant::now();
+                return None;
+            }
+            KeyCode::Esc | KeyCode::Char('\\') if key.code == KeyCode::Esc || ctrl => {
+                return self.back();
+            }
+            _ => {}
+        }
+        match self.mode {
+            Mode::Messages => self.list_key(key, inbox, target),
+            Mode::Reading => self.reading_key(key),
+            Mode::Composing => self.compose_key(key, keymap, inbox, target),
+        }
+        None
+    }
+
+    fn back(&mut self) -> Option<Exit> {
+        self.mode = match self.mode {
+            Mode::Messages => return Some(Exit::Terminal),
+            Mode::Reading => Mode::Messages,
+            Mode::Composing if self.reply_to.is_some() => Mode::Reading,
+            Mode::Composing => Mode::Messages,
+        };
+        None
+    }
+
+    fn list_key(&mut self, key: KeyEvent, inbox: &Arc<dyn Inbox>, target: &Selection) {
+        let count = self.page.as_ref().map_or(0, |page| page.messages.len());
+        let request = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.selected = self.selected.saturating_sub(1);
+                None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.selected = (self.selected + 1).min(count.saturating_sub(1));
+                None
+            }
+            KeyCode::Enter => self
+                .message()
+                .map(|message| Request::Open(message.message_id.clone())),
+            KeyCode::PageDown => self
+                .page
+                .as_ref()
+                .and_then(|page| page.next_after_seq)
+                .map(|cursor| Request::Page(Some(cursor), PageMove::Newer)),
+            KeyCode::PageUp if !self.cursors.is_empty() => {
+                let previous = match self.cursors.as_slice() {
+                    [.., previous, _] => *previous,
+                    _ => None,
+                };
+                Some(Request::Page(previous, PageMove::Older))
+            }
+            KeyCode::Char('m') if self.pending.is_none() => {
+                self.mode = Mode::Composing;
+                self.notice.clear();
+                None
+            }
+            KeyCode::Char('c') if self.unconfirmed => {
+                self.unconfirmed = false;
+                self.notice.clear();
+                None
+            }
+            _ => None,
+        };
+        if let Some(request) = request {
+            self.start(inbox, target, request);
+        }
+    }
+
+    fn reading_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
+            KeyCode::Char('r')
+                if let Some(message) = self.opened.as_ref().filter(|m| m.can_reply()) =>
+            {
+                let parent = &message.message_id;
+                if self.draft.text().is_empty() || self.reply_to.as_ref() == Some(parent) {
+                    self.reply_to = Some(parent.clone());
+                    self.mode = Mode::Composing;
+                    self.notice.clear();
+                } else {
+                    self.notice = "Finish or clear the current draft before replying here.".into();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn compose_key(
+        &mut self,
+        key: KeyEvent,
+        keymap: &Snapshot,
+        inbox: &Arc<dyn Inbox>,
+        target: &Selection,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        match self.draft.handle_key(key, keymap) {
+            ComposerAction::Detach => {
+                self.back();
+            }
+            ComposerAction::Submit(_)
+                if !self.unconfirmed && !self.draft.text().trim().is_empty() =>
+            {
+                self.start(
+                    inbox,
+                    target,
+                    Request::Send {
+                        subject: None,
+                        text: self.draft.text().into(),
+                        reply_to: self.reply_to.clone(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn render(&mut self, target: &Selection, width: u16, height: u16) -> String {
+        let width = usize::from(width.max(1));
+        let body = usize::from(height.saturating_sub(3));
+        let mut title = format!("Conversation · {}", target.name);
+        if let Some(peer) = target.peer.as_deref() {
+            title.push_str(" · ");
+            title.push_str(&crate::cluster::membership::addressing::node_label(peer));
+        }
+        let help = match self.mode {
+            Mode::Messages if self.unconfirmed => {
+                "↑↓ select · Enter open · c reviewed delivery · F7 terminal"
+            }
+            Mode::Messages => "↑↓ select · Enter open · m compose · PgUp/PgDn pages · F7 terminal",
+            Mode::Reading if self.opened.as_ref().is_some_and(Message::can_reply) => {
+                "↑↓ scroll · r reply · Esc messages · F7 terminal"
+            }
+            Mode::Reading => "↑↓ scroll · Esc messages · F7 terminal",
+            Mode::Composing => "Enter send · Esc back · F7 terminal",
+        };
+        let mut lines = vec![plain_row(&title, width)];
+        if body > 0 {
+            lines.extend(match self.mode {
+                Mode::Messages => self.render_messages(width, body),
+                Mode::Reading => self.render_opened(width, body),
+                Mode::Composing => self.draft.display_lines(
+                    if self.reply_to.is_some() {
+                        "Reply › "
+                    } else {
+                        "Message › "
+                    },
+                    width,
+                    body,
+                ),
+            });
+        }
+        lines.resize(body + 1, String::new());
+        let status = if self.pending.is_some() {
+            "Working…"
+        } else {
+            &self.notice
+        };
+        lines.push(plain_row(status, width));
+        lines.push(plain_row(help, width));
+        lines.truncate(usize::from(height));
+        format!("\x1b[H\x1b[2J{}", lines.join("\r\n"))
+    }
+
+    fn render_messages(&self, width: usize, height: usize) -> Vec<String> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        if page.messages.is_empty() {
+            return vec![plain_row(
+                "No messages. Press m to start a conversation.",
+                width,
+            )];
+        }
+        let start = self.selected.saturating_sub(height.saturating_sub(1));
+        page.messages
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(height)
+            .map(|(i, message)| {
+                plain_row(
+                    &format!(
+                        "{}{} {} · {}",
+                        if i == self.selected { '›' } else { ' ' },
+                        if message.is_read { ' ' } else { '•' },
+                        message.from.alias,
+                        message.subject
+                    ),
+                    width,
+                )
+            })
+            .collect()
+    }
+
+    fn render_opened(&mut self, width: usize, height: usize) -> Vec<String> {
+        let Some(message) = &self.opened else {
+            return Vec::new();
+        };
+        let mut rows = vec![
+            plain_row(&message.subject, width),
+            plain_row(
+                &format!("{} · {}", message.from.alias, message.created_at),
+                width,
+            ),
+            String::new(),
+        ];
+        for line in message.text.lines() {
+            rows.extend(plain_lines(line, width));
+        }
+        self.scroll = self.scroll.min(rows.len().saturating_sub(height));
+        rows.into_iter().skip(self.scroll).take(height).collect()
+    }
+}
+
+fn plain_row(text: &str, width: usize) -> String {
+    plain_lines(text, width)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+fn plain_lines(text: &str, width: usize) -> Vec<String> {
+    let mut result = vec![String::new()];
+    let mut used = 0;
+    for cluster in strip_terminal_controls(text).graphemes(true) {
+        let cells = UnicodeWidthStr::width(cluster);
+        if cells > width {
+            continue;
+        }
+        if used + cells > width {
+            result.push(String::new());
+            used = 0;
+        }
+        result.last_mut().unwrap().push_str(cluster);
+        used += cells;
+    }
+    result
+}

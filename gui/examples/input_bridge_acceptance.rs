@@ -1,6 +1,6 @@
 //! Isolated acceptance driver for the production parent supervisor and worker.
 #[allow(dead_code)]
-#[path = "../src/input_helper.rs"]
+#[path = "../src/terminal/input_worker.rs"]
 mod input_helper;
 use input_helper::{Event, InputHelper, Submit};
 use std::{path::PathBuf, time::Duration};

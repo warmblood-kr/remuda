@@ -24,7 +24,7 @@ build catches that instead of a future reader.
 
 The policy layer (`remuda-core`) may not reach the operating system. This is not
 a convention: the crate lists no host dependency, so it *cannot* name one, and
-the arrow from `remuda-native` back to `remuda-core` is rejected as a cycle.
+a dependency from `remuda-core` back to `remuda` forms a Cargo cycle.
 
 **Why.** The first cut used a Cargo feature (`native`). A feature is a wall you
 can forget to raise. Measured 2026-09-09: with four deliberate leaks planted in
@@ -233,7 +233,7 @@ what a screenshot is for a UI.
 ## 10. The embedded language's API is frozen by a script, not by intent
 
 Every version of the Lua surface has a script written against it in
-`native/tests/api/`, and CI runs all of them on every commit. Widening the API
+`remuda/tests/api/`, and CI runs all of them on every commit. Widening the API
 means adding `v2.lua`; it never means editing `v1.lua`.
 
 Capability metadata lists (spec/report versions, features) are extensible:
@@ -259,7 +259,7 @@ cannot keep `v1.lua` running, the honest act is to delete the file in the open,
 not to adjust it.
 
 **Enforced by:** CI job `test` (runs `every_frozen_api_version_still_runs`) ·
-CI job `gates-can-fail` · `native/tests/api/v1.lua`
+CI job `gates-can-fail` · `remuda/tests/api/v1.lua`
 
 ## 11. The two ends of a download must be checked against each other
 
@@ -345,7 +345,7 @@ somewhere, and the useful move is to stop it at a file nobody edits.
 
 ## 14. A terminal that only reads is half a terminal
 
-`remuda-native` is the terminal emulator for every session it holds. An emulator
+`remuda` is the terminal emulator for every session it holds. An emulator
 that parses output and never answers the terminal protocol's queries is not a
 smaller emulator — on some hosts it is a hung one.
 

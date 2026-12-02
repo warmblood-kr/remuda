@@ -669,15 +669,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake2"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
-dependencies = [
- "digest 0.10.7",
-]
-
-[[package]]
 name = "block"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5735,7 +5726,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
 dependencies = [
  "objc2 0.6.5",
- "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -6802,6 +6792,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7262,52 +7258,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
-name = "remuda-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "serde",
- "unicode-width 0.2.2",
- "zeroize",
-]
-
-[[package]]
-name = "remuda-gui"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "clipboard-win",
- "embed-resource",
- "gpui-kit",
- "gpui-pre",
- "gpui-pre-platform",
- "gpui-webview",
- "image",
- "lb-wry",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-image 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-ui-kit",
- "percent-encoding",
- "png 0.18.1",
- "raw-window-handle",
- "remuda-core",
- "remuda-native",
- "security-framework",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "unicode-segmentation",
- "url",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "remuda-native"
+name = "remuda"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -7340,6 +7291,51 @@ dependencies = [
  "url",
  "vt100",
  "vte",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "remuda-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "unicode-width 0.2.2",
+ "zeroize",
+]
+
+[[package]]
+name = "remuda-gui"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "clipboard-win",
+ "embed-resource",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "gpui-webview",
+ "image",
+ "lb-wry",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "percent-encoding",
+ "png 0.18.1",
+ "qrcodegen",
+ "raw-window-handle",
+ "remuda",
+ "remuda-core",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "unicode-segmentation",
+ "url",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -8263,15 +8259,12 @@ dependencies = [
 
 [[package]]
 name = "snow"
-version = "0.10.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
+checksum = "dd7f01aca7063954ab1efe91709da064b8f069ca38324e163472b29c6a2ea445"
 dependencies = [
- "blake2",
- "getrandom 0.3.4",
  "ring",
  "rustc_version",
- "sha2 0.10.9",
  "subtle",
 ]
 

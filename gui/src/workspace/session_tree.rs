@@ -1,0 +1,1972 @@
+use super::*;
+use crate::theme::{sidebar_theme, Theme};
+use crate::widgets::FullName;
+use crate::workspace::worker::STALE_HELPER;
+use cluster_status::Reachability;
+use gpui::{AnyElement, MouseButton};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Button, Tab, Tabs, Toggle};
+
+fn render_node_metric(
+    metric: remuda::daemon::status::Metric,
+    stale: bool,
+    compact: bool,
+) -> impl IntoElement {
+    let value = if let Some(usage) = metric.capacity {
+        const GIB: f64 = 1_073_741_824.0;
+        format!(
+            "{:.1} / {:.1} GiB",
+            usage.used_bytes as f64 / GIB,
+            usage.total_bytes as f64 / GIB
+        )
+    } else {
+        metric
+            .percent
+            .map_or_else(|| "Unavailable".into(), |value| format!("{value}%"))
+    };
+    let color = if stale {
+        theme().warning
+    } else {
+        theme().success
+    };
+    let bar = div()
+        .h(px(6.))
+        .rounded_full()
+        .bg(rgb(theme().track))
+        .when_some(metric.percent, |el, percent| {
+            el.child(
+                div()
+                    .w(gpui::relative(f32::from(percent) / 100.))
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
+        });
+    let label = div().flex_none().child(metric.label);
+    let value = div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_color(rgb(theme().muted))
+        .debug_selector(|| format!("node-metric-value-{}", metric.label))
+        .child(value);
+    let row = div().flex().py_1().text_sm();
+    if compact {
+        row.flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_x_3()
+                    .child(label)
+                    .child(value),
+            )
+            .child(bar.w_full())
+    } else {
+        row.items_center()
+            .gap_3()
+            .child(label.w(px(94.)))
+            .child(bar.flex_1().min_w_0())
+            .child(value.min_w(px(135.)).text_right())
+    }
+}
+
+enum Entry<'a> {
+    Node(Option<(usize, &'a Peer)>),
+    Session(Option<(usize, &'a Peer)>, usize, &'a Session, bool, usize),
+    Message(&'static str),
+}
+
+impl Entry<'_> {
+    fn target(&self) -> Option<TreeRow> {
+        match self {
+            Self::Node(peer) => Some(TreeRow::Node(
+                peer.map(|(_, peer)| peer.fingerprint.clone()),
+            )),
+            Self::Session(peer, _, row, _, _) => Some(TreeRow::session(
+                peer.map(|(_, peer)| peer.fingerprint.clone()),
+                row,
+            )),
+            Self::Message(_) => None,
+        }
+    }
+}
+
+fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
+    let by_identity: std::collections::HashMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| Some(((row.name.as_str(), row.instance_id.as_deref()?), index)))
+        .collect();
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut roots = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let parent = row.leader.as_ref().and_then(|leader| {
+            by_identity.get(&(leader.name.as_str(), leader.instance_id.as_str()))
+        });
+        match parent {
+            Some(&parent) if parent != index => children[parent].push(index),
+            _ => roots.push(index),
+        }
+    }
+    let mut result = Vec::with_capacity(rows.len());
+    let mut stack: Vec<_> = roots.into_iter().rev().map(|index| (index, 0)).collect();
+    let mut listed = vec![false; rows.len()];
+    while let Some((index, depth)) = stack.pop() {
+        listed[index] = true;
+        result.push((index, depth));
+        stack.extend(
+            children[index]
+                .iter()
+                .rev()
+                .map(|&child| (child, depth + 1)),
+        );
+    }
+    // Cyclic claims have no root. Keep every affected session selectable.
+    result.extend(
+        listed
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &listed)| (!listed).then_some((index, 0))),
+    );
+    result
+}
+
+impl LocalGui {
+    fn entries(&self) -> Vec<Entry<'_>> {
+        let query = self.search.as_deref().unwrap_or("").to_lowercase();
+        let filtering = !query.is_empty() || self.attention_only;
+        let primary_name = self.terminal.primary_name();
+        let mut entries = Vec::new();
+        let groups =
+            std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
+        for peer in groups {
+            let (name, expanded, rows, loading, unavailable, flagged) =
+                if let Some((_, peer)) = peer {
+                    let remote = self.catalog_state.remote_sessions.get(&peer.fingerprint);
+                    let unreachable = self
+                        .catalog_state
+                        .peer_status(&peer.fingerprint)
+                        .is_some_and(|status| {
+                            matches!(
+                                status.state,
+                                Reachability::Connecting | Reachability::Offline
+                            )
+                        });
+                    let stale = remote.is_some_and(|r| !r.rows_are_current());
+                    let unavailable = !self.peer_current(&peer.fingerprint) || unreachable || stale;
+                    (
+                        peer.label.as_str(),
+                        self.expanded_peers.contains(&peer.fingerprint),
+                        remote.map(|r| r.rows.rows()).unwrap_or_default(),
+                        remote.is_some_and(|r| r.loading),
+                        unavailable,
+                        !peer.admitted || unreachable || stale,
+                    )
+                } else {
+                    (
+                        primary_name.as_ref(),
+                        self.local_expanded,
+                        self.catalog_state.sessions.rows(),
+                        self.catalog_state.loading,
+                        !self.catalog_state.sessions.is_current(),
+                        !self.catalog_state.sessions.is_current(),
+                    )
+                };
+            let node_matches = name.to_lowercase().contains(&query);
+            let matches = |row: &Session| {
+                (node_matches || row.name.to_lowercase().contains(&query))
+                    && (!self.attention_only
+                        || flagged
+                        || !row.alive
+                        || row.unavailable
+                        || row
+                            .decoration
+                            .as_ref()
+                            .is_some_and(|status| status.glyph == "!"))
+            };
+            if filtering
+                && !(node_matches && (!self.attention_only || flagged))
+                && !rows.iter().any(matches)
+            {
+                continue;
+            }
+            entries.push(Entry::Node(peer));
+            if !expanded && !filtering {
+                continue;
+            }
+            if loading {
+                entries.push(Entry::Message("Loading sessions…"));
+            } else if unavailable && rows.is_empty() {
+                entries.push(Entry::Message("Sessions unavailable"));
+            } else if unavailable {
+                entries.push(Entry::Message("Last known sessions"));
+            } else if rows.is_empty() && !filtering {
+                entries.push(Entry::Message("No sessions"));
+            }
+            entries.extend(
+                team_order(rows)
+                    .into_iter()
+                    .filter(|&(index, _)| matches(&rows[index]))
+                    .map(|(index, depth)| {
+                        Entry::Session(peer, index, &rows[index], unavailable, depth)
+                    }),
+            );
+        }
+        entries
+    }
+
+    pub(super) fn tree_rows(&self) -> Vec<TreeRow> {
+        self.entries().iter().filter_map(Entry::target).collect()
+    }
+
+    fn set_attention(&mut self, enabled: bool) {
+        self.attention_only = enabled;
+        if enabled {
+            self.refresh_filter_data();
+        }
+    }
+
+    fn refresh_filter_data(&mut self) {
+        let missing: Vec<_> = self
+            .catalog_state
+            .peers
+            .iter()
+            .filter(|p| {
+                self.peer_current(&p.fingerprint)
+                    && !self
+                        .catalog_state
+                        .remote_sessions
+                        .contains_key(&p.fingerprint)
+            })
+            .map(|p| p.fingerprint.clone())
+            .collect();
+        for fp in missing {
+            self.refresh_peer(fp);
+        }
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut App) {
+        self.search.get_or_insert_with(String::new);
+        self.refresh_filter_data();
+        if let Some(focus) = &self.tree_focus {
+            focus.focus(window, cx);
+        }
+    }
+
+    fn ensure_tree_cursor_visible(&mut self) {
+        let rows = self.tree_rows();
+        if let Some(first) = rows.first().filter(|_| !rows.contains(&self.focused_row)) {
+            self.focused_row = first.clone();
+        }
+        if let Some(index) = self
+            .entries()
+            .iter()
+            .position(|entry| entry.target().as_ref() == Some(&self.focused_row))
+        {
+            self.tree_scroll.scroll_to_item(index);
+        }
+    }
+
+    fn tree_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drive_selected
+            || self
+                .sidebar_tabs_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+            || [&self.refresh_focus, &self.attention_focus, &self.keys_focus]
+                .into_iter()
+                .flatten()
+                .any(|focus| focus.is_focused(window))
+        {
+            return;
+        }
+        let key = &event.keystroke;
+        let printable = key.key_char.as_deref().or_else(|| {
+            (key.key.chars().count() == 1 && !key.modifiers.control && !key.modifiers.platform)
+                .then_some(key.key.as_str())
+        });
+        match (key.key.as_str(), printable) {
+            ("escape", _) if self.show_help => self.show_help = false,
+            ("escape", _) if self.search.is_some() => self.search = None,
+            (_, Some("/")) if self.search.is_none() => self.focus_search(window, cx),
+            (_, Some("?")) if self.search.is_none() => self.show_help = !self.show_help,
+            (_, Some("!")) if self.search.is_none() => self.set_attention(!self.attention_only),
+            ("backspace", _) if self.search.is_some() => {
+                self.search.as_mut().unwrap().pop();
+            }
+            ("enter" | "space", _) if self.show_help => self.show_help = false,
+            ("enter" | "up" | "down" | "left" | "right" | "home" | "end", _) => {
+                self.move_tree(&key.key);
+                if matches!(self.focused_row, TreeRow::Node(_)) {
+                    self.open_node_details(cx);
+                    if key.key == "enter" {
+                        self.phone.close();
+                    }
+                } else {
+                    self.node_details_requested = false;
+                }
+                if key.key == "enter"
+                    && self.search.is_none()
+                    && matches!((&self.focused_row, &self.selection),
+                        (TreeRow::Session(peer, name, Some(instance)), Some(selection))
+                            if peer.as_deref() == self.catalog_state.tree_peer(selection) && name == &selection.name
+                                && instance == &selection.instance)
+                {
+                    self.open_session_composer(window, cx);
+                }
+            }
+            ("k", _) if self.search.is_none() && !self.showing_node_details() => {
+                if self.live.is_none() {
+                    self.attach_input(window, cx, false);
+                }
+            }
+            (_, Some(text))
+                if self.search.is_some() && !key.modifiers.control && !key.modifiers.platform =>
+            {
+                let query = self.search.as_mut().unwrap();
+                if query.len() < 160 && !text.chars().any(char::is_control) {
+                    query.push_str(text);
+                }
+            }
+            _ => return,
+        }
+        self.ensure_tree_cursor_visible();
+        cx.stop_propagation();
+        cx.notify();
+        window.refresh();
+    }
+
+    fn move_tree(&mut self, key: &str) {
+        let rows = self.tree_rows();
+        let Some(first) = rows.first() else {
+            return;
+        };
+        let position = rows
+            .iter()
+            .position(|row| row == &self.focused_row)
+            .unwrap_or_default();
+        let current = rows[position].clone();
+        match (key, current) {
+            ("home", _) => self.focused_row = first.clone(),
+            ("end", _) => self.focused_row = rows[rows.len() - 1].clone(),
+            ("up", _) => self.focused_row = rows[position.saturating_sub(1)].clone(),
+            ("down", _) => self.focused_row = rows[(position + 1).min(rows.len() - 1)].clone(),
+            ("left", TreeRow::Node(peer) | TreeRow::Session(peer, _, _)) => {
+                self.focused_row = TreeRow::Node(peer.clone());
+                self.set_expanded(peer, false);
+            }
+            ("right", TreeRow::Node(peer)) => self.set_expanded(peer, true),
+            ("enter", TreeRow::Node(peer)) => {
+                let expanded = self.is_expanded(peer.as_deref());
+                self.set_expanded(peer, !expanded);
+            }
+            ("enter", TreeRow::Session(peer, name, instance)) => {
+                let rows = match peer.as_deref() {
+                    Some(fp) => self
+                        .catalog_state
+                        .remote_sessions
+                        .get(fp)
+                        .map(|state| state.rows.rows())
+                        .unwrap_or_default(),
+                    None => self.catalog_state.sessions.rows(),
+                };
+                if let Some(row) = rows
+                    .iter()
+                    .find(|row| row.name == name && row.instance_id == instance)
+                    .cloned()
+                {
+                    if row.alive && !row.unavailable {
+                        self.select_session(peer, row);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_node_details(&mut self, cx: &mut Context<Self>) {
+        self.conversation.archive_visible = false;
+        self.node_details_requested = true;
+        if let Some(documents) = &self.documents {
+            documents.update(cx, |docs, cx| docs.select_terminal(cx));
+        }
+    }
+
+    pub(super) fn primary_node_label(&self) -> String {
+        display_label(&self.terminal.primary_name())
+    }
+
+    fn selected_node_panel(
+        &self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !self.showing_node_details() {
+            return None;
+        }
+        let TreeRow::Node(peer) = &self.focused_row else {
+            return None;
+        };
+        let name = peer.as_ref().map_or_else(
+            || self.primary_node_label(),
+            |fp| {
+                self.catalog_state
+                    .peers
+                    .iter()
+                    .find(|peer| peer.fingerprint == *fp)
+                    .map_or_else(|| display_label(fp), |peer| display_label(&peer.label))
+            },
+        );
+        let peer_entry = peer.as_ref().and_then(|fp| {
+            self.catalog_state
+                .peers
+                .iter()
+                .find(|p| &p.fingerprint == fp)
+        });
+        let details = self
+            .selected_status_target()
+            .map_or_else(remuda::daemon::status::Status::unavailable, |node| {
+                self.selected_node_status.details_for(&node)
+            });
+        let (reachability, reachability_color) = self.node_status_label(peer_entry, theme());
+        let caption = if (details.health == "Status unavailable" || details.stale)
+            && matches!(
+                reachability.split(" · ").next(),
+                Some("Offline" | "Revoked")
+            ) {
+            reachability.split(" · ").next().unwrap_or(&reachability)
+        } else {
+            details.health
+        };
+        let status = details.age.map_or_else(
+            || caption.to_owned(),
+            |age| format!("{caption} · updated {} ago", compact_age(age)),
+        );
+        let (rows, rows_unavailable, rows_loading) = match peer {
+            None => (
+                self.catalog_state.sessions.rows(),
+                !self.catalog_state.sessions.is_current(),
+                self.catalog_state.loading,
+            ),
+            Some(fp) => self.catalog_state.remote_sessions.get(fp).map_or(
+                (&[][..], !self.peer_current(fp), false),
+                |state| {
+                    (
+                        state.rows.rows(),
+                        !state.rows_are_current() || !self.peer_current(fp),
+                        state.loading,
+                    )
+                },
+            ),
+        };
+        let rows = rows.iter().cloned().enumerate().map(|(index, row)| {
+            let state = if rows_unavailable || row.unavailable {
+                "Unavailable"
+            } else if row.alive {
+                "Running"
+            } else {
+                "Exited"
+            };
+            let enabled = state == "Running";
+            let fp = peer.clone();
+            div()
+                .id(SharedString::from(format!("node-detail-session-{index}")))
+                .flex()
+                .justify_between()
+                .gap_2()
+                .py_1()
+                .child(div().truncate().child(display_label(&row.name)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme().muted))
+                        .child(state),
+                )
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.bg(rgb(theme().hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.focused_row = TreeRow::session(fp.clone(), &row);
+                            this.select_session(fp.clone(), row.clone());
+                            cx.notify();
+                        }))
+                })
+        });
+        Some(
+            div()
+                .id("selected-node-status")
+                .debug_selector(|| "selected-node-status".into())
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_y_scroll()
+                .p_4()
+                .child(div().text_lg().child(name))
+                .child(
+                    div()
+                        .text_sm()
+                        .py_2()
+                        .text_color(rgb(if details.stale {
+                            theme().warning
+                        } else {
+                            reachability_color
+                        }))
+                        .child(status),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_b_1()
+                        .border_color(rgb(theme().border))
+                        .py_2()
+                        .children(
+                            details
+                                .metrics
+                                .map(|metric| render_node_metric(metric, details.stale, compact)),
+                        ),
+                )
+                .children(
+                    details
+                        .version_lines()
+                        .into_iter()
+                        .chain(details.storage_lines())
+                        .map(|line| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme().muted))
+                                .py_1()
+                                .child(line)
+                        }),
+                )
+                .child(div().pt_3().pb_1().child("Sessions"))
+                .when(rows_loading, |el| el.child("Loading sessions…"))
+                .when(rows_unavailable, |el| {
+                    el.child("Session list unavailable or stale")
+                })
+                .when(
+                    rows.len() == 0 && !rows_loading && !rows_unavailable,
+                    |el| el.child("No sessions"),
+                )
+                .children(rows),
+        )
+    }
+
+    fn node_status_label(&self, peer: Option<&Peer>, palette: &Theme) -> (String, u32) {
+        let Some(peer) = peer else {
+            return if !self.catalog_state.sessions.is_current() {
+                ("Offline".into(), palette.danger)
+            } else if self.catalog_state.loading {
+                ("Connecting".into(), palette.warning)
+            } else {
+                let (status, color) = self.terminal.primary_ready_label(palette);
+                (status.into(), color)
+            };
+        };
+        if !peer.admitted {
+            return ("Revoked".into(), palette.danger);
+        }
+        let state = self.catalog_state.peer_status(&peer.fingerprint);
+        let (status, color) = match state.map(|s| s.state) {
+            Some(Reachability::Reachable) => ("Online", palette.success),
+            Some(Reachability::Connecting) => ("Connecting", palette.warning),
+            Some(Reachability::Offline) => ("Offline", palette.danger),
+            _ if self
+                .catalog_state
+                .remote_sessions
+                .get(&peer.fingerprint)
+                .is_some_and(|r| !r.rows_are_current()) =>
+            {
+                ("Unavailable", palette.danger)
+            }
+            _ => ("Unknown", palette.muted),
+        };
+        let age = state
+            .and_then(|s| s.last_updated_at)
+            .and_then(|time| SystemTime::now().duration_since(time).ok());
+        (
+            age.map_or_else(
+                || status.into(),
+                |age| format!("{status} · {}", compact_age(age)),
+            ),
+            color,
+        )
+    }
+
+    fn render_entry(&self, entry: Entry<'_>, cx: &mut Context<Self>) -> AnyElement {
+        match entry {
+            Entry::Message(notice) => div()
+                .pl_8()
+                .py_1()
+                .text_xs()
+                .text_color(rgb(sidebar_theme().muted))
+                .child(notice)
+                .into_any_element(),
+            Entry::Node(peer) => {
+                let (name, key) = peer.map_or_else(
+                    || (self.primary_node_label(), "node-local".into()),
+                    |(index, peer)| (display_label(&peer.label), format!("node-peer-{index}")),
+                );
+                let (status, color) = self.node_status_label(peer.map(|(_, p)| p), sidebar_theme());
+                let fp = peer.map(|(_, peer)| peer.fingerprint.clone());
+                let expanded = self.is_expanded(fp.as_deref());
+                let filtering = self.attention_only
+                    || self.search.as_ref().is_some_and(|query| !query.is_empty());
+                let focused = self.focused_row == TreeRow::Node(fp.clone());
+                let debug = key.clone();
+                let full_name = format!("{name} · {status}");
+                let glyph = match status.split(" · ").next() {
+                    Some("Online" | "Local") => "●",
+                    Some("Connecting" | "Unknown") => "○",
+                    _ => "!",
+                };
+                div()
+                    .id(SharedString::from(key))
+                    .debug_selector(move || debug.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(sidebar_theme().hover)))
+                    .when(focused, |d| d.bg(rgb(sidebar_theme().focus)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(sidebar_theme().subtle))
+                            .child(if filtering {
+                                "·"
+                            } else if expanded {
+                                "▾"
+                            } else {
+                                "▸"
+                            }),
+                    )
+                    .child(div().flex_none().text_color(rgb(color)).child(glyph))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .tooltip(move |_, app| app.new(|_| FullName(full_name.clone())).into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(focus) = &this.tree_focus {
+                            focus.focus(window, cx);
+                        }
+                        this.focused_row = TreeRow::Node(fp.clone());
+                        this.open_node_details(cx);
+                        this.phone.close();
+                        if !filtering {
+                            this.set_expanded(fp.clone(), !this.is_expanded(fp.as_deref()));
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            Entry::Session(peer, index, session, unavailable, depth) => {
+                let fp = peer.map(|(_, peer)| peer.fingerprint.clone());
+                let key = peer.map_or_else(
+                    || format!("session-{index}"),
+                    |(node, _)| format!("peer-session-{node}-{index}"),
+                );
+                let row = TreeRow::session(fp.clone(), session);
+                let focused = self.focused_row == row;
+                let selected = self.selection.as_ref().is_some_and(|s| {
+                    self.catalog_state.tree_peer(s) == fp.as_deref()
+                        && s.name == session.name
+                        && session.instance_id.as_deref() == Some(&s.instance)
+                });
+                let (status, dot) = if unavailable || session.unavailable {
+                    ("Unavailable", sidebar_theme().unavailable)
+                } else if session.alive {
+                    ("Running", sidebar_theme().running)
+                } else {
+                    ("Exited", sidebar_theme().danger)
+                };
+                let openable = session.alive && !session.unavailable && !unavailable;
+                let name = display_label(&session.name);
+                let (glyph, mut detail) = match session.decoration.as_ref().filter(|_| openable) {
+                    Some(decoration) => (decoration.glyph.clone(), decoration.detail.clone()),
+                    None if unavailable || session.unavailable => ("!".into(), String::new()),
+                    None if session.alive => ("●".into(), String::new()),
+                    None => ("●".into(), String::new()),
+                };
+                let relation = session.remote_leader.as_ref().filter(|_| {
+                    openable
+                        && session.instance_id.as_deref().is_some_and(|instance| {
+                            matches!(
+                                self.catalog_state.observed_session(
+                                    fp.as_deref(),
+                                    &session.name,
+                                    instance
+                                ),
+                                SelectedSession::Current(_)
+                            )
+                        })
+                });
+                if let Some(relation) = relation {
+                    if let Some(node) = self.catalog_state.remote_leader_label(
+                        fp.as_deref(),
+                        relation,
+                        &self.terminal.primary_name(),
+                    ) {
+                        if !detail.is_empty() {
+                            detail.push_str(" · ");
+                        }
+                        detail.push_str(&format!(
+                            "Led by {} / {}",
+                            display_label(node),
+                            display_label(&relation.leader.name)
+                        ));
+                    }
+                }
+                let (status, dot) = match glyph.as_str() {
+                    "🏇" => ("Working", dot),
+                    "○" => ("Idle", dot),
+                    "!" if openable => ("Needs attention", sidebar_theme().danger),
+                    _ => (status, dot),
+                };
+                let full_name = if detail.is_empty() {
+                    format!("{name} · {status}")
+                } else {
+                    format!("{name} · {status} · {detail}")
+                };
+                let session = session.clone();
+                let debug = key.clone();
+                let mut item = div()
+                    .id(SharedString::from(key))
+                    .debug_selector(move || debug.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(if focused {
+                        sidebar_theme().accent
+                    } else {
+                        sidebar_theme().panel
+                    }))
+                    .when(selected, |d| d.bg(rgb(sidebar_theme().selected)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(18.))
+                            .text_color(rgb(dot))
+                            .child(glyph),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(name))
+                            .when(!detail.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(rgb(sidebar_theme().muted))
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .tooltip(move |_, app| app.new(|_| FullName(full_name.clone())).into());
+                if let Some(target) = session.instance_id.clone().and_then(|instance| {
+                    self.catalog_state
+                        .bind_selection(fp.clone(), session.name.clone(), instance)
+                }) {
+                    item = item.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if this.can_force_close(&target) {
+                                this.session_menu = Some((event.position, target.clone()));
+                                cx.notify();
+                            }
+                        }),
+                    );
+                }
+                if openable {
+                    item = item
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(sidebar_theme().hover)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(focus) = &this.tree_focus {
+                                focus.focus(window, cx);
+                            }
+                            this.focused_row = row.clone();
+                            this.select_session(fp.clone(), session.clone());
+                            if matches!((&this.focused_row, &this.selection),
+                                (TreeRow::Session(peer, name, Some(instance)), Some(selected))
+                                    if peer.as_deref() == this.catalog_state.tree_peer(selected)
+                                        && name == &selected.name && instance == &selected.instance)
+                            {
+                                this.open_session_composer(window, cx);
+                            }
+                            cx.notify();
+                        }));
+                }
+                div()
+                    .pl(px(20. + depth.min(8) as f32 * 12.))
+                    .child(item)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl TreeRow {
+    pub(super) fn session(peer: Option<String>, row: &Session) -> Self {
+        Self::Session(peer, row.name.clone(), row.instance_id.clone())
+    }
+}
+
+fn compact_age(age: Duration) -> String {
+    let seconds = age.as_secs();
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{}h", seconds / 3600)
+    }
+}
+
+pub(super) fn display_label(value: &str) -> String {
+    let escaped = label(value);
+    escaped[1..escaped.len() - 1].to_owned()
+}
+
+impl Render for LocalGui {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self
+            .tree_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let input_focus = self
+            .live_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let refresh_focus = self
+            .refresh_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let session_action_focus = self
+            .session_action_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let attention_focus = self
+            .attention_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let keys_focus = self
+            .keys_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let terminal_layout_focus = self
+            .terminal_layout_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let viewport = window.viewport_size();
+        let visible = self.platform.viewport(window);
+        let visible_height = visible.size.height;
+        let width = f32::from(viewport.width);
+        let compact = self.phone.compact(window);
+        let drawer_visible = self.phone.visible(compact);
+        let narrow = compact || width < 700.;
+        let touch_dividers = self.platform.touch_dividers;
+        let sidebar_divider = if touch_dividers { 20. } else { 5. };
+        let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
+        let live = self.live.is_some();
+        let tree_peer = self
+            .selection
+            .as_ref()
+            .and_then(|selection| self.catalog_state.tree_peer(selection));
+        let node = tree_peer.map_or_else(
+            || self.primary_node_label(),
+            |fp| {
+                self.catalog_state
+                    .peers
+                    .iter()
+                    .find(|peer| peer.fingerprint == fp)
+                    .map_or_else(|| display_label(fp), |peer| display_label(&peer.label))
+            },
+        );
+        let title = self.selection.as_ref().map_or_else(
+            || "Session".into(),
+            |s| format!("{node} / {}", display_label(&s.name)),
+        );
+        let detail = self.selection.as_ref().and_then(|selection| {
+            let rows = match tree_peer {
+                Some(peer) => self.catalog_state.remote_sessions.get(peer)?.rows.rows(),
+                None => self.catalog_state.sessions.rows(),
+            };
+            let row = rows.iter().find(|row| {
+                row.name == selection.name
+                    && row.instance_id.as_deref() == Some(selection.instance.as_str())
+            })?;
+            let detail = &row.decoration.as_ref()?.detail;
+            (!detail.is_empty()).then(|| detail.clone())
+        });
+        let current = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| self.selection_current(s));
+        let current = current && !self.selected_peer_offline();
+        let snapshot = if let Some(error) = self.preview_failure {
+            self.preview_received.map_or_else(
+                || error.message().to_owned(),
+                |at| {
+                    format!(
+                        "{} · Last known screen {} ago",
+                        error.message(),
+                        compact_age(at.elapsed())
+                    )
+                },
+            )
+        } else if let Some(at) = self.preview_received {
+            if live {
+                format!("Screen · {} ago", compact_age(at.elapsed()))
+            } else if self.preview_failed || !current {
+                format!("Last known screen · {} ago", compact_age(at.elapsed()))
+            } else {
+                format!("Read-only snapshot · {} ago", compact_age(at.elapsed()))
+            }
+        } else if self.selection.is_some() && !self.preview_failed {
+            "Loading screen…".into()
+        } else if self.preview_failed {
+            "Screen unavailable".into()
+        } else {
+            "Select a session in the tree".into()
+        };
+        let connected =
+            usize::from(self.catalog_state.sessions.is_current() && !self.catalog_state.loading)
+                + self
+                    .catalog_state
+                    .peers
+                    .iter()
+                    .filter(|p| {
+                        p.admitted
+                            && self
+                                .catalog_state
+                                .peer_status(&p.fingerprint)
+                                .is_some_and(|s| s.state == Reachability::Reachable)
+                    })
+                    .count();
+        let total = 1 + self
+            .catalog_state
+            .peers
+            .iter()
+            .filter(|p| p.admitted)
+            .count();
+        let mut tree = div()
+            .id("session-sidebar")
+            .debug_selector(|| "session-sidebar".into())
+            .flex_none()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(sidebar_theme().browser_sidebar))
+            .text_color(rgb(sidebar_theme().fg))
+            .p_3()
+            .track_focus(&focus)
+            .on_key_down(cx.listener(Self::tree_key));
+        tree = if narrow {
+            tree.w_full()
+                .h(px((f32::from(visible_height) * 0.40).clamp(100., 245.)))
+        } else {
+            tree.w(px(sidebar)).h_full()
+        };
+        let docs = self.documents.clone();
+        let open_terminal_link = docs.as_ref().map(|docs| {
+            browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
+        });
+        let workspace_wide = !compact && browser::Browser::wide(window);
+        let document_selected = docs
+            .as_ref()
+            .is_some_and(|docs| docs.read(cx).showing_document());
+        let split = workspace_wide
+            && self.selection.is_some()
+            && docs.as_ref().is_some_and(|docs| {
+                let docs = docs.read(cx);
+                docs.has_document() && docs.split_requested()
+            });
+        let drive = if self.drive_selected {
+            docs.as_ref()
+                .map(|docs| docs.update(cx, |docs, cx| docs.drive_listing(cx)))
+        } else {
+            None
+        };
+        let layout_controls = self.selection.is_some()
+            && docs.as_ref().is_some_and(|docs| {
+                let docs = docs.read(cx);
+                docs.has_document() && workspace_wide
+            });
+        let pane_width = if narrow {
+            width
+        } else {
+            width - sidebar - sidebar_divider
+        };
+        let (terminal_width, document_width) = if split {
+            self.document_split.widths(pane_width)
+        } else {
+            self.document_split.stop();
+            (pane_width, pane_width)
+        };
+        let node_panel = (!self.drive_selected && !document_selected)
+            .then(|| self.selected_node_panel(width < 360., cx))
+            .flatten();
+        let showing_node = node_panel.is_some();
+        let document = if split || document_selected {
+            docs.as_ref().map(|docs| {
+                docs.update(cx, |docs, cx| {
+                    docs.document_panel(
+                        document_width,
+                        self.document_split.dragging(),
+                        layout_controls,
+                        cx,
+                    )
+                })
+            })
+        } else {
+            if let Some(docs) = &docs {
+                docs.update(cx, |docs, cx| docs.hide_native_document(cx));
+            }
+            None
+        };
+        let sidebar_tabs_focus = self
+            .sidebar_tabs_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let content_tabs_focus = self
+            .content_tabs_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let showing_conversation = self.showing_conversation(window);
+        let showing_archive = self.conversation.archive_visible;
+        let conversation_available = self.conversation.supports(self.selection.as_ref());
+        let session_mode =
+            (!showing_archive && conversation_available && (workspace_wide || docs.is_none()))
+                .then(|| {
+                    self.conversation
+                        .controls
+                        .get_or_insert_with(|| cx.focus_handle())
+                        .clone()
+                });
+        let content_tabs = docs.as_ref().filter(|_| !workspace_wide).map(|docs| {
+            let unread = docs.read(cx).unseen_document();
+            div().flex().gap_2().px_3().py_1().child(
+                Tabs::new("local-content-tabs")
+                    .track_focus(&content_tabs_focus)
+                    .flex()
+                    .gap_2()
+                    .child(
+                        tab(
+                            "local-terminal-tab",
+                            "Terminal",
+                            !showing_conversation && !document_selected,
+                            gpui_kit::assets::IconName::Terminal,
+                            theme(),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.node_details_requested = false;
+                            if this.showing_conversation(window) {
+                                this.select_conversation(false, window, cx);
+                            }
+                            if let Some(docs) = &this.documents {
+                                docs.update(cx, |docs, cx| docs.select_terminal(cx));
+                            }
+                            this.focus_terminal_input(window, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .when(conversation_available, |tabs| {
+                        tabs.child(
+                            tab(
+                                "local-conversation-tab",
+                                "Conversation",
+                                showing_conversation && !showing_archive && !document_selected,
+                                gpui_kit::assets::IconName::MessageSquare,
+                                theme(),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_conversation(true, window, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        tab(
+                            "local-document-tab",
+                            if unread { "Document •" } else { "Document" },
+                            document_selected,
+                            gpui_kit::assets::IconName::FileText,
+                            theme(),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(docs) = &this.documents {
+                                docs.update(cx, |docs, cx| docs.select_document(window, cx));
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            )
+        });
+        let entries = self.entries();
+        let empty = entries.is_empty();
+        let show_help = self.show_help;
+        let filtered = self.attention_only;
+        div()
+            .size_full()
+            .when(self.platform.inset_workspace, |root| {
+                let top = visible.origin.y;
+                let bottom = window.viewport_size().height - visible.bottom();
+                root.pt(top).pb(bottom)
+            })
+            .flex()
+            .when(narrow, |root| root.flex_col())
+            .bg(rgb(theme().bg))
+            .text_color(rgb(theme().fg))
+            .when_some(self.platform.font_family, |root, _| root.font_family(".SystemUIFont"))
+            // Leave the PTY's plain Tab and Shift+Tab handling intact.
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.session_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                crate::widgets::workspace_tab_navigation(event, window, cx, true);
+            }))
+            .on_key_down(|event, window, cx| {
+                crate::widgets::workspace_tab_navigation(event, window, cx, false)
+            })
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.document_split.mouse_move(event, pane_width) {
+                    cx.notify();
+                }
+                if let Some((origin, width)) = this.resize_start {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.sidebar_width = width + f32::from(event.position.x) - origin;
+                    } else {
+                        this.resize_start = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let document_drag = this.document_split.stop();
+                    if this.resize_start.take().is_some() || document_drag {
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(compact, |root| {
+                root.child(
+                    div().flex_none().px_3().pt_1().child(
+                        action_button(
+                            "session-drawer-toggle",
+                            if drawer_visible { "Hide Sidebar" } else { "Sessions & Drive" },
+                            drawer_visible,
+                        )
+                        .min_h(px(42.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.phone.toggle() {
+                                window.dismiss_virtual_keyboard();
+                                if let Some(focus) = &this.tree_focus {
+                                    focus.focus(window, cx);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                    )
+                )
+            })
+            .when(drawer_visible, |root| root.child(
+                tree.when(docs.is_some(), |tree| {
+                    tree.child(
+                        Tabs::new("local-sidebar-tabs")
+                            .track_focus(&sidebar_tabs_focus)
+                            .flex()
+                            .gap_2()
+                            .pb_2()
+                            .child(
+                                tab("local-sessions-tab", "Sessions", !self.drive_selected, gpui_kit::assets::IconName::MessageSquare, sidebar_theme())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.drive_selected = false;
+                                        if let Some(focus) = &this.tree_focus { focus.focus(window, cx); }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                tab("local-drive-tab", "Drive", self.drive_selected, gpui_kit::assets::IconName::Database, sidebar_theme()).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.drive_selected = true;
+                                        if let Some(docs) = &this.documents {
+                                            docs.update(cx, |docs, cx| docs.select_drive(window, cx));
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                })
+                .when_some(drive, |tree, drive| tree.child(drive))
+                .when(!self.drive_selected, |tree| {
+                    tree.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .pb_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .when(docs.is_none() || !self.catalog_state.peers.is_empty(), |label| {
+                                        label.child(div().text_sm().child(if self.catalog_state.peers.is_empty() {
+                                            "Sessions"
+                                        } else {
+                                            "Cluster"
+                                        }))
+                                    })
+                                    .when(!self.catalog_state.peers.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(sidebar_theme().subtle))
+                                                .whitespace_nowrap()
+                                                .child(format!("{connected}/{total} online")),
+                                        )
+                                    }),
+                            )
+                            .when(self.conversation.has_inbox(), |header| {
+                                header.child(action_button("mailbox-archive", "Archive", showing_archive)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.select_archive(window, cx);
+                                    })))
+                            })
+                            .child(
+                                browser::icon_button(
+                                    "refresh",
+                                    gpui_kit::assets::IconName::RefreshCw,
+                                    "Refresh sessions",
+                                )
+                                    .track_focus(&refresh_focus)
+                                    .on_click(cx.listener(|this, event, window, cx| {
+                                        this.refresh();
+                                        this.refresh_nodes();
+                                        if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                            if let Some(focus) = &this.tree_focus {
+                                                focus.focus(window, cx);
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when(self.platform.sidebar_toolbar, |sidebar| sidebar.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .pb_2()
+                            .child(
+                                browser::icon_button("tree-find", IconName::Search, "Find a session")
+                                    .when(self.search.is_some(), |button| button.bg(rgb(sidebar_theme().selected)))
+                                    .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        if this.search.is_some() {
+                                            this.search = None;
+                                        } else {
+                                            this.focus_search(window, cx);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                browser::icon_button("tree-theme", IconName::SunMoon, crate::theme::preference().label())
+                                    .on_click(|_, _, cx| {
+                                        crate::theme::cycle();
+                                        cx.refresh_windows();
+                                    }),
+                            )
+                            .child(
+                                sidebar_toggle("tree-filter", IconName::CircleAlert, "Attention filter", filtered)
+                                    .track_focus(&attention_focus)
+                                    .on_change({
+                                        let activate = cx.listener(|this, pressed: &bool, window, cx| {
+                                            this.set_attention(*pressed);
+                                            if let Some(focus) = &this.tree_focus {
+                                                focus.focus(window, cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                        move |pressed, _, window, cx| activate(&pressed, window, cx)
+                                    }),
+                            )
+                            .child(
+                                sidebar_toggle("tree-help", IconName::Keyboard, "Keyboard shortcuts", show_help)
+                                    .track_focus(&keys_focus)
+                                    .on_change({
+                                        let activate = cx.listener(|this, pressed: &bool, window, cx| {
+                                            this.show_help = *pressed;
+                                            if let Some(focus) = &this.tree_focus {
+                                                focus.focus(window, cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                        move |pressed, _, window, cx| activate(&pressed, window, cx)
+                                    }),
+                            ),
+                    ))
+                    .when_some(self.search.as_ref(), |d, query| {
+                        d.child(
+                            div()
+                                .id("tree-query")
+                                .debug_selector(|| "tree-query".into())
+                                .pb_2()
+                                .text_sm()
+                                .text_color(rgb(sidebar_theme().info))
+                                .child(if query.is_empty() {
+                                    "Type a node or session name…".into()
+                                } else {
+                                    format!("Find: {query}")
+                                }),
+                        )
+                    })
+                    .when(self.helper_changed, |d| {
+                        d.child(
+                            div()
+                                .id("helper-changed")
+                                .debug_selector(|| "helper-changed".into())
+                                .child(STALE_HELPER),
+                        )
+                    })
+                    .when(self.catalog_state.nodes_loading || self.catalog_state.nodes_error, |d| {
+                        d.child(div().text_xs().pb_1().child(if self.catalog_state.nodes_loading {
+                            "Loading nodes…"
+                        } else {
+                            "Node list may be stale"
+                        }))
+                    })
+                    .when(show_help, |d| {
+                        d.child(
+                            div()
+                                .id("tree-shortcuts")
+                                .debug_selector(|| "tree-shortcuts".into())
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .text_sm()
+                                .text_color(rgb(sidebar_theme().muted))
+                                .children(
+                                    [
+                                        "↑ ↓   Move",
+                                        "← →   Fold / unfold",
+                                        "Enter   Compose line / Fold node",
+                                        "K   Direct input",
+                                        "Ctrl+\\   Detach",
+                                        "Esc   Close line input, search, or help",
+                                        "/   Find",
+                                        "!   Attention",
+                                        "?   Keys",
+                                    ]
+                                    .map(|text| div().py_1().child(text)),
+                                ),
+                        )
+                    })
+                    .when(!show_help, |d| {
+                        d.child(crate::widgets::scroll_area(
+                            &self.tree_scroll,
+                            gpui_kit::base::ScrollbarMode::Scrolling,
+                            sidebar_theme(),
+                            div()
+                                .id("node-tree")
+                                .debug_selector(|| "node-tree".into())
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.tree_scroll)
+                                .children(
+                                    entries
+                                        .into_iter()
+                                        .map(|entry| self.render_entry(entry, cx)),
+                                )
+                                .when(empty, |d| {
+                                    d.child(
+                                        div()
+                                            .p_2()
+                                            .text_sm()
+                                            .child("No matching sessions or nodes"),
+                                    )
+                                }),
+                        ))
+                    })
+                }),
+            ))
+            .when(!narrow, |root| {
+                root.child(
+                    div()
+                        .id("sidebar-divider")
+                        .debug_selector(|| "sidebar-divider".into())
+                        .w(px(sidebar_divider))
+                        .flex_none()
+                        .h_full()
+                        .bg(rgb(sidebar_theme().divider))
+                        .when(touch_dividers, |divider| divider.relative().child(
+                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(sidebar_theme().handle))
+                        ))
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .when(touch_dividers, |divider| {
+                            let view = cx.weak_entity();
+                            divider.child(crate::workspace::layout::touch_handle(move |bounds, event, cx| {
+                                use crate::workspace::layout::{touch_phase, DividerTouch};
+                                let _ = view.update(cx, |this, cx| {
+                                    if let DividerTouch::Moved(dx) = touch_phase(&mut this.sidebar_touch_resize, event, bounds) {
+                                        this.sidebar_width = (this.sidebar_width + dx).clamp(208., (width - 385.).max(208.));
+                                        cx.notify();
+                                    }
+                                });
+                            }))
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.resize_start = Some((f32::from(event.position.x), sidebar));
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .when_some(content_tabs, |d, tabs| d.child(tabs))
+                    .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
+                        d.child(
+                            div()
+                                .id("ssh-startup-error")
+                                .debug_selector(|| "ssh-startup-error".into())
+                                .px_4()
+                                .py_3()
+                                .text_color(rgb(theme().warning))
+                                .child(format!("Could not connect to {}. {failure}", display_label(destination)))
+                        )
+                    })
+                    .when_some(node_panel, |d, panel| d.child(panel))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .when(!showing_node && (split || !document_selected), |d| {
+                                d.child(
+                                    div()
+                                        .id("session-pane")
+                                        .debug_selector(|| "session-pane".into())
+                                        .when(split, |pane| pane.w(px(terminal_width)).flex_none())
+                                        .when(!split, |pane| pane.flex_1())
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .p_4()
+                                        .when_some(session_mode, |pane, focus| {
+                                            pane.child(
+                                                Tabs::new("session-mode")
+                                                    .track_focus(&focus)
+                                                    .flex()
+                                                    .w(px(280.))
+                                                    .gap_1()
+                                                    .pb_2()
+                                                    .child(
+                                                        tab("session-mode-terminal", "Terminal", !showing_conversation,
+                                                            gpui_kit::assets::IconName::Terminal, theme())
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.select_conversation(false, window, cx);
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        tab("session-mode-conversation", "Conversation", showing_conversation,
+                                                            gpui_kit::assets::IconName::MessageSquare, theme())
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.select_conversation(true, window, cx);
+                                                            })),
+                                                    ),
+                                            )
+                                        })
+                                        .when(showing_conversation, |pane| {
+                                            let thread = self.active_thread_subject();
+                                            pane.child(div().flex().items_start().justify_between().gap_2().py_1()
+                                                .child(div().flex().flex_col().min_w_0()
+                                                    .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).truncate()
+                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else { title.clone() })))
+                                                    .when(thread.is_some(), |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
+                                                .when(showing_archive, |header| header.child(
+                                                    action_button("archive-back", "Back", false)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.conversation.archive_visible = false;
+                                                            cx.notify();
+                                                        })),
+                                                )))
+                                                .child(self.conversation_pane(&title, width >= 1200. && !split, cx))
+                                        })
+                                        .when(!showing_conversation, |pane| {
+                                            pane.child(
+                                            div()
+                                                .flex()
+                                                .items_start()
+                                                .gap_2()
+                                                .pb_1()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .flex_wrap()
+                                                        .gap_x_3()
+                                                        .gap_y_1()
+                                                        .child(
+                                                            div()
+                                                                .id("preview-title")
+                                                                .debug_selector(|| "preview-title".into())
+                                                                .max_w_full()
+                                                                .truncate()
+                                                                .text_lg()
+                                                                .child(title),
+                                                        )
+                                                        .when_some(detail, |d, detail| {
+                                                            d.child(
+                                                                div().max_w_full().truncate().text_sm()
+                                                                    .text_color(rgb(theme().muted))
+                                                                    .child(detail),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .id("preview-status")
+                                                                .debug_selector(|| "preview-status".into())
+                                                                .max_w_full()
+                                                                .text_sm()
+                                                                .text_color(rgb(if self.preview_failed
+                                                                    || self.preview_failure.is_some()
+                                                                    || (!current && self.preview_received.is_some())
+                                                                {
+                                                                    theme().warning
+                                                                } else {
+                                                                    theme().muted
+                                                                }))
+                                                                .child(snapshot),
+                                                        )
+                                                        .when_some(self.live_notice, |d, notice| {
+                                                            d.child(
+                                                                div()
+                                                                    .id("preview-notice")
+                                                                    .debug_selector(|| "preview-notice".into())
+                                                                    .max_w_full()
+                                                                    .text_xs()
+                                                                    .text_color(rgb(theme().info))
+                                                                    .child(notice),
+                                                            )
+                                                        }),
+                                                )
+                                                .when(layout_controls, |d| {
+                                                    let maximized = docs.as_ref().is_some_and(|docs| {
+                                                        docs.read(cx).maximized() == Some(browser::Content::Terminal)
+                                                    });
+                                                    d.child(
+                                                        browser::pane_layout_button("terminal-layout", maximized)
+                                                            .track_focus(&terminal_layout_focus)
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                if let Some(docs) = &this.documents {
+                                                                    docs.update(cx, |docs, cx| {
+                                                                        docs.toggle_pane(browser::Content::Terminal, window, cx);
+                                                                    });
+                                                                }
+                                                                this.focus_terminal_input(window, cx);
+                                                                cx.notify();
+                                                            })),
+                                                    )
+                                                })
+                                                .when(live, |d| {
+                                                    d.child(
+                                                        action_button("detach-session", "Detach", true)
+                                                            .flex_none()
+                                                            .track_focus(&session_action_focus)
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.detach();
+                                                                    if let Some(focus) =
+                                                                        &this.tree_focus
+                                                                    {
+                                                                        focus.focus(window, cx);
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                })
+                                                .when(!live && current, |d| {
+                                                    d.child(
+                                                        action_button("attach-session", "Compose", true)
+                                                            .flex_none()
+                                                            .track_focus(&session_action_focus)
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    if this.line_input.is_some() {
+                                                                        this.focus_terminal_input(window, cx);
+                                                                    } else {
+                                                                        this.attach_input(window, cx, true);
+                                                                    }
+                                                                },
+                                                            )),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("preview")
+                                                .debug_selector(|| "preview".into())
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .flex_col()
+                                                .border_t_1()
+                                                .border_color(rgb(if live {
+                                                    theme().accent
+                                                } else {
+                                                    theme().divider
+                                                }))
+                                                .track_focus(&input_focus)
+                                                .on_key_down(cx.listener(Self::live_key))
+                                                .on_scroll(cx.listener(
+                                                    |this, event, _, cx| {
+                                                        this.scroll_terminal(event, cx)
+                                                    },
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_h_0()
+                                                        .relative()
+                                                        .overflow_hidden()
+                                                        .child(crate::terminal::view::measure(
+                                                            self.viewport.clone(),
+                                                        ))
+                                                        .child({
+                                                            let bounds = self.terminal_bounds.clone();
+                                                            gpui::canvas(
+                                                                move |area, _, _| bounds.set(Some(area)),
+                                                                |_, _, _, _| {},
+                                                            )
+                                                            .absolute()
+                                                            .size_full()
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .id("terminal-cells")
+                                                                .on_mouse_down(MouseButton::Left, cx.listener(
+                                                                    |this, _, window, cx| {
+                                                                        this.focus_terminal_input(window, cx);
+                                                                    },
+                                                                ))
+                                                                .size_full()
+                                                                .overflow_scroll()
+                                                                .when_some(
+                                                                    self.preview.as_ref(),
+                                                                    |d, screen| {
+                                                                        d.child(self.terminal.viewport
+                                                                            .display(screen, self.viewport.get())
+                                                                            .view(
+                                                                                &self.terminal_selection,
+                                                                                open_terminal_link.clone(),
+                                                                            ))
+                                                                    },
+                                                                ),
+                                                        ),
+                                                )
+                                                .when_some(self.line_input.as_ref(), |d, editor| {
+                                                    d.child(composer::view(editor, cx))
+                                                }),
+                                        )
+                                        }),
+                                )
+                            })
+                            .when(split, |d| {
+                                let divider = self.document_split.divider().when(touch_dividers, |divider| {
+                                    let view = cx.weak_entity();
+                                    divider.child(crate::workspace::layout::touch_handle(move |bounds, event, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            if this.document_split.touch_move(event, bounds, pane_width) {
+                                                cx.notify();
+                                            }
+                                        });
+                                    }))
+                                });
+                                d.child(divider.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                        this.document_split.start(f32::from(event.position.x), pane_width);
+                                        if let Some(docs) = &this.documents {
+                                            docs.update(cx, |docs, cx| docs.hide_native_document(cx));
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when_some(document, |d, doc| d.child(doc)),
+                    ),
+            )
+            .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target)), |root, (position, target)| {
+                root.child(gpui::deferred(gpui::anchored().position(position).child(
+                    div()
+                        .id("session-context-menu")
+                        .debug_selector(|| "session-context-menu".into())
+                        .p_1()
+                        .bg(rgb(theme().surface))
+                        .border_1()
+                        .border_color(rgb(theme().border))
+                        .rounded_md()
+                        .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            if event.button == MouseButton::Left {
+                                this.session_menu = None;
+                                cx.notify();
+                            }
+                        }))
+                        .child(action_button("session-menu-force-close", "Force Close…", false)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.session_menu = None;
+                                this.confirm_force_close(target.clone(), window, cx);
+                                cx.notify();
+                            }))),
+                )))
+            })
+            .when_some(self.force_close_notice.as_ref(), |root, notice| {
+                root.child(div().absolute().bottom_2().left_2().px_2().py_1()
+                    .bg(rgb(theme().surface)).text_sm().child(notice.clone()))
+            })
+    }
+}
+
+fn tab(
+    id: &'static str,
+    text: &'static str,
+    active: bool,
+    icon: gpui_kit::assets::IconName,
+    palette: &'static Theme,
+) -> Tab {
+    Tab::new(id)
+        .debug_selector(move || id.into())
+        .selected(active)
+        .styles(move |style| style.selected(|style| style.bg(rgb(palette.selected))))
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_xs()
+        .bg(rgb(palette.surface))
+        .text_color(rgb(palette.fg))
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(palette.control_hover)))
+        .focus_visible(move |d| {
+            d.bg(rgb(palette.control_hover))
+                .text_color(rgb(palette.on_control))
+        })
+        .child(icon)
+        .child(text)
+}
+
+pub(super) fn action_button(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    emphasized: bool,
+) -> Button {
+    let id = id.into();
+    Button::new(id.clone())
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_xs()
+        .line_height(gpui::TextStyle::default().line_height)
+        .bg(rgb(if emphasized {
+            theme().selected
+        } else {
+            theme().surface
+        }))
+        .text_color(rgb(theme().fg))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(theme().control_hover)))
+        .focus_visible(|d| {
+            d.bg(rgb(theme().control_hover))
+                .text_color(rgb(theme().on_control))
+        })
+        .child(text.into())
+}
+
+fn sidebar_toggle(id: &'static str, icon: IconName, label: &'static str, pressed: bool) -> Toggle {
+    Toggle::new(id)
+        .debug_selector(move || id.into())
+        .accessibility_label(label)
+        .tooltip(move |_, cx| cx.new(|_| FullName(label.into())).into())
+        .pressed(pressed)
+        .styles(|styles| styles.pressed(|style| style.bg(rgb(sidebar_theme().selected))))
+        .flex_none()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_xs()
+        .line_height(gpui::TextStyle::default().line_height)
+        .bg(rgb(sidebar_theme().surface))
+        .text_color(rgb(sidebar_theme().fg))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
+        .focus_visible(|d| {
+            d.bg(rgb(sidebar_theme().control_hover))
+                .text_color(rgb(sidebar_theme().on_control))
+        })
+        .child(icon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::session::session_rows;
+    use remuda_core::session::registry::TeamLeader;
+
+    struct MeterLayout;
+
+    impl Render for MeterLayout {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let compact = window.viewport_size().width < px(360.);
+            let disk = remuda_core::protocol::ResourceUsage {
+                used_bytes: (362.8 * 1_073_741_824.) as u64,
+                total_bytes: (460.4 * 1_073_741_824.) as u64,
+            };
+            div()
+                .size_full()
+                .font_family("Menlo")
+                .child(render_node_metric(
+                    remuda::daemon::status::Metric {
+                        label: "CPU",
+                        percent: Some(15),
+                        capacity: None,
+                    },
+                    false,
+                    compact,
+                ))
+                .child(render_node_metric(
+                    remuda::daemon::status::Metric {
+                        label: "System disk",
+                        percent: Some(79),
+                        capacity: Some(disk),
+                    },
+                    false,
+                    compact,
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn capacity_value_stays_on_one_line_at_narrow_and_wide_widths(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| MeterLayout);
+        for width in [260., 320., 420., 720.] {
+            cx.simulate_resize(gpui::size(px(width), px(300.)));
+            let cpu = cx.debug_bounds("node-metric-value-CPU").unwrap();
+            let disk = cx.debug_bounds("node-metric-value-System disk").unwrap();
+            assert_eq!(disk.size.height, cpu.size.height, "viewport {width}");
+            assert!(disk.right() <= px(width), "viewport {width}: {disk:?}");
+        }
+    }
+
+    #[test]
+    fn team_rows_follow_exact_leaders_with_nested_members_and_no_cycle_loss() {
+        let row = |name: &str, leader: Option<(&str, &str)>| Session {
+            name: name.into(),
+            instance_id: Some(name.into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            remote_leader: None,
+            leader: leader.map(|(name, instance)| TeamLeader {
+                name: name.into(),
+                instance_id: instance.into(),
+            }),
+        };
+        let rows = [
+            row("grandchild", Some(("member", "member"))),
+            row("stale", Some(("lead", "old-instance"))),
+            row("member", Some(("lead", "lead"))),
+            row("other-member", Some(("lead", "lead"))),
+            row("lead", None),
+            row("cycle-a", Some(("cycle-b", "cycle-b"))),
+            row("cycle-b", Some(("cycle-a", "cycle-a"))),
+        ];
+        assert_eq!(
+            team_order(&rows),
+            vec![(1, 0), (4, 0), (2, 1), (0, 2), (3, 1), (5, 0), (6, 0)]
+        );
+    }
+
+    #[test]
+    fn worker_preserves_peer_team_relations_without_affecting_other_nodes() {
+        let peer_row = |name: &str, instance: &str, team: serde_json::Value| {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "instance_id": instance, "alive": true,
+                "idle": {"secs": 0, "nanos": 0},
+                "size": {"cols": 80, "rows": 24}, "attached": false, "team": team
+            }))
+            .unwrap()
+        };
+        let member = peer_row(
+            "member",
+            "member-instance",
+            serde_json::json!({"depth": 1, "leader": {
+                "name": "lead", "instance_id": "lead-instance"
+            }, "remote_leader": {
+                "node_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "name": "elsewhere", "instance_id": "other-instance"
+            }}),
+        );
+        let leader = peer_row("lead", "lead-instance", serde_json::Value::Null);
+        let sessions = session_rows(vec![member, leader], None);
+        let payload = serde_json::to_vec(&sessions).unwrap();
+        let decoded: Vec<Session> = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(team_order(&decoded), vec![(1, 0), (0, 1)]);
+        assert_eq!(team_order(&decoded[..1]), vec![(0, 0)]);
+        assert_eq!(
+            decoded[0].remote_leader.as_ref().unwrap().leader.name,
+            "elsewhere"
+        );
+    }
+}

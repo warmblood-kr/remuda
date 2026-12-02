@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "native"]
+members = ["core", "remuda"]
 exclude = ["vendor/portable-pty", "vendor/vt100"]
 
 [patch.crates-io]
@@ -21,7 +21,7 @@ portable-pty = { path = "vendor/portable-pty" }
 # forget and no lint to silence. The layering is now enforced by cargo itself:
 #
 #     remuda-core     pure policy. no host deps. builds for wasm32.
-#     remuda-native   pty, processes, terminal emulation. depends on core.
+#     remuda   pty, processes, terminal emulation. depends on core.
 #
 # The dependency arrow points one way and cargo rejects the other, which is the
 # property a linter can only ask for politely.

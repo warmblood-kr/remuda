@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CAP = 3
 MODULE_CAP = 20
-SRC = [ROOT / "core" / "src", ROOT / "native" / "src"]
+SRC = [ROOT / "core" / "src", ROOT / "remuda" / "src"]
 
 
 def blocks(lines: list[str]):

@@ -4,6 +4,13 @@ From nothing to a Butler you can reach from your phone, on three machines.
 You need your own computer (macOS, Windows or Debian), your own Matrix
 account, and Element on your phone.
 
+To open the desktop workspace on Apple silicon macOS or x64 Windows, install
+the [desktop nightly](https://github.com/warmblood-kr/remuda#install-the-browser-nightly)
+and run `remuda gui`. Use `remuda browser --gui HOST` for a daemon you reach
+over SSH. The [desktop guide](https://github.com/warmblood-kr/remuda/blob/main/gui/README.md)
+covers Sessions, Drive, and document opens. Continue below to set up Butler
+and reach it from your phone.
+
 ## 1. Install Remuda and the Butler
 
 macOS (Apple Silicon) or Debian (x86_64):

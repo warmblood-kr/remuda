@@ -16,10 +16,16 @@
 //! and becomes a raw byte pipe in both directions, which is why attaching has
 //! no response type beyond the acknowledgement.
 
-use crate::agent::{Color, Cursor, MouseState, Size, StyledCell};
-use crate::registry::SessionSummary;
+use crate::session::agent::{Color, Cursor, MouseState, Size, StyledCell};
+use crate::session::registry::SessionSummary;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+
+pub use crate::session::input::Step;
+pub use crate::session::operations::HostBuild;
+
+/// Legacy cluster refusal used when an older peer cannot decode a request.
+pub const INVALID_REMOTE_REQUEST: &str = "invalid remote request";
 
 /// A local control operation for the daemon-owned cluster listener.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -186,15 +192,6 @@ mod secret_bytes_base64 {
     }
 }
 
-/// One host-backed session and the build of its host.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct HostBuild {
-    pub name: String,
-    /// `None` when the host could not be reached.
-    #[serde(default)]
-    pub build: Option<String>,
-}
-
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Request {
     /// Read-only resource usage for the node running this daemon.
@@ -209,6 +206,8 @@ pub enum Request {
         source: String,
         envelope: String,
     },
+    /// Local human operator inbox. The daemon derives the caller from IPC.
+    LocalOperatorInbox(crate::workspace::inbox::InboxOp),
     WorkspaceDocument(WorkspaceDocumentOp),
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {
@@ -326,7 +325,7 @@ pub enum Request {
         name: String,
         instance_id: String,
         #[serde(default)]
-        team: Option<crate::registry::SessionTeam>,
+        team: Option<crate::session::registry::SessionTeam>,
     },
     /// Deliver a burst of input bytes as an indivisible act, appending nothing —
     /// the primitive [`Request::SendLine`] is made of. Indivisible is the
@@ -397,6 +396,11 @@ pub enum Request {
     /// Read the child's current mouse mode and encoding.
     MouseState {
         name: String,
+    },
+    /// Read mouse mode only from the selected session instance.
+    InstanceMouseState {
+        name: String,
+        instance_id: String,
     },
     /// Take the session over for a human at a terminal. On `Ok`, this
     /// connection becomes a byte pipe.
@@ -574,15 +578,6 @@ pub enum Request {
     },
 }
 
-/// One element of a [`Request::Feed`] act: bytes, or a pause before the next
-/// `Burst`. Milliseconds, not `Duration` — kept a plain integer so this enum,
-/// unlike `Duration`, can still derive `Eq`.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Step {
-    Burst(Vec<u8>),
-    Pause(u64),
-}
-
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct NodeMetrics {
     /// Sample age on the serving node, independent of wall-clock skew.
@@ -737,7 +732,7 @@ pub enum Response {
     /// Current mouse tracking mode and encoding, read from the live parser.
     MouseState(MouseState),
     /// Lua-rendered rows with the same immutable session snapshot.
-    RenderedSessionList(crate::session_view::SessionView),
+    RenderedSessionList(crate::workspace::session_view::SessionView),
     /// What an [`Request::Eval`] returned, already rendered to text. Kept
     /// distinct from `Screen` so a client can tell "the session printed
     /// nothing" from "the expression returned nothing".
@@ -850,6 +845,25 @@ pub enum Response {
 }
 
 impl Response {
+    /// Decode terminal write receipts before applying a connector's retry policy.
+    pub fn input_receipt(
+        &self,
+    ) -> Option<Result<crate::session::input::InputOutcome, crate::session::input::InputError>>
+    {
+        use crate::session::input::{InputError, InputOutcome};
+        Some(match self {
+            Self::Ack { duplicate } => Ok(InputOutcome::Ack {
+                duplicate: *duplicate,
+            }),
+            Self::Uncertain => Ok(InputOutcome::Uncertain),
+            Self::WrongInstance => Ok(InputOutcome::WrongInstance),
+            Self::Busy => Err(InputError::Busy),
+            Self::RateLimited => Err(InputError::RateLimited),
+            Self::RemoteControlDisabled => Err(InputError::RemoteInputDisabled),
+            _ => return None,
+        })
+    }
+
     /// Failure as a value rather than a convention, so a handler cannot report
     /// a problem by returning `Ok` with an empty list.
     pub fn error(reason: impl core::fmt::Display) -> Self {

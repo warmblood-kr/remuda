@@ -1,6 +1,14 @@
 ![A small herd of horses waiting in a rope corral at first light, with one
 already saddled and stepped forward](remuda.jpg)
 
+## Desktop workspace
+
+Open local sessions with `remuda gui` or connect over SSH with
+`remuda browser --gui HOST`. The workspace includes a session tree, an
+interactive terminal, and Drive document tabs. The
+[desktop guide](https://github.com/warmblood-kr/remuda/blob/main/gui/README.md)
+covers connection requirements and document delivery.
+
 ## tmux for coding agents
 
 A terminal orchestrator with a programmable layer. You keep a herd of agent

@@ -9,6 +9,78 @@ A paired iPad can use a second gateway to reach the same cluster sessions. The i
 3. On the issuer, run `remuda cluster invite --standby NODE`. Add `--terminal` for terminal input and `--documents` for document access. Paste the invitation or scan its QR with the iPad. The app reports the standby ready after that gateway acknowledges the lease.
 4. For Drive, configure `ipad-drive.json` on each serving node with the intended folder, for example `{"directory":"remuda:///shared"}`. To allow Open Document delivery from a source node via the gateways, place a JSON array of those gateway fingerprints in the source node's private `operator-document-gateways.json` file in cluster state. This grants those admitted gateways authority to relay a document-scoped device identity to that source. Retain the source's Drive and session workdir policies.
 
+The paired workspace uses one connection for the session list, terminal and
+Drive. Selection binds the node and session instance while the gateway route
+can change. The device supplies its credential through a platform adapter.
+
 The standby renews its lease through the issuer while the app is connected. Each lease is valid for at most five minutes. When the issuer stays down beyond expiry, the standby denies access until a fresh lease is available. Run `remuda cluster revoke-operator CLIENT_PUBLIC_KEY` on the issuer with the device's Base64 public key. If the standby is offline, the issuer records the revocation immediately. Retry the command to deliver the same revocation to the standby when it returns.
 
 Legacy client invitations keep their existing permissions. Use an operator invitation to enroll a device for standby access.
+
+For the macOS and Windows workspace over local or SSH connections, see the
+[desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/gui/README.md).
+
+## Shared workspace architecture
+
+A cluster node and a paired Browser client are two entry points to the same
+workspace. An entry point establishes identity, authorized operations, and
+reachable routes. The paired client has its own identity and can use the
+workspace without a local daemon.
+
+- **Model and commands.** Use the same session instances, terminal snapshots,
+  input semantics, Drive entries, open-document events, and typed failures.
+  Enforce authority where an operation runs.
+- **Workspace controller.** Own selection, refresh, input, subscriptions, and
+  reconnect behavior once. Compose it with a local-daemon, cluster-node, or
+  paired-client connector. Keep session identity stable through route changes,
+  and preserve the outcome of an unconfirmed write.
+- **Views.** TUI and GUI render the same workspace state and dispatch the same
+  commands. Compose view components for available space, including tablet and
+  phone layouts. Compose OS-specific adapters for Keychain and other credential
+  storage, clipboard, text input, dictation, and system UI.
+- **Transport.** Use the same snapshot payload and bounded response contract
+  across connectors. Keep legacy protocol compatibility in the transport layer
+  and surface transport failures through the controller.
+
+After enrollment, the paired client and cluster nodes use the same authenticated
+cluster transport. A paired session-file transfer selects the current approved
+gateway for each chunk and keeps its source node, session instance, and file
+revision pinned for the whole read. The transport negotiates bounded chunked
+responses up to 4 MiB and accepts legacy single-message replies. Invitation
+redemption still uses the legacy exchange. An older gateway can return the
+latest paired snapshot while an updated gateway also supports styled
+scrollback for the selected instance. These fallbacks serve
+peers without the corresponding feature. Retire each fallback once the minimum
+supported gateway handles that exchange and the oldest-peer fixture is updated.
+
+`remuda browser [USER@]HOST` opens the session TUI on the client and uses
+OpenSSH to reach the gateway daemon. Add `--gui` to use the same SSH transport
+with the graphical workspace. Both use OpenSSH configuration with a previously
+verified host key and noninteractive authentication. On a clustered gateway,
+press `F6` or `c` in the CLI to open the cluster tree and browse admitted
+peers over the same connection. A server that explicitly reports a missing
+workspace helper opens the legacy remote terminal.
+
+GUI, single-node TUI, and cluster TUI share refresh scheduling and response
+validation. The views choose their own refresh intervals and presentation,
+and the connectors handle transport-specific retries and deadlines. A failed
+catalog request keeps the last rows visible and withdraws their authority for
+session actions. An obsolete response cannot update a replaced node or a
+superseded preview. Only an authenticated, unfiltered session List can establish
+the exact remote instance for a cluster TUI action. Terminal Sync can keep a
+visible frame current while its catalog evidence ages separately.
+
+One SSH TUI window keeps its gateway Open Document registration when it enters
+and leaves the cluster tree. The cluster tree enables admitted-peer discovery.
+Distinct windows have separate registrations and report a displayed document
+after it is visible. A composed remote line keeps its draft until delivery
+is acknowledged, with separate outcomes for a refusal before write and a
+write whose outcome remains uncertain.
+
+An operator can use `remuda butler team link MEMBER LEADER@NODE` on the member's
+node with an updated Butler and Remuda core. Butler verifies the leader through
+the authenticated peer catalog and publishes the exact node, session, and
+instance as advisory display metadata. The GUI and cluster TUI show it when
+their catalogs confirm the current member and leader. Mail, approval, and
+lifecycle still use the existing local team relation. Use `remuda butler team clear MEMBER`
+to remove the displayed reference.
