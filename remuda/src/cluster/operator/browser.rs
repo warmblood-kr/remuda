@@ -6,12 +6,13 @@ use crate::document::delivery::{valid_id, Delivery};
 pub use crate::document::delivery::{
     BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL,
 };
+pub use crate::drive::chunk::{DriveChunk, DriveReadError, OPEN_DOCUMENT_MAX_BYTES};
 use crate::drive::{
     replication,
     store::{VfsErrorKind, VfsStore},
 };
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read as _};
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,9 +20,7 @@ use zeroize::Zeroizing;
 
 pub(in crate::cluster) mod drive;
 use drive::DriveGrant;
-pub use drive::{
-    list_local_drive, read_local_drive, DriveChunk, DriveEntry, DriveListing, DriveReadError,
-};
+pub use drive::{list_local_drive, read_local_drive, DriveEntry, DriveListing};
 
 const SOURCE_ENVELOPE: &[u8] = b"remuda-browser-source-v1\n";
 const ENVELOPE: &[u8] = b"remuda-browser-v1\n";
@@ -454,8 +453,6 @@ fn relay(target: &str, request: DocumentRequest) -> Reply {
 }
 
 /// Use the ordinary workspace's VFS path and the same bounded chunk assembler.
-pub const OPEN_DOCUMENT_MAX_BYTES: u64 = 50_000_000;
-
 pub fn read_workspace_document(
     uri: &str,
     request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
@@ -538,66 +535,6 @@ pub fn read_cluster_source(fingerprint: &str, uri: &str) -> Result<Vec<u8>, Driv
     })
 }
 
-/// Source-side authorization is based on the daemon's current session instance.
-pub(crate) fn read_session_file_chunk(
-    session: &str,
-    root: &std::path::Path,
-    uri: &str,
-    offset: u64,
-    revision: Option<&str>,
-) -> remuda_core::protocol::Response {
-    use remuda_core::protocol::Response;
-    let mut file = match open_workdir_file(session, root, uri) {
-        Ok(file) => file,
-        Err(error) => return Response::error(error),
-    };
-    match drive::read_workdir_chunk(&mut file, offset, revision) {
-        Ok(chunk) => match serde_json::to_string(&chunk) {
-            Ok(value) => Response::Value(value),
-            Err(_) => Response::error("session file response unavailable"),
-        },
-        Err(DriveReadError::Changed) => Response::error("session file changed"),
-        Err(DriveReadError::TooLarge) => Response::error(DriveReadError::TooLarge.to_string()),
-        Err(_) => Response::error("session file unavailable"),
-    }
-}
-
-pub(crate) fn check_workdir_file(
-    session: &str,
-    root: &std::path::Path,
-    uri: &str,
-) -> Result<(), String> {
-    let file = open_workdir_file(session, root, uri)?;
-    let size = file
-        .metadata()
-        .map_err(|_| "session file unavailable")?
-        .len();
-    if size > OPEN_DOCUMENT_MAX_BYTES {
-        return Err(DriveReadError::TooLarge.to_string());
-    }
-    Ok(())
-}
-
-fn open_workdir_file(
-    session: &str,
-    root: &std::path::Path,
-    uri: &str,
-) -> Result<std::fs::File, &'static str> {
-    let denied = || Err("session file access denied");
-    if !session_file_enabled(session) {
-        return denied();
-    }
-    let Some(crate::terminal::links::Target::File(url)) =
-        crate::terminal::links::Target::parse(uri)
-    else {
-        return denied();
-    };
-    let Ok(path) = url.to_file_path() else {
-        return denied();
-    };
-    crate::session::workdir::open(root, &path).map_err(|_| "session file access denied")
-}
-
 /// Serve only VFS reads within the folder explicitly shared with paired iPads.
 pub(crate) fn paired_drive(operation: Operation) -> Reply {
     use std::io::Read as _;
@@ -668,49 +605,6 @@ fn storage_private_policy(file: &std::fs::File, path: &std::path::Path) -> io::R
         return Err(io::Error::other("Drive policy must be a regular file"));
     }
     crate::cluster::storage::check_private_file(file, "paired iPad Drive policy", path)
-}
-
-fn session_file_enabled(session: &str) -> bool {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Policy {
-        #[serde(default = "default_enabled")]
-        enabled: bool,
-        #[serde(default)]
-        denied_sessions: Vec<String>,
-    }
-    fn default_enabled() -> bool {
-        true
-    }
-    let Ok(config) = crate::platform::storage::resolve_dir_for("config", cfg!(windows), &|name| {
-        std::env::var_os(name)
-    }) else {
-        return false;
-    };
-    let path = config.join("session-file-policy.json");
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) => return error.kind() == io::ErrorKind::NotFound,
-    };
-    const MAX_POLICY_BYTES: usize = 64 * 1024;
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
-    let mut data = Vec::new();
-    file.take((MAX_POLICY_BYTES + 1) as u64)
-        .read_to_end(&mut data)
-        .is_ok()
-        && data.len() <= MAX_POLICY_BYTES
-        && serde_json::from_slice::<Policy>(&data).is_ok_and(|policy| {
-            policy.enabled && !policy.denied_sessions.iter().any(|name| name == session)
-        })
 }
 
 pub fn read_cluster_session_file(

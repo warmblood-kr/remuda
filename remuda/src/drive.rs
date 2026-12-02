@@ -1,5 +1,6 @@
 //! Drive commands, content store, and replication.
 
+pub mod chunk;
 pub mod commands;
 pub mod directory_sync;
 pub mod http;

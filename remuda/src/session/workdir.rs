@@ -1,6 +1,11 @@
 //! Open a file beneath a trusted session workdir without following links.
+use crate::drive::chunk::{
+    read_workdir_chunk, DriveChunk, DriveReadError, OPEN_DOCUMENT_MAX_BYTES,
+};
+use crate::terminal::links::Target;
+use serde::Deserialize;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 /// An omitted working directory inherits the daemon's directory for launch
@@ -12,6 +17,86 @@ pub(crate) fn explicit_launch_workdir(cwd: Option<&str>) -> Option<PathBuf> {
     }
     let path = path.canonicalize().ok()?;
     path.is_dir().then_some(path)
+}
+
+/// Check publication at the source after the caller's exact instance is verified.
+pub(crate) fn check_document(session: &str, root: &Path, uri: &str) -> Result<(), DriveReadError> {
+    let file = open_document(session, root, uri)?;
+    let size = file
+        .metadata()
+        .map_err(|_| DriveReadError::Unavailable)?
+        .len();
+    if size > OPEN_DOCUMENT_MAX_BYTES {
+        return Err(DriveReadError::TooLarge);
+    }
+    Ok(())
+}
+
+/// Reopen in the confined workdir on every chunk and preserve the requested revision.
+pub(crate) fn read_document_chunk(
+    session: &str,
+    root: &Path,
+    uri: &str,
+    offset: u64,
+    revision: Option<&str>,
+) -> Result<DriveChunk, DriveReadError> {
+    let mut file = open_document(session, root, uri)?;
+    read_workdir_chunk(&mut file, offset, revision)
+}
+
+fn open_document(session: &str, root: &Path, uri: &str) -> Result<File, DriveReadError> {
+    let denied = DriveReadError::Denied;
+    if !session_file_enabled(session) {
+        return Err(denied);
+    }
+    let Some(Target::File(url)) = Target::parse(uri) else {
+        return Err(denied);
+    };
+    let path = url.to_file_path().map_err(|_| denied)?;
+    open(root, &path).map_err(|_| denied)
+}
+
+fn session_file_enabled(session: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Policy {
+        #[serde(default = "default_enabled")]
+        enabled: bool,
+        #[serde(default)]
+        denied_sessions: Vec<String>,
+    }
+    fn default_enabled() -> bool {
+        true
+    }
+    let Ok(config) = crate::platform::storage::resolve_dir_for("config", cfg!(windows), &|name| {
+        std::env::var_os(name)
+    }) else {
+        return false;
+    };
+    let path = config.join("session-file-policy.json");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+    };
+    const MAX_POLICY_BYTES: usize = 64 * 1024;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let mut data = Vec::new();
+    file.take((MAX_POLICY_BYTES + 1) as u64)
+        .read_to_end(&mut data)
+        .is_ok()
+        && data.len() <= MAX_POLICY_BYTES
+        && serde_json::from_slice::<Policy>(&data).is_ok_and(|policy| {
+            policy.enabled && !policy.denied_sessions.iter().any(|name| name == session)
+        })
 }
 
 pub(crate) fn open(root: &Path, path: &Path) -> io::Result<File> {

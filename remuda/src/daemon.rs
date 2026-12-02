@@ -2581,15 +2581,25 @@ fn handle_request(
             offset,
             revision,
         } => {
-            let response = match registry.launch_workdir(&name, &instance_id) {
-                Some(root) => crate::cluster::operator::browser::read_session_file_chunk(
-                    &name,
-                    &root,
-                    &uri,
-                    offset,
-                    revision.as_deref(),
-                ),
-                None => Response::error("session file access denied"),
+            use crate::drive::chunk::DriveReadError;
+            let result = registry
+                .launch_workdir(&name, &instance_id)
+                .ok_or(DriveReadError::Denied)
+                .and_then(|root| {
+                    crate::session::workdir::read_document_chunk(
+                        &name,
+                        &root,
+                        &uri,
+                        offset,
+                        revision.as_deref(),
+                    )
+                });
+            let response = match result {
+                Ok(chunk) => match serde_json::to_string(&chunk) {
+                    Ok(value) => Response::Value(value),
+                    Err(_) => Response::error("session file response unavailable"),
+                },
+                Err(error) => session_file_error(error),
             };
             reply(&stream, &response)
         }
@@ -2808,6 +2818,16 @@ fn escaped_mod_command_error(error: &str) -> String {
     escaped
 }
 
+fn session_file_error(error: crate::drive::chunk::DriveReadError) -> Response {
+    use crate::drive::chunk::DriveReadError;
+    match error {
+        DriveReadError::Denied => Response::error("session file access denied"),
+        DriveReadError::Changed => Response::error("session file changed"),
+        DriveReadError::TooLarge => Response::error(error.to_string()),
+        _ => Response::error("session file unavailable"),
+    }
+}
+
 fn publish_browser_document(
     listener: &DaemonListenerControl,
     registry: &Registry,
@@ -2830,10 +2850,8 @@ fn publish_browser_document(
         let Some(root) = registry.launch_workdir(&session, &instance_id) else {
             return Response::error("session file access denied");
         };
-        if let Err(error) =
-            crate::cluster::operator::browser::check_workdir_file(&session, &root, &uri)
-        {
-            return Response::error(error);
+        if let Err(error) = crate::session::workdir::check_document(&session, &root, &uri) {
+            return session_file_error(error);
         }
     }
     if !crate::document::delivery::valid_id(&id) {
