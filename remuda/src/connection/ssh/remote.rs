@@ -30,22 +30,6 @@ impl SshRemoteTransport {
             })
             .collect())
     }
-
-    fn selected(
-        &self,
-        target: &RemoteTarget,
-        wire_name: &str,
-        instance: &str,
-    ) -> io::Result<Response> {
-        self.0.request_peer(
-            &target.registry_key,
-            crate::connection::gateway::WorkspacePeerSessionOp::Capture {
-                name: wire_name.to_owned(),
-                instance_id: instance.to_owned(),
-                scrollback: 0,
-            },
-        )
-    }
 }
 
 impl RemoteTransport for SshRemoteTransport {
@@ -83,7 +67,12 @@ impl RemoteTransport for SshRemoteTransport {
                     .instance_id
                     .as_deref()
                     .expect("listed workspace instance");
-                let response = self.selected(target, &session.name, instance)?;
+                let response = self.0.capture_session(
+                    Some(&target.registry_key),
+                    &session.name,
+                    instance,
+                    0,
+                )?;
                 selected_snapshot(
                     session,
                     prior,
@@ -106,7 +95,12 @@ impl RemoteTransport for SshRemoteTransport {
         let Some(prior) = selected_sync_source(previous, selected) else {
             return Ok(None);
         };
-        let response = self.selected(target, &prior.wire_name, &prior.instance_id)?;
+        let response = self.0.capture_session(
+            Some(&target.registry_key),
+            &prior.wire_name,
+            &prior.instance_id,
+            0,
+        )?;
         let screen = match response {
             Response::StyledScreen {
                 rows,
@@ -157,7 +151,6 @@ impl RemoteTransport for SshRemoteTransport {
 impl RemoteInputTransport for SshRemoteTransport {
     fn send_input(&self, node: &str, request: &Request) -> io::Result<Response> {
         use crate::cluster::transport::peer_link::PeerLink as _;
-        use crate::connection::gateway::WorkspacePeerSessionOp;
         use crate::session::input::InputTransport as _;
         if !matches!(
             request,
@@ -188,14 +181,7 @@ impl RemoteInputTransport for SshRemoteTransport {
                 name,
                 instance_id,
                 size,
-            } => self.0.request_peer(
-                node,
-                WorkspacePeerSessionOp::Resize {
-                    name: name.clone(),
-                    instance_id: instance_id.clone(),
-                    size: *size,
-                },
-            ),
+            } => self.0.resize_session(Some(node), name, instance_id, *size),
             _ => Ok(Response::error(
                 "operation is unavailable through the SSH cluster workspace",
             )),

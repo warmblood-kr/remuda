@@ -84,20 +84,12 @@ impl SshWorkspace {
         let scrollback = scrollback.min(10_000);
         let expected = Some(selection.instance.as_str());
         let resize_refused = resize.is_some_and(|size| !self.resize(selection, size));
-        let response = match &selection.peer {
-            Some(peer) => self.request_peer(
-                peer,
-                WorkspacePeerSessionOp::Capture {
-                    name: selection.name.clone(),
-                    instance_id: selection.instance.clone(),
-                    scrollback,
-                },
-            ),
-            None => self.request(&Request::CaptureStyled {
-                name: selection.name.clone(),
-                scrollback,
-            }),
-        };
+        let response = self.capture_session(
+            selection.peer.as_deref(),
+            &selection.name,
+            &selection.instance,
+            scrollback,
+        );
         let frame = decode_capture(
             response,
             expected,
@@ -113,25 +105,15 @@ impl SshWorkspace {
     }
 
     fn resize(&self, selection: &Selection, size: remuda_core::session::agent::Size) -> bool {
-        let name = selection.name.clone();
-        let instance_id = selection.instance.clone();
-        let response = match &selection.peer {
-            Some(peer) if self.supports_peer_control() => self.request_peer(
-                peer,
-                WorkspacePeerSessionOp::Resize {
-                    name,
-                    instance_id,
-                    size,
-                },
-            ),
-            Some(_) => return false,
-            None => self.request(&Request::ResizeSession {
-                name,
-                instance_id,
+        matches!(
+            self.resize_session(
+                selection.peer.as_deref(),
+                &selection.name,
+                &selection.instance,
                 size,
-            }),
-        };
-        matches!(response, Ok(Response::Ok))
+            ),
+            Ok(Response::Ok)
+        )
     }
 }
 

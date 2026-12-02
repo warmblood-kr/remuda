@@ -313,7 +313,7 @@ impl LocalGui {
                     && self.search.is_none()
                     && matches!((&self.focused_row, &self.selection),
                         (TreeRow::Session(peer, name, Some(instance)), Some(selection))
-                            if peer == &selection.peer && name == &selection.name
+                            if peer.as_deref() == self.catalog_state.tree_peer(selection) && name == &selection.name
                                 && instance == &selection.instance)
                 {
                     self.open_session_composer(window, cx);
@@ -673,7 +673,7 @@ impl LocalGui {
                 let row = TreeRow::session(fp.clone(), session);
                 let focused = self.focused_row == row;
                 let selected = self.selection.as_ref().is_some_and(|s| {
-                    s.peer == fp
+                    self.catalog_state.tree_peer(s) == fp.as_deref()
                         && s.name == session.name
                         && session.instance_id.as_deref() == Some(&s.instance)
                 });
@@ -775,12 +775,10 @@ impl LocalGui {
                             }),
                     )
                     .tooltip(move |_, app| app.new(|_| FullName(full_name.clone())).into());
-                if let Some(instance) = session.instance_id.clone() {
-                    let target = Selection {
-                        peer: fp.clone(),
-                        name: session.name.clone(),
-                        instance,
-                    };
+                if let Some(target) = session.instance_id.clone().and_then(|instance| {
+                    self.catalog_state
+                        .bind_selection(fp.clone(), session.name.clone(), instance)
+                }) {
                     item = item.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -803,7 +801,8 @@ impl LocalGui {
                             this.select_session(fp.clone(), session.clone());
                             if matches!((&this.focused_row, &this.selection),
                                 (TreeRow::Session(peer, name, Some(instance)), Some(selected))
-                                    if peer == &selected.peer && name == &selected.name && instance == &selected.instance)
+                                    if peer.as_deref() == this.catalog_state.tree_peer(selected)
+                                        && name == &selected.name && instance == &selected.instance)
                             {
                                 this.open_session_composer(window, cx);
                             }
@@ -880,26 +879,26 @@ impl Render for LocalGui {
         let sidebar_divider = if touch_dividers { 20. } else { 5. };
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
         let live = self.live.is_some();
-        let peer = self
+        let tree_peer = self
             .selection
             .as_ref()
-            .and_then(|s| s.peer.as_deref())
-            .and_then(|fp| {
+            .and_then(|selection| self.catalog_state.tree_peer(selection));
+        let node = tree_peer.map_or_else(
+            || self.primary_node_label(),
+            |fp| {
                 self.catalog_state
                     .peers
                     .iter()
-                    .find(|p| p.fingerprint == fp)
-            });
-        let node = peer.map_or_else(
-            || self.primary_node_label(),
-            |peer| display_label(&peer.label),
+                    .find(|peer| peer.fingerprint == fp)
+                    .map_or_else(|| display_label(fp), |peer| display_label(&peer.label))
+            },
         );
         let title = self.selection.as_ref().map_or_else(
             || "Session".into(),
             |s| format!("{node} / {}", display_label(&s.name)),
         );
         let detail = self.selection.as_ref().and_then(|selection| {
-            let rows = match &selection.peer {
+            let rows = match tree_peer {
                 Some(peer) => self.catalog_state.remote_sessions.get(peer)?.rows.rows(),
                 None => self.catalog_state.sessions.rows(),
             };

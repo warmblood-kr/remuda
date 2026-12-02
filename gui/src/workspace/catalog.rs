@@ -284,6 +284,7 @@ pub(super) struct CatalogState {
     results: mpsc::Receiver<(RefreshTicket, Result<Vec<Session>, String>)>,
     pub(super) peers: Vec<Peer>,
     pub(super) primary_fingerprint: Option<String>,
+    paired: bool,
     pub(super) nodes_loading: bool,
     pub(super) nodes_error: bool,
     pub(super) node_refresh: RefreshLane,
@@ -312,6 +313,7 @@ impl CatalogState {
             results,
             peers: vec![],
             primary_fingerprint: None,
+            paired: false,
             nodes_loading: false,
             nodes_error: false,
             node_refresh: RefreshLane::default(),
@@ -329,11 +331,8 @@ impl CatalogState {
     }
 
     #[cfg(any(target_os = "ios", test))]
-    pub(super) fn apply_batch(
-        &mut self,
-        batch: CatalogBatch,
-        selected_peer: Option<&str>,
-    ) -> Vec<CatalogEffect> {
+    pub(super) fn apply_batch(&mut self, batch: CatalogBatch) -> Vec<CatalogEffect> {
+        self.paired = true;
         let mut effects = Vec::new();
         let previous_peers = std::mem::take(&mut self.peers);
         let mut previous_sessions = std::mem::take(&mut self.remote_sessions);
@@ -343,13 +342,8 @@ impl CatalogState {
         for observation in batch.nodes {
             match observation {
                 CatalogNodeObservation::Primary { changed, rows } => {
-                    if changed {
-                        if selected_peer.is_none() {
-                            effects.push(CatalogEffect::ClearSelection);
-                        }
-                        if rows.is_none() {
-                            self.sessions.presentation_rows_mut().clear();
-                        }
+                    if changed && rows.is_none() {
+                        self.sessions.presentation_rows_mut().clear();
                     }
                     let _ = self.sessions.observe(rows.ok_or(()));
                 }
@@ -397,7 +391,7 @@ impl CatalogState {
         let SelectedSession::Current(index) = self.selection_state(selection) else {
             return false;
         };
-        match selection.peer.as_ref() {
+        match self.tree_peer(selection) {
             Some(peer) => self
                 .remote_sessions
                 .get(peer)
@@ -407,8 +401,42 @@ impl CatalogState {
         .is_some_and(|row| row.mouse_tracking)
     }
 
+    pub(super) fn bind_selection(
+        &self,
+        tree_peer: Option<String>,
+        name: String,
+        instance: String,
+    ) -> Option<Selection> {
+        let peer = match tree_peer {
+            None if self.paired => Some(self.primary_fingerprint.clone()?),
+            peer => peer,
+        };
+        Some(Selection {
+            peer,
+            name,
+            instance,
+        })
+    }
+
+    /// Project the pinned node onto the tree, which shows the gateway at the root.
+    pub(super) fn tree_peer<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
+        let peer = selection.peer.as_deref();
+        if self.paired && peer == self.primary_fingerprint.as_deref() {
+            None
+        } else {
+            peer
+        }
+    }
+
     pub(super) fn selection_state(&self, s: &Selection) -> SelectedSession {
-        self.observed_session(s.peer.as_deref(), &s.name, &s.instance)
+        let tree_peer = self.tree_peer(s);
+        match (self.paired, s.peer.as_deref(), tree_peer) {
+            (true, None, _) => SelectedSession::Stale,
+            (true, Some(node), None) if self.peers.iter().any(|peer| peer.fingerprint == node) => {
+                SelectedSession::Stale
+            }
+            _ => self.observed_session(tree_peer, &s.name, &s.instance),
+        }
     }
 
     pub(super) fn observed_session(
