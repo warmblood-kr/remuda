@@ -17,6 +17,7 @@
 
 use crate::connection::reply_limit::MAX_REPLY_BYTES;
 use crate::script;
+use crate::session::service::SessionService;
 use mlua::debug::Debug;
 use mlua::{HookTriggers, Lua, Thread, VmState};
 use std::cell::{Cell, RefCell};
@@ -418,17 +419,9 @@ pub struct Image {
     pending: crate::daemon::pending::PendingReplies,
     http: crate::connection::http::HttpClient,
     session_outputs: Arc<Mutex<HashMap<String, SessionOutputNotifier>>>,
-    /// This daemon's opt-in host-backed sessions (#713); opened lazily.
-    #[cfg(unix)]
-    session_hosts: Arc<crate::session::host::hosted::Hosting>,
 }
 
 impl Image {
-    #[cfg(unix)]
-    pub(crate) fn session_hosts(&self) -> &Arc<crate::session::host::hosted::Hosting> {
-        &self.session_hosts
-    }
-
     /// Start the interpreter and return a handle to it. `socket` is the
     /// daemon's own, for bindings that act on a session by name (attach,
     /// capture, ...).
@@ -440,6 +433,18 @@ impl Image {
         registry: Arc<remuda_core::Registry>,
         counters: Arc<crate::script::tick::Counters>,
     ) -> Self {
+        Self::spawn_with_sessions(
+            socket,
+            Arc::new(SessionService::for_socket(socket, registry)),
+            counters,
+        )
+    }
+
+    pub(crate) fn spawn_with_sessions(
+        socket: &Path,
+        sessions: Arc<SessionService>,
+        counters: Arc<crate::script::tick::Counters>,
+    ) -> Self {
         let (jobs, inbox) = channel::<Job>();
         let socket: PathBuf = socket.to_path_buf();
         let image = Self {
@@ -448,8 +453,6 @@ impl Image {
             pending: crate::daemon::pending::PendingReplies::default(),
             http: crate::connection::http::HttpClient::default(),
             session_outputs: Arc::new(Mutex::new(HashMap::new())),
-            #[cfg(unix)]
-            session_hosts: Arc::new(crate::session::host::hosted::Hosting::for_socket(&socket)),
         };
         let handle = image.clone();
 
@@ -471,7 +474,7 @@ impl Image {
                     script::bindings(
                         &lua,
                         &socket,
-                        registry,
+                        sessions,
                         counters,
                         handle.clone(),
                         Rc::clone(&caller),

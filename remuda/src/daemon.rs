@@ -23,6 +23,7 @@ pub use crate::connection::ipc::{runtime_dir, socket_path, socket_path_in};
 use crate::platform::process::ancestry as process_ancestry;
 use crate::script::image::Image;
 use crate::session::pty::PtyAgent;
+use crate::session::service::SessionService;
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
 #[cfg(windows)]
@@ -296,24 +297,24 @@ fn serve_from(
     let anti_entropy = Arc::new(AntiEntropyTask::start()?);
     let listener_task = Arc::new(DaemonListenerControl::new(ListenerTask::start(path)));
 
-    let registry = Arc::new(Registry::new());
+    let sessions = Arc::new(SessionService::for_socket(path, Arc::new(Registry::new())));
     // The image starts with the daemon and lives exactly as long (step 007).
     // It is started *after* the bind, so the `remuda` table it binds points at
     // a socket that is already accepting — the interpreter's first call cannot
     // race the listener it will talk to.
     let counters = Arc::new(crate::script::tick::Counters::default());
-    let image = Image::spawn(path, Arc::clone(&registry), Arc::clone(&counters));
+    let image = Image::spawn_with_sessions(path, Arc::clone(&sessions), Arc::clone(&counters));
     // Hosts that outlived an earlier daemon come back as checked handles
     // (#713). It reads only this daemon's own private inventory.
     #[cfg(unix)]
-    match image.session_hosts().discover(&registry) {
+    match sessions.hosts().discover(sessions.registry()) {
         Ok(names) if !names.is_empty() => {
             eprintln!(
                 "remuda daemon: restored session host registrations: {}",
                 names.join(", ")
             );
             for name in &names {
-                if let Some(handle) = registry.hosted(name) {
+                if let Some(handle) = sessions.registry().hosted(name) {
                     watch_hosted_output(&image, &handle);
                 }
             }
@@ -341,7 +342,7 @@ fn serve_from(
         let image = image.clone();
         std::thread::spawn(move || load_user_config(&image));
     }
-    spawn_ticker(image.clone(), Arc::clone(&counters), Arc::clone(&registry));
+    spawn_ticker(image.clone(), Arc::clone(&counters), Arc::clone(&sessions));
     #[cfg(unix)]
     {
         if let Some(serving) = serving {
@@ -352,7 +353,7 @@ fn serve_from(
             listener,
             (path, runtime),
             signals,
-            registry,
+            sessions,
             image,
             counters,
             (socket_owner, anti_entropy, Arc::clone(&listener_task)),
@@ -363,7 +364,7 @@ fn serve_from(
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let accepted = std::time::SystemTime::now();
-            let registry = Arc::clone(&registry);
+            let sessions = Arc::clone(&sessions);
             let image = image.clone();
             let counters = Arc::clone(&counters);
             let socket_owner = Arc::clone(&socket_owner);
@@ -372,7 +373,7 @@ fn serve_from(
             std::thread::spawn(move || {
                 let _ = handle(
                     stream,
-                    &registry,
+                    &sessions,
                     &image,
                     &counters,
                     socket_owner,
@@ -1476,7 +1477,8 @@ const TICK_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 /// The one path every reap site (the ticker, `Request::List`, `ls()`) must
 /// go through: `Registry::reap()` hands its answer to whoever calls first, so
 /// notifying anywhere else would race it and silently drop the event.
-pub(crate) fn reap_and_notify(registry: &Registry, image: &Image) -> Vec<String> {
+pub(crate) fn reap_and_notify(sessions: &SessionService, image: &Image) -> Vec<String> {
+    let registry = sessions.registry();
     let dead = registry.reap_with_exit_info();
     for (name, id, instance_id, reason, exit_info) in &dead {
         notify_exited(image, name, id, instance_id, reason, exit_info.as_ref());
@@ -1486,7 +1488,7 @@ pub(crate) fn reap_and_notify(registry: &Registry, image: &Image) -> Vec<String>
     let hosted = registry.reap_hosted_with_exit_info();
     for (name, id, instance_id, reason, exit_info) in &hosted {
         #[cfg(unix)]
-        image.session_hosts().retire_closed(name, instance_id);
+        sessions.hosts().retire_closed(name, instance_id);
         notify_exited(image, name, id, instance_id, reason, exit_info.as_ref());
     }
     let mut dead = dead;
@@ -1494,9 +1496,10 @@ pub(crate) fn reap_and_notify(registry: &Registry, image: &Image) -> Vec<String>
     dead.into_iter().map(|(name, _, _, _, _)| name).collect()
 }
 
-fn close(registry: &Registry, image: &Image, name: &str) -> Option<AgentResult<()>> {
+fn close(sessions: &SessionService, image: &Image, name: &str) -> Option<AgentResult<()>> {
+    let registry = sessions.registry();
     let Some(session) = registry.get(name) else {
-        return close_hosted(registry, image, name, None);
+        return close_hosted(sessions, image, name, None);
     };
     let closed = registry.close(name)?;
     if let Ok(true) = closed {
@@ -1516,13 +1519,13 @@ fn close(registry: &Registry, image: &Image, name: &str) -> Option<AgentResult<(
 
 #[cfg(target_os = "macos")]
 fn force_close_hosted(
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     name: &str,
     instance: &str,
 ) -> Result<(), String> {
-    image.session_hosts().force_close(name, instance)?;
-    if let Some(handle) = registry.remove_hosted_instance(name, instance) {
+    sessions.hosts().force_close(name, instance)?;
+    if let Some(handle) = sessions.registry().remove_hosted_instance(name, instance) {
         let identity = handle.identity();
         notify_exited(image, name, &identity.id, instance, "closed", None);
     }
@@ -1532,11 +1535,12 @@ fn force_close_hosted(
 /// A host-backed session (#713): close its child, then stop the host and
 /// retire its inventory entry in the background.
 fn close_hosted(
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     name: &str,
     instance_id: Option<&str>,
 ) -> Option<AgentResult<()>> {
+    let registry = sessions.registry();
     let handle = registry.hosted(name)?;
     let closed = match instance_id {
         Some(instance_id) => registry.close_instance(name, instance_id)?,
@@ -1545,9 +1549,7 @@ fn close_hosted(
     if let Ok(true) = closed {
         let identity = handle.identity();
         #[cfg(unix)]
-        image
-            .session_hosts()
-            .retire_closed(name, &identity.instance);
+        sessions.hosts().retire_closed(name, &identity.instance);
         notify_exited(
             image,
             name,
@@ -1609,7 +1611,7 @@ fn notify_exited(
 fn spawn_ticker(
     image: Image,
     counters: Arc<crate::script::tick::Counters>,
-    registry: Arc<Registry>,
+    sessions: Arc<SessionService>,
 ) {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let for_submit = Arc::clone(&clock);
@@ -1618,7 +1620,7 @@ fn spawn_ticker(
             move || {
                 let now = for_submit.now().as_secs_f64();
                 if !keep_exited() {
-                    reap_and_notify(&registry, &image);
+                    reap_and_notify(&sessions, &image);
                 }
                 image.submit_due_schedules(now)
             },
@@ -1647,7 +1649,7 @@ fn serve_unix(
     mut listener: Listener,
     socket: (&Path, Option<&Path>),
     mut signals: std::os::unix::net::UnixStream,
-    registry: Arc<Registry>,
+    sessions: Arc<SessionService>,
     image: Image,
     counters: Arc<crate::script::tick::Counters>,
     lifecycle: (
@@ -1698,7 +1700,7 @@ fn serve_unix(
                         };
                         let _ = writeln!(std::io::stderr(), "remuda daemon: {name}, shutting down");
                         #[cfg(unix)]
-                        finish_closed_hosts(&image);
+                        finish_closed_hosts(&sessions);
                         reap_processes_before_exit(&image);
                         anti_entropy.stop_and_join();
                         socket_owner.cleanup();
@@ -1721,7 +1723,7 @@ fn serve_unix(
                         eprintln!("remuda daemon: could not restore blocking client mode: {error}");
                         continue;
                     }
-                    let registry = Arc::clone(&registry);
+                    let sessions = Arc::clone(&sessions);
                     let image = image.clone();
                     let counters = Arc::clone(&counters);
                     let socket_owner = Arc::clone(&socket_owner);
@@ -1731,7 +1733,7 @@ fn serve_unix(
                     std::thread::spawn(move || {
                         let _ = handle(
                             stream,
-                            &registry,
+                            &sessions,
                             &image,
                             &counters,
                             socket_owner,
@@ -1886,13 +1888,14 @@ fn catch_signals() -> std::io::Result<std::os::unix::net::UnixStream> {
 /// took over, and this daemon exits once the answer is sent.
 fn reload(
     image: &Image,
-    registry: &Registry,
+    sessions: &SessionService,
     listener_task: &DaemonListenerControl,
     binary: &str,
     check: bool,
 ) -> (Response, bool) {
     #[cfg(unix)]
     {
+        let registry = sessions.registry();
         let hosted: Vec<String> = registry
             .hosted_handles()
             .iter()
@@ -1915,7 +1918,7 @@ fn reload(
         let mut candidate = match crate::daemon::reload::start(
             socket,
             Path::new(binary),
-            image.session_hosts(),
+            sessions.hosts(),
             &legacy,
             deadlines,
         ) {
@@ -1933,7 +1936,7 @@ fn reload(
             return (Response::Value(report.lines().join("\n")), false);
         }
         let mut lines = candidate.report().lines();
-        match cut_over(image, listener_task, candidate, deadlines.serving) {
+        match cut_over(sessions, listener_task, candidate, deadlines.serving) {
             Ok(build) => {
                 lines[0] = format!("reloaded: {build} now serves this socket");
                 eprintln!("remuda daemon: reloaded into {build}; this daemon exits");
@@ -1949,7 +1952,7 @@ fn reload(
     }
     #[cfg(windows)]
     {
-        let _ = (image, registry, listener_task, binary, check);
+        let _ = (image, sessions, listener_task, binary, check);
         (
             Response::error("reload is not supported on Windows yet: sessions there have no host"),
             false,
@@ -1988,7 +1991,7 @@ const RELOAD_DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 /// any failure this daemon takes everything back and keeps serving.
 #[cfg(unix)]
 fn cut_over(
-    image: &Image,
+    sessions: &SessionService,
     listener_task: &DaemonListenerControl,
     candidate: crate::daemon::reload::Candidate,
     serving: std::time::Duration,
@@ -1998,7 +2001,7 @@ fn cut_over(
         return Err("this daemon cannot pause accepting".into());
     };
     let build = candidate.report().candidate.clone();
-    let hosting = image.session_hosts();
+    let hosting = sessions.hosts();
     let drained = hosting.drain(RELOAD_DRAIN_DEADLINE);
     if drained.left > 0 {
         eprintln!(
@@ -2011,13 +2014,13 @@ fn cut_over(
         Ok(listener) => listener,
         Err(error) => {
             candidate.abort();
-            roll_back(image, listener_task, gate, lock);
+            roll_back(hosting, listener_task, gate, lock);
             return Err(error.to_string());
         }
     };
     candidate
         .take(listener, lock, serving)
-        .inspect_err(|_| roll_back(image, listener_task, gate, lock))?;
+        .inspect_err(|_| roll_back(hosting, listener_task, gate, lock))?;
     Ok(build)
 }
 
@@ -2033,12 +2036,11 @@ fn claim_vfs() {
 /// listener.
 #[cfg(unix)]
 fn roll_back(
-    image: &Image,
+    hosting: &crate::session::host::hosted::Hosting,
     listener_task: &DaemonListenerControl,
     gate: &accept::AcceptGate,
     lock: std::os::fd::RawFd,
 ) {
-    let hosting = image.session_hosts();
     match hosting.reclaim() {
         Ok(announced) => {
             for (name, answer) in announced {
@@ -2070,8 +2072,8 @@ const HOST_CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 /// `stop` ends host-backed sessions as it ends in-process ones, unless the
 /// caller keeps them; `reload` is the way to carry them to a new daemon.
 #[cfg(unix)]
-fn close_session_hosts(image: &Image) -> Result<(), String> {
-    match image.session_hosts().close_all(HOST_CLOSE_DEADLINE) {
+fn close_session_hosts(sessions: &SessionService) -> Result<(), String> {
+    match sessions.hosts().close_all(HOST_CLOSE_DEADLINE) {
         Ok(left) if left.is_empty() => Ok(()),
         Ok(left) => Err(format!("unresolved session hosts: {}", left.join(", "))),
         Err(error) => Err(format!("could not verify session host inventory: {error}")),
@@ -2086,8 +2088,8 @@ const HOST_RETIRE_DEADLINE: std::time::Duration = std::time::Duration::from_secs
 /// `close` already ended still has its host waiting for the daemon's Stop;
 /// let that teardown finish, or the host outlives the close (#713).
 #[cfg(unix)]
-fn finish_closed_hosts(image: &Image) {
-    let left = image.session_hosts().finish_retiring(HOST_RETIRE_DEADLINE);
+fn finish_closed_hosts(sessions: &SessionService) {
+    let left = sessions.hosts().finish_retiring(HOST_RETIRE_DEADLINE);
     if left > 0 {
         eprintln!("remuda daemon: exiting with {left} closed host(s) still stopping; the next daemon finishes them");
     }
@@ -2096,8 +2098,8 @@ fn finish_closed_hosts(image: &Image) {
 /// Refuse new host-backed work and let admitted work finish (#758). Hosts are
 /// never stopped; what is still running at the deadline stays recoverable.
 #[cfg(unix)]
-fn drain_session_hosts(image: &Image) {
-    let drained = image.session_hosts().drain(HOST_DRAIN_DEADLINE);
+fn drain_session_hosts(sessions: &SessionService) {
+    let drained = sessions.hosts().drain(HOST_DRAIN_DEADLINE);
     if drained.left > 0 {
         eprintln!(
             "remuda daemon: exiting with {} host-backed act(s) still running; the next daemon recovers them",
@@ -2162,7 +2164,7 @@ fn capture_styled(
 #[allow(clippy::too_many_arguments)]
 fn handle(
     stream: Stream,
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     counters: &crate::script::tick::Counters,
     socket_owner: Arc<SocketOwnership>,
@@ -2179,7 +2181,7 @@ fn handle(
     handle_request(
         stream,
         reader,
-        registry,
+        sessions,
         image,
         socket_owner,
         anti_entropy,
@@ -2193,7 +2195,7 @@ fn handle(
 fn handle_request(
     stream: Stream,
     reader: BufReader<Stream>,
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     socket_owner: Arc<SocketOwnership>,
     anti_entropy: Arc<AntiEntropyTask>,
@@ -2201,10 +2203,11 @@ fn handle_request(
     request: Request,
     accepted: std::time::SystemTime,
 ) -> std::io::Result<()> {
+    let registry = sessions.registry();
     match request {
         Request::NodeStatus => {
             #[cfg(unix)]
-            let hosts = Arc::clone(image.session_hosts());
+            let hosts = Arc::clone(sessions.hosts());
             #[cfg(unix)]
             let host_storage = move || hosts.temporary_storage();
             #[cfg(not(unix))]
@@ -2224,7 +2227,7 @@ fn handle_request(
             confirm: true,
         } => {
             #[cfg(target_os = "macos")]
-            let result = force_close_hosted(registry, image, &name, &instance_id);
+            let result = force_close_hosted(sessions, image, &name, &instance_id);
             #[cfg(not(target_os = "macos"))]
             let result = {
                 let _ = (name, instance_id);
@@ -2238,7 +2241,7 @@ fn handle_request(
         Request::HostStoragePaths => {
             #[cfg(unix)]
             let (inventory, sockets, inventory_error) = {
-                let hosts = image.session_hosts();
+                let hosts = sessions.hosts();
                 let (inventory, error) = match hosts.inventory_path() {
                     Ok(path) => (Some(path.display().to_string()), None),
                     Err(error) => (None, Some(error.to_string())),
@@ -2270,7 +2273,7 @@ fn handle_request(
                 let _ = caller_context(&stream, registry, accepted);
             }
             if !keep_exited() {
-                reap_and_notify(registry, image);
+                reap_and_notify(sessions, image);
             }
             reply(&stream, &Response::Sessions(registry.list()))
         }
@@ -2303,7 +2306,7 @@ fn handle_request(
         ),
         Request::SessionHostReservations => {
             #[cfg(unix)]
-            let response = match image.session_hosts().reserved_names() {
+            let response = match sessions.hosts().reserved_names() {
                 Ok(names) => Response::Value(serde_json::to_string(&names)?),
                 Err(error) => Response::error(error.to_string()),
             };
@@ -2320,7 +2323,7 @@ fn handle_request(
                 };
                 return reply(&stream, &Response::error(reason));
             };
-            let (response, replaced) = reload(image, registry, &listener_task, &binary, check);
+            let (response, replaced) = reload(image, sessions, &listener_task, &binary, check);
             reply(&stream, &response)?;
             if replaced {
                 // Requests accepted before the pause still get their answers.
@@ -2364,7 +2367,7 @@ fn handle_request(
         ),
 
         request @ Request::Shutdown { .. } => {
-            handle_shutdown(stream, registry, image, socket_owner, anti_entropy, request)
+            handle_shutdown(stream, sessions, image, socket_owner, anti_entropy, request)
         }
 
         Request::New {
@@ -2375,7 +2378,7 @@ fn handle_request(
             env,
         } => handle_new(
             stream,
-            registry,
+            sessions,
             image,
             NewSessionRequest {
                 name,
@@ -2397,7 +2400,7 @@ fn handle_request(
             remote_input_disabled,
         } => handle_new(
             stream,
-            registry,
+            sessions,
             image,
             NewSessionRequest {
                 name,
@@ -2678,7 +2681,7 @@ fn handle_request(
             name,
             instance_id,
             confirm,
-        } => handle_close(&stream, registry, image, &name, instance_id, confirm),
+        } => handle_close(&stream, sessions, image, &name, instance_id, confirm),
 
         Request::ListDir { path: dir } => reply(&stream, &list_dir(&dir)),
         Request::Mkdir { path: dir } => reply(&stream, &mkdir(&dir)),
@@ -2718,15 +2721,15 @@ fn handle_request(
 
 fn handle_close(
     stream: &Stream,
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     name: &str,
     instance_id: Option<String>,
     confirm: Option<bool>,
 ) -> std::io::Result<()> {
     let result = match (instance_id, confirm) {
-        (None, None) => close(registry, image, name),
-        (Some(instance_id), Some(true)) => close_instance(registry, image, name, &instance_id),
+        (None, None) => close(sessions, image, name),
+        (Some(instance_id), Some(true)) => close_instance(sessions, image, name, &instance_id),
         _ => Some(Err(remuda_core::session::agent::AgentError::Io(
             "confirmed close requires an instance id and confirmation".into(),
         ))),
@@ -2735,13 +2738,14 @@ fn handle_close(
 }
 
 fn close_instance(
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     name: &str,
     instance_id: &str,
 ) -> Option<AgentResult<()>> {
+    let registry = sessions.registry();
     let Some(session) = registry.get(name) else {
-        return close_hosted(registry, image, name, Some(instance_id));
+        return close_hosted(sessions, image, name, Some(instance_id));
     };
     let closed = registry.close_instance(name, instance_id)?;
     if let Ok(true) = closed {
@@ -3726,7 +3730,7 @@ fn attach_status(
 
 fn handle_shutdown(
     stream: Stream,
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     socket_owner: Arc<SocketOwnership>,
     anti_entropy: Arc<AntiEntropyTask>,
@@ -3742,6 +3746,7 @@ fn handle_shutdown(
     else {
         unreachable!("handle_shutdown only accepts Shutdown requests");
     };
+    let registry = sessions.registry();
     let verdict = if override_hosted {
         // Keep the override ahead of all identity reads, including the registry lookup.
         ShutdownVerdict::Allow
@@ -3757,7 +3762,7 @@ fn handle_shutdown(
         };
         let classify = || match process_ancestry::peer_pid(&stream) {
             Ok(Some(peer_pid)) => {
-                let session_pids = match session_process_ids(registry, image) {
+                let session_pids = match session_process_ids(sessions) {
                     Ok(pids) => pids,
                     Err(error) => {
                         eprintln!("remuda: shutdown {error}; refusing unverifiable requester");
@@ -3810,7 +3815,15 @@ fn handle_shutdown(
                     &Response::error("daemon stop or reload is already in progress"),
                 );
             };
-            finish_shutdown(&stream, image, &socket_owner, &anti_entropy, keep_sessions);
+            finish_shutdown(
+                &stream,
+                image,
+                #[cfg(unix)]
+                sessions,
+                &socket_owner,
+                &anti_entropy,
+                keep_sessions,
+            );
         },
     )
 }
@@ -3818,6 +3831,7 @@ fn handle_shutdown(
 fn finish_shutdown(
     stream: &Stream,
     image: &Image,
+    #[cfg(unix)] sessions: &SessionService,
     socket_owner: &SocketOwnership,
     anti_entropy: &AntiEntropyTask,
     keep_sessions: bool,
@@ -3831,7 +3845,7 @@ fn finish_shutdown(
     }
     #[cfg(unix)]
     if !keep_sessions {
-        if let Err(error) = close_session_hosts(image) {
+        if let Err(error) = close_session_hosts(sessions) {
             failures.push(error);
         }
     }
@@ -3852,7 +3866,7 @@ fn finish_shutdown(
     // The stop requester may disconnect while cleanup is in progress.
     let _ = reply(stream, &response);
     #[cfg(unix)]
-    drain_session_hosts(image);
+    drain_session_hosts(sessions);
     std::process::exit(if failures.is_empty() { 0 } else { 1 });
 }
 
@@ -3878,9 +3892,8 @@ fn own_daemon_ids() -> Vec<String> {
 
 /// Child process IDs of every live session, legacy and host-backed. A
 /// host that cannot report its child makes the ancestry unverifiable.
-fn session_process_ids(registry: &Registry, image: &Image) -> Result<Vec<u32>, String> {
-    #[cfg(windows)]
-    let _ = image;
+fn session_process_ids(sessions: &SessionService) -> Result<Vec<u32>, String> {
+    let registry = sessions.registry();
     let mut pids = registry.live_process_ids();
     let handles = registry.hosted_handles();
     let mut observed = Vec::new();
@@ -3889,7 +3902,7 @@ fn session_process_ids(registry: &Registry, image: &Image) -> Result<Vec<u32>, S
         let observation = handle.inspect();
         #[cfg(unix)]
         if observation.is_err() {
-            if let Some(child) = image.session_hosts().dead_host_child(identity) {
+            if let Some(child) = sessions.hosts().dead_host_child(identity) {
                 pids.push(child);
                 continue;
             }
@@ -4086,14 +4099,15 @@ fn watch_hosted_output(image: &Image, handle: &remuda_core::session::operations:
 #[cfg(unix)]
 fn handle_new_hosted(
     stream: &Stream,
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     request: &crate::session::host::hosted::NewHosted<'_>,
     return_instance_id: bool,
 ) -> std::io::Result<()> {
+    let registry = sessions.registry();
     if registry.hosted(request.name).is_some() {
-        let reason = image
-            .session_hosts()
+        let reason = sessions
+            .hosts()
             .name_reservation(request.name)
             .unwrap_or_else(|| format!("name taken: {}", request.name));
         return reply(stream, &Response::error(reason));
@@ -4104,7 +4118,7 @@ fn handle_new_hosted(
             &Response::error(format!("name taken: {}", request.name)),
         );
     }
-    if let Err(error) = image.session_hosts().spawn(registry, request) {
+    if let Err(error) = sessions.hosts().spawn(registry, request) {
         return reply(stream, &Response::error(error));
     }
     let Some(handle) = registry.hosted(request.name) else {
@@ -4126,10 +4140,11 @@ fn handle_new_hosted(
 
 fn handle_new(
     stream: Stream,
-    registry: &Registry,
+    sessions: &SessionService,
     image: &Image,
     request: NewSessionRequest,
 ) -> std::io::Result<()> {
+    let registry = sessions.registry();
     let Some(_in_flight) = NewRequestInFlight::start() else {
         return reply(&stream, &Response::error("daemon shutdown is in progress"));
     };
@@ -4163,7 +4178,7 @@ fn handle_new(
     if crate::session::host::hosted::opted_in() {
         return handle_new_hosted(
             &stream,
-            registry,
+            sessions,
             image,
             &crate::session::host::hosted::NewHosted {
                 name: &name,

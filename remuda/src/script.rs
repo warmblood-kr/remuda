@@ -27,6 +27,7 @@ pub mod packages;
 pub mod tick;
 
 use crate::connection::local as client;
+use crate::session::service::SessionService;
 use mlua::{Lua, Table, Value};
 use remuda_core::protocol::{Request, Response, Step};
 use remuda_core::terminal::keys;
@@ -1236,7 +1237,7 @@ fn expected_instance_input_bindings(
 pub(crate) fn bindings(
     lua: &Lua,
     socket: &Path,
-    registry: std::sync::Arc<remuda_core::Registry>,
+    sessions: Arc<SessionService>,
     counters: std::sync::Arc<crate::script::tick::Counters>,
     image: crate::script::image::Image,
     caller: Rc<RefCell<crate::script::image::CallerContext>>,
@@ -1244,17 +1245,18 @@ pub(crate) fn bindings(
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     let at = || socket.to_path_buf();
-    let input_registry = registry.clone();
+    let registry = sessions.registry();
+    let input_registry = Arc::clone(registry);
     fail_binding(lua, &table)?;
     http::install(lua, &table, image.clone())?;
     pending_bindings(lua, &table, image.pending_replies(), Rc::clone(&caller))?;
     timer_bindings(lua, &table, timers)?;
     caller_binding(lua, &table, caller)?;
-    caller_live_binding(lua, &table, registry.clone())?;
+    caller_live_binding(lua, &table, Arc::clone(registry))?;
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    session_list_binding(lua, &table, registry, image.clone())?;
+    session_list_binding(lua, &table, sessions, image.clone())?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1376,7 +1378,7 @@ pub(crate) fn bindings(
 fn session_list_binding(
     lua: &Lua,
     table: &Table,
-    registry: Arc<remuda_core::Registry>,
+    sessions: Arc<SessionService>,
     image: crate::script::image::Image,
 ) -> mlua::Result<()> {
     // The image and registry share a daemon, so each refresh can read it in process.
@@ -1384,9 +1386,9 @@ fn session_list_binding(
         "ls",
         lua.create_function(move |lua, ()| {
             if !crate::daemon::keep_exited() {
-                crate::daemon::reap_and_notify(&registry, &image);
+                crate::daemon::reap_and_notify(&sessions, &image);
             }
-            value(lua, Response::Sessions(registry.list()))
+            value(lua, Response::Sessions(sessions.registry().list()))
         })?,
     )
 }
