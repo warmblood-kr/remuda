@@ -766,8 +766,14 @@ struct DaemonListenerControl {
 
 impl DaemonListenerControl {
     fn new(path: &Path, image: Image) -> Self {
-        let services = ListenerServices::default();
-        services.inbox.install(image);
+        let services = ListenerServices {
+            inbox: crate::cluster::operator::inbox::Home::new(
+                move |operation, mailbox, request_id| {
+                    image.paired_inbox(operation, mailbox, request_id)
+                },
+            ),
+            ..ListenerServices::default()
+        };
         let task = ListenerTask::start_with_retry_interval_and_detector(
             path,
             LISTENER_HOST_LOCK_RETRY_INTERVAL,

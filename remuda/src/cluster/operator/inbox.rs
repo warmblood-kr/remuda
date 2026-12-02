@@ -7,13 +7,12 @@ use crate::cluster::{
     storage,
     transport::frame::MAX_REQUEST_PAYLOAD,
 };
-use crate::script::image::Image;
 use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{self, Read},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -105,12 +104,19 @@ fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
     Ok(grant.mailbox_id.clone())
 }
 
+type Dispatch = dyn Fn(InboxOp, String, Option<&str>) -> Result<String, String> + Send + Sync;
+
 #[derive(Clone, Default)]
-pub(crate) struct Home(Arc<Mutex<Option<Image>>>);
+pub(crate) struct Home(Option<Arc<Dispatch>>);
 
 impl Home {
-    pub(crate) fn install(&self, image: Image) {
-        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = Some(image);
+    pub(crate) fn new(
+        dispatch: impl Fn(InboxOp, String, Option<&str>) -> Result<String, String>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        Self(Some(Arc::new(dispatch)))
     }
 
     pub(in crate::cluster) fn reply(
@@ -125,20 +131,17 @@ impl Home {
         }
         let gateway = fingerprint(gateway_key);
         let mailbox = granted_mailbox(forwarded.device, &gateway)?;
-        let image = self
+        let dispatch = self
             .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+            .as_ref()
             .ok_or_else(|| io::Error::other("workspace inbox is unavailable"))?;
-        let reply = image
-            .paired_inbox(
-                forwarded.request.operation,
-                mailbox.clone(),
-                forwarded.request.request_id,
-            )
-            .map(Response::Value)
-            .map_err(io::Error::other)?;
+        let reply = dispatch(
+            forwarded.request.operation,
+            mailbox.clone(),
+            forwarded.request.request_id,
+        )
+        .map(Response::Value)
+        .map_err(io::Error::other)?;
         if granted_mailbox(forwarded.device, &gateway)? != mailbox {
             return Err(denied());
         }
