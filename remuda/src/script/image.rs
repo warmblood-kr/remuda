@@ -17,7 +17,7 @@
 
 use crate::connection::reply_limit::MAX_REPLY_BYTES;
 use crate::script;
-use crate::session::service::SessionService;
+use crate::session::service::{ExitReason, SessionExit, SessionService};
 use mlua::debug::Debug;
 use mlua::{HookTriggers, Lua, Thread, VmState};
 use std::cell::{Cell, RefCell};
@@ -691,6 +691,45 @@ impl Image {
                 }
             }
         }
+    }
+
+    /// Give the output monitor its bounded wait before queueing the Lua exit hook.
+    pub(crate) fn publish_session_exit(&self, exit: SessionExit) {
+        self.wait_session_output_monitor(&exit.id);
+        let reason = match exit.reason {
+            ExitReason::Closed => "closed",
+            ExitReason::Exited => "exited",
+        };
+        let mut fields = vec![format!("reason={}", script::mcp::lua_string(reason))];
+        if let Some(info) = exit.exit_info {
+            if let Some(exit_code) = info.exit_code {
+                fields.push(format!("exit_code={exit_code}"));
+            }
+            if matches!(exit.reason, ExitReason::Exited) {
+                if let Some(signal) = info.signal {
+                    fields.push(format!("signal={signal}"));
+                }
+                if let Some(signal_name) = info.signal_name {
+                    fields.push(format!(
+                        "signal_name={}",
+                        script::mcp::lua_string(&signal_name)
+                    ));
+                }
+            }
+        }
+        fields.push(format!(
+            "instance_id={}",
+            script::mcp::lua_string(&exit.instance_id)
+        ));
+        let details = format!("{{{}}}", fields.join(", "));
+        let _ = self.submit(
+            &format!(
+                "remuda.emit('session_exited', {}, {})",
+                script::mcp::lua_string(&exit.name),
+                details,
+            ),
+            None,
+        );
     }
 
     pub fn discard_session_output_monitor(&self, id: &str, notifier: &SessionOutputNotifier) {
