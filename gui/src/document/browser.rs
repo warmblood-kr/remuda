@@ -6,9 +6,11 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
-use remuda::cluster::operator::browser::{ssh_arguments, Client, DriveListing, Operation, Reply};
-use remuda::document::delivery::wire;
+use remuda::cluster::operator::browser::{ssh_arguments, Client, Operation};
+use remuda::document::delivery::wire::{self, Reply};
 use remuda::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda::drive::chunk::DriveReadError;
+use remuda::drive::listing::{DriveEntry, DriveListing};
 use remuda::{CommandBuilder, PtyAgent};
 use remuda_core::session::agent::{AgentProcess, Size};
 use std::collections::{HashMap, HashSet};
@@ -256,22 +258,12 @@ impl Drive {
         self.send(DriveAction::Refresh(directories));
     }
 
-    fn rows(
-        &self,
-    ) -> Vec<(
-        Option<String>,
-        usize,
-        remuda::cluster::operator::browser::DriveEntry,
-    )> {
+    fn rows(&self) -> Vec<(Option<String>, usize, DriveEntry)> {
         fn append(
             drive: &Drive,
             directory: Option<String>,
             depth: usize,
-            rows: &mut Vec<(
-                Option<String>,
-                usize,
-                remuda::cluster::operator::browser::DriveEntry,
-            )>,
+            rows: &mut Vec<(Option<String>, usize, DriveEntry)>,
         ) {
             if depth >= 64 {
                 return;
@@ -1999,9 +1991,7 @@ struct OpenReadError {
 
 impl From<String> for OpenReadError {
     fn from(message: String) -> Self {
-        let outcome = if message
-            == remuda::cluster::operator::browser::DriveReadError::TooLarge.to_string()
-        {
+        let outcome = if message == DriveReadError::TooLarge.to_string() {
             Outcome::TooLarge
         } else {
             Outcome::ReadFailed
@@ -2061,9 +2051,7 @@ impl DeliveryConnection {
         request: DocumentRequest,
     ) -> Result<Document, OpenReadError> {
         if !request.uri.starts_with("file://") {
-            use remuda::cluster::operator::browser::{
-                read_workspace_open_document, DriveReadError,
-            };
+            use remuda::cluster::operator::browser::read_workspace_open_document;
             let bytes = match client {
                 Some(client) => client.read_open_document(&request.uri),
                 None => read_workspace_open_document(&request.uri, |op| self.workspace_request(op)),
@@ -2600,7 +2588,7 @@ fn styled_action_button(button: Button) -> Button {
         })
 }
 
-fn drive_icon(entry: &remuda::cluster::operator::browser::DriveEntry) -> IconName {
+fn drive_icon(entry: &DriveEntry) -> IconName {
     if entry.is_directory {
         return IconName::Folder;
     }
@@ -2826,8 +2814,6 @@ mod tests {
 
     #[test]
     fn refresh_reloads_visible_folders_and_uses_fresh_pagination() {
-        use remuda::cluster::operator::browser::DriveEntry;
-
         let folder = "remuda:///folder".to_owned();
         let removed = "remuda:///gone".to_owned();
         let new_file = "remuda:///folder/new.md".to_owned();
@@ -3172,7 +3158,7 @@ mod tests {
                 None,
                 DriveListing {
                     directory: Some("remuda:///pilot".into()),
-                    entries: vec![remuda::cluster::operator::browser::DriveEntry {
+                    entries: vec![DriveEntry {
                         name: "sub".into(),
                         uri: folder.clone(),
                         is_directory: true,
@@ -3217,7 +3203,7 @@ mod tests {
                 Ok(DriveResult::Directory(
                     DriveListing {
                         directory: Some(folder.clone()),
-                        entries: vec![remuda::cluster::operator::browser::DriveEntry {
+                        entries: vec![DriveEntry {
                             name: "plan.md".into(),
                             uri: format!("{folder}/plan.md"),
                             is_directory: false,

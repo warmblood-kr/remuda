@@ -2,13 +2,14 @@
 
 use super::{Client, Operation, Reply};
 use crate::drive::chunk::{read_regular_chunk, DriveChunk, DriveReadError, CHUNK_BYTES};
+use crate::drive::listing::{DriveEntry, DriveListing};
 use crate::drive::{
     replication,
     store::{self as vfs, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use remuda_core::drive::{validate_path, validate_sha256, VfsUri};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     fs::File,
     io,
@@ -20,31 +21,6 @@ use std::{
 // Reserve room for the reply tag, directory URI and continuation cursor.
 const LIST_ENTRY_BYTES: usize = 48 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(180);
-
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DriveEntry {
-    pub name: String,
-    pub uri: String,
-    pub is_directory: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DriveListing {
-    pub directory: Option<String>,
-    pub entries: Vec<DriveEntry>,
-    pub complete: bool,
-    pub next: Option<String>,
-}
-
-impl DriveListing {
-    pub fn append_page(&mut self, next: Self) {
-        self.entries.extend(next.entries);
-        self.complete = next.complete;
-        self.next = next.next;
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

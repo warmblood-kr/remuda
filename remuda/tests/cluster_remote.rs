@@ -1157,7 +1157,7 @@ fn browser_open_crosses_distinct_admitted_listeners_and_returns_receipt() {
             &[
                 "--ignored",
                 "--exact",
-                "browser::tests::daemonless_receipt_acceptance",
+                "document::browser::tests::daemonless_receipt_acceptance",
                 "--nocapture",
             ],
         );
@@ -1455,7 +1455,7 @@ fn daemonless_gui_opens_workdir_document_with_one_tab_and_returns_receipt() {
         &[
             "--ignored",
             "--exact",
-            "browser::tests::daemonless_workdir_receipt_acceptance",
+            "document::browser::tests::daemonless_workdir_receipt_acceptance",
             "--nocapture",
         ],
         &source.root.join("workdir-desktop"),

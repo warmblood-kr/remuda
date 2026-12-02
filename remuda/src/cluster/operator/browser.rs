@@ -2,11 +2,13 @@
 
 use crate::cluster::identity::encoding;
 use crate::cluster::remote::{ClientError, ClusterClient};
+pub use crate::document::delivery::wire::Reply;
 use crate::document::delivery::{valid_id, Delivery};
 pub use crate::document::delivery::{
     BrowserDocumentOrigin, DocumentRequest, Outcome, DELIVERY_TTL,
 };
 pub use crate::drive::chunk::{DriveChunk, DriveReadError, OPEN_DOCUMENT_MAX_BYTES};
+pub use crate::drive::listing::{DriveEntry, DriveListing};
 use crate::drive::{
     replication,
     store::{VfsErrorKind, VfsStore},
@@ -20,7 +22,7 @@ use zeroize::Zeroizing;
 
 pub(in crate::cluster) mod drive;
 use drive::DriveGrant;
-pub use drive::{list_local_drive, read_local_drive, DriveEntry, DriveListing};
+pub use drive::{list_local_drive, read_local_drive};
 
 const SOURCE_ENVELOPE: &[u8] = b"remuda-browser-source-v1\n";
 const ENVELOPE: &[u8] = b"remuda-browser-v1\n";
@@ -75,31 +77,6 @@ pub enum Operation {
         request: DocumentRequest,
         outcome: Outcome,
     },
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Reply {
-    Outcome(Outcome),
-    Event(Option<DocumentRequest>),
-    Document(String),
-    Directory(DriveListing),
-    WorkspacePeers(Vec<String>),
-    Chunk(DriveChunk),
-    DocumentChanged,
-    Accepted,
-    Denied,
-    Invalid,
-    ReadFailed,
-}
-
-impl Reply {
-    /// Only an event response may deliver a request to the subscription.
-    pub fn into_polled_document(self) -> Option<DocumentRequest> {
-        match self {
-            Self::Event(request) => request,
-            _ => None,
-        }
-    }
 }
 
 #[derive(Deserialize)]

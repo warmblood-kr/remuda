@@ -1,9 +1,10 @@
 use crate::cluster::operator::browser::{
     read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
-    DriveListing, DriveReadError, Reply,
 };
-use crate::document::delivery::wire;
+use crate::document::delivery::wire::{self, Reply};
 use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use crate::drive::chunk::DriveReadError;
+use crate::drive::listing::DriveListing;
 use crossterm::event::KeyCode;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
