@@ -1,44 +1,53 @@
-//! The workspace inbox contract and native daemon adapter.
+//! Inbox projections and authenticated service ports shared by workspace views.
 
-use crate::workspace::Selection;
+use crate::{cluster::operator::pairing::PairedConnection, connection};
 use remuda_core::{
     protocol::{Request as DaemonRequest, Response},
     workspace::inbox::InboxOp,
 };
 use serde::Deserialize;
-use std::{io, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-pub(in crate::workspace) trait Inbox: Send + Sync {
+pub use remuda_core::workspace::catalog::Selection;
+
+pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
-    fn request(&self, selection: &Selection, command: InboxOp) -> io::Result<Response>;
+    /// Send an already scoped operation. Mailbox-wide queries have no live selection.
+    fn request(&self, command: InboxOp) -> io::Result<Response>;
 
     fn remote_node<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
         selection.peer.as_deref()
     }
 }
 
-pub(super) struct NativeInbox;
+pub struct NativeInbox(PathBuf);
+
+impl NativeInbox {
+    pub fn new(path: &Path) -> Self {
+        Self(path.into())
+    }
+}
 
 impl Inbox for NativeInbox {
     fn supports(&self, _: &Selection) -> bool {
         true
     }
 
-    fn request(&self, _: &Selection, command: InboxOp) -> io::Result<Response> {
-        remuda::connection::local::request_with_timeout(
-            &remuda::daemon::socket_path("default"),
+    fn request(&self, command: InboxOp) -> io::Result<Response> {
+        connection::local::request_with_timeout(
+            &self.0,
             &DaemonRequest::LocalOperatorInbox(command),
             Duration::from_secs(8),
         )
     }
 }
 
-#[cfg(target_os = "ios")]
-pub(in crate::workspace) struct PairedInbox(
-    pub remuda::cluster::operator::pairing::PairedConnection,
-);
+pub struct PairedInbox(pub PairedConnection);
 
-#[cfg(target_os = "ios")]
 impl Inbox for PairedInbox {
     fn supports(&self, selection: &Selection) -> bool {
         selection.peer.is_some()
@@ -51,9 +60,7 @@ impl Inbox for PairedInbox {
             .filter(|node| *node != self.0.inbox_home())
     }
 
-    fn request(&self, _: &Selection, command: InboxOp) -> io::Result<Response> {
-        use remuda::cluster::operator::pairing::PairedConnection;
-
+    fn request(&self, command: InboxOp) -> io::Result<Response> {
         let request_id = if matches!(command, InboxOp::Send { .. } | InboxOp::Reply { .. }) {
             Some(PairedConnection::new_inbox_request_id()?)
         } else {
@@ -65,14 +72,14 @@ impl Inbox for PairedInbox {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PageMove {
+pub enum PageMove {
     Current,
     Older,
     Newer,
 }
 
 #[derive(Clone)]
-pub(super) enum Request {
+pub enum Request {
     Page(Option<u64>, PageMove),
     Open(String),
     Send {
@@ -82,49 +89,49 @@ pub(super) enum Request {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Page {
-    pub(super) messages: Vec<Message>,
-    pub(super) next_after_seq: Option<u64>,
+pub struct Page {
+    pub messages: Vec<Message>,
+    pub next_after_seq: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
-pub(super) struct Message {
-    pub(super) message_id: String,
+pub struct Message {
+    pub message_id: String,
     thread_id: String,
     in_reply_to: Option<String>,
-    pub(super) from: Sender,
-    pub(super) subject: String,
-    pub(super) created_at: String,
-    pub(super) text: String,
-    pub(super) is_read: bool,
-    pub(super) receipt_of: Option<String>,
+    pub from: Sender,
+    pub subject: String,
+    pub created_at: String,
+    pub text: String,
+    pub is_read: bool,
+    pub receipt_of: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
-pub(super) struct Sender {
-    pub(super) alias: String,
-    pub(super) kind: Option<String>,
+pub struct Sender {
+    pub alias: String,
+    pub kind: Option<String>,
 }
 
 impl Message {
-    pub(super) fn is_reply(&self) -> bool {
+    pub fn is_reply(&self) -> bool {
         self.in_reply_to.is_some() && self.message_id != self.thread_id
     }
 
-    pub(super) fn can_reply(&self) -> bool {
+    pub fn can_reply(&self) -> bool {
         self.from.kind.as_deref() != Some("operator") && self.receipt_of.is_none()
     }
 }
 
-pub(super) enum Reply {
+pub enum Reply {
     Page(Page),
     Opened(Message),
     Sent { queued: bool },
 }
 
-pub(super) struct Failure {
-    pub(super) message: String,
-    pub(super) uncertain: bool,
+pub struct Failure {
+    pub message: String,
+    pub uncertain: bool,
 }
 
 impl Failure {
@@ -145,14 +152,10 @@ impl Failure {
     }
 }
 
-pub(super) type ResultPage = (Selection, Request, Result<Reply, Failure>);
+pub type ResultPage = (Selection, Request, Result<Reply, Failure>);
 
 impl Request {
-    pub(super) fn execute(
-        &self,
-        inbox: &dyn Inbox,
-        selection: &Selection,
-    ) -> Result<Reply, Failure> {
+    pub fn execute(&self, inbox: &dyn Inbox, selection: &Selection) -> Result<Reply, Failure> {
         let session = &selection.name;
         let instance = &selection.instance;
         let node = inbox.remote_node(selection).map(str::to_owned);
@@ -187,7 +190,7 @@ impl Request {
                 text: text.clone(),
             },
         };
-        match inbox.request(selection, command) {
+        match inbox.request(command) {
             Ok(Response::Value(json)) => self.decode(&json).ok_or_else(|| Failure::unknown(self)),
             Ok(Response::Error(message)) => Err(Failure {
                 message,

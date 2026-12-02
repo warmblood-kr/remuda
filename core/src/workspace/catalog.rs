@@ -2,6 +2,16 @@
 
 use crate::session::identity::SnapshotFreshness;
 
+/// Exact ephemeral session instance in a workspace. A durable Inbox thread
+/// has its own identity and may outlive this selection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Selection {
+    /// Paired workspaces pin a fingerprint even for the node at the tree root.
+    pub peer: Option<String>,
+    pub name: String,
+    pub instance: String,
+}
+
 /// A failed refresh keeps the old rows for display but withdraws their authority.
 pub struct CatalogSnapshot<Row> {
     rows: Vec<Row>,

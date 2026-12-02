@@ -1,6 +1,6 @@
 //! The conversation view of the current workspace selection.
 
-pub(super) mod inbox;
+pub(super) use remuda::workspace::inbox;
 mod links;
 #[cfg(test)]
 mod tests;
@@ -67,7 +67,7 @@ impl WorkspaceConversation {
     }
 
     pub(super) fn native() -> Self {
-        Self::with_inbox(NativeInbox)
+        Self::with_inbox(NativeInbox::new(&remuda::daemon::socket_path("default")))
     }
 
     pub(super) fn supports(&self, selection: Option<&Selection>) -> bool {

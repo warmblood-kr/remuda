@@ -19,7 +19,7 @@ impl Inbox for Fixture {
         selection.peer.is_none()
     }
 
-    fn request(&self, _: &Selection, request: InboxOp) -> io::Result<Response> {
+    fn request(&self, request: InboxOp) -> io::Result<Response> {
         self.requests.lock().unwrap().push(request.clone());
         let response = match request {
             InboxOp::List {
@@ -361,18 +361,16 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     };
     use remuda_core::protocol::NodeMetrics;
 
-    struct PhoneInbox(Arc<Mutex<Vec<(Selection, InboxOp)>>>);
+    struct PhoneInbox(Arc<Mutex<Vec<InboxOp>>>);
 
     impl Inbox for PhoneInbox {
         fn supports(&self, _: &Selection) -> bool {
             true
         }
 
-        fn request(&self, selection: &Selection, request: InboxOp) -> io::Result<Response> {
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
             let mut requests = self.0.lock().unwrap();
-            let sent = requests
-                .iter()
-                .any(|(_, op)| matches!(op, InboxOp::Send { .. }));
+            let sent = requests.iter().any(|op| matches!(op, InboxOp::Send { .. }));
             let mut message = json!({
                 "message_id": "peer-answer",
                 "thread_id": "thread-root",
@@ -392,7 +390,7 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
                 }
                 _ => json!({ "message_id": "thread-root" }),
             };
-            requests.push((selection.clone(), request));
+            requests.push(request);
             Ok(Response::Value(reply.to_string()))
         }
     }
@@ -560,10 +558,10 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         state(gui).notice.as_deref() == Some("Message sent")
     });
     let requests = requests.lock().unwrap();
-    assert!(requests.iter().all(|(selection, _)| {
-        selection.peer.as_deref() == Some("peer-node") && selection.instance == "remote-instance"
-    }));
-    assert!(requests.iter().any(|(_, command)| matches!(command, InboxOp::Reply {
+    assert!(requests.iter().any(|command| matches!(command, InboxOp::List {
+        session, instance_id, node, ..
+    } if node.as_deref() == Some("peer-node") && session == "worker" && instance_id == "remote-instance")));
+    assert!(requests.iter().any(|command| matches!(command, InboxOp::Reply {
         instance_id, message_id, text, node, ..
     } if node.as_deref() == Some("peer-node") && instance_id == "remote-instance" && message_id == "peer-answer" && text == "Proceed with the plan")));
 }
