@@ -148,7 +148,7 @@ pub struct Message {
     pub recipients: Vec<Recipient>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Recipient {
     pub role: RecipientRole,
     pub address: Sender,
