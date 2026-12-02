@@ -29,9 +29,16 @@ impl Inbox for NativeInbox {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PageMove {
+    Current,
+    Older,
+    Newer,
+}
+
 #[derive(Clone)]
 pub(super) enum Request {
-    Page,
+    Page(Option<u64>, PageMove),
     Open(String),
     Send {
         text: String,
@@ -42,6 +49,7 @@ pub(super) enum Request {
 #[derive(Deserialize)]
 pub(super) struct Page {
     pub(super) messages: Vec<Message>,
+    pub(super) next_after_seq: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -113,10 +121,10 @@ impl Request {
         let session = &selection.name;
         let instance = &selection.instance;
         let command = match self {
-            Self::Page => InboxOp::List {
+            Self::Page(after_seq, _) => InboxOp::List {
                 session: session.clone(),
                 instance_id: instance.clone(),
-                after_seq: None,
+                after_seq: *after_seq,
             },
             Self::Open(message_id) => InboxOp::Open {
                 message_id: message_id.clone(),
@@ -156,7 +164,7 @@ impl Request {
             message_id: String,
         }
         match self {
-            Self::Page => serde_json::from_str(json).ok().map(Reply::Page),
+            Self::Page(_, _) => serde_json::from_str(json).ok().map(Reply::Page),
             Self::Open(id) => serde_json::from_str::<Message>(json)
                 .ok()
                 .filter(|message| &message.message_id == id)

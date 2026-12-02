@@ -37,6 +37,7 @@ struct Conversation {
     editor: Entity<TextareaState>,
     scroll: ScrollHandle,
     page: Option<Page>,
+    cursors: Vec<Option<u64>>,
     opened: Option<Message>,
     reply_to: Option<Message>,
     next_refresh: Instant,
@@ -89,6 +90,7 @@ impl WorkspaceConversation {
                 }),
                 scroll: ScrollHandle::new(),
                 page: None,
+                cursors: vec![None],
                 opened: None,
                 reply_to: None,
                 next_refresh: Instant::now(),
@@ -139,7 +141,7 @@ impl WorkspaceConversation {
 
 impl Conversation {
     fn refresh(&self) -> Request {
-        Request::Page
+        Request::Page(*self.cursors.last().unwrap(), inbox::PageMove::Current)
     }
 
     fn complete(
@@ -152,6 +154,18 @@ impl Conversation {
         self.next_refresh = Instant::now() + Duration::from_secs(4);
         match result {
             Ok(inbox::Reply::Page(page)) => {
+                if let Request::Page(cursor, movement) = request {
+                    match movement {
+                        inbox::PageMove::Current => {}
+                        inbox::PageMove::Newer => self.cursors.push(cursor),
+                        inbox::PageMove::Older => {
+                            self.cursors.pop();
+                        }
+                    }
+                    if movement != inbox::PageMove::Current {
+                        self.scroll.set_offset(gpui::Point::default());
+                    }
+                }
                 self.page = Some(page);
             }
             Ok(inbox::Reply::Opened(message)) => {
@@ -292,7 +306,13 @@ impl LocalGui {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .when(state.is_none(), |pane| pane.child("Loading conversation…"))
+            .when(state.is_none(), |pane| {
+                pane.child(if current {
+                    "Loading conversation…"
+                } else {
+                    "Session unavailable"
+                })
+            })
             .when_some(state, |pane, state| {
                 pane.child(conversation_toolbar(state, busy || !current, cx))
                     .child(conversation_messages(state, busy || !current, cx))
@@ -397,13 +417,46 @@ fn conversation_toolbar(
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let request = state.refresh();
-    div().flex().gap_2().child(
-        action_button("conversation-refresh", "Refresh", false)
-            .disabled(disabled)
-            .on_click(
-                cx.listener(move |gui, _, _, cx| gui.conversation_action(request.clone(), cx)),
-            ),
-    )
+    div()
+        .flex()
+        .gap_2()
+        .child(
+            action_button("conversation-refresh", "Refresh", false)
+                .disabled(disabled)
+                .on_click(
+                    cx.listener(move |gui, _, _, cx| gui.conversation_action(request.clone(), cx)),
+                ),
+        )
+        .when_some(
+            state.cursors.iter().rev().nth(1).copied(),
+            |toolbar, previous| {
+                toolbar.child(
+                    action_button("conversation-older", "Older", false)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |gui, _, _, cx| {
+                            gui.conversation_action(
+                                Request::Page(previous, inbox::PageMove::Older),
+                                cx,
+                            )
+                        })),
+                )
+            },
+        )
+        .when_some(
+            state.page.as_ref().and_then(|page| page.next_after_seq),
+            |toolbar, next| {
+                toolbar.child(
+                    action_button("conversation-newer", "Newer", false)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |gui, _, _, cx| {
+                            gui.conversation_action(
+                                Request::Page(Some(next), inbox::PageMove::Newer),
+                                cx,
+                            )
+                        })),
+                )
+            },
+        )
 }
 
 fn conversation_messages(
