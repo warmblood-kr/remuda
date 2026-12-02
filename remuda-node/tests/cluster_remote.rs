@@ -3873,6 +3873,14 @@ fn tray_owner_pairing_can_type_and_exchange_inbox_mail() {
         legacy.inbox_request(home, &list, None),
         Ok(Response::Error(reason)) if reason.contains("access denied")
     ));
+    // Refreshing a paired conversation must not spend the quota for new joins.
+    for poll in 0..=remuda::cluster::transport::listener::MAX_JOIN_ATTEMPTS_PER_IP {
+        let response = owner.inbox_request(home, &list, None);
+        assert!(
+            matches!(response, Ok(Response::Value(_))),
+            "owner Inbox poll {poll}: {response:?}"
+        );
+    }
     let send = InboxOp::Send {
         node: None,
         session: "butler".into(),
