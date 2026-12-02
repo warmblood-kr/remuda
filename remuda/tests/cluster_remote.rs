@@ -4640,7 +4640,6 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Legacy connection, terminal and document share the fixture.
 fn ipad_pairing_can_open_peer_terminal_and_document() {
     use remuda::cluster::membership::invitation::JoinLine;
     use remuda::cluster::membership::join;
@@ -4656,19 +4655,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     let gateway_listener = Listener::start(&gateway);
     let peer_listener = Listener::start(&peer);
     point_client_at(&gateway, &peer, &peer_listener);
-    let work = peer.root.join("workdir");
-    fs::create_dir(&work).unwrap();
-    let doc = work.join("welcome.md");
-    fs::write(&doc, b"# Peer document").unwrap();
-    let url = url::Url::from_file_path(&doc).unwrap();
-    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
-    let lua = format!(
-        "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
-        serde_json::to_string(script).unwrap(),
-        serde_json::to_string(&work).unwrap()
-    );
-    let started = peer.command().args(["-e", &lua]).output().unwrap();
-    assert!(started.status.success(), "peer session failed to start");
+    let url = start_paired_proof_session(&peer);
 
     let output = gateway
         .command()
@@ -4730,19 +4717,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         Err(error) if error.to_string().contains("not admitted")
     ));
     let nodes = connection.list().unwrap();
-    for node in &nodes {
-        if node.issuer || node.fingerprint == peer.fingerprint() {
-            let view = node
-                .view
-                .as_ref()
-                .expect("paired session list includes display metadata");
-            assert!(view.entries().iter().any(|entry| {
-                (0..entry.lines.len())
-                    .filter_map(|line| entry.plain_line(line))
-                    .any(|line| line.contains("MODEL-CONTEXT-PROOF"))
-            }));
-        }
-    }
+    assert_paired_session_metadata(&nodes, &peer.fingerprint());
     let fingerprint = peer.fingerprint();
     let node = nodes
         .iter()
@@ -4756,13 +4731,59 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
+    check_paired_drive(&connection, &gateway);
+    peer.stop_daemon();
+    assert!(connection.node_status(Some(&fingerprint)).is_err());
+    assert_paired_node_sample(&connection, None);
+}
+
+fn start_paired_proof_session(peer: &Node) -> url::Url {
+    let work = peer.root.join("workdir");
+    fs::create_dir(&work).unwrap();
+    let doc = work.join("welcome.md");
+    fs::write(&doc, b"# Peer document").unwrap();
+    let url = url::Url::from_file_path(&doc).unwrap();
+    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let lua = format!(
+        "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
+        serde_json::to_string(script).unwrap(),
+        serde_json::to_string(&work).unwrap()
+    );
+    let started = peer.command().args(["-e", &lua]).output().unwrap();
+    assert!(started.status.success(), "peer session failed to start");
+    url
+}
+
+fn assert_paired_session_metadata(
+    nodes: &[remuda::cluster::membership::join::ClientNodeSessions],
+    fingerprint: &str,
+) {
+    for node in nodes {
+        if node.issuer || node.fingerprint == fingerprint {
+            let view = node
+                .view
+                .as_ref()
+                .expect("paired session list includes display metadata");
+            assert!(view.entries().iter().any(|entry| {
+                (0..entry.lines.len())
+                    .filter_map(|line| entry.plain_line(line))
+                    .any(|line| line.contains("MODEL-CONTEXT-PROOF"))
+            }));
+        }
+    }
+}
+
+fn check_paired_drive(
+    connection: &remuda::cluster::operator::pairing::PairedConnection,
+    gateway: &Node,
+) {
     use remuda::cluster::operator::browser::Reply;
     let listing = |directory| connection.list_drive(directory, None).unwrap();
     assert!(matches!(listing(None), Reply::Denied));
     let file_path = gateway.root.join("drive.md");
     fs::write(&file_path, b"# Shared Drive document").unwrap();
-    put_fixture_doc(&gateway, &file_path, "remuda:///shared/drive.md", false);
-    put_fixture_doc(&gateway, &file_path, "remuda:///other/private.md", false);
+    put_fixture_doc(gateway, &file_path, "remuda:///shared/drive.md", false);
+    put_fixture_doc(gateway, &file_path, "remuda:///other/private.md", false);
     let policy_dir = gateway.root.join("config/remuda");
     fs::create_dir_all(&policy_dir).unwrap();
     use std::os::unix::fs::OpenOptionsExt;
@@ -4809,9 +4830,6 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
     );
-    peer.stop_daemon();
-    assert!(connection.node_status(Some(&fingerprint)).is_err());
-    assert_paired_node_sample(&connection, None);
 }
 
 fn assert_paired_node_sample(
