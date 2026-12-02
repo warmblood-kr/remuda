@@ -7881,7 +7881,8 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
     boot(&owner, "sleep 100");
     let agent_cli = format!(r#"'{}' -s '{}' butler"#, agent.binary.display(), agent.name);
     let script = format!(
-        r#"while read -r action; do
+        r#"printf 'PEER_INBOX_TERMINAL_READY\n'
+        while read -r action; do
             case "$action" in
                 'probe '*)
                     mid="${{action#probe }}"
@@ -7889,6 +7890,7 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
                     {agent_cli} reply "$mid" '원격 세션 회신' > '{}/replied' 2>&1
                     printf '%s' "$?" > '{}/reply.code'
                     ;;
+                tui-terminal-probe) printf 'PEER_INBOX_TERMINAL_ACK\n' ;;
             esac
         done"#,
         agent.root.display(),
@@ -7996,4 +7998,70 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
     assert!(loaded.status.success(), "{loaded:?}");
     assert_thread(&owner);
     assert_eq!(run(&owner, &sent)["message_id"], original);
+    assert_native_cluster_conversation(&owner, &agent, &instance, &run, &list);
+}
+
+fn assert_native_cluster_conversation(
+    owner: &Node,
+    agent: &Node,
+    instance: &str,
+    request: &impl Fn(&Node, &serde_json::Value) -> serde_json::Value,
+    query: &serde_json::Value,
+) {
+    let control = agent
+        .command()
+        .args(["cluster", "control", "on"])
+        .output()
+        .unwrap();
+    assert!(
+        control.status.success(),
+        "remote fixture control: {control:?}"
+    );
+    let node = remuda::cluster::membership::addressing::node_label(&agent.fingerprint());
+    let target = format!("{node}/butler");
+    let mut tui = RemoteTui::start(owner, Some(&target));
+    let timeout = Duration::from_secs(12);
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.wait_for("F7 conversation", timeout);
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    tui.wait_for(&format!("Conversation · butler · {node}"), timeout);
+    tui.wait_for("Re: 같은 대화", timeout);
+    tui.writer.write_all(b"\x1b[B\r").unwrap();
+    tui.wait_for("원격 세션 회신", timeout);
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.wait_for("m compose", timeout);
+    tui.writer.write_all(b"m").unwrap();
+    tui.wait_for("Message ›", timeout);
+    let body = "클러스터 TUI에서 보낸 별도 요청";
+    tui.writer
+        .write_all(format!("{body}\r").as_bytes())
+        .unwrap();
+    tui.wait_for("Message queued", timeout);
+    let page = request(owner, query);
+    let submitted = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["text"] == body)
+        .unwrap();
+    let id = submitted["message_id"].as_str().unwrap();
+    wait_for(
+        "native cluster mailbox reaches the pinned peer",
+        timeout,
+        || {
+            let lookup = format!("local a=remuda._butler_bus.agents.butler; local row=remuda._butler_mail.operator_message(a.id,'{id}'); return row and row.body or ''");
+            eval_node(agent, &lookup) == body
+        },
+    );
+    assert_eq!(
+        eval_node(agent, "return remuda._butler_bus.agents.butler.instance_id"),
+        instance
+    );
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    tui.wait_for("PEER_INBOX_TERMINAL_READY", timeout);
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"tui-terminal-probe\r").unwrap();
+    tui.wait_for("PEER_INBOX_TERMINAL_ACK", timeout);
 }

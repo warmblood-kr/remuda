@@ -810,6 +810,9 @@ mod tests {
                 since: 0,
                 timeout_ms: 100,
             },
+            Request::LocalOperatorInbox(remuda_core::workspace::inbox::InboxOp::Open {
+                message_id: "private-message".into(),
+            }),
             Request::RenderedSessionList { width: 80 },
         ];
         let mut input = Vec::new();
@@ -839,6 +842,7 @@ mod tests {
             &responses[..],
             [
                 Response::Ok,
+                Response::Error(_),
                 Response::Error(_),
                 Response::Error(_),
                 Response::Ok

@@ -1,7 +1,10 @@
 use crate::connection::ssh::SshWorkspace;
 use crate::daemon::status::{Node, Status};
 use crate::session::port::{RemotePort, SessionPort};
-use crate::workspace::tui::documents::TerminalConnection;
+use crate::workspace::{
+    inbox::{Inbox, NativeInbox},
+    tui::documents::TerminalConnection,
+};
 use remuda_core::protocol::{Request, Response};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -75,6 +78,13 @@ impl Endpoint {
             Self::Daemon(_) => crate::cluster::configuration::node_aliases(),
             // The SSH peer directory already supplies the gateway's aliases.
             Self::Ssh { .. } => Ok(Default::default()),
+        }
+    }
+
+    pub(super) fn inbox(&self) -> Option<Arc<dyn Inbox>> {
+        match self {
+            Self::Daemon(path) => Some(Arc::new(NativeInbox::new(path))),
+            Self::Ssh { .. } => None,
         }
     }
 

@@ -359,7 +359,11 @@ impl Conversation {
     fn render(&mut self, target: &Selection, width: u16, height: u16) -> String {
         let width = usize::from(width.max(1));
         let body = usize::from(height.saturating_sub(3));
-        let title = format!("Conversation · {}", target.name);
+        let mut title = format!("Conversation · {}", target.name);
+        if let Some(peer) = target.peer.as_deref() {
+            title.push_str(" · ");
+            title.push_str(&crate::cluster::membership::addressing::node_label(peer));
+        }
         let help = match self.mode {
             Mode::Messages if self.unconfirmed => {
                 "↑↓ select · Enter open · c reviewed delivery · F7 terminal"
