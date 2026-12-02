@@ -139,6 +139,7 @@ pub(super) fn open(
     links: async_channel::Receiver<Invitation>,
 ) {
     crate::widgets::init_kit(cx);
+    crate::platform::ios::register_terminal_font(cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
