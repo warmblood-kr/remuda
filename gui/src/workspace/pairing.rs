@@ -138,7 +138,7 @@ pub(super) fn open(
     bounds: Bounds<Pixels>,
     links: async_channel::Receiver<Invitation>,
 ) {
-    gpui_kit::init(cx);
+    crate::widgets::init_kit(cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -18,7 +18,7 @@ fn init(cx: &mut App) {
     if cx.has_global::<Initialized>() {
         return;
     }
-    gpui_kit::init(cx);
+    crate::widgets::init_kit(cx);
     cx.bind_keys([
         KeyBinding::new("home", MoveToStart, Some("Input")),
         KeyBinding::new("end", MoveToEnd, Some("Input")),

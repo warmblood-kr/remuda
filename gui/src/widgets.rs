@@ -2,6 +2,16 @@
 use crate::theme::theme;
 use gpui::{div, prelude::*, px, rgb, App, Context, Window};
 
+struct KitInitialized;
+impl gpui::Global for KitInitialized {}
+
+pub(crate) fn init_kit(cx: &mut App) {
+    if !cx.has_global::<KitInitialized>() {
+        gpui_kit::init(cx);
+        cx.set_global(KitInitialized);
+    }
+}
+
 pub(crate) fn workspace_tab_navigation(
     event: &gpui::KeyDownEvent,
     window: &mut Window,
