@@ -1,6 +1,7 @@
 package dev.remuda.dryfit;
 
 import android.app.Dialog;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -14,7 +15,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 import dev.remuda.dryfit.MainActivity.Selection;
@@ -26,6 +29,7 @@ final class SessionDrawer {
     private final MainActivity activity;
     private final Pick select;
     private final Set<String> expanded = new HashSet<>();
+    private final Map<String, HealthSample> healthSamples = new HashMap<>();
 
     SessionDrawer(MainActivity activity, Pick select) {
         this.activity = activity;
@@ -114,11 +118,42 @@ final class SessionDrawer {
     private void health(TextView status, String node) {
         status.setText("Loading node health…");
         status.setVisibility(View.VISIBLE);
+        sampleHealth(status, node, true);
+    }
+
+    private void sampleHealth(TextView status, String node, boolean retry) {
         activity.background(() -> MainActivity.command(new JSONObject()
                 .put("kind", "node_status").put("node", node)), value -> {
-            status.setText(value instanceof JSONObject ? healthSummary((JSONObject) value)
-                    : "Node health unavailable");
-        }, () -> status.setText("Node health unavailable"));
+            if (value instanceof JSONObject) {
+                HealthSample sample = new HealthSample((JSONObject) value);
+                healthSamples.put(node, sample);
+                status.setText(sample.label(false));
+            } else if (retry) {
+                status.postDelayed(() -> {
+                    if (status.isAttachedToWindow()) sampleHealth(status, node, false);
+                }, 900);
+            } else showLastSample(status, node);
+        }, () -> showLastSample(status, node));
+    }
+
+    private void showLastSample(TextView status, String node) {
+        HealthSample last = healthSamples.get(node);
+        status.setText(last == null ? "Node health unavailable" : last.label(true));
+    }
+
+    private static final class HealthSample {
+        final String summary;
+        final long observedAt;
+
+        HealthSample(JSONObject status) {
+            summary = healthSummary(status);
+            observedAt = SystemClock.elapsedRealtime() - status.optLong("age_ms");
+        }
+
+        String label(boolean stale) {
+            long age = Math.max(0, SystemClock.elapsedRealtime() - observedAt) / 1000;
+            return summary + "\n" + (stale ? "Last known · " : "Sampled ") + age + " s ago";
+        }
     }
 
     private static String healthSummary(JSONObject status) {
