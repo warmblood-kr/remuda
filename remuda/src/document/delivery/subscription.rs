@@ -1,6 +1,5 @@
 //! A view reports successful presentation after its renderer delivers the frame.
 
-use super::trace_request;
 use remuda_core::protocol::{
     BrowserDocumentOutcome as Outcome, BrowserDocumentRequest as DocumentRequest,
 };
@@ -11,6 +10,17 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Receipt = (DocumentRequest, Outcome);
+
+/// Trace one request in an isolated debug build without logging its document or credentials.
+#[doc(hidden)]
+pub fn trace_request(id: &str, event: std::fmt::Arguments<'_>) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("REMUDA_DOCUMENT_TRACE_ID").is_some_and(|selected| selected == id) {
+        eprintln!("document {id}: {event}");
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (id, event);
+}
 
 pub trait DocumentSource: Clone + Send + 'static {
     type Document: Send + 'static;

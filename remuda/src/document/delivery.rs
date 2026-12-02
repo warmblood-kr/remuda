@@ -3,7 +3,7 @@
 mod subscription;
 pub mod wire;
 
-pub use subscription::{subscribe, DocumentSource, Receipt};
+pub use subscription::{subscribe, trace_request, DocumentSource, Receipt};
 
 pub use remuda_core::protocol::{BrowserDocumentOrigin, BrowserDocumentOutcome as Outcome};
 use std::collections::{HashMap, VecDeque};
@@ -16,17 +16,6 @@ const MAX_RESULTS: usize = 64;
 const MAX_SUBSCRIBERS: usize = 16;
 
 pub use remuda_core::protocol::BrowserDocumentRequest as DocumentRequest;
-
-/// Trace one request in an isolated debug build without logging its document or credentials.
-#[doc(hidden)]
-pub fn trace_request(id: &str, event: std::fmt::Arguments<'_>) {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("REMUDA_DOCUMENT_TRACE_ID").is_some_and(|selected| selected == id) {
-        eprintln!("document {id}: {event}");
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = (id, event);
-}
 
 pub(crate) fn valid_id(value: &str) -> bool {
     (1..=128).contains(&value.len())

@@ -703,11 +703,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
             .spawn()
             .unwrap(),
     );
-    eprintln!(
-        "isolated native Browser pid={} log={}",
-        process.0.id(),
-        log.display()
-    );
+    eprintln!("isolated native Browser pid={} log={log:?}", process.0.id());
     for &(id, uri) in documents {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
