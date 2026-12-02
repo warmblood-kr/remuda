@@ -1,6 +1,7 @@
 //! The conversation view of the current workspace selection.
 
 pub(super) mod inbox;
+mod links;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +40,7 @@ struct Conversation {
     page: Option<Page>,
     cursors: Vec<Option<u64>>,
     opened: Option<Message>,
+    opened_links: Vec<String>,
     reply_to: Option<Message>,
     next_refresh: Instant,
     notice: Option<String>,
@@ -92,6 +94,7 @@ impl WorkspaceConversation {
                 page: None,
                 cursors: vec![None],
                 opened: None,
+                opened_links: Vec::new(),
                 reply_to: None,
                 next_refresh: Instant::now(),
                 notice: None,
@@ -182,6 +185,7 @@ impl Conversation {
                 }) {
                     row.is_read = message.is_read;
                 }
+                self.opened_links = links::document_links(&message.text);
                 self.opened = Some(message);
             }
             Ok(inbox::Reply::Sent) => {
@@ -326,7 +330,12 @@ impl LocalGui {
             })
             .when_some(state, |pane, state| {
                 pane.child(conversation_toolbar(state, busy || !current, cx))
-                    .child(conversation_messages(state, busy || !current, cx))
+                    .child(conversation_messages(
+                        state,
+                        busy || !current,
+                        self.documents.is_some(),
+                        cx,
+                    ))
                     .when_some(state.reply_to.as_ref(), |pane, parent| {
                         pane.child(
                             div()
@@ -400,6 +409,9 @@ impl LocalGui {
                                     .flex_1()
                                     .min_w_0()
                                     .bg(rgb(theme().input))
+                                    .on_click(cx.listener(|gui, _, window, _| {
+                                        gui.platform.request_keyboard(window);
+                                    }))
                                     .child(Textarea::new(&state.editor)),
                             )
                             .child(
@@ -475,6 +487,7 @@ fn conversation_toolbar(
 fn conversation_messages(
     state: &Conversation,
     disabled: bool,
+    has_reader: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let content = div()
@@ -568,6 +581,7 @@ fn conversation_messages(
                                                     state.editor.update(cx, |editor, cx| {
                                                         editor.focus(window, cx)
                                                     });
+                                                    gui.platform.request_keyboard(window);
                                                     cx.notify();
                                                 }
                                             })),
@@ -576,7 +590,10 @@ fn conversation_messages(
                             ),
                     )
                     .when_some(opened, |row, message| {
-                        row.child(
+                        row.when(has_reader && !state.opened_links.is_empty(), |row| {
+                            row.child(document_links(&state.opened_links, cx))
+                        })
+                        .child(
                             div()
                                 .min_w_0()
                                 .text_sm()
@@ -587,4 +604,32 @@ fn conversation_messages(
             }))
         });
     crate::widgets::scroll_area(&state.scroll, ScrollbarMode::Scrolling, theme(), content)
+}
+
+fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_2()
+        .children(uris.iter().enumerate().map(|(index, uri)| {
+            let uri = uri.clone();
+            let name = uri.rsplit('/').next().unwrap_or_default();
+            action_button(
+                format!("conversation-document-{index}"),
+                format!("Open {name}"),
+                false,
+            )
+            .text_color(rgb(theme().link))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(documents) = &this.documents {
+                    if this.phone.compact(window) {
+                        window.dismiss_virtual_keyboard();
+                    }
+                    documents.update(cx, |reader, cx| {
+                        reader.open_drive_link(&uri);
+                        cx.notify();
+                    });
+                }
+            }))
+        }))
 }

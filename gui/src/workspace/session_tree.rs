@@ -1765,7 +1765,7 @@ fn tab(
         .child(text)
 }
 
-pub(super) fn action_button(id: impl Into<SharedString>, text: &'static str, emphasized: bool) -> Button {
+pub(super) fn action_button(id: impl Into<SharedString>, text: impl Into<SharedString>, emphasized: bool) -> Button {
     let id = id.into();
     Button::new(id.clone())
         .debug_selector(move || id.to_string())
@@ -1787,7 +1787,7 @@ pub(super) fn action_button(id: impl Into<SharedString>, text: &'static str, emp
             d.bg(rgb(theme().control_hover))
                 .text_color(rgb(theme().on_control))
         })
-        .child(text)
+        .child(text.into())
 }
 
 fn sidebar_toggle(id: &'static str, text: &'static str, pressed: bool) -> Toggle {

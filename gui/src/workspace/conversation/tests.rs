@@ -345,3 +345,237 @@ fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppConte
     assert!(cx.debug_bounds("preview").is_none());
     assert!(cx.debug_bounds("conversation-pane").is_some());
 }
+
+/// The inbox connection is a stand-in. VFS reading and the shared Browser are real.
+#[gpui::test]
+#[ignore = "requires an isolated VFS cluster state"]
+fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppContext) {
+    use crate::{
+        platform::WorkspacePlatform,
+        workspace::{
+            catalog::{DisconnectedCatalog, PeerSessions},
+            node_operations::{NodeOperations, NodeTarget},
+            phone::PhoneNavigation,
+            Peer,
+        },
+    };
+    use remuda_core::protocol::NodeMetrics;
+
+    struct PhoneInbox(Arc<Mutex<Vec<(Selection, InboxOp)>>>);
+
+    impl Inbox for PhoneInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, selection: &Selection, request: InboxOp) -> io::Result<Response> {
+            let mut requests = self.0.lock().unwrap();
+            let sent = requests
+                .iter()
+                .any(|(_, op)| matches!(op, InboxOp::Send { .. }));
+            let mut message = json!({
+                "message_id": "peer-answer",
+                "thread_id": "thread-root",
+                "in_reply_to": "thread-root",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Re: Design",
+                "created_at": "2026-12-02 20:00:00",
+                "text": format!("See [the plan](remuda:///phone/plan.md).\n{}", "Detail\n".repeat(100)),
+                "is_read": false,
+            });
+            let reply = match &request {
+                InboxOp::List { .. } if sent => json!({ "messages": [message] }),
+                InboxOp::List { .. } => json!({ "messages": [] }),
+                InboxOp::Open { .. } => {
+                    message["is_read"] = json!(true);
+                    message
+                }
+                _ => json!({ "message_id": "thread-root" }),
+            };
+            requests.push((selection.clone(), request));
+            Ok(Response::Value(reply.to_string()))
+        }
+    }
+
+    struct NodeSample;
+    impl NodeOperations for NodeSample {
+        fn can_force_close(&self, _: &NodeTarget) -> bool {
+            false
+        }
+        fn force_close(&self, _: NodeTarget, _: String, _: String) -> io::Result<Response> {
+            unreachable!("acceptance fixture only reads node status")
+        }
+        fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>> {
+            assert!(target == NodeTarget::Peer("peer-node".into()));
+            Ok(Some(NodeMetrics {
+                age_ms: 0,
+                cpu_percent: Some(17),
+                memory: None,
+                system_disk: None,
+                daemon_version: Some("test-paired-daemon".into()),
+                cli_version: Some("test-cli".into()),
+                host_inventory_in_temp: None,
+                host_sockets_in_temp: None,
+            }))
+        }
+    }
+
+    assert!(std::env::var_os("REMUDA_GUI_PHONE_ACCEPTANCE").is_some());
+    remuda::drive::store::VfsStore::open_default()
+        .unwrap()
+        .put(
+            "phone/plan.md",
+            b"# Shared plan\n\nDecisions for the next run.",
+            1,
+            "fixture",
+        )
+        .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut gui = LocalGui::with_platform(WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        }));
+        gui.catalog = Box::new(DisconnectedCatalog);
+        gui.phone = PhoneNavigation::paired();
+        gui.node_operations = Some(Arc::new(NodeSample));
+        gui.conversation = WorkspaceConversation::with_inbox(PhoneInbox(Arc::clone(&requests)));
+        let focus = cx.focus_handle();
+        gui.live_focus = Some(focus.clone());
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        let session = |id: &str| Session {
+            name: "worker".into(),
+            instance_id: Some(id.into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        gui.catalog_state
+            .sessions
+            .replace(vec![session("local-instance")]);
+        gui.catalog_state.peers = vec![Peer {
+            fingerprint: "peer-node".into(),
+            label: "Peer node".into(),
+            admitted: true,
+        }];
+        let mut peer = PeerSessions::default();
+        peer.observe_rows(Ok::<_, ()>(vec![session("remote-instance")]))
+            .unwrap();
+        peer.status.state = crate::workspace::cluster_status::Reachability::Reachable;
+        gui.catalog_state
+            .remote_sessions
+            .insert("peer-node".into(), peer);
+        gui.catalog_state.pause_peer_worker();
+        gui.preview_refresh.select(&Selection {
+            peer: None,
+            name: "unused".into(),
+            instance: "unused".into(),
+        });
+        gui.preview_refresh.start_now().unwrap();
+        gui.preview_refresh.invalidate();
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    assert!(cx.debug_bounds("session-sidebar").is_some());
+    click(cx, "node-peer-0");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert!(cx.debug_bounds("selected-node-status").is_some());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !view.read_with(cx, |gui, _| {
+        gui.selected_node_status
+            .details_for(&NodeTarget::Peer("peer-node".into()))
+            .version_lines()
+            .iter()
+            .any(|line| line.contains("test-paired-daemon"))
+    }) {
+        assert!(Instant::now() < deadline, "node sample did not arrive");
+        view.update_in(cx, |gui, window, cx| gui.tick(window, cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    click(cx, "session-drawer-toggle");
+    assert!(cx.debug_bounds("session-0").is_some());
+    click(cx, "peer-session-0-0");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    assert!(cx.debug_bounds("preview").is_none());
+    wait_for(&view, cx, |gui| state(gui).page.is_some());
+    set_draft(&view, cx, "Create a plan");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .page
+            .as_ref()
+            .is_some_and(|page| !page.messages.is_empty())
+    });
+    click(cx, "conversation-open-peer-answer");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .opened
+            .as_ref()
+            .is_some_and(|message| message.is_read)
+    });
+    click(cx, "conversation-reply");
+    set_draft(&view, cx, "Proceed with the plan");
+    let position = view.update(cx, |gui, _| {
+        state(gui).scroll.set_offset(gpui::point(px(0.), px(-12.)));
+        state(gui).scroll.offset()
+    });
+    assert!(position.y < px(0.));
+    click(cx, "conversation-document-0");
+    wait_for_layout(&view, cx, "browser-document-body");
+    click(cx, "local-conversation-tab");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Proceed with the plan"
+        );
+        assert_eq!(state(gui).scroll.offset(), position);
+        assert_eq!(
+            state(gui).opened.as_ref().unwrap().message_id,
+            "peer-answer"
+        );
+    });
+
+    click(cx, "session-drawer-toggle");
+    click(cx, "local-drive-tab");
+    wait_for_layout(&view, cx, "drive:remuda:///phone");
+    click(cx, "drive:remuda:///phone");
+    wait_for_layout(&view, cx, "drive:remuda:///phone/plan.md");
+    click(cx, "drive:remuda:///phone/plan.md");
+    wait_for_layout(&view, cx, "browser-document-body");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    click(cx, "local-conversation-tab");
+
+    click(cx, "local-terminal-tab");
+    assert!(cx.debug_bounds("preview").is_some());
+    click(cx, "local-conversation-tab");
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Message sent")
+    });
+    let requests = requests.lock().unwrap();
+    assert!(requests.iter().all(|(selection, _)| {
+        selection.peer.as_deref() == Some("peer-node") && selection.instance == "remote-instance"
+    }));
+    assert!(requests.iter().any(|(_, command)| matches!(command, InboxOp::Reply {
+        instance_id, message_id, text, ..
+    } if instance_id == "remote-instance" && message_id == "peer-answer" && text == "Proceed with the plan")));
+}
+
+fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector: &'static str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.debug_bounds(selector).is_none() {
+        assert!(Instant::now() < deadline, "missing {selector}");
+        view.update_in(cx, |gui, window, cx| {
+            gui.tick(window, cx);
+            cx.notify();
+        });
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
