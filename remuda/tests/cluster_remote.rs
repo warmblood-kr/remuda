@@ -3658,6 +3658,7 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
     );
     let source = fixture.home.fingerprint();
     let operation = InboxOp::List {
+        node: None,
         session: "butler".into(),
         instance_id: "exact-instance".into(),
         after_seq: Some(7),
@@ -3711,6 +3712,7 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
         .inbox_request(
             &source,
             &InboxOp::List {
+                node: None,
                 session: "butler".into(),
                 instance_id: "exact-instance".into(),
                 after_seq: Some(8),
@@ -3840,6 +3842,7 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
         .instance_id
         .unwrap();
     let operation = |text: &str| InboxOp::Send {
+        node: None,
         session: "butler".into(),
         instance_id: instance.clone(),
         text: text.into(),
@@ -3922,6 +3925,7 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
     assert_eq!(opened["text"], "paired reply");
     assert_eq!(opened["is_read"], true);
     let follow_up = InboxOp::Reply {
+        node: None,
         session: "butler".into(),
         instance_id: instance.clone(),
         message_id: reply_id.into(),
@@ -3938,6 +3942,7 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
     let follow_up = json(first);
     assert!(follow_up["message_id"].is_string());
     let list = InboxOp::List {
+        node: None,
         session: "butler".into(),
         instance_id: instance,
         after_seq: None,
@@ -7191,6 +7196,7 @@ fn workspace_inbox_local_ipc_passes_typed_data_to_the_daemon_hook() {
         remuda::connection::local::request(
             &socket,
             &Request::LocalOperatorInbox(InboxOp::Send {
+                node: None,
                 session: "worker".into(),
                 instance_id: "test-instance".into(),
                 text: text.to_owned(),
@@ -7327,6 +7333,7 @@ fn local_operator_and_registered_session_share_a_durable_mail_thread() {
         serde_json::from_str::<serde_json::Value>(&value).unwrap()
     };
     let sent = json(request(InboxOp::Send {
+        node: None,
         session: "butler".into(),
         instance_id: instance.clone(),
         text: request_text.into(),
@@ -7369,6 +7376,7 @@ fn local_operator_and_registered_session_share_a_durable_mail_thread() {
 
     let conversation = |instance_id| {
         request(InboxOp::List {
+            node: None,
             session: "butler".into(),
             instance_id,
             after_seq: None,
@@ -7399,6 +7407,7 @@ fn local_operator_and_registered_session_share_a_durable_mail_thread() {
     assert_eq!(read["is_read"], true);
     let follow_up = |instance_id| {
         request(InboxOp::Reply {
+            node: None,
             session: "butler".into(),
             instance_id,
             message_id: reply_id.into(),

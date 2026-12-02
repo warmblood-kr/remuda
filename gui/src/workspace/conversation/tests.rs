@@ -195,7 +195,7 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
         .filter(|op| matches!(op, InboxOp::Reply { .. }))
         .collect::<Vec<_>>();
     assert!(matches!(replies.as_slice(), [InboxOp::Reply {
-        session, instance_id, message_id, text
+        session, instance_id, message_id, text, node: None
     }] if session == "agent" && instance_id == "instance-one" && message_id == "incoming" && text == "답장 draft"));
 }
 
@@ -564,8 +564,8 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         selection.peer.as_deref() == Some("peer-node") && selection.instance == "remote-instance"
     }));
     assert!(requests.iter().any(|(_, command)| matches!(command, InboxOp::Reply {
-        instance_id, message_id, text, ..
-    } if instance_id == "remote-instance" && message_id == "peer-answer" && text == "Proceed with the plan")));
+        instance_id, message_id, text, node, ..
+    } if node.as_deref() == Some("peer-node") && instance_id == "remote-instance" && message_id == "peer-answer" && text == "Proceed with the plan")));
 }
 
 fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector: &'static str) {

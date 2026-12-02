@@ -9,11 +9,15 @@ pub enum InboxOp {
         session: String,
         instance_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
     },
     Send {
         session: String,
         instance_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         subject: Option<String>,
@@ -24,6 +28,8 @@ pub enum InboxOp {
     Reply {
         session: String,
         instance_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
         message_id: String,
         text: String,
     },

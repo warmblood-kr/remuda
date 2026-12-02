@@ -11,13 +11,17 @@ use std::{io, time::Duration};
 pub(in crate::workspace) trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
     fn request(&self, selection: &Selection, command: InboxOp) -> io::Result<Response>;
+
+    fn remote_node<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
+        selection.peer.as_deref()
+    }
 }
 
 pub(super) struct NativeInbox;
 
 impl Inbox for NativeInbox {
-    fn supports(&self, selection: &Selection) -> bool {
-        selection.peer.is_none()
+    fn supports(&self, _: &Selection) -> bool {
+        true
     }
 
     fn request(&self, _: &Selection, command: InboxOp) -> io::Result<Response> {
@@ -37,7 +41,14 @@ pub(in crate::workspace) struct PairedInbox(
 #[cfg(target_os = "ios")]
 impl Inbox for PairedInbox {
     fn supports(&self, selection: &Selection) -> bool {
-        selection.peer.as_deref() == Some(self.0.inbox_home())
+        selection.peer.is_some()
+    }
+
+    fn remote_node<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
+        selection
+            .peer
+            .as_deref()
+            .filter(|node| *node != self.0.inbox_home())
     }
 
     fn request(&self, _: &Selection, command: InboxOp) -> io::Result<Response> {
@@ -108,7 +119,7 @@ impl Message {
 pub(super) enum Reply {
     Page(Page),
     Opened(Message),
-    Sent,
+    Sent { queued: bool },
 }
 
 pub(super) struct Failure {
@@ -144,10 +155,12 @@ impl Request {
     ) -> Result<Reply, Failure> {
         let session = &selection.name;
         let instance = &selection.instance;
+        let node = inbox.remote_node(selection).map(str::to_owned);
         let command = match self {
             Self::Page(after_seq, _) => InboxOp::List {
                 session: session.clone(),
                 instance_id: instance.clone(),
+                node,
                 after_seq: *after_seq,
             },
             Self::Open(message_id) => InboxOp::Open {
@@ -159,6 +172,7 @@ impl Request {
             } => InboxOp::Send {
                 session: session.clone(),
                 instance_id: instance.clone(),
+                node,
                 text: text.clone(),
                 subject: None,
             },
@@ -168,6 +182,7 @@ impl Request {
             } => InboxOp::Reply {
                 session: session.clone(),
                 instance_id: instance.clone(),
+                node,
                 message_id: parent.clone(),
                 text: text.clone(),
             },
@@ -199,6 +214,7 @@ impl Request {
         #[derive(Deserialize)]
         struct Sent {
             message_id: String,
+            delivery: Option<String>,
         }
         match self {
             Self::Page(_, _) => serde_json::from_str(json).ok().map(Reply::Page),
@@ -209,7 +225,9 @@ impl Request {
             Self::Send { .. } => serde_json::from_str::<Sent>(json)
                 .ok()
                 .filter(|receipt| !receipt.message_id.is_empty())
-                .map(|_| Reply::Sent),
+                .map(|receipt| Reply::Sent {
+                    queued: receipt.delivery.as_deref() == Some("queued"),
+                }),
         }
     }
 }

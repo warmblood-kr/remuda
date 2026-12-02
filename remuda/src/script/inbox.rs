@@ -9,25 +9,37 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid_identity = |value: &str| {
         !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
     };
-    let valid_target =
-        |session: &str, instance_id: &str| valid_identity(session) && valid_identity(instance_id);
+    let valid_target = |session: &str, instance_id: &str, node: Option<&str>| {
+        valid_identity(session)
+            && valid_identity(instance_id)
+            && node.is_none_or(|node| {
+                node.strip_prefix("SHA256:").is_some_and(|suffix| {
+                    suffix.len() == 43
+                        && suffix
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+                })
+            })
+    };
     let valid_body = |text: &str| !text.trim().is_empty() && text.len() <= BODY_LIMIT;
     let valid = match operation {
         InboxOp::List {
             session,
             instance_id,
+            node,
             after_seq,
         } => {
-            valid_target(session, instance_id)
+            valid_target(session, instance_id, node.as_deref())
                 && after_seq.is_none_or(|cursor| i64::try_from(cursor).is_ok())
         }
         InboxOp::Send {
             session,
             instance_id,
+            node,
             text,
             subject,
         } => {
-            valid_target(session, instance_id)
+            valid_target(session, instance_id, node.as_deref())
                 && valid_body(text)
                 && subject.as_deref().is_none_or(|subject| {
                     !subject.is_empty()
@@ -39,9 +51,14 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
         InboxOp::Reply {
             session,
             instance_id,
+            node,
             message_id,
             text,
-        } => valid_target(session, instance_id) && valid_identity(message_id) && valid_body(text),
+        } => {
+            valid_target(session, instance_id, node.as_deref())
+                && valid_identity(message_id)
+                && valid_body(text)
+        }
     };
     if valid {
         Ok(())

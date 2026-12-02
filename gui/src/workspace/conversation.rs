@@ -188,7 +188,7 @@ impl Conversation {
                 self.opened_links = links::document_links(&message.text);
                 self.opened = Some(message);
             }
-            Ok(inbox::Reply::Sent) => {
+            Ok(inbox::Reply::Sent { queued }) => {
                 if let Request::Send { text, .. } = request {
                     self.editor.update(cx, |editor, cx| {
                         if editor.value().as_ref() == text
@@ -199,7 +199,11 @@ impl Conversation {
                     });
                 }
                 self.reply_to = None;
-                self.notice = Some("Message sent".into());
+                self.notice = Some(if queued {
+                    "Message queued for delivery".into()
+                } else {
+                    "Message sent".into()
+                });
                 self.next_refresh = Instant::now();
             }
             Err(error) => {
