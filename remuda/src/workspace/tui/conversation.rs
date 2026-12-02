@@ -175,7 +175,7 @@ impl Conversation {
                 }) {
                     row.is_read = message.is_read;
                 }
-                self.opened = Some(message);
+                self.opened = Some(*message);
                 self.scroll = 0;
                 self.mode = Mode::Reading;
             }

@@ -210,7 +210,7 @@ impl Conversation {
                     row.is_read = message.is_read;
                 }
                 self.timeline.opened_links = remuda::document::links::in_message(&message.text);
-                self.timeline.opened = Some(message);
+                self.timeline.opened = Some(*message);
             }
             Ok(inbox::Reply::Sent { queued }) => {
                 if let Some(text) = request.sent_text() {

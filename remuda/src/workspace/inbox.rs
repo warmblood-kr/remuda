@@ -180,7 +180,7 @@ impl Message {
 
 pub enum Reply {
     Page(Page),
-    Opened(Message),
+    Opened(Box<Message>),
     Sent { queued: bool },
 }
 
@@ -345,7 +345,7 @@ impl Request {
             Self::Page(_, _) | Self::Thread { .. } => {
                 serde_json::from_str(json).ok().map(Reply::Page)
             }
-            Self::Open(id) => serde_json::from_str::<Message>(json)
+            Self::Open(id) => serde_json::from_str::<Box<Message>>(json)
                 .ok()
                 .filter(|message| &message.message_id == id)
                 .map(Reply::Opened),
