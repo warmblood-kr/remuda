@@ -455,9 +455,12 @@ impl LocalGui {
                     .rev()
                     .find(|message| message.receipt_of.is_none())
             });
-            if state.reply_to.as_ref().zip(latest).is_some_and(|(reply, latest)| {
-                reply.message_id == latest.message_id
-            }) {
+            if state
+                .reply_to
+                .as_ref()
+                .zip(latest)
+                .is_some_and(|(reply, latest)| reply.message_id == latest.message_id)
+            {
                 state.timeline.scroll.scroll_to_bottom();
             }
         }
@@ -703,11 +706,7 @@ impl LocalGui {
                         .gap_4()
                         .child(main)
                         .when(use_rail && in_thread && !archive, |layout| {
-                            layout.child(presentation::context_panel(
-                                state,
-                                busy || !current,
-                                cx,
-                            ))
+                            layout.child(presentation::context_panel(state, busy || !current, cx))
                         }),
                 )
             })
@@ -846,7 +845,9 @@ fn conversation_messages(
                                             .gap_2()
                                             .text_xs()
                                             .text_color(rgb(theme().muted))
-                                            .child(div().truncate().child(message.from.alias.clone()))
+                                            .child(
+                                                div().truncate().child(message.from.alias.clone()),
+                                            )
                                             .child(presentation::meta_label(
                                                 &message.message_id,
                                                 message.created_at.clone(),
@@ -854,28 +855,25 @@ fn conversation_messages(
                                             ))
                                             .when(!message.is_read, |metadata| {
                                                 metadata.child(presentation::unread_dot(
-                                                    format!("archive-unread-{}", message.message_id),
+                                                    format!(
+                                                        "archive-unread-{}",
+                                                        message.message_id
+                                                    ),
                                                     "Unread message".into(),
                                                 ))
                                             }),
                                     ),
                             )
                             .child(
-                                action_button(
-                                    format!("conversation-open-{id}"),
-                                    "Open",
-                                    false,
-                                )
-                                .disabled(disabled)
-                                .on_click(cx.listener(
-                                    move |gui, _, window, cx| {
+                                action_button(format!("conversation-open-{id}"), "Open", false)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |gui, _, window, cx| {
                                         gui.conversation_action(
                                             Request::Open(id.clone()),
                                             window,
                                             cx,
                                         )
-                                    },
-                                )),
+                                    })),
                             )
                             .when_some(
                                 opened.filter(|message| can_reply && message.can_reply()),

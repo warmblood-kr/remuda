@@ -796,7 +796,12 @@ impl Browser {
                         cx.notify();
                         break;
                     }
-                    Err(error) if matches!(drive.last_action, Some(DriveAction::Open(_) | DriveAction::OpenFile(..))) => {
+                    Err(error)
+                        if matches!(
+                            drive.last_action,
+                            Some(DriveAction::Open(_) | DriveAction::OpenFile(..))
+                        ) =>
+                    {
                         self.link_error = Some(error);
                         self.active = Content::Document;
                         self.maximized = None;

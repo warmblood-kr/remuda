@@ -5,9 +5,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod invitation;
 #[cfg(target_os = "macos")]
 mod macos;
-mod invitation;
 mod picker;
 #[cfg(windows)]
 mod windows;

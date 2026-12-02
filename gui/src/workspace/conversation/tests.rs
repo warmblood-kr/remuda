@@ -417,7 +417,10 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             message.is_read && message.text.contains("registered session answer")
         })
     });
-    click(cx, Box::leak(format!("thread-reply-{reply}").into_boxed_str()));
+    click(
+        cx,
+        Box::leak(format!("thread-reply-{reply}").into_boxed_str()),
+    );
     set_draft(&view, cx, "확인했습니다");
     click(cx, "session-mode-terminal");
     assert!(cx.debug_bounds("line-composer").is_some());

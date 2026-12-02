@@ -30,7 +30,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-
 const KEYCHAIN_SERVICE: &str = "dev.remuda.ipad-local.client-key";
 const PROFILES_ACCOUNT: &str = "cluster-profiles-v1";
 const ITEM_NOT_FOUND: i32 = -25300;

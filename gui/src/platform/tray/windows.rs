@@ -167,7 +167,12 @@ unsafe fn show_menu(window: HWND) {
         let mut cursor = POINT::default();
         if AppendMenuW(menu, MF_STRING, OPEN_REMUDA, w!("Open Remuda")) != 0
             && AppendMenuW(menu, MF_STRING, OPEN_BROWSER, w!("Open Browser…")) != 0
-            && AppendMenuW(menu, MF_STRING, INVITE_BROWSER, w!("Invite Remuda Browser…")) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                INVITE_BROWSER,
+                w!("Invite Remuda Browser…"),
+            ) != 0
             && AppendMenuW(menu, MF_STRING, UPGRADE_REMUDA, w!("Upgrade Remuda")) != 0
             && AppendMenuW(menu, MF_STRING, ABOUT_REMUDA, w!("About Remuda")) != 0
             && AppendMenuW(menu, MF_STRING, QUIT_TRAY, w!("Quit Tray")) != 0
