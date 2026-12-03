@@ -2832,8 +2832,8 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             cx.set_reduce_motion(true);
             let platform = WorkspacePlatform::touch(|window| Bounds {
-                origin: gpui::point(px(0.), px(20.)),
-                size: gpui::size(window.viewport_size().width, px(200.)),
+                origin: gpui::point(px(14.), px(20.)),
+                size: gpui::size(window.viewport_size().width - px(28.), px(200.)),
             });
             let mut gui = LocalGui::with_platform(platform);
             gui.catalog_state.sessions.replace(vec![row("agent")]);
@@ -2860,6 +2860,16 @@ mod tests {
         assert!(cx.debug_bounds("send-terminal-line").is_some());
         assert!(cx.debug_bounds("tree-find").is_none());
         assert!(cx.debug_bounds("session-sidebar").is_none());
+        cx.simulate_resize(gpui::size(px(402.), px(874.)));
+        let toggle = cx.debug_bounds("session-drawer-toggle").unwrap();
+        assert!(toggle.left() >= px(14.) && toggle.top() >= px(20.));
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        let overlay = cx.debug_bounds("session-sidebar").unwrap();
+        assert_eq!(overlay.left(), px(14.));
+        assert_eq!(overlay.top(), px(20.));
+        assert_eq!(overlay.right(), px(388.));
+        let close = cx.debug_bounds("session-drawer-close").unwrap();
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
         cx.simulate_resize(gpui::size(px(1000.), px(620.)));
         let toggle = cx.debug_bounds("session-drawer-toggle").unwrap();
         cx.simulate_click(toggle.center(), gpui::Modifiers::none());

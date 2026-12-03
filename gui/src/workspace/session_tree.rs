@@ -137,7 +137,8 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 
 impl LocalGui {
     pub(super) fn close_sidebar_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placement = SidebarPlacement::for_width(f32::from(window.viewport_size().width));
+        let placement =
+            SidebarPlacement::for_width(f32::from(self.platform.viewport(window).size.width));
         if placement != SidebarPlacement::Docked
             && self.sidebar.visible(placement, self.platform.mobile)
         {
@@ -1057,7 +1058,11 @@ impl Render for LocalGui {
             .clone();
         let viewport = window.viewport_size();
         let visible = self.platform.viewport(window);
-        let width = f32::from(viewport.width);
+        let width = f32::from(visible.size.width);
+        let top = visible.top();
+        let bottom = viewport.height - visible.bottom();
+        let left = visible.left();
+        let right = viewport.width - visible.right();
         let placement = SidebarPlacement::for_width(width);
         let drawer_open = self.sidebar.visible(placement, self.platform.mobile);
         let frame = self
@@ -1361,17 +1366,12 @@ impl Render for LocalGui {
                     .child(tree)
                     .into_any_element();
             }
-            let (top, bottom) = if self.platform.inset_workspace {
-                (visible.origin.y, viewport.height - visible.bottom())
-            } else {
-                (px(0.), px(0.))
-            };
             gpui::deferred(
                 div()
                     .id("workspace-sidebar-overlay")
                     .absolute()
-                    .left_0()
-                    .right_0()
+                    .left(left)
+                    .right(right)
                     .top(top)
                     .bottom(bottom)
                     .occlude()
@@ -1383,9 +1383,7 @@ impl Render for LocalGui {
         div()
             .size_full()
             .when(self.platform.inset_workspace, |root| {
-                let top = visible.origin.y;
-                let bottom = window.viewport_size().height - visible.bottom();
-                root.pt(top).pb(bottom)
+                root.pt(top).pb(bottom).pl(left).pr(right)
             })
             .flex()
             .relative()

@@ -97,8 +97,8 @@ impl WorkspacePlatform {
     }
 
     #[cfg(target_os = "ios")]
-    pub(crate) fn edge_to_edge(mut self) -> Self {
-        self.inset_workspace = false;
+    pub(crate) fn without_keyboard_inset(mut self) -> Self {
+        self.viewport = crate::platform::ios::viewport::safe_bounds;
         self
     }
 
