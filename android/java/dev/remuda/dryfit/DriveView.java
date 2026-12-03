@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.function.Consumer;
 
 import static dev.remuda.dryfit.WorkspaceStyle.*;
 
@@ -13,37 +15,55 @@ final class DriveView {
 
     DriveView(MainActivity activity) { this.activity = activity; }
 
-    void open(Runnable back) { browse(null, null, "Drive", back); }
+    static final class Folder {
+        static final Folder ROOT = new Folder(null, null, "Drive", null);
+        final String directory, after, title;
+        final Folder parent;
 
-    private void browse(String directory, String after, String title, Runnable back) {
-        Runnable refresh = () -> browse(directory, after, title, back);
-        activity.run("Loading Drive…", () -> (JSONObject) activity.command(new JSONObject()
-                .put("kind", "drive").put("directory", directory).put("after", after)), listing -> {
-            activity.screen(title);
-            LinearLayout toolbar = activity.actions();
-            activity.action(toolbar, "Back", false, back);
-            activity.iconAction(toolbar, "↻", "Refresh Drive", refresh);
+        private Folder(String directory, String after, String title, Folder parent) {
+            this.directory = directory;
+            this.after = after;
+            this.title = title;
+            this.parent = parent;
+        }
+    }
+
+    void browse(LinearLayout rows, Folder folder, Consumer<Folder> navigate, Consumer<String> document) {
+        LinearLayout toolbar = activity.actions(rows);
+        if (folder.parent != null) {
+            activity.iconAction(toolbar, "‹", "Up to " + folder.parent.title,
+                    () -> navigate.accept(folder.parent));
+        }
+        toolbar.addView(text(activity, folder.title, 16, TEXT, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        activity.iconAction(toolbar, "↻", "Refresh Drive", () -> navigate.accept(folder));
+        TextView status = text(activity, "Loading Drive…", 14, MUTED, false);
+        rows.addView(status);
+        activity.background(() -> (JSONObject) activity.command(new JSONObject()
+                .put("kind", "drive").put("directory", folder.directory).put("after", folder.after)), listing -> {
+            if (!rows.isAttachedToWindow()) return;
             JSONArray entries = listing.getJSONArray("entries");
-            if (entries.length() == 0) activity.label("This folder is empty");
+            if (entries.length() == 0) status.setText("This folder is empty");
+            else rows.removeView(status);
             for (int index = 0; index < entries.length(); index++) {
                 JSONObject entry = entries.getJSONObject(index);
                 String name = entry.getString("name");
                 String uri = entry.getString("uri");
                 if (entry.getBoolean("is_directory")) {
-                    activity.action(name + "/", () -> browse(uri, null, name, refresh));
+                    activity.action(rows, name + "/", () ->
+                            navigate.accept(new Folder(uri, null, name, folder)));
                 } else {
-                    activity.action(name, () -> document(uri, "Back to Drive", refresh));
+                    activity.action(rows, name, () -> document.accept(uri));
                 }
             }
             if (!listing.isNull("next")) {
                 String next = listing.getString("next");
-                activity.action("Next page", () -> browse(directory, next, title, refresh));
+                activity.action(rows, "Next page", () ->
+                        navigate.accept(new Folder(folder.directory, next, folder.title, folder)));
             }
         }, () -> {
-            activity.screen(title);
-            activity.action("Back", back);
-            activity.action("Retry Drive", refresh);
-            activity.label("The shared Drive is unavailable. Check the connection and share access.");
+            if (!rows.isAttachedToWindow()) return;
+            status.setText("The shared Drive is unavailable. Check the connection and share access.");
         });
     }
 
@@ -63,7 +83,8 @@ final class DriveView {
             DocumentWebView preview = new DocumentWebView(activity, document,
                     destination -> document(destination, "Back to document",
                             () -> document(uri, backLabel, back)));
-            activity.documentScreen(document.getString("title"), preview);
+            activity.documentScreen(document.getString("title"), preview, back,
+                    () -> document(uri, backLabel, back));
             activity.action(activity.actions(activity.chrome()), backLabel, false, back);
         }, () -> documentUnavailable(uri, backLabel, back, "Could not open this document."));
     }

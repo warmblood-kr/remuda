@@ -930,7 +930,7 @@ fn paired_browser(
     let mut catalog = PairedCatalog::new(connection.clone(), Instant::now());
     let initial = catalog.observe(nodes);
     let mut gui = LocalGui::with_components(
-        crate::platform::WorkspacePlatform::current().edge_to_edge(),
+        crate::platform::WorkspacePlatform::current().without_keyboard_inset(),
         WorkspaceTerminal::paired(connection.clone()),
         Box::new(catalog),
         Some(Arc::new(connection.clone())),
@@ -938,7 +938,6 @@ fn paired_browser(
     gui.conversation = super::conversation::WorkspaceConversation::with_inbox(
         super::conversation::inbox::PairedInbox(connection.clone()),
     );
-    gui.phone = super::phone::PhoneNavigation::paired();
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =
