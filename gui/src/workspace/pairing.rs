@@ -6,7 +6,7 @@ use gpui::{
     Render, ScrollEvent, ScrollSource, StatefulInteractiveElement, Styled, Subscription,
     TextInputAction, TouchPhase, Window, WindowBounds, WindowOptions,
 };
-use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState};
 use remuda::{
     cluster::join_line::validate_endpoint,
     net::{
@@ -974,7 +974,7 @@ fn input_field(id: &'static str, state: &Entity<InputState>) -> impl IntoElement
             input.update(cx, |state, cx| state.focus(window, cx));
             window.request_virtual_keyboard();
         })
-        .child(Input::new(state))
+        .child(crate::widgets::editing::text_field(state, true))
 }
 
 fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {

@@ -1270,6 +1270,7 @@ impl Render for LocalGui {
             .clone();
         let showing_conversation = self.showing_conversation(window);
         let showing_archive = self.conversation.archive_visible;
+        let keyboard_inset = self.platform.editor_keyboard_inset(window, visible);
         let conversation_available = self.conversation.supports(self.selection.as_ref());
         let session_mode =
             (!showing_archive && conversation_available && (workspace_wide || docs.is_none()))
@@ -1734,6 +1735,9 @@ impl Render for LocalGui {
                                         .flex()
                                         .flex_col()
                                         .p_4()
+                                        .when(keyboard_inset > px(0.), |pane| {
+                                            pane.pb(window.rem_size() + keyboard_inset)
+                                        })
                                         .when_some(session_mode, |pane, focus| {
                                             pane.child(
                                                 Tabs::new("session-mode")
