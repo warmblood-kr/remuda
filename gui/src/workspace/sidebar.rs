@@ -47,6 +47,7 @@ pub(super) struct SidebarNavigation {
     open: Option<bool>,
     motion: TransitionState<f32>,
     progress: f32,
+    docked: bool,
     drag: Option<Drag>,
     pub(super) restore_focus: Option<FocusHandle>,
     pub(super) restore_after_exit: Option<(Option<FocusHandle>, FocusHandle)>,
@@ -70,9 +71,6 @@ impl SidebarNavigation {
         window: &mut Window,
         cx: &mut App,
     ) -> SidebarFrame {
-        if placement == SidebarPlacement::Docked {
-            self.cancel_gesture();
-        }
         let open = self.visible(placement, mobile);
         let (target, duration) = self.drag.as_ref().map_or(
             (if open { 1. } else { 0. }, Duration::from_millis(180)),
@@ -91,10 +89,13 @@ impl SidebarNavigation {
         let resting = self.drag.is_none()
             && !matches!(sample.status, MotionStatus::Delayed | MotionStatus::Running);
         let present = open || !resting;
+        // Keep the body at its existing width until docking or undocking is complete.
+        self.docked =
+            placement == SidebarPlacement::Docked && present && (self.docked || (open && resting));
         SidebarFrame {
             progress: sample.value,
             present,
-            docked: present && placement == SidebarPlacement::Docked,
+            docked: self.docked,
         }
     }
 

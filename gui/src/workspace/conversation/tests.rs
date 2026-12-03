@@ -554,6 +554,41 @@ fn edge_swipe_tracks_progress_and_only_commits_when_released(cx: &mut TestAppCon
     advance_sidebar_motion(cx, Duration::from_millis(500));
     assert!(cx.debug_bounds("session-sidebar").is_none());
     assert_eq!(cx.debug_bounds("session-pane"), content);
+
+    cx.simulate_resize(gpui::size(px(1080.), px(780.)));
+    let undocked_content = cx.debug_bounds("session-pane");
+    swipe(cx, BackGesturePhase::Started, 0.);
+    swipe(cx, BackGesturePhase::Progressed, 0.12);
+    let partial = cx
+        .debug_bounds("session-sidebar")
+        .expect("moving tablet sidebar");
+    assert!(partial.left() < px(0.) && partial.right() > px(0.));
+    assert_eq!(cx.debug_bounds("session-pane"), undocked_content);
+    assert!(cx.debug_bounds("sidebar-divider").is_none());
+    swipe(cx, BackGesturePhase::Committed, 0.2);
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("sidebar-divider").is_some());
+    let docked_content = cx.debug_bounds("session-pane");
+    assert_ne!(docked_content, undocked_content);
+
+    let grip = cx.debug_bounds("sidebar-dismiss-grip").unwrap().center();
+    for (phase, offset) in [
+        (gpui::TouchPhase::Started, 0.),
+        (gpui::TouchPhase::Moved, -140.),
+        (gpui::TouchPhase::Ended, -140.),
+    ] {
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(3),
+            phase,
+            position: grip + gpui::point(px(offset), px(0.)),
+            ..Default::default()
+        });
+        advance_sidebar_motion(cx, Duration::ZERO);
+        assert_eq!(cx.debug_bounds("session-pane"), docked_content);
+    }
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert_eq!(cx.debug_bounds("session-pane"), undocked_content);
 }
 
 #[gpui::test]
@@ -590,11 +625,12 @@ fn mobile_sidebar_starts_closed_and_keeps_the_tablet_terminal_default(cx: &mut T
     cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
-    assert!(cx.debug_bounds("sidebar-divider").is_some());
-    let docked_content = cx.debug_bounds("session-pane");
+    assert!(cx.debug_bounds("sidebar-divider").is_none());
+    let opening_content = cx.debug_bounds("session-pane");
     advance_sidebar_motion(cx, Duration::from_millis(90));
-    assert_eq!(cx.debug_bounds("session-pane"), docked_content);
+    assert_eq!(cx.debug_bounds("session-pane"), opening_content);
     advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("sidebar-divider").is_some());
 
     cx.simulate_resize(gpui::size(px(402.), px(874.)));
     let sidebar = cx.debug_bounds("session-sidebar").unwrap();

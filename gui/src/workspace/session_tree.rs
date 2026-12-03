@@ -1067,7 +1067,6 @@ impl Render for LocalGui {
         let docked = frame.docked;
         let overlay = drawer_visible && !docked;
         let edge_swipe = self.platform.mobile
-            && placement != SidebarPlacement::Docked
             && (!drawer_open || self.sidebar.gesture() == Some(SidebarGesture::Open));
         if !drawer_visible {
             if let Some((from, target)) = self.sidebar.restore_after_exit.take() {
@@ -1184,18 +1183,15 @@ impl Render for LocalGui {
             .w(px(panel_width))
             .h_full()
             .occlude()
-            .when(overlay, |tree| {
+            .when(overlay || self.platform.mobile, |tree| {
                 tree.child(
                     div()
                         .flex()
                         .justify_end()
                         .pb_2()
-                        .when(
-                            self.platform.mobile
-                                && drawer_open
-                                && placement != SidebarPlacement::Docked,
-                            |header| header.child(Self::sidebar_dismiss_grip(panel_width, cx)),
-                        )
+                        .when(self.platform.mobile && drawer_open, |header| {
+                            header.child(Self::sidebar_dismiss_grip(panel_width, cx))
+                        })
                         .child(self.sidebar_button(true, true, cx)),
                 )
             })

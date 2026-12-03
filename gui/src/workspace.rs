@@ -2830,6 +2830,7 @@ mod tests {
     #[gpui::test]
     fn workspace_touch_profile_controls_composer_and_divider(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.set_reduce_motion(true);
             let platform = WorkspacePlatform::touch(|window| Bounds {
                 origin: gpui::point(px(0.), px(20.)),
                 size: gpui::size(window.viewport_size().width, px(200.)),
