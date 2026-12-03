@@ -139,7 +139,7 @@ enum FileLinkOrigin {
 enum DriveAction {
     List(Option<String>),
     More(Option<String>, String),
-    Open(String),
+    Open { uri: String, from_sidebar: bool },
     OpenFile(url::Url, FileLinkOrigin),
     Refresh(Vec<RefreshDirectory>),
 }
@@ -188,7 +188,7 @@ impl Drive {
                         })
                         .map(DriveResult::Refreshed)
                     }
-                    DriveAction::Open(uri) => {
+                    DriveAction::Open { uri, .. } => {
                         read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
                     }
                     DriveAction::OpenFile(url, origin) => {
@@ -705,7 +705,9 @@ impl Browser {
         f32::from(window.viewport_size().width) >= SPLIT_WIDTH
     }
 
-    pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reports a completed user open from the Drive navigation.
+    pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut opened_from_drive = false;
         #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
         if let Some(intent) = self
             .document_tab()
@@ -807,7 +809,13 @@ impl Browser {
                         }
                     }
                     Ok(DriveResult::Document(document)) => {
-                        drive.last_action = None;
+                        opened_from_drive = matches!(
+                            drive.last_action.take(),
+                            Some(DriveAction::Open {
+                                from_sidebar: true,
+                                ..
+                            })
+                        );
                         let drive_had_focus = self.drive_focus.is_focused(window);
                         self.open_document(document, true, window, cx);
                         if self.maximized == Some(Content::Terminal) {
@@ -822,7 +830,7 @@ impl Browser {
                     Err(error)
                         if matches!(
                             drive.last_action,
-                            Some(DriveAction::Open(_) | DriveAction::OpenFile(..))
+                            Some(DriveAction::Open { .. } | DriveAction::OpenFile(..))
                         ) =>
                     {
                         self.link_error = Some(error);
@@ -851,6 +859,7 @@ impl Browser {
         if Self::wide(window) || self.active == Content::Terminal {
             self.refresh_terminal(cx);
         }
+        opened_from_drive
     }
 
     fn open_document(
@@ -1065,7 +1074,7 @@ impl Browser {
             None => "This connection cannot read Drive documents.",
             Some(drive) if drive.pending => "A document is already loading. Try again.",
             Some(_) => {
-                self.visit(uri.to_owned(), false);
+                self.visit(uri.to_owned(), false, false);
                 return;
             }
         };
@@ -1075,7 +1084,7 @@ impl Browser {
         self.split = false;
     }
 
-    fn visit(&mut self, uri: String, directory: bool) {
+    fn visit(&mut self, uri: String, directory: bool, from_sidebar: bool) {
         if let Some(drive) = &mut self.drive {
             drive.selected = Some(uri.clone());
             if directory {
@@ -1090,7 +1099,7 @@ impl Browser {
                     }
                 }
             } else if !drive.pending {
-                drive.send(DriveAction::Open(uri));
+                drive.send(DriveAction::Open { uri, from_sidebar });
             }
         }
     }
@@ -1136,13 +1145,13 @@ impl Browser {
                             }
                         }
                     } else {
-                        self.visit(entry.uri.clone(), true);
+                        self.visit(entry.uri.clone(), true, true);
                     }
                 }
             }
             "enter" => {
                 let entry = &rows[current].2;
-                self.visit(entry.uri.clone(), entry.is_directory);
+                self.visit(entry.uri.clone(), entry.is_directory, true);
             }
             _ => return,
         }
@@ -1298,7 +1307,7 @@ impl Browser {
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.drive_focus.focus(window, cx);
-                        this.visit(uri.clone(), directory);
+                        this.visit(uri.clone(), directory, true);
                         cx.notify();
                     }))
             }))
@@ -1917,7 +1926,7 @@ impl Browser {
                     return;
                 }
                 let _ = view.update(app, |this, cx| {
-                    this.visit(format!("remuda:///{path}"), false);
+                    this.visit(format!("remuda:///{path}"), false, false);
                     cx.notify();
                 });
             },
@@ -3141,7 +3150,7 @@ mod tests {
             .unwrap();
         view.update_in(cx, |browser, window, cx| {
             browser.last_input = Some(Instant::now());
-            browser.tick(window, cx);
+            assert!(!browser.tick(window, cx));
             assert!(browser.active == Content::Terminal);
             let tab = browser.document_tab().unwrap();
             assert_eq!(tab.pending_presentation, Some(request.clone()));
@@ -3179,12 +3188,13 @@ mod tests {
         cx.simulate_click(link.center(), gpui::Modifiers::none());
         view.update_in(cx, |browser, window, cx| {
             let (id, action) = drive_commands.try_recv().unwrap();
-            assert!(matches!(action, DriveAction::Open(ref uri) if uri == &request.uri));
+            assert!(matches!(action,
+                DriveAction::Open { ref uri, from_sidebar: false } if uri == &request.uri));
             send_drive_result
                 .send((id, Ok(DriveResult::Document(document(None)))))
                 .ok()
                 .unwrap();
-            browser.tick(window, cx);
+            assert!(!browser.tick(window, cx));
             assert!(browser.active == Content::Document);
             assert_eq!(browser.document_tab().unwrap().document.uri, request.uri);
             assert_eq!(browser.document_tabs.len(), 1);
@@ -3462,5 +3472,19 @@ mod tests {
             cx.notify();
         });
         assert_eq!(receipt.try_recv().ok(), Some((update, Outcome::Displayed)));
+
+        view.update_in(cx, |browser, window, cx| {
+            let next = "remuda:///pilot/second.md";
+            assert!(browser.showing_document());
+            browser.visit(next.into(), false, true);
+            let (id, action) = drive_commands.try_recv().unwrap();
+            assert!(matches!(action, DriveAction::Open { uri, from_sidebar: true } if uri == next));
+            let second = read(|_| Ok(b"# Another plan".to_vec()), next.into(), None).unwrap();
+            send_drive_result
+                .send((id, Ok(DriveResult::Document(second))))
+                .unwrap();
+            assert!(browser.tick(window, cx));
+            assert_eq!(browser.document_tab().unwrap().document.uri, next);
+        });
     }
 }

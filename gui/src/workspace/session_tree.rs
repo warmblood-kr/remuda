@@ -1,4 +1,4 @@
-use super::sidebar::SidebarPlacement;
+use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
 use crate::theme::{sidebar_theme, Theme};
 use crate::widgets::FullName;
@@ -153,17 +153,141 @@ impl LocalGui {
     ) {
         self.sidebar.set_open(open);
         if open {
-            self.sidebar.restore_focus = window.focused(cx);
+            self.sidebar.restore_focus = self
+                .sidebar
+                .restore_after_exit
+                .take()
+                .map(|(_, target)| target)
+                .or_else(|| window.focused(cx));
             window.dismiss_virtual_keyboard();
             if let Some(focus) = &self.tree_focus {
                 focus.focus(window, cx);
             }
         } else {
-            let restore_focus = self.sidebar.restore_focus.take();
-            if let Some(focus) = restore_focus.as_ref().or(self.sidebar_menu_focus.as_ref()) {
-                focus.focus(window, cx);
-            }
+            let restore_focus = self
+                .sidebar
+                .restore_focus
+                .take()
+                .or_else(|| self.sidebar_menu_focus.clone());
+            self.sidebar.restore_after_exit =
+                restore_focus.map(|target| (window.focused(cx), target));
         }
+        cx.notify();
+    }
+
+    fn sidebar_edge_swipe(
+        &mut self,
+        event: &gpui::BackGestureEvent,
+        panel_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::BackGesturePhase;
+
+        match event.phase {
+            BackGesturePhase::Started => self.sidebar.begin_gesture(SidebarGesture::Open),
+            phase if self.sidebar.gesture() == Some(SidebarGesture::Open) => match phase {
+                BackGesturePhase::Progressed => {
+                    let width = f32::from(window.viewport_size().width);
+                    self.sidebar.follow_gesture(
+                        event.progress * width / panel_width.max(1.),
+                        window,
+                        cx,
+                    );
+                }
+                BackGesturePhase::Committed => self.set_sidebar_open(true, window, cx),
+                BackGesturePhase::Cancelled => self.sidebar.cancel_gesture(),
+                BackGesturePhase::Started => unreachable!(),
+            },
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn sidebar_dismiss_grip(panel_width: f32, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        div()
+            .id("sidebar-dismiss-grip")
+            .debug_selector(|| "sidebar-dismiss-grip".into())
+            .flex_1()
+            .h(px(36.))
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(28.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(sidebar_theme().handle)),
+            )
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let view = view.clone();
+                        window.on_mouse_event(
+                            move |event: &gpui::TouchDragEvent, phase, window, app| {
+                                if phase != gpui::DispatchPhase::Bubble {
+                                    return;
+                                }
+                                let _ = view.update(app, |this, cx| {
+                                    this.sidebar_dismiss_drag(
+                                        event,
+                                        bounds,
+                                        panel_width,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            },
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    fn sidebar_dismiss_drag(
+        &mut self,
+        event: &gpui::TouchDragEvent,
+        bounds: Bounds<gpui::Pixels>,
+        panel_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::TouchPhase;
+
+        if event.phase == TouchPhase::Started {
+            if bounds.contains(&event.start_position) && self.sidebar.gesture().is_none() {
+                self.sidebar.begin_gesture(SidebarGesture::Close);
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if self.sidebar.gesture() != Some(SidebarGesture::Close) {
+            return;
+        }
+
+        let delta = event.position - event.start_position;
+        let left = -f32::from(delta.x);
+        let horizontal = left > f32::from(delta.y).abs();
+        let fraction = if horizontal {
+            left / panel_width.max(1.)
+        } else {
+            0.
+        };
+        match event.phase {
+            TouchPhase::Moved => self.sidebar.follow_gesture(-fraction, window, cx),
+            TouchPhase::Ended if fraction >= 0.33 => self.set_sidebar_open(false, window, cx),
+            TouchPhase::Ended | TouchPhase::Cancelled => self.sidebar.cancel_gesture(),
+            TouchPhase::Started => unreachable!(),
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -935,9 +1059,23 @@ impl Render for LocalGui {
         let visible = self.platform.viewport(window);
         let width = f32::from(viewport.width);
         let placement = SidebarPlacement::for_width(width);
-        let drawer_visible = self.sidebar.visible(placement, self.platform.mobile);
-        let docked = drawer_visible && placement == SidebarPlacement::Docked;
+        let drawer_open = self.sidebar.visible(placement, self.platform.mobile);
+        let frame = self
+            .sidebar
+            .frame(placement, self.platform.mobile, window, cx);
+        let drawer_visible = frame.present;
+        let docked = frame.docked;
         let overlay = drawer_visible && !docked;
+        let edge_swipe = self.platform.mobile
+            && placement != SidebarPlacement::Docked
+            && (!drawer_open || self.sidebar.gesture() == Some(SidebarGesture::Open));
+        if !drawer_visible {
+            if let Some((from, target)) = self.sidebar.restore_after_exit.take() {
+                if from.as_ref().is_none_or(|focus| focus.is_focused(window)) {
+                    target.focus(window, cx);
+                }
+            }
+        }
         self.sidebar_menu_focus
             .get_or_insert_with(|| cx.focus_handle());
         let touch_dividers = self.platform.touch_dividers;
@@ -1052,6 +1190,12 @@ impl Render for LocalGui {
                         .flex()
                         .justify_end()
                         .pb_2()
+                        .when(
+                            self.platform.mobile
+                                && drawer_open
+                                && placement != SidebarPlacement::Docked,
+                            |header| header.child(Self::sidebar_dismiss_grip(panel_width, cx)),
+                        )
                         .child(self.sidebar_button(true, true, cx)),
                 )
             })
@@ -1202,13 +1346,24 @@ impl Render for LocalGui {
             .id("sidebar-scrim")
             .absolute()
             .inset_0()
-            .bg(gpui::rgba(0x00000070))
+            .bg(gpui::rgba((112. * frame.progress) as u32))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.set_sidebar_open(false, window, cx);
             }));
         let sidebar_frame = |tree: gpui::Stateful<gpui::Div>| {
+            let tree = tree
+                .absolute()
+                .top_0()
+                .left(px(panel_width * (frame.progress - 1.)));
             if !overlay {
-                return tree.into_any_element();
+                return div()
+                    .relative()
+                    .overflow_hidden()
+                    .w(px(panel_width))
+                    .h_full()
+                    .flex_none()
+                    .child(tree)
+                    .into_any_element();
             }
             let (top, bottom) = if self.platform.inset_workspace {
                 (visible.origin.y, viewport.height - visible.bottom())
@@ -1553,7 +1708,7 @@ impl Render for LocalGui {
                     .min_w_0()
                     .child(div().flex().items_center().flex_none()
                         .min_h(px(42.)).px_3()
-                        .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_visible, false, cx)))
+                        .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
                         .children(content_tabs))
                     .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
                         d.child(
@@ -1832,6 +1987,20 @@ impl Render for LocalGui {
                             .when_some(document, |d, doc| d.child(doc)),
                     ),
             )
+            .when(edge_swipe, |root| {
+                root.child(gpui::deferred(
+                    div()
+                        .id("workspace-sidebar-activation-edge")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(24.))
+                        .on_back_gesture(cx.listener(move |this, event, window, cx| {
+                            this.sidebar_edge_swipe(event, panel_width, window, cx);
+                        })),
+                ))
+            })
             .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target)), |root, (position, target)| {
                 root.child(gpui::deferred(gpui::anchored().position(position).child(
                     div()

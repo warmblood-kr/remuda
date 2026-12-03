@@ -708,12 +708,16 @@ impl LocalGui {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(documents) = &self.documents {
             let was_document = documents.read(cx).showing_document();
-            documents.update(cx, |docs, cx| docs.tick(window, cx));
-            if !was_document && documents.read(cx).showing_document() {
+            let opened_from_drive = documents.update(cx, |docs, cx| docs.tick(window, cx));
+            let became_document = !was_document && documents.read(cx).showing_document();
+            if opened_from_drive {
                 self.close_sidebar_overlay(window, cx);
-                if browser::Browser::wide(window) && self.showing_conversation(window) {
-                    self.keep_latest_reply_visible();
-                }
+            }
+            if became_document
+                && browser::Browser::wide(window)
+                && self.showing_conversation(window)
+            {
+                self.keep_latest_reply_visible();
             }
         }
         self.drain();
