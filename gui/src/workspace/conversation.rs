@@ -12,10 +12,7 @@ use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, ScrollHandle,
     Window,
 };
-use gpui_kit::base::{
-    input::{Textarea, TextareaState},
-    ScrollbarMode,
-};
+use gpui_kit::base::{input::TextareaState, ScrollbarMode};
 use inbox::{Inbox, Message, NativeInbox, Page, Request};
 use std::{
     collections::HashMap,
@@ -638,7 +635,10 @@ impl LocalGui {
                                         .on_click(cx.listener(|gui, _, window, _| {
                                             gui.platform.request_keyboard(window);
                                         }))
-                                        .child(Textarea::new(&state.editor)),
+                                        .child(crate::widgets::editing::text_area(
+                                            &state.editor,
+                                            self.platform.mobile,
+                                        )),
                                 )
                                 .child(
                                     div()

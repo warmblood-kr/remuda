@@ -5,7 +5,7 @@ use crate::terminal::line_input::{
 };
 use crate::theme::theme;
 use gpui::{div, prelude::*, rgb, Context};
-use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp, Paste, Textarea};
+use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp, Paste};
 
 #[cfg(target_os = "ios")]
 pub(super) mod dictation;
@@ -88,7 +88,15 @@ pub(super) fn view(
                 .flex()
                 .items_end()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(Textarea::new(&input.state)));
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(crate::widgets::editing::text_area(
+                            &input.state,
+                            !submit_on_enter,
+                        )),
+                );
             #[cfg(target_os = "ios")]
             let (notice, controls) = dictation::controls(dictation, cx);
             #[cfg(target_os = "ios")]
@@ -124,6 +132,9 @@ pub(super) fn view(
             )
         })
         .when(submit_on_enter, |composer| {
-            composer.child(Textarea::new(&input.state))
+            composer.child(crate::widgets::editing::text_area(
+                &input.state,
+                !submit_on_enter,
+            ))
         })
 }

@@ -35,7 +35,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-gpui-kit = { version = "=0.11.0", default-features = false, features = ["test-support"] }
+gpui-kit = { version = "=0.11.0", default-features = false, features = ["test-support", "component"] }
 [patch.crates-io]
 portable-pty = { path = "../vendor/portable-pty" }
 
@@ -51,6 +51,7 @@ wry = { package = "lb-wry", version = "0.53.3" }
 qrcodegen = "=1.8.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+gpui-kit = { version = "=0.11.0", default-features = false, features = ["component"] }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
 security-framework = "3.7"
 zeroize = "1"

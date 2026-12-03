@@ -106,6 +106,16 @@ impl WorkspacePlatform {
         (self.viewport)(window)
     }
 
+    pub(crate) fn editor_keyboard_inset(self, window: &Window, visible: Bounds<Pixels>) -> Pixels {
+        #[cfg(target_os = "ios")]
+        if self.mobile {
+            let docked = crate::platform::ios::viewport::usable_bounds(window);
+            return (visible.bottom() - docked.bottom()).max(gpui::px(0.));
+        }
+        let _ = (self, window, visible);
+        gpui::px(0.)
+    }
+
     pub(crate) fn defaults_to_conversation(self, window: &Window) -> bool {
         let size = window.viewport_size();
         self.mobile && size.width.min(size.height) <= gpui::px(480.)
