@@ -9,7 +9,7 @@
 
 use crate::document::html::{resolve, Document, Image, Link, MAX_IMAGES};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 use unicode_width::UnicodeWidthStr;
 
 const MAX_LINES: usize = 4092;
@@ -129,6 +129,8 @@ fn project(
     mut images: Option<&mut Vec<Image>>,
     mut styles: Option<&mut Vec<LineStyle>>,
 ) -> Result<Document, String> {
+    let normalized = pipe_tables(source);
+    let source = normalized.as_ref();
     let mut extensions = extension_blocks(source);
     let definitions = definitions(source, &extensions);
     let mut document = Document::default();
@@ -216,14 +218,77 @@ enum ExtensionBlock<'a> {
     },
 }
 
-fn extension_blocks(source: &str) -> HashMap<usize, ExtensionBlock<'_>> {
-    let options = Options::ENABLE_TABLES
+pub(super) fn options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+}
+
+/// Accept an unambiguous Remuda shorthand in addition to standard GFM. Only a
+/// paragraph beginning with two complete, equal-width pipe rows qualifies.
+pub(super) fn pipe_tables(source: &str) -> Cow<'_, str> {
+    let mut insertions = Vec::new();
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        if !matches!(event, Event::Start(Tag::Paragraph)) {
+            continue;
+        }
+        let prefix = source[..range.start].rsplit('\n').next().unwrap_or("");
+        if !prefix.is_empty() {
+            continue;
+        }
+        let paragraph = &source[range.clone()];
+        let Some((head, tail)) = paragraph.split_once('\n') else {
+            continue;
+        };
+        let second = tail.lines().next().unwrap_or_default();
+        let Some(columns) = pipe_columns(head).filter(|&count| count >= 2) else {
+            continue;
+        };
+        if pipe_columns(second) == Some(columns) {
+            insertions.push((range.start + head.len() + 1, columns));
+        }
+    }
+    if insertions.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut output = String::with_capacity(source.len());
+    let mut start = 0;
+    for (offset, columns) in insertions {
+        output.push_str(&source[start..offset]);
+        output.push('|');
+        for _ in 0..columns {
+            output.push_str("---|");
+        }
+        output.push('\n');
+        start = offset;
+    }
+    output.push_str(&source[start..]);
+    Cow::Owned(output)
+}
+
+fn pipe_columns(line: &str) -> Option<usize> {
+    let line = line.trim_end();
+    if !line.starts_with('|') || !line.ends_with('|') {
+        return None;
+    }
+    let mut escaped = false;
+    let mut pipes = 0usize;
+    let mut final_pipe = false;
+    for byte in line.bytes() {
+        final_pipe = byte == b'|' && !escaped;
+        pipes += usize::from(final_pipe);
+        escaped = byte == b'\\' && !escaped;
+    }
+    (pipes > 1 && final_pipe).then_some(pipes.saturating_sub(1))
+}
+
+fn extension_blocks(source: &str) -> HashMap<usize, ExtensionBlock<'_>> {
     let mut blocks = HashMap::new();
     let mut table = None;
     let line_start = |start| source[..start].rfind('\n').map_or(0, |index| index + 1);
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
         match event {
             Event::Start(Tag::Table(alignments)) => {
                 table = Some((line_start(range.start), alignments, Vec::<Vec<&str>>::new()));
@@ -1093,10 +1158,12 @@ mod tests {
         .unwrap();
         assert_eq!(document.links[0].label, "badlabel");
         assert_eq!(document.links[1].label, "two");
-        assert!(document.links.iter().all(|link| !link
-            .label
-            .chars()
-            .any(crate::terminal::text::is_terminal_control)));
+        assert!(document.links.iter().all(|link| {
+            !link
+                .label
+                .chars()
+                .any(crate::terminal::text::is_terminal_control)
+        }));
         assert!(document.lines[0].contains("badlabel [1]"));
     }
 

@@ -4,7 +4,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import static dev.remuda.dryfit.WorkspaceStyle.*;
 
@@ -61,12 +60,11 @@ final class DriveView {
                 documentUnavailable(uri, backLabel, back, document.getString("error"));
                 return;
             }
-            activity.screen(document.getString("title"));
-            activity.action(activity.actions(), backLabel, false, back);
-            space(activity.content(), 16);
-            TextView prose = activity.label(document.getString("text"));
-            prose.setLineSpacing(dp(activity, 3), 1f);
-            prose.setTextIsSelectable(true);
+            DocumentWebView preview = new DocumentWebView(activity, document,
+                    destination -> document(destination, "Back to document",
+                            () -> document(uri, backLabel, back)));
+            activity.documentScreen(document.getString("title"), preview);
+            activity.action(activity.actions(activity.chrome()), backLabel, false, back);
         }, () -> documentUnavailable(uri, backLabel, back, "Could not open this document."));
     }
 

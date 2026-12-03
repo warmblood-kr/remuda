@@ -1,12 +1,13 @@
 //! Disposable Android binding for the shared paired workspace.
 
 use jni::errors::{Error as JavaError, ThrowRuntimeExAndDefault};
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::{jni_str, Env, EnvUnowned};
 use remuda::cluster::membership::join::{generate_client_key, OperatorGateway};
 use remuda::cluster::operator::browser::{DriveReadError, Reply as DriveReply};
 use remuda::cluster::operator::pairing::{PairedConnection, PairedInvitation, PairedProfile};
-use remuda::document::{html, links, markdown};
+use remuda::document::links;
+use remuda::document::web::{self, Navigation, Origin, Page};
 use remuda::session::input::{InputTransport, MAX_BATCH};
 use remuda::terminal::links::Target as LinkTarget;
 use remuda::workspace::inbox::{
@@ -22,6 +23,21 @@ use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
 static CONNECTION: Mutex<Option<PairedConnection>> = Mutex::new(None);
+static DOCUMENT: Mutex<Option<Arc<DocumentPreview>>> = Mutex::new(None);
+
+struct DocumentPreview {
+    connection: PairedConnection,
+    origin: Origin,
+    page: Page,
+}
+
+fn active_document(url: &str) -> Option<Arc<DocumentPreview>> {
+    let locked = DOCUMENT.lock().ok()?;
+    locked
+        .as_ref()
+        .filter(|preview| preview.origin.url().as_str() == url)
+        .cloned()
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -300,7 +316,6 @@ fn message_value(message: Message) -> io::Result<Value> {
 }
 
 fn document(connection: &PairedConnection, uri: &str) -> io::Result<Value> {
-    const MAX_TEXT_BYTES: u64 = 1024 * 1024;
     let Some(LinkTarget::Drive(target)) = LinkTarget::parse(uri) else {
         return Err(document_error(
             "Conversation opens explicit Remuda Drive links.",
@@ -308,31 +323,26 @@ fn document(connection: &PairedConnection, uri: &str) -> io::Result<Value> {
     };
     let path = target.path;
     let title = path.rsplit('/').next().unwrap_or(&path);
-    let extension = title.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let limit = match extension.as_str() {
-        "html" | "htm" => html::MAX_HTML_BYTES as u64,
-        "md" | "markdown" | "txt" => MAX_TEXT_BYTES,
-        _ => {
-            return Err(document_error(
-                "This document format is unavailable in the text preview.",
-            ))
-        }
-    };
     let bytes = connection
-        .read_drive_bounded(uri, limit)
+        .read_drive_bounded(uri, web::limit(&path))
         .map_err(drive_error)?;
-    let text =
-        String::from_utf8(bytes).map_err(|_| document_error("This document is not UTF-8 text."))?;
-    let projection = match extension.as_str() {
-        "md" | "markdown" => markdown::parse(&path, &text),
-        "html" | "htm" => html::parse(&path, &text),
-        _ => return Ok(json!({"title":title, "text":text})),
-    }
-    .map_err(|_| document_error("This document could not be rendered."))?;
-    Ok(json!({
-        "title": if projection.title.is_empty() { title } else { &projection.title },
-        "text": projection.lines.join("\n")
-    }))
+    let page = web::prepare(&path, &bytes).map_err(document_error)?;
+    let origin = Origin::new(uri, "https", false)
+        .ok_or_else(|| document_error("Invalid Drive document URI."))?;
+    let response = json!({
+        "title": title,
+        "url": origin.url().as_str(),
+        "policy": origin.policy(page.script),
+    });
+    *DOCUMENT
+        .lock()
+        .map_err(|_| io::Error::other("document preview unavailable"))? =
+        Some(Arc::new(DocumentPreview {
+            connection: connection.clone(),
+            origin,
+            page,
+        }));
+    Ok(response)
 }
 
 #[derive(Debug)]
@@ -356,7 +366,7 @@ fn drive_error(error: io::Error) -> io::Error {
         .and_then(|error| error.downcast_ref::<DriveReadError>());
     document_error(match read {
         Some(DriveReadError::Denied) => "This document is outside the paired Drive grant.",
-        Some(DriveReadError::TooLarge) => "This document is too large for the text preview.",
+        Some(DriveReadError::TooLarge) => "This document is too large to preview.",
         Some(DriveReadError::Changed) => "This document changed while opening. Try again.",
         Some(DriveReadError::Transport) => "The paired Drive is temporarily unreachable.",
         Some(DriveReadError::InvalidResponse) => "The document could not be verified.",
@@ -480,6 +490,83 @@ pub extern "system" fn Java_dev_remuda_dryfit_NativeWorkspace_request<'a>(
             .map_err(io::Error::from)
             .and_then(request);
         java_reply(env, result)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_dryfit_NativeWorkspace_documentResource<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    document: JString<'a>,
+    resource: JString<'a>,
+    head: jni::sys::jboolean,
+    content_type: JObjectArray<'a, JString<'a>>,
+) -> JByteArray<'a> {
+    env.with_env(|env| {
+        let Some(preview) = active_document(&document.to_string()) else {
+            return Ok(JByteArray::null());
+        };
+        let resource = resource.to_string();
+        if preview.origin.is_page(&resource) {
+            let (mime, bytes) = preview.page.response(&resource);
+            let mime = JString::from_str(env, mime)?;
+            content_type.set_element(env, 0, &mime)?;
+            return env.byte_array_from_slice(if head { &[] } else { bytes });
+        }
+        let Some((mime, uri)) = preview.origin.asset(&resource) else {
+            return Ok(JByteArray::null());
+        };
+        let Ok(bytes) = preview
+            .connection
+            .read_drive_bounded(&uri, remuda::drive::store::MAX_BLOB_BYTES)
+        else {
+            return Ok(JByteArray::null());
+        };
+        let mime = JString::from_str(env, mime)?;
+        content_type.set_element(env, 0, &mime)?;
+        env.byte_array_from_slice(if head { &[] } else { &bytes })
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_dryfit_NativeWorkspace_documentNavigation<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    document: JString<'a>,
+    destination: JString<'a>,
+) -> JString<'a> {
+    env.with_env(|env| {
+        let route = active_document(&document.to_string())
+            .map(|preview| preview.origin.resolve(&destination.to_string()));
+        let result = match route {
+            Some(Navigation::Page) => "page".to_owned(),
+            Some(Navigation::Drive(uri)) => uri,
+            Some(Navigation::External(url)) => url.into(),
+            _ => String::new(),
+        };
+        JString::from_str(env, result)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_dryfit_NativeWorkspace_releaseDocument<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    document: JString<'a>,
+) {
+    env.with_env(|_| {
+        if let Ok(mut locked) = DOCUMENT.lock() {
+            if locked
+                .as_ref()
+                .is_some_and(|preview| preview.origin.url().as_str() == document.to_string())
+            {
+                *locked = None;
+            }
+        }
+        Ok::<(), JavaError>(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
