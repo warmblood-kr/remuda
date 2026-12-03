@@ -1950,7 +1950,12 @@ impl Render for LocalGui {
                                                         ),
                                                 )
                                                 .when_some(self.line_input.as_ref(), |d, editor| {
-                                                    d.child(composer::view(editor, cx))
+                                                    d.child(composer::view(
+                                                        editor,
+                                                        #[cfg(target_os = "ios")]
+                                                        &self.dictation,
+                                                        cx,
+                                                    ))
                                                 }),
                                         )
                                         }),

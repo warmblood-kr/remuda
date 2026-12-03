@@ -146,6 +146,8 @@ struct LocalGui {
     preview_failed: bool,
     preview_failure: Option<preview::Failure>,
     line_input: Option<line_input::LineInput>,
+    #[cfg(target_os = "ios")]
+    dictation: composer::dictation::Dictation,
     line_submission: remuda_core::workspace::line_submission::LineSubmission,
     clipboard_images: clipboard_image::ClipboardImages,
     line_history: HashMap<Selection, line_input::LineHistory>,
@@ -237,6 +239,8 @@ impl LocalGui {
             preview_failed: false,
             preview_failure: None,
             line_input: None,
+            #[cfg(target_os = "ios")]
+            dictation: Default::default(),
             line_submission: Default::default(),
             clipboard_images: Default::default(),
             line_history: HashMap::new(),
@@ -369,6 +373,8 @@ impl LocalGui {
     }
 
     fn detach(&mut self) {
+        #[cfg(target_os = "ios")]
+        self.dictation.discard();
         self.line_input = None;
         self.line_submission = Default::default();
         if self.stop_input_transport() {
@@ -503,6 +509,12 @@ impl LocalGui {
     }
 
     fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.dictation.active() {
+            self.dictation.cancel(window, cx);
+            cx.notify();
+            return;
+        }
         if self
             .line_input
             .as_ref()
@@ -518,6 +530,10 @@ impl LocalGui {
     }
 
     fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.dictation.active() {
+            return;
+        }
         if !self.input_current() {
             cx.notify();
             return;
@@ -744,6 +760,12 @@ impl LocalGui {
                 || docs.maximized() == Some(browser::Content::Document)
                 || (!browser::Browser::wide(window) && docs.showing_document())
         });
+        #[cfg(target_os = "ios")]
+        if reading_document || self.showing_conversation(window) {
+            self.dictation.keep_preview_and_stop(window, cx);
+        } else {
+            self.dictation.tick(window, cx);
+        }
         // Focusing a workspace control does not activate another pane.
         let navigating_controls = [
             &self.sidebar_tabs_focus,

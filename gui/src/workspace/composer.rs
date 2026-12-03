@@ -7,7 +7,16 @@ use crate::theme::theme;
 use gpui::{div, prelude::*, rgb, Context};
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp, Paste, Textarea};
 
-pub(super) fn view(input: &LineInput, cx: &Context<LocalGui>) -> impl IntoElement {
+#[cfg(target_os = "ios")]
+pub(super) mod dictation;
+#[cfg(target_os = "ios")]
+mod dictation_controls;
+
+pub(super) fn view(
+    input: &LineInput,
+    #[cfg(target_os = "ios")] dictation: &dictation::Dictation,
+    cx: &Context<LocalGui>,
+) -> impl IntoElement {
     let submit_on_enter = input.submit_on_enter();
     div()
         .id("line-composer")
@@ -75,12 +84,17 @@ pub(super) fn view(input: &LineInput, cx: &Context<LocalGui>) -> impl IntoElemen
             cx.stop_propagation();
         }))
         .when(!submit_on_enter, |composer| {
-            composer
+            let row = div()
                 .flex()
                 .items_end()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(Textarea::new(&input.state)))
-                .child(
+                .child(div().flex_1().min_w_0().child(Textarea::new(&input.state)));
+            #[cfg(target_os = "ios")]
+            let (notice, controls) = dictation::controls(dictation, cx);
+            #[cfg(target_os = "ios")]
+            let (composer, row) = (composer.children(notice), row.child(controls));
+            composer.flex().flex_col().child(
+                row.child(
                     div()
                         .id("send-terminal-line")
                         .aria_label("Send terminal input")
@@ -97,12 +111,17 @@ pub(super) fn view(input: &LineInput, cx: &Context<LocalGui>) -> impl IntoElemen
                         .text_xl()
                         .child("↑")
                         .on_click(cx.listener(|gui, _, window, cx| {
+                            #[cfg(target_os = "ios")]
+                            if gui.dictation.active() {
+                                return;
+                            }
                             gui.submit_composer(window, cx);
                             if gui.line_input.is_some() {
                                 gui.focus_terminal_input(window, cx);
                             }
                         })),
-                )
+                ),
+            )
         })
         .when(submit_on_enter, |composer| {
             composer.child(Textarea::new(&input.state))

@@ -7318,6 +7318,7 @@ name = "remuda-gui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "cc",
  "clipboard-win",
  "embed-resource",
  "gpui-kit",

@@ -40,6 +40,7 @@ gpui-kit = { version = "=0.11.0", default-features = false, features = ["test-su
 portable-pty = { path = "../vendor/portable-pty" }
 
 [build-dependencies]
+cc = "1"
 embed-resource = "3.0.12"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "ios"))'.dependencies]
