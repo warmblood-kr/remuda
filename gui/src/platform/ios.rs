@@ -1,3 +1,4 @@
+pub(crate) mod dictation;
 pub(crate) mod viewport;
 
 static TERMINAL_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
