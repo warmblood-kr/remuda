@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
     private LinearLayout chrome;
     private LinearLayout footer;
     private ScrollView scroll;
+    private DocumentWebView documentPreview;
     private View readingAnchor;
     private PairingStore store;
 
@@ -364,11 +365,36 @@ public class MainActivity extends Activity {
     LinearLayout chrome() { return chrome; }
     LinearLayout footer() { return footer; }
 
+    void documentScreen(String title, DocumentWebView preview) {
+        screen(title, true);
+        LinearLayout root = (LinearLayout) scroll.getParent();
+        int index = root.indexOfChild(scroll);
+        root.removeViewAt(index);
+        root.addView(preview, index, new LinearLayout.LayoutParams(-1, 0, 1f));
+        documentPreview = preview;
+        preview.open();
+    }
+
+    private void closeDocument() {
+        if (documentPreview == null) return;
+        if (documentPreview.getParent() instanceof LinearLayout) {
+            ((LinearLayout) documentPreview.getParent()).removeView(documentPreview);
+        }
+        documentPreview.close();
+        documentPreview = null;
+    }
+
+    @Override protected void onDestroy() {
+        closeDocument();
+        super.onDestroy();
+    }
+
     void screen(String title) {
         screen(title, false);
     }
 
     void screen(String title, boolean fixedThreadControls) {
+        closeDocument();
         View focused = getCurrentFocus();
         if (focused instanceof EditText) {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);

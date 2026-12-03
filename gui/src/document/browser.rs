@@ -22,10 +22,12 @@ use std::{
 };
 
 use super::media as browser_media;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
 use super::webview as native_document;
 use crate::terminal::view::{self as terminal_view, Screen, Viewport};
 use crate::workspace::layout::DocumentSplit;
+#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+use remuda::document::web::{self, Navigation};
 
 const SPLIT_WIDTH: f32 = 1120.;
 const SIDEBAR_WIDTH: f32 = 208.;
@@ -37,9 +39,9 @@ struct Document {
     media: browser_media::Document,
     original: Arc<[u8]>,
     request: Option<DocumentRequest>,
-    #[cfg(any(target_os = "macos", windows))]
-    html: Option<Arc<[u8]>>,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    web_page: Option<Arc<web::Page>>,
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
     reader_available: bool,
 }
 
@@ -355,20 +357,22 @@ pub(crate) enum Content {
     Document,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
 #[derive(Default)]
-struct NativeHtml {
+struct NativeDocument {
     selected: bool,
     failed: bool,
     opening: bool,
     preview: Option<native_document::Preview>,
     receipt_deadline: Option<Instant>,
+    external_link: Option<url::Url>,
 }
 
-#[cfg(any(target_os = "macos", windows))]
-impl NativeHtml {
+#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+impl NativeDocument {
     fn hide(&mut self, cx: &App) {
         self.opening = false;
+        self.external_link = None;
         if let Some(preview) = &mut self.preview {
             preview.hide(cx);
         }
@@ -383,8 +387,8 @@ struct DocumentTab {
     scroll: gpui::ScrollHandle,
     zoom: f32,
     pan_start: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
-    #[cfg(any(target_os = "macos", windows))]
-    native_html: NativeHtml,
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    native_preview: NativeDocument,
 }
 
 impl DocumentTab {
@@ -409,7 +413,7 @@ pub(crate) struct Browser {
     show_drive: bool,
     drive: Option<Drive>,
     assets: Option<Assets>,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
     native_source: Option<Arc<DriveSource>>,
     document_generation: u64,
     drive_scroll: gpui::ScrollHandle,
@@ -521,7 +525,7 @@ impl Browser {
         let source = access.drive_source().map(Arc::new);
         let drive = source.clone().map(Drive::new);
         let assets = source.clone().map(Assets::new);
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
         let native_source = source.filter(|_| native_document::enabled());
         let platform = crate::platform::WorkspacePlatform::current();
         Self {
@@ -540,7 +544,7 @@ impl Browser {
             show_drive: false,
             drive,
             assets,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
             native_source,
             document_generation: 0,
             drive_scroll: Default::default(),
@@ -702,25 +706,44 @@ impl Browser {
     }
 
     pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        if let Some(intent) = self
+            .document_tab()
+            .and_then(|tab| tab.native_preview.preview.as_ref()?.take_navigation())
+        {
+            match intent {
+                Navigation::Drive(uri) => {
+                    self.open_drive_link(&uri);
+                    cx.notify();
+                }
+                Navigation::External(url) => {
+                    if let Some(tab) = self.document_tab_mut() {
+                        tab.native_preview.external_link = Some(url);
+                    }
+                    cx.notify();
+                }
+                Navigation::Page | Navigation::Deny => {}
+            }
+        }
         for (index, tab) in self.document_tabs.iter_mut().enumerate() {
             if tab.painted.get() && tab.pending_presentation.take().is_some() {
                 cx.notify();
             }
-            #[cfg(any(target_os = "macos", windows))]
-            if tab.native_html.selected && tab.unseen() {
+            #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+            if tab.native_preview.selected && tab.unseen() {
                 if tab
-                    .native_html
+                    .native_preview
                     .receipt_deadline
                     .is_some_and(|deadline| Instant::now() >= deadline)
                 {
                     tab.pending_presentation = None;
                     cx.notify();
-                } else if index == self.document_index && tab.native_html.preview.is_some() {
+                } else if index == self.document_index && tab.native_preview.preview.is_some() {
                     // Check the native view on the next real Document paint.
                     window.refresh();
                 }
             }
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
             let _ = index;
         }
         if let Ok(document) = self.documents.try_recv() {
@@ -841,7 +864,7 @@ impl Browser {
         self.split = true;
         let mut document = document;
         let request = document.request.take();
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
         let native_enabled = self.native_source.is_some();
         let existing = self.document_tabs.iter().position(|tab| {
             tab.document.uri == document.uri && tab.document.source_node == document.source_node
@@ -854,9 +877,9 @@ impl Browser {
             if request.is_some() {
                 tab.pending_presentation = request;
                 tab.painted = Default::default();
-                #[cfg(any(target_os = "macos", windows))]
-                if tab.native_html.selected {
-                    tab.native_html.receipt_deadline =
+                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                if tab.native_preview.selected {
+                    tab.native_preview.receipt_deadline =
                         Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
                 }
             }
@@ -872,12 +895,14 @@ impl Browser {
                         .try_send((self.document_generation, document.media.clone()));
                 }
             }
-            #[cfg(any(target_os = "macos", windows))]
-            let native_html = NativeHtml {
-                selected: document.html.is_some() && native_enabled,
-                receipt_deadline: (document.html.is_some() && native_enabled && request.is_some())
-                    .then(|| Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL),
-                ..NativeHtml::default()
+            #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+            let native_preview = NativeDocument {
+                selected: document.web_page.is_some() && native_enabled,
+                receipt_deadline: (document.web_page.is_some()
+                    && native_enabled
+                    && request.is_some())
+                .then(|| Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL),
+                ..NativeDocument::default()
             };
             let tab = DocumentTab {
                 generation: self.document_generation,
@@ -887,8 +912,8 @@ impl Browser {
                 scroll: Default::default(),
                 zoom: 1.,
                 pan_start: None,
-                #[cfg(any(target_os = "macos", windows))]
-                native_html,
+                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                native_preview,
             };
             self.document_index = existing.unwrap_or(self.document_tabs.len());
             if let Some(index) = existing {
@@ -1455,24 +1480,24 @@ impl Browser {
     }
 
     pub(crate) fn hide_native_document(&mut self, cx: &App) {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
         if let Some(tab) = self.document_tab_mut() {
-            tab.native_html.hide(cx);
+            tab.native_preview.hide(cx);
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
         let _ = cx;
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
     fn native_panel(tab: &DocumentTab, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         let generation = tab.generation;
         let painted = tab.painted.clone();
         let element = tab
-            .native_html
+            .native_preview
             .preview
             .as_ref()
-            .map(|preview| preview.element(cx));
+            .map(|preview| preview.element(cx, tab.zoom));
         div()
             .relative()
             .flex_1()
@@ -1488,20 +1513,20 @@ impl Browser {
                         }
                         let _ = view.update(app, |this, cx| {
                             let Some(tab) = this.document_tab_mut().filter(|tab| {
-                                tab.generation == generation && tab.native_html.selected
+                                tab.generation == generation && tab.native_preview.selected
                             }) else {
                                 return;
                             };
-                            if let Some(preview) = &tab.native_html.preview {
+                            if let Some(preview) = &tab.native_preview.preview {
                                 if tab.unseen() && preview.observe_presentation(cx) {
                                     this.acknowledge_document(generation, &painted);
                                 }
                                 return;
                             }
-                            if tab.native_html.opening {
+                            if tab.native_preview.opening {
                                 return;
                             }
-                            tab.native_html.opening = true;
+                            tab.native_preview.opening = true;
                             let view = view.clone();
                             window.on_next_frame(move |window, app| {
                                 let _ = view.update(app, |this, cx| {
@@ -1514,10 +1539,10 @@ impl Browser {
                                     else {
                                         return;
                                     };
-                                    if !std::mem::take(&mut tab.native_html.opening) {
+                                    if !std::mem::take(&mut tab.native_preview.opening) {
                                         return;
                                     }
-                                    let Some(html) = tab.document.html.clone() else {
+                                    let Some(page) = tab.document.web_page.clone() else {
                                         return;
                                     };
                                     let from_drive = tab.document.uri.starts_with("remuda://");
@@ -1533,13 +1558,13 @@ impl Browser {
                                         from_drive.then(|| source.read(uri).ok()).flatten()
                                     });
                                     match native_document::Preview::open(
-                                        window, cx, &uri, html, asset,
+                                        window, cx, &uri, page, asset,
                                     ) {
-                                        Ok(preview) => tab.native_html.preview = Some(preview),
+                                        Ok(preview) => tab.native_preview.preview = Some(preview),
                                         Err(error) => {
                                             eprintln!("remuda: native document preview: {error}");
-                                            tab.native_html.selected = false;
-                                            tab.native_html.failed = true;
+                                            tab.native_preview.selected = false;
+                                            tab.native_preview.failed = true;
                                             // The Reader can acknowledge the document after its own paint.
                                             tab.painted = Default::default();
                                         }
@@ -1573,13 +1598,13 @@ impl Browser {
                 })
         }) {
             if !painted.replace(true) {
-                #[cfg(any(target_os = "macos", windows))]
-                let renderer = if tab.native_html.selected {
+                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                let renderer = if tab.native_preview.selected {
                     "native"
                 } else {
                     "reader"
                 };
-                #[cfg(not(any(target_os = "macos", windows)))]
+                #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
                 let renderer = "reader";
                 delivery::trace_request(
                     &request.id,
@@ -1815,9 +1840,53 @@ impl Browser {
                 .into_any_element();
         };
         let document = &tab.document;
-        #[cfg(any(target_os = "macos", windows))]
-        let reader_active = !tab.native_html.selected && document.reader_available;
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        let pending_external = tab.native_preview.external_link.as_ref().map(|url| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .child(div().flex_1().truncate().child(url.as_str().to_owned()))
+                .child(
+                    action_button("open-external-document-link", "Open in browser").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(url) = this
+                                .document_tab_mut()
+                                .and_then(|tab| tab.native_preview.external_link.take())
+                            {
+                                cx.open_url(url.as_str());
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+                .child(
+                    icon_button("dismiss-external-link", IconName::X, "Dismiss").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(tab) = this.document_tab_mut() {
+                                tab.native_preview.external_link = None;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+        });
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        let pending_external = None::<AnyElement>;
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        let is_image = document.media.is_image()
+            || (tab.native_preview.selected
+                && document
+                    .web_page
+                    .as_ref()
+                    .is_some_and(|page| page.is_image()));
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        let is_image = document.media.is_image();
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        let reader_active = !tab.native_preview.selected && document.reader_available;
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
         let reader_active = true;
         let presentation = (reader_active && tab.unseen()).then(|| {
             let view = cx.weak_entity();
@@ -1920,8 +1989,8 @@ impl Browser {
             )
             .into_any_element()
         };
-        #[cfg(any(target_os = "macos", windows))]
-        let body = if tab.native_html.selected {
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        let body = if tab.native_preview.selected {
             if dragging {
                 div().flex_1().into_any_element()
             } else {
@@ -1930,7 +1999,7 @@ impl Browser {
         } else {
             fallback()
         };
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
         let body = fallback();
 
         div()
@@ -1946,10 +2015,11 @@ impl Browser {
             .relative()
             .track_focus(&self.document_focus)
             .child(self.document_tab_bar(layout_controls, cx))
+            .children(pending_external)
             .when_some(self.download_status.clone(), |pane, status| {
                 pane.child(div().px_2().py_1().text_sm().truncate().child(status))
             })
-            .when(document.media.is_image(), |pane| {
+            .when(is_image, |pane| {
                 pane.child(
                     div()
                         .flex()
@@ -1989,11 +2059,11 @@ impl Browser {
             })
             .when(
                 {
-                    #[cfg(any(target_os = "macos", windows))]
+                    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
                     {
-                        tab.native_html.failed
+                        tab.native_preview.failed
                     }
-                    #[cfg(not(any(target_os = "macos", windows)))]
+                    #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
                     {
                         false
                     }
@@ -2338,8 +2408,6 @@ impl DocumentSource for DocumentAccess {
 
 fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, String> {
     use std::io::Read as _;
-    #[cfg(any(target_os = "macos", windows))]
-    let allow_native_html = !matches!(origin, FileLinkOrigin::Local);
     let (source_node, bytes) = match origin {
         FileLinkOrigin::Local => {
             let path = url.to_file_path().map_err(|_| "Invalid local file path")?;
@@ -2461,24 +2529,9 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         ),
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };
-    #[cfg(any(target_os = "macos", windows))]
-    if allow_native_html && is_html_path(url.path()) {
-        let mut document = decode_document(url.path(), url.to_string(), bytes, None)?;
-        document.source_node = source_node;
-        return Ok(document);
-    }
-    Ok(Document {
-        uri: url.to_string(),
-        source_node,
-        revision: remuda::drive::store::sha256_hex(&bytes),
-        media: browser_media::decode(url.path(), &bytes)?,
-        original: Arc::from(bytes),
-        request: None,
-        #[cfg(any(target_os = "macos", windows))]
-        html: None,
-        #[cfg(any(target_os = "macos", windows))]
-        reader_available: true,
-    })
+    let mut document = decode_document(url.path(), url.to_string(), bytes, None)?;
+    document.source_node = source_node;
+    Ok(document)
 }
 
 fn document_filename(uri: &str) -> String {
@@ -2532,21 +2585,19 @@ fn decode_document(
     bytes: Vec<u8>,
     request: Option<DocumentRequest>,
 ) -> Result<Document, String> {
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
     let decoded = browser_media::decode(path, &bytes);
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
     let (media, reader_available) = match decoded {
         Ok(media) => (media, true),
-        Err(error) if is_html_path(path) && std::str::from_utf8(&bytes).is_ok() => {
-            (browser_media::native_html_fallback(path, error), false)
-        }
+        Err(error) if web_page.is_some() => (browser_media::unavailable_reader(path, error), false),
         Err(error) => return Err(error),
     };
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
     let media = decoded?;
     let revision = remuda::drive::store::sha256_hex(&bytes);
     let original: Arc<[u8]> = Arc::from(bytes);
-    #[cfg(any(target_os = "macos", windows))]
-    let html = is_html_path(path).then(|| original.clone());
     Ok(Document {
         uri,
         source_node: None,
@@ -2554,17 +2605,10 @@ fn decode_document(
         media,
         original,
         request,
-        #[cfg(any(target_os = "macos", windows))]
-        html,
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        web_page,
+        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
         reader_available,
-    })
-}
-
-#[cfg(any(target_os = "macos", windows))]
-fn is_html_path(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, extension)| {
-        extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
     })
 }
 
@@ -2905,7 +2949,7 @@ mod tests {
         assert!(!listings.contains_key(&Some(removed)));
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
     #[test]
     fn drive_and_bus_preserve_html_for_native_preview() {
         let html = b"<title>Document</title><p id='counter'>0</p>";
@@ -2917,12 +2961,15 @@ mod tests {
         };
         for source in [None, Some(request)] {
             let result = read(|_| Ok(html.to_vec()), uri.into(), source.clone()).unwrap();
-            assert_eq!(result.html.as_deref(), Some(html.as_slice()));
+            assert_eq!(
+                result.web_page.as_ref().map(|page| page.bytes.as_slice()),
+                Some(html.as_slice())
+            );
             assert_eq!(result.request, source);
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
     #[test]
     fn native_preview_retains_html_that_exceeds_the_reader_limit() {
         let start = "<html><p>Plan</p><!--";
@@ -2934,7 +2981,10 @@ mod tests {
         let uri = "remuda:///pilot/large.html";
         assert!(browser_media::decode("large.html", html.as_bytes()).is_err());
         let document = read(|_| Ok(html.as_bytes().to_vec()), uri.into(), None).unwrap();
-        assert_eq!(document.html.as_deref(), Some(html.as_bytes()));
+        assert_eq!(
+            document.web_page.as_ref().map(|page| page.bytes.as_slice()),
+            Some(html.as_bytes())
+        );
         assert!(!document.reader_available);
     }
 
@@ -3028,7 +3078,7 @@ mod tests {
                     error: None,
                 }),
                 assets: None,
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
                 native_source: None,
                 document_generation: 0,
                 drive_scroll: Default::default(),

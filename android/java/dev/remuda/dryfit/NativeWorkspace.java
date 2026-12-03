@@ -8,5 +8,9 @@ final class NativeWorkspace {
     static native String restore(String profile, byte[] key);
     static native String request(String command);
 
+    static native byte[] documentResource(String document, String resource, boolean head, String[] contentType);
+    static native String documentNavigation(String document, String destination);
+    static native void releaseDocument(String document);
+
     private NativeWorkspace() {}
 }
