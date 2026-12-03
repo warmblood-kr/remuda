@@ -1,3 +1,4 @@
+use super::sidebar::SidebarPlacement;
 use super::*;
 use crate::theme::{sidebar_theme, Theme};
 use crate::widgets::FullName;
@@ -135,6 +136,58 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 }
 
 impl LocalGui {
+    pub(super) fn close_sidebar_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placement = SidebarPlacement::for_width(f32::from(window.viewport_size().width));
+        if placement != SidebarPlacement::Docked
+            && self.sidebar.visible(placement, self.platform.mobile)
+        {
+            self.set_sidebar_open(false, window, cx);
+        }
+    }
+
+    pub(super) fn set_sidebar_open(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar.set_open(open);
+        if open {
+            self.sidebar.restore_focus = window.focused(cx);
+            window.dismiss_virtual_keyboard();
+            if let Some(focus) = &self.tree_focus {
+                focus.focus(window, cx);
+            }
+        } else {
+            let restore_focus = self.sidebar.restore_focus.take();
+            if let Some(focus) = restore_focus.as_ref().or(self.sidebar_menu_focus.as_ref()) {
+                focus.focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn sidebar_button(&self, open: bool, overlay: bool, cx: &Context<Self>) -> Button {
+        let (id, icon, label) = if overlay {
+            ("session-drawer-close", IconName::Close, "Hide Sidebar")
+        } else if open {
+            ("session-drawer-toggle", IconName::Menu, "Hide Sidebar")
+        } else {
+            ("session-drawer-toggle", IconName::Menu, "Sessions & Drive")
+        };
+        let mut button = browser::icon_button(id, icon, label)
+            .min_h(px(36.))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_sidebar_open(!open, window, cx);
+            }));
+        if !overlay {
+            if let Some(focus) = &self.sidebar_menu_focus {
+                button = button.track_focus(focus);
+            }
+        }
+        button
+    }
+
     fn entries(&self) -> Vec<Entry<'_>> {
         let query = self.search.as_deref().unwrap_or("").to_lowercase();
         let filtering = !query.is_empty() || self.attention_only;
@@ -308,7 +361,7 @@ impl LocalGui {
                 if matches!(self.focused_row, TreeRow::Node(_)) {
                     self.open_node_details(cx);
                     if key.key == "enter" {
-                        self.phone.close();
+                        self.close_sidebar_overlay(window, cx);
                     }
                 } else {
                     self.node_details_requested = false;
@@ -320,6 +373,7 @@ impl LocalGui {
                             if peer.as_deref() == self.catalog_state.tree_peer(selection) && name == &selection.name
                                 && instance == &selection.instance)
                 {
+                    self.close_sidebar_overlay(window, cx);
                     self.open_session_composer(window, cx);
                 }
             }
@@ -662,7 +716,7 @@ impl LocalGui {
                         }
                         this.focused_row = TreeRow::Node(fp.clone());
                         this.open_node_details(cx);
-                        this.phone.close();
+                        this.close_sidebar_overlay(window, cx);
                         if !filtering {
                             this.set_expanded(fp.clone(), !this.is_expanded(fp.as_deref()));
                         }
@@ -810,6 +864,7 @@ impl LocalGui {
                                     if peer.as_deref() == this.catalog_state.tree_peer(selected)
                                         && name == &selected.name && instance == &selected.instance)
                             {
+                                this.close_sidebar_overlay(window, cx);
                                 this.open_session_composer(window, cx);
                             }
                             cx.notify();
@@ -878,11 +933,13 @@ impl Render for LocalGui {
             .clone();
         let viewport = window.viewport_size();
         let visible = self.platform.viewport(window);
-        let visible_height = visible.size.height;
         let width = f32::from(viewport.width);
-        let compact = self.phone.compact(window);
-        let drawer_visible = self.phone.visible(compact);
-        let narrow = compact || width < 700.;
+        let placement = SidebarPlacement::for_width(width);
+        let drawer_visible = self.sidebar.visible(placement, self.platform.mobile);
+        let docked = drawer_visible && placement == SidebarPlacement::Docked;
+        let overlay = drawer_visible && !docked;
+        self.sidebar_menu_focus
+            .get_or_insert_with(|| cx.focus_handle());
         let touch_dividers = self.platform.touch_dividers;
         let sidebar_divider = if touch_dividers { 20. } else { 5. };
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
@@ -945,8 +1002,10 @@ impl Render for LocalGui {
             "Loading screen…".into()
         } else if self.preview_failed {
             "Screen unavailable".into()
-        } else {
+        } else if drawer_visible {
             "Select a session in the tree".into()
+        } else {
+            "Open Sessions & Drive to select a session".into()
         };
         let connected =
             usize::from(self.catalog_state.sessions.is_current() && !self.catalog_state.loading)
@@ -968,7 +1027,12 @@ impl Render for LocalGui {
             .iter()
             .filter(|p| p.admitted)
             .count();
-        let mut tree = div()
+        let panel_width = match placement {
+            SidebarPlacement::Full => width,
+            SidebarPlacement::Overlay => sidebar.min(width * 0.8),
+            SidebarPlacement::Docked => sidebar,
+        };
+        let tree = div()
             .id("session-sidebar")
             .debug_selector(|| "session-sidebar".into())
             .flex_none()
@@ -979,19 +1043,26 @@ impl Render for LocalGui {
             .bg(rgb(sidebar_theme().browser_sidebar))
             .text_color(rgb(sidebar_theme().fg))
             .p_3()
+            .w(px(panel_width))
+            .h_full()
+            .occlude()
+            .when(overlay, |tree| {
+                tree.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .pb_2()
+                        .child(self.sidebar_button(true, true, cx)),
+                )
+            })
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
-        tree = if narrow {
-            tree.w_full()
-                .h(px((f32::from(visible_height) * 0.40).clamp(100., 245.)))
-        } else {
-            tree.w(px(sidebar)).h_full()
-        };
         let docs = self.documents.clone();
         let open_terminal_link = docs.as_ref().map(|docs| {
             browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
         });
-        let workspace_wide = !compact && browser::Browser::wide(window);
+        let workspace_wide =
+            !self.platform.defaults_to_conversation(window) && browser::Browser::wide(window);
         let document_selected = docs
             .as_ref()
             .is_some_and(|docs| docs.read(cx).showing_document());
@@ -1012,10 +1083,10 @@ impl Render for LocalGui {
                 let docs = docs.read(cx);
                 docs.has_document() && workspace_wide
             });
-        let pane_width = if narrow {
-            width
-        } else {
+        let pane_width = if docked {
             width - sidebar - sidebar_divider
+        } else {
+            width
         };
         let (terminal_width, document_width) = if split {
             self.document_split.widths(pane_width)
@@ -1032,7 +1103,7 @@ impl Render for LocalGui {
                 docs.update(cx, |docs, cx| {
                     docs.document_panel(
                         document_width,
-                        self.document_split.dragging(),
+                        self.document_split.dragging() || overlay,
                         layout_controls,
                         cx,
                     )
@@ -1127,6 +1198,37 @@ impl Render for LocalGui {
         let empty = entries.is_empty();
         let show_help = self.show_help;
         let filtered = self.attention_only;
+        let sidebar_scrim = div()
+            .id("sidebar-scrim")
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x00000070))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.set_sidebar_open(false, window, cx);
+            }));
+        let sidebar_frame = |tree: gpui::Stateful<gpui::Div>| {
+            if !overlay {
+                return tree.into_any_element();
+            }
+            let (top, bottom) = if self.platform.inset_workspace {
+                (visible.origin.y, viewport.height - visible.bottom())
+            } else {
+                (px(0.), px(0.))
+            };
+            gpui::deferred(
+                div()
+                    .id("workspace-sidebar-overlay")
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(top)
+                    .bottom(bottom)
+                    .occlude()
+                    .child(sidebar_scrim)
+                    .child(tree),
+            )
+            .into_any_element()
+        };
         div()
             .size_full()
             .when(self.platform.inset_workspace, |root| {
@@ -1135,16 +1237,23 @@ impl Render for LocalGui {
                 root.pt(top).pb(bottom)
             })
             .flex()
-            .when(narrow, |root| root.flex_col())
+            .relative()
             .bg(rgb(theme().bg))
             .text_color(rgb(theme().fg))
             .when_some(self.platform.font_family, |root, _| root.font_family(".SystemUIFont"))
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.session_menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
+            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if this.session_menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    if overlay && !this.show_help && this.search.is_none() {
+                        this.set_sidebar_open(false, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 crate::widgets::workspace_tab_navigation(event, window, cx, true);
             }))
@@ -1173,28 +1282,7 @@ impl Render for LocalGui {
                     }
                 }),
             )
-            .when(compact, |root| {
-                root.child(
-                    div().flex_none().px_3().pt_1().child(
-                        action_button(
-                            "session-drawer-toggle",
-                            if drawer_visible { "Hide Sidebar" } else { "Sessions & Drive" },
-                            drawer_visible,
-                        )
-                        .min_h(px(42.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.phone.toggle() {
-                                window.dismiss_virtual_keyboard();
-                                if let Some(focus) = &this.tree_focus {
-                                    focus.focus(window, cx);
-                                }
-                            }
-                            cx.notify();
-                        })),
-                    )
-                )
-            })
-            .when(drawer_visible, |root| root.child(
+            .when(drawer_visible, |root| root.child(sidebar_frame(
                 tree.when(docs.is_some(), |tree| {
                     tree.child(
                         Tabs::new("local-sidebar-tabs")
@@ -1421,8 +1509,8 @@ impl Render for LocalGui {
                         ))
                     })
                 }),
-            ))
-            .when(!narrow, |root| {
+            )))
+            .when(docked, |root| {
                 root.child(
                     div()
                         .id("sidebar-divider")
@@ -1463,7 +1551,10 @@ impl Render for LocalGui {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .when_some(content_tabs, |d, tabs| d.child(tabs))
+                    .child(div().flex().items_center().flex_none()
+                        .min_h(px(42.)).px_3()
+                        .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_visible, false, cx)))
+                        .children(content_tabs))
                     .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
                         d.child(
                             div()

@@ -51,6 +51,7 @@ impl ComposerControls {
 pub(crate) struct WorkspacePlatform {
     viewport: fn(&Window) -> Bounds<Pixels>,
     pub(crate) inset_workspace: bool,
+    pub(crate) mobile: bool,
     pub(crate) composer: ComposerControls,
     pub(crate) touch_dividers: bool,
     pub(crate) sidebar_toolbar: bool,
@@ -74,6 +75,7 @@ impl WorkspacePlatform {
                 size: window.viewport_size(),
             },
             inset_workspace: false,
+            mobile: false,
             composer: ComposerControls::Keyboard,
             touch_dividers: false,
             sidebar_toolbar: true,
@@ -86,6 +88,7 @@ impl WorkspacePlatform {
         Self {
             viewport,
             inset_workspace: true,
+            mobile: true,
             composer: ComposerControls::SendButton,
             touch_dividers: true,
             sidebar_toolbar: false,
@@ -101,6 +104,11 @@ impl WorkspacePlatform {
 
     pub(crate) fn viewport(self, window: &Window) -> Bounds<Pixels> {
         (self.viewport)(window)
+    }
+
+    pub(crate) fn defaults_to_conversation(self, window: &Window) -> bool {
+        let size = window.viewport_size();
+        self.mobile && size.width.min(size.height) <= gpui::px(480.)
     }
 
     pub(crate) fn request_keyboard(self, window: &mut Window) {

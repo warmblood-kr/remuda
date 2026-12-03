@@ -319,7 +319,7 @@ impl LocalGui {
         self.conversation.archive_visible = true;
         self.node_details_requested = false;
         self.stop_terminal_for_conversation();
-        self.phone.close();
+        self.close_sidebar_overlay(window, cx);
         if let Some(documents) = &self.documents {
             documents.update(cx, |docs, cx| docs.focus_terminal_for_input(window, cx));
         }
@@ -328,8 +328,10 @@ impl LocalGui {
     }
 
     pub(super) fn showing_conversation(&self, window: &Window) -> bool {
-        self.conversation
-            .is_visible(self.selection.as_ref(), self.phone.compact(window))
+        self.conversation.is_visible(
+            self.selection.as_ref(),
+            self.platform.defaults_to_conversation(window),
+        )
     }
 
     pub(super) fn stop_terminal_for_conversation(&mut self) {
@@ -949,7 +951,7 @@ fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoEleme
             .text_color(rgb(theme().fg))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(documents) = &this.documents {
-                    if this.phone.compact(window) {
+                    if this.platform.mobile {
                         window.dismiss_virtual_keyboard();
                     }
                     documents.update(cx, |reader, cx| {

@@ -469,8 +469,8 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|window, cx| {
+fn mobile_sidebar_starts_closed_and_keeps_the_tablet_terminal_default(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         let mut gui = gui_for(
             window,
             cx,
@@ -485,16 +485,42 @@ fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppConte
                 remote_leader: None,
             },
         );
-        gui.phone = crate::workspace::phone::PhoneNavigation::paired();
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
         gui
     });
     cx.simulate_resize(gpui::size(px(1080.), px(780.)));
-    assert!(cx.debug_bounds("session-drawer-toggle").is_none());
-    assert!(cx.debug_bounds("preview").is_some());
-    cx.simulate_resize(gpui::size(px(874.), px(402.)));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
     assert!(cx.debug_bounds("session-drawer-toggle").is_some());
+    assert!(cx.debug_bounds("preview").is_some());
+    view.update_in(cx, |gui, window, app| {
+        gui.sidebar_menu_focus.as_ref().unwrap().focus(window, app);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert!(cx.debug_bounds("sidebar-divider").is_some());
+
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    let sidebar = cx.debug_bounds("session-sidebar").unwrap();
+    assert_eq!(sidebar.size.width, px(402.));
+    assert!(cx.debug_bounds("sidebar-divider").is_none());
+    let content = cx.debug_bounds("session-pane").unwrap();
+    click(cx, "session-drawer-close");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert_eq!(cx.debug_bounds("session-pane"), Some(content));
     assert!(cx.debug_bounds("preview").is_none());
     assert!(cx.debug_bounds("conversation-pane").is_some());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.selection.as_ref().unwrap().name, "worker");
+        assert_eq!(
+            gui.line_input.as_ref().unwrap().bytes(app).unwrap(),
+            b"terminal draft\r"
+        );
+    });
 }
 
 /// The inbox connection is a stand-in. VFS reading and the shared Browser are real.
@@ -506,7 +532,6 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         workspace::{
             catalog::{DisconnectedCatalog, PeerSessions},
             node_operations::{NodeOperations, NodeTarget},
-            phone::PhoneNavigation,
             Peer,
         },
     };
@@ -586,7 +611,6 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
             size: window.viewport_size(),
         }));
         gui.catalog = Box::new(DisconnectedCatalog);
-        gui.phone = PhoneNavigation::paired();
         gui.node_operations = Some(Arc::new(NodeSample));
         gui.conversation = WorkspaceConversation::with_inbox(PhoneInbox(Arc::clone(&requests)));
         let focus = cx.focus_handle();
@@ -629,7 +653,8 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         gui
     });
     cx.simulate_resize(gpui::size(px(402.), px(874.)));
-    assert!(cx.debug_bounds("session-sidebar").is_some());
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    click(cx, "session-drawer-toggle");
     click(cx, "node-peer-0");
     assert!(cx.debug_bounds("session-sidebar").is_none());
     assert!(cx.debug_bounds("selected-node-status").is_some());
