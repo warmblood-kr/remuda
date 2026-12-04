@@ -3548,11 +3548,14 @@ struct PairedInboxFixture {
 
 impl PairedInboxFixture {
     fn start(home: Node) -> Self {
+        Self::start_with_issuer(home, Node::start("inbox-issuer"))
+    }
+
+    fn start_with_issuer(home: Node, primary: Node) -> Self {
         use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
         use remuda::cluster::operator::pairing::PairedProfile;
         use remuda_core::WallClock;
 
-        let primary = Node::start("inbox-issuer");
         let standby = Node::start("inbox-standby");
         admit_nodes(&[&primary, &standby, &home]);
         let primary_listener = Listener::start(&primary);
@@ -3956,6 +3959,254 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
         .unwrap();
     assert_eq!(follow_up["thread_id"], id);
     assert_eq!(follow_up["in_reply_to"], reply_id);
+}
+
+#[test]
+#[ignore = "requires the Butler checkout with inline delivery in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // One paired conversation shares the same two mailboxes and receiver.
+fn paired_inbox_presents_remote_send_reply_and_forward() {
+    use remuda::workspace::inbox::{Inbox, PairedInbox};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+    use serde_json::{json, Value};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let issuer = Node::start_with_env(
+        "inline-issuer",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    let fixture = PairedInboxFixture::start_with_issuer(Node::start("inline-recipient"), issuer);
+    let issuer = &fixture.primary;
+    let receiver = &fixture.home;
+    point_client_at(
+        receiver,
+        issuer,
+        &Listener {
+            address: fixture.profile.address,
+        },
+    );
+    let device = encoding::fingerprint(&fixture.device.public);
+    let issuer_key = issuer.fingerprint();
+    write_private_cluster_file(
+        issuer,
+        "operator-inbox.json",
+        &serde_json::to_vec(&json!({
+            "routes": {(&device): &issuer_key},
+            "mailboxes": {(&device): {"mailbox_id": INBOX_TEST_OWNER, "gateways": [&issuer_key]}},
+        }))
+        .unwrap(),
+    );
+    let boot = |node: &Node, script: &str| {
+        install_butler_mod(node, &repo);
+        eval_node(
+            node,
+            &format!(
+                "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
+                serde_json::to_string(script).unwrap()
+            ),
+        );
+    };
+    boot(issuer, "sleep 100");
+    let command = format!(
+        r#"'{}' -s '{}' butler"#,
+        receiver.binary.display(),
+        receiver.name
+    );
+    let reply_path = receiver.root.join("inline-reply");
+    boot(
+        receiver,
+        &format!(
+            r#"while IFS= read -r line; do
+              case "$line" in
+                'reply '*) {command} reply "${{line#reply }}" '받았습니다' > '{}' 2>&1 ;;
+              esac
+            done"#,
+            reply_path.display()
+        ),
+    );
+    // Keep routing and SQLite real. Only the native conversation input is simulated.
+    eval_node(
+        receiver,
+        r#"
+        local config = assert(remuda._butler_inline_mail_config)
+        local agent = assert(config.bus.agents.butler)
+        local presentations, notices = {}, {}
+        config.receiver = {
+          ready = function(alias, target) return alias == agent.alias and target == agent end,
+          present = function(_, id, text)
+            local row = assert(config.mail.operator_message(agent.id,id))
+            local history = presentations[id] or remuda.json.array({})
+            history[#history+1] = {text=text, unread=row.is_read==0, instance=agent.instance_id}
+            presentations[id] = history
+            return 'presented'
+          end,
+        }
+        local notify = remuda._butler_notify
+        remuda._butler_notify = function(alias, text, id, ...)
+          if alias == agent.alias and id then notices[id] = (notices[id] or 0) + 1 end
+          return notify(alias, text, id, ...)
+        end
+        remuda._test_inline_snapshot = function(id)
+          local row = config.mail.operator_message(agent.id,id)
+          return remuda.json.encode({shown=presentations[id], notices=notices[id] or 0,
+            read=row and row.is_read==1 or false})
+        end
+        "#,
+    );
+    let receiver_socket = remuda::daemon::socket_path_in(&receiver.runtime, &receiver.name);
+    let instance = local_rows(&receiver_socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let target = receiver.fingerprint();
+    let connection = fixture.client(fixture.profile.address);
+    assert_eq!(connection.inbox_home(), issuer_key);
+    let inbox = PairedInbox(connection);
+    let unpack = |outcome| {
+        let Ok(Response::Value(value)) = outcome else {
+            panic!("unexpected paired inbox response: {outcome:?}");
+        };
+        serde_json::from_str::<Value>(&value).unwrap()
+    };
+    let list = || {
+        unpack(inbox.request(InboxOp::List {
+            node: Some(target.clone()),
+            session: "butler".into(),
+            instance_id: instance.clone(),
+            after_seq: None,
+        }))
+    };
+    let assert_presented = |id: &str, body: &str| {
+        let snapshot = || {
+            let output = eval_node(
+                receiver,
+                &format!(
+                    "return remuda._test_inline_snapshot({})",
+                    serde_json::to_string(id).unwrap()
+                ),
+            );
+            serde_json::from_str::<Value>(&output).unwrap()
+        };
+        wait_for(
+            "remote receiver confirmed presentation",
+            Duration::from_secs(15),
+            || snapshot()["read"] == true,
+        );
+        let state = snapshot();
+        let shown = state["shown"].as_array().unwrap();
+        assert_eq!(shown.len(), 1, "{state}");
+        assert_eq!(shown[0]["instance"], instance);
+        assert_eq!(shown[0]["unread"], true);
+        let (actual_body, footer) = shown[0]["text"]
+            .as_str()
+            .unwrap()
+            .rsplit_once("\n\nmessage from user at ")
+            .unwrap();
+        assert_eq!(actual_body, body);
+        assert!(footer.ends_with(&format!(" · reply to {id}")));
+        assert_eq!(state["notices"], 0);
+    };
+
+    let body = "격리된 받은 편지함에 인라인 요청";
+    let operation = InboxOp::Send {
+        node: Some(target.clone()),
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        text: body.into(),
+        subject: None,
+    };
+    let submission = inbox.with_request_id("paired-inline-send");
+    let first = unpack(submission.request(operation.clone()));
+    let sent = first["message_id"].as_str().unwrap();
+    assert_presented(sent, body);
+    assert_eq!(unpack(submission.request(operation))["message_id"], sent);
+    assert_presented(sent, body);
+    assert_eq!(
+        list()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["message_id"] == sent)
+            .count(),
+        1
+    );
+
+    assert!(matches!(
+        remuda::connection::local::request(
+            &receiver_socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("reply {sent}"),
+            }
+        ),
+        Ok(Response::Ok)
+    ));
+    wait_for(
+        "registered receiver sent a reply",
+        Duration::from_secs(15),
+        || fs::read_to_string(&reply_path).is_ok_and(|reply| !reply.trim().is_empty()),
+    );
+    let reply = fs::read_to_string(&reply_path).unwrap();
+    assert!(reply.starts_with("queued "), "receiver reply: {reply}");
+    let parent = reply.split_whitespace().nth(1).unwrap();
+    wait_for(
+        "paired inbox sees receiver reply",
+        Duration::from_secs(15),
+        || {
+            list()["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["message_id"] == parent)
+        },
+    );
+    let incoming = unpack(inbox.request(InboxOp::Open {
+        message_id: parent.into(),
+    }));
+    assert_eq!(incoming["thread_id"], sent);
+    assert_eq!(incoming["in_reply_to"], sent);
+    let follow_up = unpack(inbox.request(InboxOp::Reply {
+        node: Some(target.clone()),
+        session: "butler".into(),
+        instance_id: instance.clone(),
+        message_id: parent.into(),
+        text: "같은 대화의 후속 요청".into(),
+    }));
+    let follow_up = follow_up["message_id"].as_str().unwrap();
+    assert_presented(follow_up, "같은 대화의 후속 요청");
+    let reply = unpack(inbox.request(InboxOp::Open {
+        message_id: follow_up.into(),
+    }));
+    assert_eq!(reply["thread_id"], sent);
+    assert_eq!(reply["in_reply_to"], parent);
+
+    let forwarded = unpack(inbox.request(InboxOp::Forward {
+        message_id: sent.into(),
+        text: Some("전달 메모".into()),
+        recipients: vec![GroupRecipient {
+            node: Some(target.clone()),
+            session: "butler".into(),
+            instance_id: instance.clone(),
+            role: RecipientRole::To,
+        }],
+    }));
+    let forwarded = forwarded["message_id"].as_str().unwrap();
+    assert_ne!(forwarded, sent);
+    assert_presented(forwarded, &format!("전달 메모\n\n{body}"));
+    let forward = unpack(inbox.request(InboxOp::Open {
+        message_id: forwarded.into(),
+    }));
+    assert_eq!(forward["thread_id"], forwarded);
+    assert_eq!(forward["forward_of"], sent);
+    assert_eq!(forward["recipients"][0]["address"]["instance_id"], instance);
+    assert_eq!(
+        forward["recipients"][0]["address"]["host"],
+        format!("cluster:{target}")
+    );
 }
 
 // Keep issuance, outage, the selected operation and the final revocation in one fixture.
@@ -7792,7 +8043,8 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
             remuda::cluster::membership::addressing::node_label(&receiver.fingerprint());
         let script = format!(
             "while read -r action; do case \"$action\" in send) {command} send 'butler@{receiver_label}' '안녕하세요 from fixture' > '{}'/result 2>&1;; inbox) {command} inbox >> '{}'/inbox 2>&1;; esac; done",
-            node.root.display(), node.root.display()
+            node.root.display(),
+            node.root.display()
         );
         let boot = format!(
             "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
@@ -8068,7 +8320,9 @@ fn assert_native_cluster_conversation(
         "native cluster mailbox reaches the pinned peer",
         timeout,
         || {
-            let lookup = format!("local a=remuda._butler_bus.agents.butler; local row=remuda._butler_mail.operator_message(a.id,'{id}'); return row and row.body or ''");
+            let lookup = format!(
+                "local a=remuda._butler_bus.agents.butler; local row=remuda._butler_mail.operator_message(a.id,'{id}'); return row and row.body or ''"
+            );
             eval_node(agent, &lookup) == body
         },
     );
