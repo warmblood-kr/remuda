@@ -42,10 +42,14 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 116] = [
+pub const BINDINGS: [&str; 116 + 2 * cfg!(target_os = "macos") as usize] = [
     "_advice_reattach",
     "_call",
     "_caller_live",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_helper",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_version",
     "_daemon_reload_check",
     "_descriptors",
     "_dispatch_extension_command",
@@ -164,6 +168,18 @@ pub const BINDINGS: [&str; 116] = [
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(target_os = "macos")]
+    (
+        "_codex_inline_helper",
+        "Absolute executable path for the loaded daemon's Codex conversation helper.",
+        "_codex_inline_helper -> path | nil",
+    ),
+    #[cfg(target_os = "macos")]
+    (
+        "_codex_inline_version",
+        "Capability version for native Codex conversation input and a verified presentation receipt.",
+        "_codex_inline_version -> 1",
+    ),
     (
         "_input_instance_bound_version",
         "Capability version for the native expected-instance-bound full-text and key provider. Consumers must check this and both provider functions before use.",
@@ -1237,6 +1253,21 @@ fn expected_instance_input_bindings(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
+    let Ok(executable) = std::env::current_exe() else {
+        return Ok(());
+    };
+    if let Some(path) = executable
+        .to_str()
+        .filter(|_| executable.is_absolute() && executable.is_file())
+    {
+        table.set("_codex_inline_helper", path)?;
+        table.set("_codex_inline_version", 1)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn bindings(
     lua: &Lua,
     socket: &Path,
@@ -1247,6 +1278,8 @@ pub(crate) fn bindings(
     timers: crate::script::image::timers::SharedTimerService,
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
+    #[cfg(target_os = "macos")]
+    codex_inline_capability(&table)?;
     let at = || socket.to_path_buf();
     let registry = sessions.registry();
     let input_registry = Arc::clone(registry);

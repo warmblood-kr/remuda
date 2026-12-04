@@ -92,31 +92,33 @@ impl Published {
 }
 
 pub(crate) fn version_supported(version: &str) -> bool {
+    stable_release(version).is_some_and(|release| release >= MIN_CODEX_VERSION)
+}
+
+fn stable_release(version: &str) -> Option<[u64; 3]> {
     let mut components = version.split('.');
     let mut release = [0; 3];
     for number in &mut release {
-        let Some(component) = components.next() else {
-            return false;
-        };
+        let component = components.next()?;
         if !component.bytes().all(|byte| byte.is_ascii_digit())
             || (component.len() > 1 && component.starts_with('0'))
         {
-            return false;
+            return None;
         }
-        let Ok(value) = component.parse() else {
-            return false;
-        };
-        *number = value;
+        *number = component.parse().ok()?;
     }
-    components.next().is_none() && release >= MIN_CODEX_VERSION
+    components.next().is_none().then_some(release)
 }
 
 /// Supported stable version from the initialize response's user agent.
 pub(crate) fn server_version(initialize: &Value) -> Option<&str> {
-    let user_agent = initialize.pointer("/result/userAgent")?.as_str()?;
-    let after_client = user_agent.split_once('/')?.1;
-    let version = after_client.split_whitespace().next()?;
+    let version = user_agent_version(initialize)?;
     version_supported(version).then_some(version)
+}
+
+fn user_agent_version(initialize: &Value) -> Option<&str> {
+    let user_agent = initialize.pointer("/result/userAgent")?.as_str()?;
+    user_agent.split_once('/')?.1.split_whitespace().next()
 }
 
 /// Canonical UUID: 8-4-4-4-12 hex digits.
@@ -420,6 +422,16 @@ fn token(value: &str) -> bool {
 }
 
 pub(crate) fn validate_request(request: &Request) -> Result<(), &'static str> {
+    validate_request_identity(request)?;
+    if request.text.contains(['\r', '\n'])
+        || request.text != crate::agent::notice::canonical_notice(&request.message_ids)
+    {
+        return Err("invalid_request");
+    }
+    Ok(())
+}
+
+fn validate_request_identity(request: &Request) -> Result<(), &'static str> {
     if request.version != 1
         || request.binding.is_empty()
         || !Path::new(&request.binding).is_absolute()
@@ -433,13 +445,9 @@ pub(crate) fn validate_request(request: &Request) -> Result<(), &'static str> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
         || request.text.len() > 1024
-        || request.text.contains(['\r', '\n'])
         || request.message_ids.is_empty()
         || request.message_ids.iter().any(|id| !token(id))
     {
-        return Err("invalid_request");
-    }
-    if request.text != crate::agent::notice::canonical_notice(&request.message_ids) {
         return Err("invalid_request");
     }
     Ok(())
@@ -652,6 +660,15 @@ fn preflight(
     stream: &mut std::os::unix::net::UnixStream,
     thread: &str,
 ) -> Result<u64, &'static str> {
+    preflight_minimum(stream, thread, MIN_CODEX_VERSION)
+}
+
+#[cfg(unix)]
+fn preflight_minimum(
+    stream: &mut std::os::unix::net::UnixStream,
+    thread: &str,
+    minimum: [u64; 3],
+) -> Result<u64, &'static str> {
     let initialize = json!({
         "id": 1,
         "method": "initialize",
@@ -664,7 +681,10 @@ fn preflight(
     if result_for(&reply, 1).is_none() {
         return Err("initialize_refused");
     }
-    if server_version(&reply).is_none() {
+    if user_agent_version(&reply)
+        .and_then(stable_release)
+        .is_none_or(|release| release < minimum)
+    {
         return Err("version_unsupported");
     }
     super::tui::websocket_send_text(
@@ -867,25 +887,23 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
 }
 
 fn dispatch(request: &Request) -> Outcome {
+    match request_binding(request) {
+        Ok((manifest, pin)) => deliver(request, &manifest, &pin),
+        Err(reason) => Outcome::NotWritten(reason),
+    }
+}
+
+fn request_binding(request: &Request) -> Result<(Manifest, Pin), &'static str> {
     let path = Path::new(&request.binding);
-    // Publication is the manifest write (the pin is written first). No leaf
-    // under a valid private parent is a proven pre-write state; whether an
-    // earlier publication vanished is Butler provenance, not filesystem proof.
+    // The manifest publishes the pin written first, so a missing leaf is a
+    // proven pre-write state. Only Butler knows if a publication disappeared.
     if crate::agent::notice::binding_missing(path) {
-        return Outcome::NotWritten("binding_missing");
+        return Err("binding_missing");
     }
-    let manifest = match load_manifest(path) {
-        Ok(manifest) => manifest,
-        Err(reason) => return Outcome::NotWritten(reason),
-    };
-    let pin = match load_pin(&pin_path(path)) {
-        Ok(pin) => pin,
-        Err(reason) => return Outcome::NotWritten(reason),
-    };
-    if let Err(reason) = validate_manifest(request, &manifest, &pin) {
-        return Outcome::NotWritten(reason);
-    }
-    deliver(request, &manifest, &pin)
+    let manifest = load_manifest(path)?;
+    let pin = load_pin(&pin_path(path))?;
+    validate_manifest(request, &manifest, &pin)?;
+    Ok((manifest, pin))
 }
 
 /// The pin sits beside the manifest in the same private directory; the request
@@ -951,32 +969,27 @@ fn read_reply(stream: &mut std::os::unix::net::UnixStream, id: u64) -> Result<Va
 }
 
 #[cfg(unix)]
-fn deliver(request: &Request, manifest: &Manifest, pin: &Pin) -> Outcome {
+fn connect_pinned(
+    manifest: &Manifest,
+    pin: &Pin,
+) -> Result<(std::os::unix::net::UnixStream, LiveIdentity), &'static str> {
     let socket = Path::new(&manifest.socket);
-    let (stream, live) = match connect_endpoint(socket) {
-        Ok(endpoint) => endpoint,
-        Err(reason) => return Outcome::NotWritten(reason),
-    };
+    let (stream, live) = connect_endpoint(socket)?;
     if !pin_matches(pin, socket, &manifest.thread, live) {
-        return Outcome::NotWritten("pin_mismatch");
+        return Err("pin_mismatch");
     }
-    let mut stream = match super::tui::websocket_handshake(stream, None) {
-        Ok(stream) => stream,
-        Err(_) => return Outcome::NotWritten("endpoint_unverified"),
-    };
-    let id = match preflight(&mut stream, &manifest.thread) {
-        Ok(id) => id,
-        Err(reason) => return Outcome::NotWritten(reason),
-    };
-    if !fingerprint_still(socket, live) {
-        return Outcome::NotWritten("endpoint_unverified");
-    }
+    let stream =
+        super::tui::websocket_handshake(stream, None).map_err(|_| "endpoint_unverified")?;
+    Ok((stream, live))
+}
 
-    let add = json!({
+#[cfg(unix)]
+fn add_request(request: &Request, thread: &str, id: u64) -> Value {
+    json!({
         "id": id,
         "method": "thread/queue/add",
         "params": {
-            "threadId": manifest.thread,
+            "threadId": thread,
             "clientUserMessageId": request.request_id,
             "input": [{
                 "type": "text",
@@ -984,9 +997,25 @@ fn deliver(request: &Request, manifest: &Manifest, pin: &Pin) -> Outcome {
                 "text_elements": []
             }]
         }
-    });
-    // The add may have reached the server even if the send or reply fails, so
-    // every post-attempt failure is uncertain and is never retried.
+    })
+}
+
+#[cfg(unix)]
+fn deliver(request: &Request, manifest: &Manifest, pin: &Pin) -> Outcome {
+    let (mut stream, live) = match connect_pinned(manifest, pin) {
+        Ok(endpoint) => endpoint,
+        Err(reason) => return Outcome::NotWritten(reason),
+    };
+    let id = match preflight(&mut stream, &manifest.thread) {
+        Ok(id) => id,
+        Err(reason) => return Outcome::NotWritten(reason),
+    };
+    if !fingerprint_still(Path::new(&manifest.socket), live) {
+        return Outcome::NotWritten("endpoint_unverified");
+    }
+
+    let add = add_request(request, &manifest.thread, id);
+    // The add may have reached the server even if the send or reply fails.
     match exchange(&mut stream, &add, id) {
         Ok(reply) => add_outcome(&reply, id, &request.request_id, &request.text),
         Err(reason) => Outcome::Uncertain(reason),
@@ -998,8 +1027,13 @@ fn deliver(_request: &Request, _manifest: &Manifest, _pin: &Pin) -> Outcome {
     Outcome::NotWritten("unsupported_platform")
 }
 
+mod inline_delivery;
+pub(crate) use inline_delivery::run as run_inline;
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::inline_delivery::{deliver as deliver_inline, InlineOutcome};
     use super::*;
 
     const THREAD: &str = "01a1ab7b-7f46-73f0-a024-10063f94f0c3";
@@ -1722,6 +1756,19 @@ mod tests {
         MixedEnvelope,
         CloseAfterAdd,
         PreflightOnly,
+        InlineBusy,
+        InlineMismatch,
+        InlinePresented,
+    }
+
+    #[cfg(unix)]
+    impl Behavior {
+        fn inline(self) -> bool {
+            matches!(
+                self,
+                Self::InlineBusy | Self::InlineMismatch | Self::InlinePresented
+            )
+        }
     }
 
     #[cfg(unix)]
@@ -1753,14 +1800,22 @@ mod tests {
             let reply = match method {
                 "initialize" => json!({
                     "id": id,
-                    "result": {"userAgent": "codex-cli/0.166.0 (Mac OS X; arm64)"}
+                    "result": {"userAgent": if behavior.inline() {
+                        "codex-cli/0.171.0 (Mac OS X; arm64)"
+                    } else {
+                        "codex-cli/0.166.0 (Mac OS X; arm64)"
+                    }}
                 }),
                 "thread/read" => json!({
                     "id": id,
                     "result": {"thread": {
                         "id": thread, "sessionId": thread, "ephemeral": false,
                         "forkedFromId": null, "parentThreadId": null,
-                        "threadSource": "user", "canAcceptDirectInput": true
+                        "threadSource": "user", "canAcceptDirectInput": true,
+                        "status": {"type": if behavior == Behavior::InlineBusy
+                            && methods.iter().filter(|name| name.as_str() == "thread/read").count() == 2 {
+                                "active"
+                            } else { "idle" }}
                     }}
                 }),
                 "thread/loaded/list" => json!({
@@ -1780,10 +1835,39 @@ mod tests {
                     }
                     reply
                 }
+                "thread/items/list"
+                    if behavior == Behavior::InlinePresented
+                        && methods
+                            .iter()
+                            .filter(|name| name.as_str() == "thread/items/list")
+                            .count()
+                            == 1 =>
+                {
+                    json!({"id": id, "error": {"code": -32601, "message": "thread/items/list is not supported yet"}})
+                }
+                "thread/items/list" => json!({
+                    "id": id,
+                    "result": {"data": [{"turnId": "turn-1", "completedAtMs": 1, "item": {
+                        "type": "userMessage", "id": "item-1", "clientId": client,
+                        "content": [{"type": "text", "text": if behavior == Behavior::InlineMismatch {
+                            "some other text"
+                        } else { text }, "text_elements": []}]
+                    }}]}
+                }),
                 _ => json!({"id": id, "error": {"code": -32601, "message": "unknown"}}),
             };
             ws_write(&mut stream, &reply);
-            if method == "thread/queue/add" && behavior != Behavior::PreflightOnly {
+            let inline_refused = behavior == Behavior::InlineBusy
+                && method == "thread/read"
+                && methods
+                    .iter()
+                    .filter(|name| name.as_str() == "thread/read")
+                    .count()
+                    == 2;
+            if (method == "thread/queue/add" && !behavior.inline())
+                || (method == "thread/items/list" && reply.get("error").is_none())
+                || inline_refused
+            {
                 break;
             }
             if method == "thread/loaded/list" && behavior == Behavior::PreflightOnly {
@@ -1798,6 +1882,15 @@ mod tests {
         name: &str,
         behavior: Behavior,
     ) -> (Outcome, Vec<String>, std::path::PathBuf) {
+        transport_fixture_with(name, behavior, deliver)
+    }
+
+    #[cfg(unix)]
+    fn transport_fixture_with<T>(
+        name: &str,
+        behavior: Behavior,
+        send: fn(&Request, &Manifest, &Pin) -> T,
+    ) -> (T, Vec<String>, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!(
             "remuda-codex-transport-{}-{name}",
@@ -1809,7 +1902,12 @@ mod tests {
         let socket = dir.join("app.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).expect("0600");
-        let request = sample_request();
+        let mut request = sample_request();
+        if behavior.inline() {
+            request.text =
+                "설계 문서 만들어줘\n\nmessage from user at 2026-12-04T15:21:00Z · reply to 01ABC"
+                    .into();
+        }
         let server = std::thread::spawn({
             let text = request.text.clone();
             let client = request.request_id.clone();
@@ -1827,7 +1925,7 @@ mod tests {
             socket: socket.to_string_lossy().into_owned(),
             thread: THREAD.into(),
         };
-        let outcome = deliver(&request, &manifest, &pin);
+        let outcome = send(&request, &manifest, &pin);
         let methods = server.join().expect("server");
         (outcome, methods, dir)
     }
@@ -1867,6 +1965,55 @@ mod tests {
         let (outcome, methods, dir) = transport_fixture("eof", Behavior::CloseAfterAdd);
         assert_eq!(outcome, Outcome::Uncertain("transport_closed"));
         assert_eq!(adds(&methods), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_transport_checks_busy_before_adding() {
+        let (outcome, methods, dir) =
+            transport_fixture_with("inline-busy", Behavior::InlineBusy, deliver_inline);
+        assert_eq!(outcome, InlineOutcome::NotWritten("busy"));
+        assert_eq!(adds(&methods), 0);
+        assert_eq!(methods.last().map(String::as_str), Some("thread/read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_transport_rejects_a_mismatched_consumption_receipt() {
+        let (outcome, methods, dir) =
+            transport_fixture_with("inline-mismatch", Behavior::InlineMismatch, deliver_inline);
+        assert_eq!(outcome, InlineOutcome::Uncertain("presentation_mismatch"));
+        assert_eq!(adds(&methods), 1);
+        assert_eq!(
+            methods.last().map(String::as_str),
+            Some("thread/items/list")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_transport_proves_the_exact_completed_input_after_enqueue() {
+        let (outcome, methods, dir) = transport_fixture_with(
+            "inline-presented",
+            Behavior::InlinePresented,
+            deliver_inline,
+        );
+        assert_eq!(outcome, InlineOutcome::Presented);
+        assert_eq!(adds(&methods), 1);
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| method.as_str() == "thread/items/list")
+                .count(),
+            2
+        );
+        assert_eq!(
+            methods.last().map(String::as_str),
+            Some("thread/items/list")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

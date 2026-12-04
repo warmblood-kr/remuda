@@ -385,6 +385,7 @@ fn dispatch_native_verb(verb: &str, rest: &[&str]) -> Option<ExitCode> {
         }
         "_agent_notice" => agent::notice::run(rest),
         "_native_permissions" => agent::permissions::run(rest),
+        "_codex_inline" => agent::codex::app_server::run_inline(rest),
         "_codex_notice" => agent::codex::app_server::run(rest),
         "_codex_adopt" => agent::codex::app_server::run_adopt(rest),
         "_opencode_watch" => run_opencode_watch_cli(rest),
