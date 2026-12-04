@@ -119,6 +119,7 @@ all. Both of his probes are still exactly right, and now redundant.
 
 ### Every rendering shape, from the real binary
 
+{% raw %}
 ```
 $ remuda -e "({})"
 {}
@@ -147,6 +148,7 @@ a bare string is still bare
 $ remuda -e "print({1, 'two'})"
 {1, "two"}
 ```
+{% endraw %}
 
 Expected #4 held: `{leaf, leaf}` is a diamond, not a cycle, and renders twice.
 
