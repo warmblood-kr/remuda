@@ -285,8 +285,14 @@ Two, in the shape rustup uses:
 
 | channel | built from | version string |
 |---|---|---|
-| `stable` (default) | a `vX.Y.Z` tag | `0.1.0` |
+| `stable` (default) | a `node-vX.Y.Z` or `browser-vX.Y.Z` tag on a commit in `main` | `0.1.0` |
 | `nightly` | changes to the component on `main` | `0.1.0-nightly.20260910120000.abc1234` |
+
+Node and Browser versions advance independently. A push to `main` filters
+changed paths. Node source and packaging changes trigger the Node workflow,
+and desktop GUI changes trigger the Browser workflow. For a shared change
+that also needs a new Browser build, run the Browser workflow manually from
+`main`. Browser reads `browser-latest.json` for its channels.
 
 Nightly installs read a versioned release tag from `latest.json`; those releases
 are immutable and the newest ten are retained. The rolling `nightly` release is

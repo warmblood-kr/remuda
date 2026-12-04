@@ -3,6 +3,7 @@ name: browser-release
 on:
   push:
     branches: [main]
+    tags: ["browser-v*"]
     paths:
       - '.github/workflows/browser-release.yml'
       - 'scripts/browser-release-index.jq'
@@ -25,21 +26,43 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       build: ${{ steps.release.outputs.build }}
       targets: ${{ steps.release.outputs.targets }}
+      channel: ${{ steps.release.outputs.channel }}
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       - id: release
         shell: bash
         run: |
           set -euo pipefail
-          base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' gui/Cargo.toml)
-          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          version="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! [[ "$GITHUB_REF_NAME" =~ ^browser-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Expected a stable browser-vMAJOR.MINOR.PATCH tag"
+              exit 1
+            fi
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::The Browser stable tag must point to a commit in main"
+              exit 1
+            }
+            version="${GITHUB_REF_NAME#browser-v}"
+            tag="$GITHUB_REF_NAME"
+            channel=stable
+          else
+            base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' gui/Cargo.toml)
+            [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
+            tag="browser-$version"
+            channel=nightly
+          fi
           targets=$(sed -n 's/^ *- target: \(.*\)$/\1/p' .github/workflows/browser-release.yml | xargs)
           test -n "$targets"
           {
             printf 'version=%s\n' "$version"
             printf 'build=gha.%s.%s.%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA"
             printf 'targets=%s\n' "$targets"
+            printf 'channel=%s\n' "$channel"
+            printf 'tag=%s\n' "$tag"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -102,7 +125,7 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/browser-v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,6 +133,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       BUILD: ${{ needs.plan.outputs.version }}+${{ needs.plan.outputs.build }}
       TARGETS: ${{ needs.plan.outputs.targets }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -124,7 +149,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          candidate="$RUNNER_TEMP/browser-nightly.json"
+          candidate="$RUNNER_TEMP/browser-candidate.json"
           printf '{}\n' > "$candidate"
           assets=()
           for target in $TARGETS; do
@@ -142,14 +167,18 @@ jobs:
               "$candidate" > "$candidate.next"
             mv "$candidate.next" "$candidate"
           done
-          tag="browser-$VERSION"
-          gh release create "$tag" --prerelease --latest=false --target "$GITHUB_SHA" \
-            --title "Browser nightly $VERSION" --notes "Standalone Remuda Browser executables." "${assets[@]}"
+          if [ "$CHANNEL" = stable ]; then
+            release_flags=(--verify-tag --generate-notes)
+          else
+            release_flags=(--prerelease --target "$GITHUB_SHA" --notes "Standalone Remuda Browser executables.")
+          fi
+          gh release create "$TAG" --latest=false --title "Browser $CHANNEL $VERSION" \
+            "${release_flags[@]}" "${assets[@]}"
           verify_public() {
-            test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
             for file in "${assets[@]}"; do
               curl --fail --silent --show-error --location --max-time 60 --range 0-0 \
-                --output /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/${file##*/}"
+                --output /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/${file##*/}"
             done
           }
           verify_public
@@ -161,7 +190,7 @@ jobs:
         run: |
           set -euo pipefail
           index=docs/browser-latest.json
-          candidate="$RUNNER_TEMP/browser-nightly.json"
+          candidate="$RUNNER_TEMP/browser-candidate.json"
           next="$RUNNER_TEMP/browser-next.json"
           index_rule="$RUNNER_TEMP/browser-release-index.jq"
           cp scripts/browser-release-index.jq "$index_rule"
@@ -170,22 +199,24 @@ jobs:
           for attempt in 1 2 3; do
             git fetch origin main
             git reset --hard origin/main
-            previous=$(jq -r '[.nightly[]?.build | split(".")[-1]] | unique | if length > 1 then error("mixed Browser builds") else .[0] // "" end' "$index")
-            if [ -n "$previous" ]; then
-              [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
-              if ! git merge-base --is-ancestor "$previous" "$GITHUB_SHA"; then
-                echo "Browser index points to a commit outside this candidate's history"
-                exit 0
+            if [ "$CHANNEL" = nightly ]; then
+              previous=$(jq -r '[.nightly[]?.build | split(".")[-1]] | unique | if length > 1 then error("mixed Browser builds") else .[0] // "" end' "$index")
+              if [ -n "$previous" ]; then
+                [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
+                if ! git merge-base --is-ancestor "$previous" "$GITHUB_SHA"; then
+                  echo "Browser index points to a commit outside this candidate's history"
+                  exit 0
+                fi
               fi
             fi
-            jq -e --arg version "$VERSION" --slurpfile candidate "$candidate" -f "$index_rule" "$index" > "$next"
+            jq -e --arg channel "$CHANNEL" --arg version "$VERSION" --slurpfile candidate "$candidate" -f "$index_rule" "$index" > "$next"
             if jq -e --slurpfile next "$next" '. == $next[0]' "$index" >/dev/null; then
               echo "Browser index is already current or newer"
               exit 0
             fi
             cp "$next" "$index"
             git add "$index"
-            git commit -m "release: Browser nightly is now $VERSION"
+            git commit -m "release: Browser $CHANNEL is now $VERSION"
             if git push origin HEAD:main; then
               exit 0
             fi

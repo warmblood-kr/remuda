@@ -9,6 +9,10 @@ mkdir -p "$tmp/shim" "$tmp/assets"
 cat >"$tmp/shim/curl" <<'SHIM'
 #!/bin/sh
 for arg in "$@"; do url=$arg; done
+printf '%s\n' "$url" >>"$REMUDA_TEST_FETCH_LOG"
+case "$url" in
+*/releases/download/node-v*/*) [ "${REMUDA_TEST_LEGACY_STABLE:-}" != 1 ] || exit 1 ;;
+esac
 cat "$REMUDA_TEST_ASSETS/${url##*/}"
 SHIM
 cat >"$tmp/shim/uname" <<'SHIM'
@@ -22,6 +26,7 @@ esac
 SHIM
 chmod +x "$tmp/shim/curl" "$tmp/shim/uname"
 export REMUDA_TEST_ASSETS="$tmp/assets" REMUDA_INSTALL_DIR="$tmp/bin"
+export REMUDA_TEST_FETCH_LOG="$tmp/downloads"
 export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" PATH="$tmp/shim:$PATH"
 unset REMUDA_INSTALL_BUTLER PREFIX
 cli_channel="$XDG_DATA_HOME/remuda/channel"
@@ -54,6 +59,9 @@ release "$next"
 printf '{"stable":"%s","nightly":"%s"}\n' "$stable" "$nightly" >"$REMUDA_TEST_ASSETS/latest.json"
 
 install cli stable
+grep -q "/releases/download/node-v$stable/SHA256SUMS$" "$REMUDA_TEST_FETCH_LOG"
+REMUDA_TEST_LEGACY_STABLE=1 install cli stable
+grep -q "/releases/download/v$stable/remuda-$stable-x86_64-unknown-linux-gnu.tar.gz$" "$REMUDA_TEST_FETCH_LOG"
 test -f "$REMUDA_INSTALL_DIR/.remuda-cli-only"
 test ! -e "$REMUDA_INSTALL_DIR/remuda-daemon"
 test ! -e "$REMUDA_INSTALL_DIR/remuda-session-host"

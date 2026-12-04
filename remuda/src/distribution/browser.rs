@@ -120,7 +120,7 @@ pub fn install(cli: &Path, channel: Option<&str>) -> Result<String, String> {
     if let Some(state) = &old {
         check_version(&state.active, &candidate)?;
     }
-    install_slot(&root, &candidate.release)?;
+    install_slot(&root, &candidate)?;
     let message = format!(
         "Remuda Browser {} ({})",
         candidate.release.version, candidate.channel
@@ -357,14 +357,20 @@ fn check_version(current: &Installed, candidate: &Installed) -> Result<(), Strin
     Ok(())
 }
 
-fn install_slot(root: &Path, release: &Release) -> Result<(), String> {
+fn install_slot(root: &Path, candidate: &Installed) -> Result<(), String> {
+    let release = &candidate.release;
     if let Some(path) = build_slot(root, &release.build, false)? {
         return verify_slot(&path, release);
     }
     let version = &release.version;
     let target = target();
     let suffix = std::env::consts::EXE_SUFFIX;
-    let url = format!("{RELEASES}/browser-{version}/remuda-browser-{target}{suffix}");
+    let tag = if candidate.channel == "stable" {
+        format!("browser-v{version}")
+    } else {
+        format!("browser-{version}")
+    };
+    let url = format!("{RELEASES}/{tag}/remuda-browser-{target}{suffix}");
     let bytes = download(&url, ASSET_LIMIT)?;
     verify_digest(Sha256::digest(&bytes), release)?;
     let path = build_slot(root, &release.build, true)?.expect("create yields a slot");

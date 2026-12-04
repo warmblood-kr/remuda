@@ -121,7 +121,10 @@ try {
         Die "no '$channel' version published at $Index"
     }
 
-    $tag = if ($channel -eq 'stable') { "v$version" } else { $version }
+    if ($version -isnot [string] -or $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]{14}\.[0-9a-f]{7})?$') {
+        Die "invalid '$channel' version in $Index"
+    }
+    $tag = if ($channel -eq 'stable') { "node-v$version" } else { $version }
     $base = "https://github.com/$Repo/releases/download/$tag"
 
     $manifestPath = Join-Path $tmp 'SHA256SUMS'
@@ -144,7 +147,10 @@ try {
         if (-not $asset) { Die "no nightly build published for $target" }
         $version = $asset -replace "^remuda-(.*)-$target\.tar\.gz$", '$1'
     } else {
-        Die "cannot download $base/SHA256SUMS"
+        # Retain access to stable releases published under the original tags.
+        $base = "https://github.com/$Repo/releases/download/v$version"
+        Fetch "$base/SHA256SUMS" $manifestPath
+        $asset = "remuda-$version-$target.tar.gz"
     }
 
     Write-Host "install.ps1: fetching remuda $version ($channel, $target)"

@@ -123,7 +123,7 @@ if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9
 fi
 
 case "$channel" in
-stable) tag="v$version" ;;
+stable) tag="node-v$version" ;;
 nightly) tag=$version ;;
 esac
 
@@ -146,7 +146,10 @@ elif [ "$channel" = nightly ]; then
 	version=${asset#remuda-}
 	version=${version%-$target.tar.gz}
 else
-	die "cannot download $base/SHA256SUMS"
+	# Retain access to stable releases published under the original tags.
+	base="https://github.com/$REPO/releases/download/v$version"
+	fetch "$base/SHA256SUMS" >"$tmp/SHA256SUMS" || die "cannot download node-v$version or v$version checksums"
+	asset="remuda-$version-$target.tar.gz"
 fi
 
 echo "install.sh: fetching remuda $version ($channel, $target)" >&2

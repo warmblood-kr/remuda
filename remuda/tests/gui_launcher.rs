@@ -77,19 +77,20 @@ mod macos {
 for url do :; done
 case "$url" in
     https://warmblood-kr.github.io/remuda/browser-latest.json) file=index ;;
-    https://github.com/warmblood-kr/remuda/releases/download/browser-*/remuda-browser-aarch64-apple-darwin) file=asset ;;
+    https://github.com/warmblood-kr/remuda/releases/download/browser-*-nightly.*/remuda-browser-aarch64-apple-darwin|\
+    https://github.com/warmblood-kr/remuda/releases/download/browser-v0.8.1/remuda-browser-aarch64-apple-darwin) file=asset ;;
     *) exit 2 ;;
 esac
 cat "$REMUDA_TEST_BROWSER_FIXTURE/$file"
 "#).unwrap();
         std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let publish = |version: &str, label: &str, corrupt: bool| {
+        let publish = |channel: &str, version: &str, label: &str, corrupt: bool| {
             let build = format!("{version}+fixture");
             let bytes = format!("#!/bin/sh\nprintf '%s\\n' '{label}'\n");
             let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
             let index = serde_json::json!({
                 "schema": 1,
-                "nightly": {
+                (channel): {
                     "aarch64-apple-darwin": {
                         "version": version,
                         "build": build,
@@ -119,13 +120,13 @@ cat "$REMUDA_TEST_BROWSER_FIXTURE/$file"
             String::from_utf8(result.stdout).unwrap()
         };
 
-        publish("0.1.0-nightly.1.a", "first", false);
+        publish("nightly", "0.1.0-nightly.1.a", "first", false);
         run(&["app", "browser", "install", "--channel", "nightly"]);
         assert_eq!(run(&["browser", "--gui"]), "first\n");
-        publish("0.1.0-nightly.2.b", "second", false);
+        publish("nightly", "0.1.0-nightly.2.b", "second", false);
         run(&["app", "browser", "upgrade"]);
         assert_eq!(run(&["gui"]), "second\n");
-        publish("0.1.0-nightly.3.c", "third", true);
+        publish("nightly", "0.1.0-nightly.3.c", "third", true);
         let failure = command(&["app", "browser", "upgrade"]);
         assert!(!failure.status.success(), "{failure:?}");
         assert!(
@@ -135,6 +136,9 @@ cat "$REMUDA_TEST_BROWSER_FIXTURE/$file"
         assert_eq!(run(&["gui"]), "second\n");
         run(&["app", "browser", "rollback"]);
         assert_eq!(run(&["gui"]), "first\n");
+        publish("stable", "0.8.1", "stable", false);
+        run(&["app", "browser", "upgrade", "--channel", "stable"]);
+        assert_eq!(run(&["gui"]), "stable\n");
         scratch.assert_untouched();
     }
 
