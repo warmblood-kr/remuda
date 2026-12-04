@@ -61,6 +61,7 @@ use workspace_terminal::{PreviewFailure, WorkspaceTerminal};
 gpui_kit::assets::icon_assets!(
     WorkspaceIcons,
     [
+        ArrowUp,
         Mic,
         Square,
         ChevronDown,
@@ -69,6 +70,7 @@ gpui_kit::assets::icon_assets!(
         Close,
         Database,
         Download,
+        Ellipsis,
         File,
         FileCode,
         FileImage,
