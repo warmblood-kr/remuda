@@ -690,7 +690,7 @@ fn help_lists_the_upgrade_command() {
 }
 
 #[test]
-fn upgrade_explains_daemon_and_session_lifecycle() {
+fn upgrade_explains_how_to_start_a_stopped_daemon() {
     let dir = scratch("upgrade-message");
     let fake_bin = dir.join("bin");
     std::fs::create_dir_all(&fake_bin).unwrap();
@@ -721,26 +721,10 @@ fn upgrade_explains_daemon_and_session_lifecycle() {
     assert!(out.status.success(), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("daemon"),
-        "missing daemon behavior: {stderr}"
+        stderr.contains("No daemon is running.") && stderr.contains("`remuda daemon start`"),
+        "missing explicit daemon startup guidance: {stderr}"
     );
-    assert!(
-        stderr.contains("session"),
-        "missing session behavior: {stderr}"
-    );
-    // No daemon runs here: on Unix nothing needed moving.
-    #[cfg(unix)]
-    assert!(
-        stderr.contains("no session needed moving")
-            && stderr.contains("the next remuda command starts the new version"),
-        "missing daemon/session lifecycle: {stderr}"
-    );
-    #[cfg(windows)]
-    assert!(
-        stderr.contains("until you run `remuda stop` (that ends those sessions)")
-            && stderr.contains("the next remuda command starts the new version"),
-        "missing daemon/session lifecycle: {stderr}"
-    );
+    assert!(!remuda::daemon::socket_path_in(&dir, "default").exists());
     let next = stderr.lines().last().unwrap_or_default();
     assert!(
         next.starts_with("Next:") && next.contains("remuda --version"),
