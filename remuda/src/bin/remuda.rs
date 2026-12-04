@@ -164,6 +164,12 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         |code| vec!["-e", code],
     );
 
+    if argv.first() == Some(&"app") {
+        if stdin_enabled {
+            return fail("--stdin is not supported for remuda app");
+        }
+        return app_command(&argv[1..]);
+    }
     if argv.first() == Some(&"browser") {
         return browser::run(&argv[1..], server, stdin_enabled);
     }
@@ -213,6 +219,43 @@ fn run_cli(args: Vec<String>) -> ExitCode {
     dispatch_cli_command(server, &path, skew, &argv, stdin_enabled, eval_code)
 }
 
+fn app_command(args: &[&str]) -> ExitCode {
+    const USAGE: &str = "Usage: remuda app browser install|upgrade [--channel stable|nightly]\n       remuda app browser rollback";
+    if matches!(
+        args,
+        [] | ["-h" | "--help" | "help"] | ["browser"] | ["browser", "-h" | "--help" | "help"]
+    ) {
+        println!("{USAGE}\nManage the native Browser independently of the daemon and its mods.");
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let cli = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => return fail(format!("cannot locate the Remuda CLI: {error}")),
+        };
+        let result = match args {
+            ["browser", "install" | "upgrade"] => dist::browser::install(&cli, None),
+            ["browser", "install" | "upgrade", "--channel", channel]
+                if dist::is_channel(channel) =>
+            {
+                dist::browser::install(&cli, Some(channel))
+            }
+            ["browser", "rollback"] => dist::browser::rollback(&cli),
+            _ => return fail(USAGE),
+        };
+        match result {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fail("The native Remuda Browser is supported on macOS and Windows")
+}
+
 fn gui_command(server: &str, args: &[&str]) -> ExitCode {
     if let Err(code) = ensure_no_args("gui", args) {
         return code;
@@ -237,20 +280,15 @@ fn tray_command(args: &[&str]) -> ExitCode {
             Ok(path) => path,
             Err(error) => return fail(format!("cannot find installed Remuda: {error}")),
         };
-        let gui =
-            match gui_managed::choose_managed(&cli, dist::BUILD_VERSION).and_then(|path| {
-                if path.is_some() {
-                    Ok(path)
-                } else {
-                    gui_managed::choose(&cli, dist::BUILD_VERSION)
-                }
-            }) {
-                Ok(Some(path)) => path,
-                Ok(None) => return fail(
-                    "Remuda tray requires the matching native GUI. Install the desktop nightly.",
-                ),
-                Err(error) => return fail(error),
-            };
+        let gui = match gui_managed::choose_tray(&cli, dist::BUILD_VERSION) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                return fail(
+                    "Remuda tray requires the native Browser. Run remuda app browser install.",
+                )
+            }
+            Err(error) => return fail(error),
+        };
         if let Err(error) = ensure_daemon("default", &daemon::socket_path("default")) {
             return fail(error);
         }
@@ -309,7 +347,7 @@ fn launch_gui() -> ExitCode {
         Err(error) => error,
     };
     if error.kind() == std::io::ErrorKind::NotFound {
-        fail(format!("GUI executable is not installed beside remuda at {}. Build it with `cargo build --release --locked --manifest-path gui/Cargo.toml` and install it beside remuda.", sibling.display()))
+        fail(format!("GUI executable is not installed beside remuda at {}. Run `remuda app browser install`.", sibling.display()))
     } else {
         fail(format!(
             "cannot launch GUI at {}: {error}",
@@ -1113,6 +1151,7 @@ remuda — terminal orchestration for coding agents
 
   remuda                         open the session screen
   remuda gui                     open the native node GUI
+  remuda app browser install|upgrade|rollback  manage the native Browser app
   remuda run [-n NAME] COMMAND   start and enter a session
   remuda attach NAME             enter a session; Ctrl-\\ detaches (exit 2 if attached elsewhere)
                                  Ctrl-] toggles mouse; wheel scrolls history
@@ -1264,7 +1303,7 @@ fn suggest_command(word: &str) -> Option<String> {
 
     const TOP_LEVEL_VERBS: &[&str] = &[
         "run", "attach", "ls", "send", "resize", "stop", "mod", "doc", "repl", "lua", "exec",
-        "mcp", "upgrade", "cluster", "drive", "vfs", "db",
+        "mcp", "upgrade", "cluster", "drive", "vfs", "db", "app",
     ];
     closest_word(word, TOP_LEVEL_VERBS).map(str::to_owned)
 }

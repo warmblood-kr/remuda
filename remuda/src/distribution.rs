@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(any(target_os = "macos", windows))]
+pub mod browser;
+
 /// CI injects the full version (including a nightly suffix); a local `cargo
 /// build` falls back to the manifest.
 pub const VERSION: &str = match option_env!("REMUDA_VERSION") {
