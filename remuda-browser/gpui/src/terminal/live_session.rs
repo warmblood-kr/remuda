@@ -70,7 +70,7 @@ impl LiveSession {
         })
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(crate) fn paired(
         transport: remuda::cluster::operator::pairing::BoundPairedSession,
         selection: &Selection,

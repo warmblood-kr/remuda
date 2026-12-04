@@ -157,7 +157,7 @@ impl SshWorkspace {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 impl NodeOperations for remuda::net::paired_workspace::PairedConnection {
     fn can_force_close(&self, _: &NodeTarget) -> bool {
         false

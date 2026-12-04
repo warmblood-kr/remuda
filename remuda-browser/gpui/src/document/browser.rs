@@ -22,11 +22,11 @@ use std::{
 };
 
 use super::media as browser_media;
-#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 use super::webview as native_document;
 use crate::terminal::view::{self as terminal_view, Screen, Viewport};
 use crate::workspace::layout::DocumentSplit;
-#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 use remuda::document::web::{self, Navigation};
 
 const SPLIT_WIDTH: f32 = 1120.;
@@ -39,14 +39,14 @@ struct Document {
     media: browser_media::Document,
     original: Arc<[u8]>,
     request: Option<DocumentRequest>,
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     web_page: Option<Arc<web::Page>>,
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     reader_available: bool,
 }
 
 enum DriveSource {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::PairedConnection),
     Remote(Arc<Client>),
     Local,
@@ -61,7 +61,7 @@ impl DriveSource {
                     connection.workspace_request(op)
                 })
             }
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => return drive.read_drive(uri).map_err(|error| error.to_string()),
             Self::Remote(client) => client.read_file(uri),
             Self::Local => remuda::cluster::operator::browser::read_local_drive(uri),
@@ -81,7 +81,7 @@ impl DriveSource {
                     _ => Err("Drive listing is unavailable on the connected node.".into()),
                 }
             }
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => match drive.list_drive(directory, after) {
                 Ok(Reply::Directory(listing)) => Ok(listing),
                 Ok(Reply::Denied) => {
@@ -108,7 +108,7 @@ impl DriveSource {
 
 #[derive(Clone)]
 enum FileLinkOrigin {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::BoundPairedSession),
     Local,
     ClusterPeer {
@@ -357,7 +357,7 @@ pub(crate) enum Content {
     Document,
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 #[derive(Default)]
 struct NativeDocument {
     selected: bool,
@@ -368,7 +368,7 @@ struct NativeDocument {
     external_link: Option<url::Url>,
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 impl NativeDocument {
     fn hide(&mut self, cx: &App) {
         self.opening = false;
@@ -387,7 +387,7 @@ struct DocumentTab {
     scroll: gpui::ScrollHandle,
     zoom: f32,
     pan_start: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     native_preview: NativeDocument,
 }
 
@@ -413,7 +413,7 @@ pub(crate) struct Browser {
     show_drive: bool,
     drive: Option<Drive>,
     assets: Option<Assets>,
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     native_source: Option<Arc<DriveSource>>,
     document_generation: u64,
     drive_scroll: gpui::ScrollHandle,
@@ -525,7 +525,7 @@ impl Browser {
         let source = access.drive_source().map(Arc::new);
         let drive = source.clone().map(Drive::new);
         let assets = source.clone().map(Assets::new);
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let native_source = source.filter(|_| native_document::enabled());
         let platform = crate::platform::WorkspacePlatform::current();
         Self {
@@ -544,7 +544,7 @@ impl Browser {
             show_drive: false,
             drive,
             assets,
-            #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
             native_source,
             document_generation: 0,
             drive_scroll: Default::default(),
@@ -575,7 +575,7 @@ impl Browser {
         )
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(crate) fn paired(
         drive: remuda::cluster::operator::pairing::PairedConnection,
         focus: FocusHandle,
@@ -708,7 +708,7 @@ impl Browser {
     /// Reports a completed user open from the Drive navigation.
     pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut opened_from_drive = false;
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if let Some(intent) = self
             .document_tab()
             .and_then(|tab| tab.native_preview.preview.as_ref()?.take_navigation())
@@ -731,7 +731,7 @@ impl Browser {
             if tab.painted.get() && tab.pending_presentation.take().is_some() {
                 cx.notify();
             }
-            #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
             if tab.native_preview.selected && tab.unseen() {
                 if tab
                     .native_preview
@@ -745,7 +745,12 @@ impl Browser {
                     window.refresh();
                 }
             }
-            #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+            #[cfg(not(any(
+                target_os = "macos",
+                windows,
+                target_os = "ios",
+                target_os = "android"
+            )))]
             let _ = index;
         }
         if let Ok(document) = self.documents.try_recv() {
@@ -873,7 +878,7 @@ impl Browser {
         self.split = true;
         let mut document = document;
         let request = document.request.take();
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let native_enabled = self.native_source.is_some();
         let existing = self.document_tabs.iter().position(|tab| {
             tab.document.uri == document.uri && tab.document.source_node == document.source_node
@@ -886,7 +891,7 @@ impl Browser {
             if request.is_some() {
                 tab.pending_presentation = request;
                 tab.painted = Default::default();
-                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
                 if tab.native_preview.selected {
                     tab.native_preview.receipt_deadline =
                         Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
@@ -904,7 +909,7 @@ impl Browser {
                         .try_send((self.document_generation, document.media.clone()));
                 }
             }
-            #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
             let native_preview = NativeDocument {
                 selected: document.web_page.is_some() && native_enabled,
                 receipt_deadline: (document.web_page.is_some()
@@ -921,7 +926,12 @@ impl Browser {
                 scroll: Default::default(),
                 zoom: 1.,
                 pan_start: None,
-                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                #[cfg(any(
+                    target_os = "macos",
+                    windows,
+                    target_os = "ios",
+                    target_os = "android"
+                ))]
                 native_preview,
             };
             self.document_index = existing.unwrap_or(self.document_tabs.len());
@@ -1489,15 +1499,15 @@ impl Browser {
     }
 
     pub(crate) fn hide_native_document(&mut self, cx: &App) {
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if let Some(tab) = self.document_tab_mut() {
             tab.native_preview.hide(cx);
         }
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let _ = cx;
     }
 
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     fn native_panel(tab: &DocumentTab, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         let generation = tab.generation;
@@ -1607,13 +1617,18 @@ impl Browser {
                 })
         }) {
             if !painted.replace(true) {
-                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
                 let renderer = if tab.native_preview.selected {
                     "native"
                 } else {
                     "reader"
                 };
-                #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+                #[cfg(not(any(
+                    target_os = "macos",
+                    windows,
+                    target_os = "ios",
+                    target_os = "android"
+                )))]
                 let renderer = "reader";
                 delivery::trace_request(
                     &request.id,
@@ -1634,6 +1649,51 @@ impl Browser {
         let document = &tab.document;
         let bytes = document.original.clone();
         let filename = document_filename(&document.uri);
+        #[cfg(target_os = "android")]
+        self.download_with_android_picker(filename, bytes, cx);
+        #[cfg(not(target_os = "android"))]
+        self.download_with_file_picker(filename, bytes, cx);
+    }
+
+    #[cfg(target_os = "android")]
+    fn download_with_android_picker(
+        &mut self,
+        filename: String,
+        bytes: Arc<[u8]>,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = cx
+            .try_global::<native_document::Documents>()
+            .ok_or_else(|| "Android file picker is unavailable".to_string())
+            .and_then(|host| host.0.save(&filename, &bytes));
+        self.download_pending = true;
+        self.download_status = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match destination {
+                Ok(receiver) => receiver
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("The save dialog closed unexpectedly.".into())),
+                Err(error) => Err(error),
+            };
+            let status = match result {
+                Ok(true) => Some(format!("Saved {filename}")),
+                Ok(false) => None,
+                Err(error) => Some(format!("Could not save document: {error}")),
+            };
+            let _ = view.update(cx, |this, cx| this.finish_download(status, cx));
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn download_with_file_picker(
+        &mut self,
+        filename: String,
+        bytes: Arc<[u8]>,
+        cx: &mut Context<Self>,
+    ) {
         let home = std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
         let downloads = home.join("Downloads");
         let directory = if downloads.is_dir() {
@@ -1665,13 +1725,15 @@ impl Browser {
                 Ok(Err(error)) => Some(format!("Could not open save dialog: {error}")),
                 Err(_) => Some("The save dialog closed unexpectedly.".into()),
             };
-            let _ = view.update(cx, |this, cx| {
-                this.download_pending = false;
-                this.download_status = status;
-                cx.notify();
-            });
+            let _ = view.update(cx, |this, cx| this.finish_download(status, cx));
         })
         .detach();
+    }
+
+    fn finish_download(&mut self, status: Option<String>, cx: &mut Context<Self>) {
+        self.download_pending = false;
+        self.download_status = status;
+        cx.notify();
     }
 
     fn document_tab_bar(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1849,7 +1911,7 @@ impl Browser {
                 .into_any_element();
         };
         let document = &tab.document;
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let pending_external = tab.native_preview.external_link.as_ref().map(|url| {
             div()
                 .flex()
@@ -1882,20 +1944,20 @@ impl Browser {
                     ),
                 )
         });
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let pending_external = None::<AnyElement>;
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let is_image = document.media.is_image()
             || (tab.native_preview.selected
                 && document
                     .web_page
                     .as_ref()
                     .is_some_and(|page| page.is_image()));
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let is_image = document.media.is_image();
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let reader_active = !tab.native_preview.selected && document.reader_available;
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let reader_active = true;
         let presentation = (reader_active && tab.unseen()).then(|| {
             let view = cx.weak_entity();
@@ -1998,7 +2060,7 @@ impl Browser {
             )
             .into_any_element()
         };
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let body = if tab.native_preview.selected {
             if dragging {
                 div().flex_1().into_any_element()
@@ -2008,7 +2070,7 @@ impl Browser {
         } else {
             fallback()
         };
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let body = fallback();
 
         div()
@@ -2068,11 +2130,21 @@ impl Browser {
             })
             .when(
                 {
-                    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                    #[cfg(any(
+                        target_os = "macos",
+                        windows,
+                        target_os = "ios",
+                        target_os = "android"
+                    ))]
                     {
                         tab.native_preview.failed
                     }
-                    #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+                    #[cfg(not(any(
+                        target_os = "macos",
+                        windows,
+                        target_os = "ios",
+                        target_os = "android"
+                    )))]
                     {
                         false
                     }
@@ -2095,7 +2167,7 @@ impl Drop for Browser {
 
 #[derive(Clone)]
 enum DeliveryConnection {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::PairedConnection),
     Unsupported,
     Local,
@@ -2162,7 +2234,7 @@ impl DeliveryConnection {
         match self {
             Self::Local => wire::daemon_request(&remuda::daemon::socket_path("default"), request),
             Self::Ssh(workspace) => workspace.request(request),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => drive.workspace_request(request),
             _ => Err(std::io::Error::other("workspace is not connected")),
         }
@@ -2220,7 +2292,7 @@ impl DeliveryConnection {
                     instance,
                 }
             }
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Peer {
                 via, fingerprint, ..
             } if fingerprint == &origin.node && matches!(via.as_ref(), Self::Paired(_)) => {
@@ -2240,7 +2312,7 @@ impl DeliveryConnection {
                     instance,
                 }
             }
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => drive
                 .bind_document(origin)
                 .map(FileLinkOrigin::Paired)
@@ -2286,7 +2358,7 @@ impl DocumentAccess {
             || (!cfg!(test)
                 && match &self.connection {
                     DeliveryConnection::Local | DeliveryConnection::Ssh(_) => true,
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
                     DeliveryConnection::Paired(drive) => drive.is_operator(),
                     DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => false,
                 })
@@ -2299,7 +2371,7 @@ impl DocumentAccess {
         match &self.connection {
             DeliveryConnection::Local => Some(DriveSource::Local),
             DeliveryConnection::Ssh(_) => Some(DriveSource::Workspace(self.connection.clone())),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             DeliveryConnection::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
             DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => None,
         }
@@ -2330,7 +2402,7 @@ impl DocumentAccess {
                 session: name.clone(),
                 instance: id.clone(),
             },
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             (DeliveryConnection::Paired(drive), Some(node)) => drive
                 .bind(Some(node), name, id)
                 .map_or(FileLinkOrigin::Unavailable, FileLinkOrigin::Paired),
@@ -2529,7 +2601,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             .map_err(|error| error.to_string())?;
             (Some(peer), bytes)
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         FileLinkOrigin::Paired(transport) => (
             Some(transport.source_node().to_owned()),
             transport
@@ -2594,16 +2666,16 @@ fn decode_document(
     bytes: Vec<u8>,
     request: Option<DocumentRequest>,
 ) -> Result<Document, String> {
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
     let decoded = browser_media::decode(path, &bytes);
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let (media, reader_available) = match decoded {
         Ok(media) => (media, true),
         Err(error) if web_page.is_some() => (browser_media::unavailable_reader(path, error), false),
         Err(error) => return Err(error),
     };
-    #[cfg(not(any(target_os = "macos", windows, target_os = "ios")))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
     let media = decoded?;
     let revision = remuda::drive::store::sha256_hex(&bytes);
     let original: Arc<[u8]> = Arc::from(bytes);
@@ -2614,9 +2686,9 @@ fn decode_document(
         media,
         original,
         request,
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         web_page,
-        #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         reader_available,
     })
 }
@@ -2958,7 +3030,7 @@ mod tests {
         assert!(!listings.contains_key(&Some(removed)));
     }
 
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     #[test]
     fn drive_and_bus_preserve_html_for_native_preview() {
         let html = b"<title>Document</title><p id='counter'>0</p>";
@@ -2978,7 +3050,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     #[test]
     fn native_preview_retains_html_that_exceeds_the_reader_limit() {
         let start = "<html><p>Plan</p><!--";
@@ -3087,7 +3159,12 @@ mod tests {
                     error: None,
                 }),
                 assets: None,
-                #[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+                #[cfg(any(
+                    target_os = "macos",
+                    windows,
+                    target_os = "ios",
+                    target_os = "android"
+                ))]
                 native_source: None,
                 document_generation: 0,
                 drive_scroll: Default::default(),

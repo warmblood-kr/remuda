@@ -17,8 +17,10 @@ mod composer;
 mod conversation;
 pub(crate) mod layout;
 mod node_operations;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 mod pairing;
+#[cfg(target_os = "android")]
+pub(crate) use pairing::import_paired_profile;
 pub(crate) mod session;
 mod session_tree;
 mod sidebar;
@@ -33,12 +35,15 @@ use crate::platform::macos::lifecycle as macos_lifecycle;
 #[cfg(windows)]
 use crate::platform::windows::{icon as windows_icon, input as windows_input};
 use crate::platform::WorkspacePlatform;
+#[cfg(not(target_os = "android"))]
+use crate::terminal::input_worker as input_helper;
 use crate::terminal::{
-    clipboard_image, connection as workspace_terminal, input_worker as input_helper, line_input,
-    live_session, preview, view as terminal_view,
+    clipboard_image, connection as workspace_terminal, line_input, live_session, preview,
+    view as terminal_view,
 };
 use crate::theme::theme;
 use catalog::reachability as cluster_status;
+#[cfg(not(target_os = "android"))]
 use catalog::worker as catalog_worker;
 use catalog::worker::WorkerCatalog;
 #[cfg(test)]
@@ -924,11 +929,11 @@ impl LocalGui {
                     self.expanded_peers.retain(|fp| peer_is_unique(peers, fp));
                 }
                 CatalogEffect::StaleHelper => self.helper_changed = true,
-                #[cfg(any(target_os = "ios", test))]
+                #[cfg(any(target_os = "ios", target_os = "android", test))]
                 CatalogEffect::ExpandPeer(fp) => {
                     self.expanded_peers.insert(fp);
                 }
-                #[cfg(any(target_os = "ios", test))]
+                #[cfg(any(target_os = "ios", target_os = "android", test))]
                 CatalogEffect::SuspendInput => self.suspend_input(),
             }
         }
@@ -1141,6 +1146,7 @@ impl LocalGui {
         self.apply_catalog_effects(effects);
     }
 }
+#[cfg(not(target_os = "android"))]
 pub(super) fn run() {
     let mut worker_args = std::env::args().skip(1);
     let worker_status = match worker_args.next().as_deref() {
@@ -1164,6 +1170,7 @@ pub(super) fn run() {
     std::process::exit(worker_status);
 }
 
+#[cfg(not(target_os = "android"))]
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
@@ -1178,6 +1185,24 @@ fn open_app() {
     } else {
         None
     };
+    #[cfg(target_os = "ios")]
+    if destination.is_none() {
+        let app = gpui_platform::application();
+        let (sender, events) = async_channel::bounded(8);
+        app.on_open_urls(move |urls| {
+            for url in urls {
+                let _ = sender.try_send(crate::MobileEvent::OpenUrl(url));
+            }
+        });
+        run_paired(
+            app,
+            Arc::new(crate::platform::ios::credentials::Keychain),
+            events,
+            WorkspacePlatform::current(),
+            |cx| crate::platform::mobile_font::register_terminal_font(cx),
+        );
+        return;
+    }
     let browser = match destination
         .as_ref()
         .map(|_| remuda::cluster::operator::browser::Client::from_env())
@@ -1231,16 +1256,6 @@ fn open_app() {
             macos_lifecycle::activate(window, cx);
         }
     });
-    #[cfg(target_os = "ios")]
-    let links = {
-        let (sender, receiver) = async_channel::bounded(1);
-        app.on_open_urls(move |urls| {
-            if let Some(invite) = urls.iter().find_map(|url| pairing::decode_qr_url(url)) {
-                let _ = sender.try_send(invite);
-            }
-        });
-        receiver
-    };
     app.run(move |cx: &mut App| {
         let bounds = default_window_bounds(cx);
         if let Some(destination) = destination {
@@ -1276,10 +1291,24 @@ fn open_app() {
             .detach();
             return;
         }
-        #[cfg(target_os = "ios")]
-        pairing::open(cx, bounds, links);
         #[cfg(not(target_os = "ios"))]
         open_local_window(cx, bounds);
+        cx.activate(true);
+    });
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) fn run_paired(
+    app: gpui::Application,
+    credentials: Arc<dyn crate::PairingCredentials>,
+    events: async_channel::Receiver<crate::MobileEvent>,
+    platform: WorkspacePlatform,
+    prepare: impl FnOnce(&mut App) + 'static,
+) {
+    let app = app.with_assets(WorkspaceIcons);
+    app.run(move |cx| {
+        prepare(cx);
+        pairing::open(cx, default_window_bounds(cx), events, credentials, platform);
         cx.activate(true);
     });
 }

@@ -136,14 +136,20 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 }
 
 impl LocalGui {
-    pub(super) fn close_sidebar_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_sidebar_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let placement =
             SidebarPlacement::for_width(f32::from(self.platform.viewport(window).size.width));
         if placement != SidebarPlacement::Docked
             && self.sidebar.visible(placement, self.platform.mobile)
         {
             self.set_sidebar_open(false, window, cx);
+            return true;
         }
+        false
     }
 
     pub(super) fn set_sidebar_open(

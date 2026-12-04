@@ -1,6 +1,7 @@
 use super::{LocalGui, WorkspaceTerminal};
 use crate::theme::theme;
 use crate::workspace::catalog::paired::PairedCatalog;
+use crate::{MobileEvent, PairingCredentials};
 use gpui::{
     div, prelude::*, px, rgb, App, Bounds, ClickEvent, Context, Entity, InteractiveElement, Pixels,
     Render, ScrollEvent, ScrollSource, StatefulInteractiveElement, Styled, Subscription,
@@ -15,12 +16,6 @@ use remuda::{
     },
     SystemWallClock,
 };
-use security_framework::{
-    access_control::{ProtectionMode, SecAccessControl},
-    passwords::{
-        delete_generic_password, generic_password, set_generic_password_options, PasswordOptions,
-    },
-};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -30,12 +25,11 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const KEYCHAIN_SERVICE: &str = "dev.remuda.ipad-local.client-key";
 const PROFILES_ACCOUNT: &str = "cluster-profiles-v1";
-const ITEM_NOT_FOUND: i32 = -25300;
 
-#[derive(Default)]
 struct Pairing {
+    credentials: Arc<dyn PairingCredentials>,
+    platform: crate::platform::WorkspacePlatform,
     invite: Option<Invitation>,
     busy: bool,
     profiles: Profiles,
@@ -78,7 +72,7 @@ struct Profile {
 }
 
 impl Profile {
-    fn connector(&self) -> io::Result<PairedConnection> {
+    fn connector(&self, credentials: Arc<dyn PairingCredentials>) -> io::Result<PairedConnection> {
         let issuer = self
             .issuer
             .clone()
@@ -96,12 +90,7 @@ impl Profile {
                 standby_fingerprint: self.standby_fingerprint.clone(),
             },
             Arc::new(SystemWallClock::new()),
-            move || {
-                let options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, &account);
-                generic_password(options)
-                    .map(Zeroizing::new)
-                    .map_err(io::Error::other)
-            },
+            move || missing_client_key(credentials.read(&account)?),
         ))
     }
 
@@ -111,17 +100,15 @@ impl Profile {
 }
 
 impl Profiles {
-    fn load() -> io::Result<Self> {
-        let options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, PROFILES_ACCOUNT);
-        match generic_password(options) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(err) if err.code() == ITEM_NOT_FOUND => Ok(Self::default()),
-            Err(err) => Err(io::Error::other(err)),
+    fn load(credentials: &dyn PairingCredentials) -> io::Result<Self> {
+        match credentials.read(PROFILES_ACCOUNT)? {
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            None => Ok(Self::default()),
         }
     }
 
-    fn save(&self) -> io::Result<()> {
-        store_entry(PROFILES_ACCOUNT, &serde_json::to_vec(self)?)
+    fn save(&self, credentials: &dyn PairingCredentials) -> io::Result<()> {
+        credentials.write(PROFILES_ACCOUNT, &serde_json::to_vec(self)?)
     }
 
     fn selected(&self) -> Option<&Profile> {
@@ -131,29 +118,57 @@ impl Profiles {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn import_paired_profile(
+    credentials: &dyn PairingCredentials,
+    profile: PairedProfile,
+    key: &[u8],
+) -> io::Result<()> {
+    if credentials.read(PROFILES_ACCOUNT)?.is_some() {
+        return Ok(());
+    }
+    if key.len() != 32 {
+        return Err(io::Error::other("Invalid saved client key."));
+    }
+    let address = profile.address;
+    let account = key_account(address, &profile.issuer);
+    credentials.write(&account, key)?;
+    Profiles {
+        entries: vec![Profile {
+            name: address.to_string(),
+            address,
+            issuer: Some(profile.issuer),
+            public_key: Some(profile.issuer_key),
+            credential_address: Some(address),
+            standby: profile.standby,
+            standby_fingerprint: profile.standby_fingerprint,
+        }],
+        selected: Some(address),
+    }
+    .save(credentials)
+}
+
 pub(super) fn open(
     cx: &mut App,
     bounds: Bounds<Pixels>,
-    links: async_channel::Receiver<Invitation>,
+    events: async_channel::Receiver<MobileEvent>,
+    credentials: Arc<dyn PairingCredentials>,
+    platform: crate::platform::WorkspacePlatform,
 ) {
     crate::widgets::init_kit(cx);
-    crate::platform::ios::register_terminal_font(cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         },
-        move |_, cx| {
+        move |window, cx| {
+            super::apply_theme(window);
             cx.new(|cx| {
-                cx.spawn(async move |view, cx| {
-                    while let Ok(invite) = links.recv().await {
+                cx.spawn_in(window, async move |view, cx| {
+                    while let Ok(event) = events.recv().await {
                         if view
-                            .update(cx, |view: &mut Pairing, cx| {
-                                if !view.busy {
-                                    view.invite = Some(invite);
-                                    view.status.clear();
-                                    cx.notify();
-                                }
+                            .update_in(cx, |view: &mut Pairing, window, cx| {
+                                view.handle_event(event, window, cx);
                             })
                             .is_err()
                         {
@@ -162,28 +177,76 @@ pub(super) fn open(
                     }
                 })
                 .detach();
-                match Profiles::load() {
-                    Ok(profiles) => Pairing {
-                        profiles,
-                        storage_available: true,
-                        ..Pairing::default()
-                    },
-                    Err(error) => Pairing {
-                        status: format!("Could not load saved clusters. {error}"),
-                        ..Pairing::default()
-                    },
+                let (profiles, storage_available, status) = match Profiles::load(&*credentials) {
+                    Ok(profiles) => (profiles, true, String::new()),
+                    Err(error) => (
+                        Profiles::default(),
+                        false,
+                        format!("Could not load saved clusters. {error}"),
+                    ),
+                };
+                Pairing {
+                    credentials,
+                    platform,
+                    profiles,
+                    storage_available,
+                    status,
+                    invite: None,
+                    busy: false,
+                    form: None,
+                    workspace: None,
+                    actions: None,
+                    confirming_removal: None,
+                    swipe: None,
                 }
             })
         },
     )
-    .expect("open iOS pairing window");
-}
-
-pub(super) fn decode_qr_url(url: &str) -> Option<Invitation> {
-    Invitation::decode_browser_link(url).ok()
+    .expect("open mobile pairing window");
 }
 
 impl Pairing {
+    fn handle_event(&mut self, event: MobileEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            MobileEvent::OpenUrl(url) => {
+                if !self.busy {
+                    if let Ok(invite) = Invitation::decode_browser_link(&url) {
+                        self.invite = Some(invite);
+                        self.status.clear();
+                        cx.notify();
+                    }
+                }
+            }
+            #[cfg(target_os = "android")]
+            MobileEvent::ViewportChanged => cx.notify(),
+            #[cfg(target_os = "android")]
+            MobileEvent::Back => {
+                if self.busy {
+                    return;
+                }
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(cx, |workspace, cx| {
+                        if !workspace.close_sidebar_overlay(_window, cx) {
+                            if let Some(documents) = &workspace.documents {
+                                if documents.read(cx).showing_document() {
+                                    documents.update(cx, |docs, cx| docs.select_terminal(cx));
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                self.invite = None;
+                self.form = None;
+                self.actions = None;
+                self.confirming_removal = None;
+                _window.dismiss_virtual_keyboard();
+                cx.notify();
+            }
+        }
+    }
+
     fn paste(&mut self, cx: &mut Context<Self>) {
         self.invite = cx
             .read_from_clipboard()
@@ -198,7 +261,7 @@ impl Pairing {
     }
 
     fn save_profiles(&mut self, profiles: Profiles) -> io::Result<()> {
-        profiles.save()?;
+        profiles.save(&*self.credentials)?;
         self.profiles = profiles;
         Ok(())
     }
@@ -453,9 +516,10 @@ impl Pairing {
         }
         self.busy = true;
         self.status = "Pairing…".into();
+        let credentials = self.credentials.clone();
         let pairing = cx
             .background_executor()
-            .spawn(async move { redeem(&invite, credential_address) });
+            .spawn(async move { redeem(&invite, credential_address, &*credentials) });
         cx.spawn(async move |view, cx| {
             let outcome = pairing.await;
             let _ = view.update(cx, |view, cx| {
@@ -499,8 +563,9 @@ impl Pairing {
         let address = profile.address;
         self.busy = true;
         self.status = "Connecting…".into();
+        let credentials = self.credentials.clone();
         let listing = cx.background_executor().spawn(async move {
-            let connection = profile.connector()?;
+            let connection = profile.connector(credentials)?;
             let nodes = connection.list()?;
             Ok::<_, io::Error>((connection, nodes))
         });
@@ -512,12 +577,13 @@ impl Pairing {
                     view.busy = false;
                     match result {
                         Ok((connection, nodes)) => {
-                            view.workspace =
-                                Some(cx.new(|cx| paired_browser(connection, nodes, window, cx)));
+                            view.workspace = Some(cx.new(|cx| {
+                                paired_browser(connection, nodes, view.platform, window, cx)
+                            }));
                             view.status.clear();
                         }
                         Err(error) => {
-                            eprintln!("remuda iOS: cluster open at {address}: {error}");
+                            eprintln!("remuda Browser: cluster open at {address}: {error}");
                             view.status = format!("Could not open cluster. {error}");
                         }
                     }
@@ -541,7 +607,8 @@ impl Pairing {
         self.actions = None;
         self.confirming_removal = None;
         let removed = entry.issuer.as_ref().map_or(Ok(()), |issuer| {
-            remove_entry(&key_account(entry.credential_address(), issuer))
+            self.credentials
+                .remove(&key_account(entry.credential_address(), issuer))
         });
         self.status = match removed {
             Ok(()) => {
@@ -724,12 +791,13 @@ impl Pairing {
 
 impl Render for Pairing {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = crate::platform::ios::viewport::usable_bounds(window);
+        let visible = self.platform.viewport(window);
         let root = div()
             .id("cluster-screen")
             .bg(rgb(theme().bg))
             .text_color(rgb(theme().fg))
-            .w_full()
+            .w(visible.size.width)
+            .ml(visible.origin.x)
             .mt(visible.origin.y)
             .h(visible.size.height)
             .overflow_y_scroll()
@@ -924,13 +992,14 @@ impl Render for Pairing {
 fn paired_browser(
     connection: PairedConnection,
     nodes: Vec<ClientNodeSessions>,
+    platform: crate::platform::WorkspacePlatform,
     window: &mut Window,
     cx: &mut Context<LocalGui>,
 ) -> LocalGui {
     let mut catalog = PairedCatalog::new(connection.clone(), Instant::now());
     let initial = catalog.observe(nodes);
     let mut gui = LocalGui::with_components(
-        crate::platform::WorkspacePlatform::current().without_keyboard_inset(),
+        platform.without_keyboard_inset(),
         WorkspaceTerminal::paired(connection.clone()),
         Box::new(catalog),
         Some(Arc::new(connection.clone())),
@@ -990,48 +1059,34 @@ fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
 fn redeem(
     invite: &Invitation,
     credential_address: SocketAddr,
+    credentials: &dyn PairingCredentials,
 ) -> io::Result<Option<OperatorGateway>> {
     let issuer = &invite.issuer().issuer_fingerprint;
     let account = key_account(credential_address, issuer);
-    let key = client_key(&account)?;
+    let key = client_key(&account, credentials)?;
     invite.redeem(issuer, &key, &SystemWallClock::new())
 }
 
-fn client_key(issuer: &str) -> io::Result<Zeroizing<Vec<u8>>> {
-    let options = || PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, issuer);
-    match generic_password(options()) {
-        Ok(bytes) if bytes.len() == 32 => return Ok(Zeroizing::new(bytes)),
-        Ok(bytes) => {
-            drop(Zeroizing::new(bytes));
-            return Err(io::Error::other("Invalid client key in Keychain."));
-        }
-        Err(err) if err.code() == ITEM_NOT_FOUND => {}
-        Err(err) => return Err(io::Error::other(err)),
+fn client_key(
+    account: &str,
+    credentials: &dyn PairingCredentials,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    if let Some(key) = credentials.read(account)? {
+        return missing_client_key(Some(key));
     }
     let key = remuda::cluster::membership::join::generate_client_key()?;
-    store_entry(issuer, &key)?;
+    credentials.write(account, &key)?;
+    Ok(key)
+}
+
+fn missing_client_key(key: Option<Zeroizing<Vec<u8>>>) -> io::Result<Zeroizing<Vec<u8>>> {
+    let key = key.ok_or_else(|| io::Error::other("Saved client key is unavailable."))?;
+    if key.len() != 32 {
+        return Err(io::Error::other("Invalid saved client key."));
+    }
     Ok(key)
 }
 
 fn key_account(address: SocketAddr, issuer: &str) -> String {
     format!("{address}/{issuer}")
-}
-
-fn remove_entry(account: &str) -> io::Result<()> {
-    match delete_generic_password(KEYCHAIN_SERVICE, account) {
-        Ok(()) => Ok(()),
-        Err(err) if err.code() == ITEM_NOT_FOUND => Ok(()),
-        Err(err) => Err(io::Error::other(err)),
-    }
-}
-
-fn store_entry(account: &str, data: &[u8]) -> io::Result<()> {
-    let mut entry = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, account);
-    let protection = SecAccessControl::create_with_protection(
-        Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
-        0,
-    )
-    .map_err(io::Error::other)?;
-    entry.set_access_control(protection);
-    set_generic_password_options(data, entry).map_err(io::Error::other)
 }

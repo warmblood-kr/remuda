@@ -1,6 +1,6 @@
 //! Workspace catalog state and polling strategies, separate from window effects.
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) mod paired;
 pub(super) mod reachability;
 pub(crate) mod worker;
@@ -82,20 +82,20 @@ pub(super) enum CatalogEffect {
     ReconcileSelection,
     PruneExpanded,
     StaleHelper,
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     ExpandPeer(String),
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     SuspendInput,
 }
 
 /// One accepted observation comprising peer membership and session lists.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(super) struct CatalogBatch {
     pub(super) primary_fingerprint: Option<String>,
     pub(super) nodes: Vec<CatalogNodeObservation>,
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(super) enum CatalogNodeObservation {
     Primary {
         changed: bool,
@@ -330,7 +330,7 @@ impl CatalogState {
         }
     }
 
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub(super) fn apply_batch(&mut self, batch: CatalogBatch) -> Vec<CatalogEffect> {
         self.paired = true;
         let mut effects = Vec::new();
@@ -374,7 +374,7 @@ impl CatalogState {
         effects
     }
 
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub(super) fn batch_failed(&mut self, suspend_input: bool) -> CatalogEffect {
         self.sessions.mark_stale();
         for peer in self.remote_sessions.values_mut() {

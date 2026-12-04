@@ -17,45 +17,66 @@ import javax.crypto.spec.GCMParameterSpec;
 
 final class PairingStore {
     private static final String ALIAS = "remuda-dry-fit-profile-v1";
-    private final SharedPreferences settings;
+    private final SharedPreferences entries;
+    private final SharedPreferences legacy;
 
     PairingStore(Context context) {
-        settings = context.getSharedPreferences("paired-cluster", Context.MODE_PRIVATE);
+        entries = context.getSharedPreferences("browser-credentials", Context.MODE_PRIVATE);
+        legacy = context.getSharedPreferences("paired-cluster", Context.MODE_PRIVATE);
     }
 
-    boolean hasProfile() { return settings.contains("profile"); }
-
-    void save(String profile, byte[] key) throws Exception {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, storageKey(true));
-        cipher.updateAAD(profile.getBytes(StandardCharsets.UTF_8));
-        boolean committed = settings.edit()
-                .putString("profile", profile)
-                .putString("iv", encode(cipher.getIV()))
-                .putString("key", encode(cipher.doFinal(key)))
-                .commit();
-        if (!committed) throw new IOException("Pairing could not be saved");
+    synchronized byte[] read(String account) throws Exception {
+        String record = entries.getString(account, null);
+        if (record == null) return null;
+        int separator = record.indexOf('.');
+        if (separator < 0) throw new IOException("Invalid saved credential");
+        byte[] iv = decode(record.substring(0, separator));
+        return decrypt(account, iv, decode(record.substring(separator + 1)));
     }
 
-    void restore() throws Exception {
-        String profile = settings.getString("profile", "");
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, storageKey(false),
-                new GCMParameterSpec(128, decode("iv")));
-        cipher.updateAAD(profile.getBytes(StandardCharsets.UTF_8));
-        byte[] key = cipher.doFinal(decode("key"));
+    synchronized void write(String account, byte[] bytes) throws Exception {
         try {
-            MainActivity.value(NativeWorkspace.restore(profile, key));
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, storageKey(true));
+            cipher.updateAAD(account.getBytes(StandardCharsets.UTF_8));
+            String record = encode(cipher.getIV()) + "." + encode(cipher.doFinal(bytes));
+            if (!entries.edit().putString(account, record).commit()) {
+                throw new IOException("Could not save the credential");
+            }
         } finally {
-            Arrays.fill(key, (byte) 0);
+            Arrays.fill(bytes, (byte) 0);
         }
+    }
+
+    synchronized void remove(String account) throws IOException {
+        if (!entries.edit().remove(account).commit()) {
+            throw new IOException("Could not remove the credential");
+        }
+    }
+
+    String legacyProfile() {
+        return legacy.getString("profile", null);
+    }
+
+    synchronized byte[] legacyKey() throws Exception {
+        String profile = legacyProfile();
+        if (profile == null) return null;
+        return decrypt(profile, decode(legacy.getString("iv", "")),
+                decode(legacy.getString("key", "")));
+    }
+
+    private static byte[] decrypt(String account, byte[] iv, byte[] sealed) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, storageKey(false), new GCMParameterSpec(128, iv));
+        cipher.updateAAD(account.getBytes(StandardCharsets.UTF_8));
+        return cipher.doFinal(sealed);
     }
 
     private static SecretKey storageKey(boolean create) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
-        if (!create) throw new IOException("Saved pairing key is unavailable");
+        if (!create) throw new IOException("Saved Android credential key is unavailable");
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         generator.init(new KeyGenParameterSpec.Builder(ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
@@ -70,7 +91,7 @@ final class PairingStore {
         return Base64.encodeToString(bytes, Base64.NO_WRAP);
     }
 
-    private byte[] decode(String key) {
-        return Base64.decode(settings.getString(key, ""), Base64.NO_WRAP);
+    private static byte[] decode(String value) {
+        return Base64.decode(value, Base64.NO_WRAP);
     }
 }

@@ -28,10 +28,10 @@ pub(crate) type LinkHandler = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)
 
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 17.;
-#[cfg(target_os = "ios")]
-use crate::platform::ios::terminal_font;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use crate::platform::mobile_font::terminal_font;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn terminal_font() -> &'static str {
     if cfg!(windows) {
         "Consolas"
@@ -90,7 +90,7 @@ impl Screen {
         })
     }
 
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub(crate) fn reflow(&self, columns: usize) -> Self {
         let columns = columns.max(2);
         let mut reflowed = Self {
@@ -236,7 +236,7 @@ impl Screen {
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 fn push_run_fragment(row: &mut Vec<StyledRun>, run: &StyledRun, range: Range<usize>) {
     if !range.is_empty() {
         let mut fragment = run.clone();

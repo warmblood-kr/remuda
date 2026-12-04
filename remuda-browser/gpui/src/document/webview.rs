@@ -7,7 +7,6 @@ use gpui::{AnyElement, App, AppContext, Entity, Window};
 mod ios;
 use gpui_webview::WebView;
 use remuda::document::web::{Navigation, Origin, Page};
-use remuda::drive::store::MAX_BLOB_BYTES;
 use std::{
     borrow::Cow,
     sync::{
@@ -25,10 +24,8 @@ use wry::{
 const SCHEME: &str = "remuda-preview";
 const QUEUE_DEPTH: usize = 16;
 
-pub(crate) fn enabled() -> bool {
-    !std::env::var("REMUDA_NATIVE_DOCUMENT_WEBVIEW")
-        .is_ok_and(|value| value == "false" || value == "0")
-}
+use super::preview_protocol::read;
+pub(crate) use super::preview_protocol::{enabled, ReadAsset};
 
 #[cfg(windows)]
 pub(crate) fn configure_platform() {
@@ -37,23 +34,6 @@ pub(crate) fn configure_platform() {
         // Configure GPUI before creating the platform and any of its windows.
         std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
     }
-}
-
-pub(crate) type ReadAsset = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
-
-fn read(
-    origin: &Origin,
-    url: &str,
-    page: &Page,
-    asset: &ReadAsset,
-) -> Option<(&'static str, Vec<u8>)> {
-    if origin.is_page(url) {
-        let (mime, bytes) = page.response(url);
-        return Some((mime, bytes.to_vec()));
-    }
-    let (mime, uri) = origin.asset(url)?;
-    let bytes = asset(&uri)?;
-    (bytes.len() as u64 <= MAX_BLOB_BYTES).then_some((mime, bytes))
 }
 
 fn navigation(origin: &Origin, url: &str, links: &mpsc::SyncSender<Navigation>) -> bool {

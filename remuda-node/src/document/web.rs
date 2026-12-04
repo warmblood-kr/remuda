@@ -220,6 +220,19 @@ impl Origin {
         &self.url
     }
 
+    pub fn https_url(&self) -> Option<Url> {
+        if !self.windows_https {
+            return None;
+        }
+        Url::parse(&format!(
+            "https://{}.{}{}",
+            self.url.scheme(),
+            self.url.host_str()?,
+            &self.url[url::Position::BeforePath..],
+        ))
+        .ok()
+    }
+
     fn path(&self, url: &Url) -> Option<String> {
         let host = self.url.host_str()?;
         let matches = (url.scheme() == self.url.scheme() && url.host_str() == Some(host))
@@ -335,6 +348,26 @@ fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_preview_loads_relative_assets_from_the_csp_origin() {
+        let origin = Origin::new(
+            "remuda://cluster/reports/한 글/index.html",
+            "remuda-preview",
+            true,
+        )
+        .unwrap();
+        let page = origin.https_url().unwrap();
+        let script = page.join("app.js").unwrap();
+        assert!(origin.is_page(page.as_str()));
+        assert_eq!(
+            origin.asset(script.as_str()).unwrap().1,
+            "remuda://cluster/reports/한 글/app.js"
+        );
+        assert!(origin
+            .policy(true)
+            .contains(&page.origin().ascii_serialization()));
+    }
 
     #[test]
     fn both_table_spellings_render_semantic_headers_and_cells() {
