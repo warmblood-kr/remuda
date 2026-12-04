@@ -249,8 +249,8 @@ try {
             Die 'GUI build does not match release version'
         }
         $guiSlot = $installDir
-        foreach ($component in @('.remuda-gui', 'builds', "build-$guiBuild")) {
-            $guiSlot = Join-Path $guiSlot $component
+        foreach ($slotPart in @('.remuda-gui', 'builds', "build-$guiBuild")) {
+            $guiSlot = Join-Path $guiSlot $slotPart
             [IO.Directory]::CreateDirectory($guiSlot) | Out-Null
             if ((Get-Item -LiteralPath $guiSlot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 Die "invalid managed GUI directory: $guiSlot"
