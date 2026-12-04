@@ -1144,6 +1144,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn previous_tray_enrollment_is_recognized_without_redeeming_again() {
+        let directory = TestDirectory::new();
+        crate::cluster::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let device = [7; 32];
+        let mut existing_grant = device.to_vec();
+        // Workspace enrollments written by the earlier local Node end in byte 2.
+        existing_grant.push(2);
+        storage::atomic_write(&store.client_path(&device).unwrap(), &existing_grant).unwrap();
+        drop(store);
+
+        let reopened = JoinTokenStore::open_at(&directory.0, clock).unwrap();
+        assert!(reopened.client_is_paired(&device));
+        assert!(reopened.client_may_send_terminal_input(&device));
+        assert!(reopened.client_owns_workspace(&device));
+        assert!(!reopened.client_is_paired(&[8; 32]));
+    }
+
+    #[test]
     fn owner_invitation_is_single_use_and_bound_to_one_device() {
         let directory = TestDirectory::new();
         crate::cluster::identity::init_identity_at(&directory.0).unwrap();
