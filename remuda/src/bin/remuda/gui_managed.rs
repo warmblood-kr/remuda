@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 pub(super) use browser::EXECUTABLE;
 
 pub(super) fn choose(exe: &Path, build: &str) -> Result<Option<PathBuf>, String> {
-    if let Some(path) = browser::selected(exe)? {
-        return Ok(Some(path));
-    }
-    match manual(exe)? {
-        Some(path) => Ok(Some(path)),
-        None => browser::bundled(exe, build),
+    match browser::selected(exe) {
+        Ok(Some(path)) => Ok(Some(path)),
+        selection => match manual(exe)? {
+            Some(path) => Ok(Some(path)),
+            None => {
+                selection?;
+                browser::bundled(exe, build)
+            }
+        },
     }
 }
 

@@ -324,6 +324,16 @@ cat "$REMUDA_TEST_BROWSER_FIXTURE/$file"
             .file_type()
             .is_symlink());
         scratch.assert_untouched();
+
+        let corrupt = Scratch::new("manual-with-corrupt-store");
+        corrupt.install_cli();
+        std::fs::write(corrupt.0.join(".remuda-gui"), "not a directory").unwrap();
+        sibling(&corrupt, "#!/bin/sh\nexit 37\n");
+        assert_eq!(
+            corrupt.command().arg("gui").status().unwrap().code(),
+            Some(37)
+        );
+        corrupt.assert_untouched();
     }
     fn sibling(scratch: &Scratch, contents: &str) {
         let path = scratch.0.join("remuda-gui");
