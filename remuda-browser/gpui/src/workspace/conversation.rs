@@ -209,7 +209,7 @@ impl Conversation {
         Self {
             editor: cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .auto_grow(2, 6)
+                    .auto_grow(1, 2)
                     .placeholder("Write a message")
                     .submit_on_enter(false)
             }),
@@ -628,7 +628,6 @@ impl LocalGui {
             .as_ref()
             .map(|selection| selection.name.as_str());
         let busy = self.conversation.pending;
-        let recipient = title.to_owned();
         let current = archive
             || self
                 .selection
@@ -655,12 +654,6 @@ impl LocalGui {
             })
             .when_some(state, |pane, state| {
                 let in_thread = state.timeline.thread_id.is_some();
-                let replying = in_thread || state.reply_to.is_some();
-                let may_send = !state.editor.read(cx).value().trim().is_empty()
-                    || state
-                        .group
-                        .as_ref()
-                        .is_some_and(group::Composition::allows_empty_body);
                 let main = div()
                     .flex()
                     .flex_col()
@@ -762,91 +755,7 @@ impl LocalGui {
                         )
                     })
                     .when(!archive || state.group.is_some(), |pane| {
-                        pane.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .min_w_0()
-                                .w_full()
-                                .max_w(px(746.))
-                                .mx_auto()
-                                .pt_2()
-                                .border_t_1()
-                                .border_color(rgb(theme().border))
-                                .child(
-                                    div()
-                                        .id("conversation-draft")
-                                        .debug_selector(|| "conversation-draft".into())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .bg(rgb(theme().input))
-                                        .p_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(theme().border))
-                                        .on_click(cx.listener(|gui, _, window, _| {
-                                            gui.platform.request_keyboard(window);
-                                        }))
-                                        .child(crate::widgets::editing::text_area(
-                                            &state.editor,
-                                            self.platform.mobile,
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .truncate()
-                                                .text_color(rgb(theme().muted))
-                                                .child(format!("To · {recipient}")),
-                                        )
-                                        .child(
-                                            action_button(
-                                                "conversation-send",
-                                                state.group.as_ref().map_or(
-                                                    if replying { "Send reply" } else { "Send" },
-                                                    group::Composition::button_label,
-                                                ),
-                                                true,
-                                            )
-                                            .bg(rgb(if may_send {
-                                                theme().primary
-                                            } else {
-                                                theme().surface
-                                            }))
-                                            .text_color(rgb(if may_send {
-                                                theme().on_primary
-                                            } else {
-                                                theme().muted
-                                            }))
-                                            .px_4()
-                                            .py_2()
-                                            .disabled(
-                                                !may_send
-                                                    || busy
-                                                    || !current
-                                                    || state.unconfirmed
-                                                    || state
-                                                        .group
-                                                        .as_ref()
-                                                        .is_some_and(|group| !group.has_targets()),
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.send_conversation(window, cx)
-                                                }),
-                                            ),
-                                        ),
-                                ),
-                        )
+                        pane.child(self.conversation_composer(state, title, busy || !current, cx))
                     });
                 pane.child(
                     div()
@@ -861,6 +770,114 @@ impl LocalGui {
                         }),
                 )
             })
+    }
+
+    fn conversation_composer(
+        &self,
+        state: &Conversation,
+        title: &str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let group = state.group.as_ref();
+        let may_send = state
+            .editor
+            .read(cx)
+            .text()
+            .chars()
+            .any(|c| !c.is_whitespace())
+            || group.is_some_and(group::Composition::allows_empty_body);
+        let send = if let Some(group) = group {
+            action_button("conversation-send", group.button_label(), true)
+        } else {
+            let label = if state.timeline.thread_id.is_some() || state.reply_to.is_some() {
+                "Send reply"
+            } else {
+                "Send"
+            };
+            crate::document::browser::icon_button(
+                "conversation-send",
+                gpui_kit::assets::IconName::ArrowUp,
+                label,
+            )
+            .w(px(40.))
+            .rounded_md()
+        };
+        let send = send
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(if may_send {
+                theme().primary
+            } else {
+                theme().surface
+            }))
+            .text_color(rgb(if may_send {
+                theme().on_primary
+            } else {
+                theme().muted
+            }))
+            .disabled(
+                !may_send
+                    || disabled
+                    || state.unconfirmed
+                    || group.is_some_and(|group| !group.has_targets()),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .min_w_0()
+            .w_full()
+            .max_w(px(746.))
+            .mx_auto()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(theme().border))
+            .when(group.is_some(), |composer| {
+                composer.child(
+                    div()
+                        .id("conversation-composer-recipient")
+                        .debug_selector(|| "conversation-composer-recipient".into())
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(theme().muted))
+                        .child(format!("To · {title}")),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("conversation-draft")
+                            .debug_selector(|| "conversation-draft".into())
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(px(36.))
+                            .bg(rgb(theme().input))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(theme().border))
+                            .on_click(cx.listener(|gui, _, window, _| {
+                                gui.platform.request_keyboard(window);
+                            }))
+                            .child(crate::widgets::editing::text_area(
+                                &state.editor,
+                                self.platform.mobile,
+                            )),
+                    )
+                    .child(send),
+            )
     }
 }
 

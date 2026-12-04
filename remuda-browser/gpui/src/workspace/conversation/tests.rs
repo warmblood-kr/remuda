@@ -525,6 +525,99 @@ fn mobile_document_and_session_modes_share_the_header_at_both_widths(cx: &mut Te
 }
 
 #[gpui::test]
+fn direct_mobile_composer_keeps_send_inline_and_scrolls_after_two_rows(cx: &mut TestAppContext) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "topic",
+                "thread_id": "topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Design plan",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "A test message",
+                "is_read": true,
+            }),
+        });
+        gui
+    });
+    let draft = "첫 줄
+둘째 줄
+셋째 줄
+넷째 줄";
+    cx.simulate_resize(gpui::size(px(402.), px(800.)));
+    view.update_in(cx, |gui, window, cx| {
+        gui.select_conversation(true, window, cx)
+    });
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.pending && state(gui).timeline.page.is_some()
+    });
+    for width in [402., 1194.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        set_draft(&view, cx, "첫 줄");
+        let single = cx.debug_bounds("conversation-draft").unwrap();
+        set_draft(
+            &view,
+            cx,
+            "첫 줄
+둘째 줄",
+        );
+        let double = cx.debug_bounds("conversation-draft").unwrap();
+        assert!(double.size.height > single.size.height);
+
+        set_draft(&view, cx, draft);
+        let field = cx.debug_bounds("conversation-draft").unwrap();
+        let send = cx.debug_bounds("conversation-send").unwrap();
+        assert_eq!(field.size.height, double.size.height);
+        assert!(field.right() < send.left());
+        assert_eq!(field.bottom(), send.bottom());
+        assert!(cx.debug_bounds("conversation-composer-recipient").is_none());
+
+        view.update(cx, |gui, cx| {
+            state(gui)
+                .editor
+                .update(cx, |editor, cx| editor.set_scroll_y_f64(-100., cx));
+        });
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert!(
+            view.read_with(cx, |gui, app| state(gui).editor.read(app).scroll_y_f64()
+                < 0.)
+        );
+    }
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|command| matches!(command,
+            InboxOp::Send { session, instance_id, text, node: None, .. }
+            if session == "worker" && instance_id == "instance" && text == draft
+        )));
+}
+
+#[gpui::test]
 fn edge_swipe_tracks_progress_and_only_commits_when_released(cx: &mut TestAppContext) {
     use gpui::{BackGestureEvent, BackGesturePhase};
 
