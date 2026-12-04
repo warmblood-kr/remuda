@@ -118,6 +118,11 @@ pub enum Request {
         after_seq: Option<u64>,
         movement: PageMove,
     },
+    History {
+        thread_id: Option<String>,
+        before_seq: Option<u64>,
+        after_seq: Option<u64>,
+    },
     Open(String),
     Send {
         text: String,
@@ -131,6 +136,10 @@ pub enum Request {
 pub struct Page {
     pub messages: Vec<Message>,
     pub next_after_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_before_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_seq: Option<u64>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -181,7 +190,7 @@ impl Message {
 pub enum Reply {
     Page(Page),
     Opened(Box<Message>),
-    Sent { queued: bool },
+    Sent { message_id: String, queued: bool },
 }
 
 pub struct Failure {
@@ -190,6 +199,19 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// Only an older daemon or Butler rejects a valid history operation this way.
+    pub fn history_unsupported(&self) -> bool {
+        let first_line = self.message.lines().next().unwrap_or_default();
+        let reason = first_line
+            .strip_prefix("bad request: ")
+            .unwrap_or(first_line);
+        reason.starts_with("unknown variant `history`, expected one of `list`, `archive`,")
+            || matches!(
+                reason,
+                "unknown operator mail request" | "runtime error: unknown operator mail request"
+            )
+    }
+
     fn unknown(request: &Request) -> Self {
         if request.is_write() {
             Self {
@@ -235,7 +257,7 @@ impl Request {
         match self {
             Self::Send { .. } => true,
             Self::Group(command) => command.is_write(),
-            Self::Open(_) | Self::Page(_, _) | Self::Thread { .. } => false,
+            Self::Open(_) | Self::Page(_, _) | Self::Thread { .. } | Self::History { .. } => false,
         }
     }
 
@@ -277,6 +299,18 @@ impl Request {
             },
             Self::Group(command) => command.clone(),
             Self::Thread { .. } => return self.execute_archive(inbox),
+            Self::History {
+                thread_id,
+                before_seq,
+                after_seq,
+            } => InboxOp::History {
+                session: Some(session.clone()),
+                instance_id: Some(instance.clone()),
+                node,
+                thread_id: thread_id.clone(),
+                before_seq: *before_seq,
+                after_seq: *after_seq,
+            },
         };
         self.execute_command(inbox, command)
     }
@@ -301,6 +335,18 @@ impl Request {
                 message_id: message_id.clone(),
             },
             Self::Group(command) => command.clone(),
+            Self::History {
+                thread_id,
+                before_seq,
+                after_seq,
+            } => InboxOp::History {
+                session: None,
+                instance_id: None,
+                node: None,
+                thread_id: thread_id.clone(),
+                before_seq: *before_seq,
+                after_seq: *after_seq,
+            },
             Self::Send { .. } => {
                 return Err(Failure {
                     message: "Choose a session to send a message.".into(),
@@ -342,7 +388,7 @@ impl Request {
             delivery: Option<String>,
         }
         match self {
-            Self::Page(_, _) | Self::Thread { .. } => {
+            Self::Page(_, _) | Self::Thread { .. } | Self::History { .. } => {
                 serde_json::from_str(json).ok().map(Reply::Page)
             }
             Self::Open(id) => serde_json::from_str::<Box<Message>>(json)
@@ -353,8 +399,107 @@ impl Request {
                 .ok()
                 .filter(|receipt| !receipt.message_id.is_empty())
                 .map(|receipt| Reply::Sent {
+                    message_id: receipt.message_id,
                     queued: receipt.delivery.as_deref() == Some("queued"),
                 }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn history_preserves_scope_and_decodes_both_cursors() {
+        struct HistoryBackend(Mutex<Vec<InboxOp>>);
+
+        impl Inbox for HistoryBackend {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+
+            fn request(&self, command: InboxOp) -> io::Result<Response> {
+                assert!(!command.is_write());
+                self.0.lock().unwrap().push(command);
+                Ok(Response::Value(
+                    r#"{"messages":[],"previous_before_seq":20,"newest_seq":30}"#.into(),
+                ))
+            }
+        }
+
+        let backend = HistoryBackend(Mutex::new(Vec::new()));
+        let scope = Selection {
+            name: "agent".into(),
+            instance: "instance".into(),
+            peer: Some("peer".into()),
+        };
+        let request = Request::History {
+            thread_id: Some("thread".into()),
+            before_seq: Some(42),
+            after_seq: None,
+        };
+
+        let Ok(Reply::Page(page)) = request.execute(&backend, &scope) else {
+            panic!("history page not decoded");
+        };
+        assert_eq!(page.previous_before_seq, Some(20));
+        assert_eq!(page.newest_seq, Some(30));
+        assert_eq!(page.next_after_seq, None);
+        assert!(matches!(
+            request.execute_archive(&backend),
+            Ok(Reply::Page(_))
+        ));
+
+        let requests = backend.0.into_inner().unwrap();
+        assert!(matches!(
+            requests.as_slice(),
+            [
+                InboxOp::History {
+                    session: Some(session),
+                    instance_id: Some(instance),
+                    node: Some(node),
+                    thread_id: Some(thread),
+                    before_seq: Some(42),
+                    after_seq: None,
+                },
+                InboxOp::History {
+                    session: None,
+                    instance_id: None,
+                    node: None,
+                    thread_id: Some(archive_thread),
+                    before_seq: Some(42),
+                    after_seq: None,
+                }
+            ] if session == "agent" && instance == "instance" && node == "peer"
+                && thread == "thread" && archive_thread == "thread"
+        ));
+    }
+
+    #[test]
+    fn history_compatibility_fallback_requires_an_explicit_legacy_rejection() {
+        let failure = |message: &str| Failure {
+            message: message.into(),
+            uncertain: false,
+        };
+
+        assert!(failure(
+            "bad request: unknown variant `history`, expected one of `list`, `archive`, `send` at line 1"
+        )
+        .history_unsupported());
+        assert!(
+            failure("runtime error: unknown operator mail request\nstack traceback:")
+                .history_unsupported()
+        );
+        assert!(!failure("operator inbox access denied").history_unsupported());
+        assert!(
+            !failure("lost the connection to the configured mailbox home").history_unsupported()
+        );
+
+        let legacy: Page = serde_json::from_str(r#"{"messages":[],"next_after_seq":8}"#).unwrap();
+        assert_eq!(legacy.next_after_seq, Some(8));
+        assert_eq!(legacy.previous_before_seq, None);
+        assert_eq!(legacy.newest_seq, None);
     }
 }

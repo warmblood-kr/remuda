@@ -5,22 +5,37 @@ use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
 
 const BODY_LIMIT: usize = 64 * 1024;
 
-pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
-    let valid_identity = |value: &str| {
-        !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-    };
-    let valid_target = |session: &str, instance_id: &str, node: Option<&str>| {
-        valid_identity(session)
-            && valid_identity(instance_id)
-            && node.is_none_or(|node| {
-                node.strip_prefix("SHA256:").is_some_and(|suffix| {
-                    suffix.len() == 43
-                        && suffix
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
-                })
+fn valid_identity(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+fn valid_target(session: &str, instance_id: &str, node: Option<&str>) -> bool {
+    valid_identity(session)
+        && valid_identity(instance_id)
+        && node.is_none_or(|node| {
+            node.strip_prefix("SHA256:").is_some_and(|suffix| {
+                suffix.len() == 43
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
             })
-    };
+        })
+}
+
+fn valid_history_scope(
+    session: Option<&str>,
+    instance_id: Option<&str>,
+    node: Option<&str>,
+) -> bool {
+    match (session, instance_id) {
+        (Some(session), Some(instance_id)) => valid_target(session, instance_id, node),
+        (None, None) => node.is_none(),
+        _ => false,
+    }
+}
+
+pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
+    let valid_cursor = |cursor| i64::try_from(cursor).is_ok();
     let valid_body = |text: &str| !text.trim().is_empty() && text.len() <= BODY_LIMIT;
     let valid_subject = |subject: &str| {
         !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
@@ -46,16 +61,30 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             after_seq,
         } => {
             valid_target(session, instance_id, node.as_deref())
-                && after_seq.is_none_or(|cursor| i64::try_from(cursor).is_ok())
+                && after_seq.is_none_or(valid_cursor)
         }
         InboxOp::Archive {
             after_seq,
             member_id,
             thread_id,
         } => {
-            after_seq.is_none_or(|cursor| i64::try_from(cursor).is_ok())
+            after_seq.is_none_or(valid_cursor)
                 && member_id.as_deref().is_none_or(valid_identity)
                 && thread_id.as_deref().is_none_or(valid_identity)
+        }
+        InboxOp::History {
+            session,
+            instance_id,
+            node,
+            thread_id,
+            before_seq,
+            after_seq,
+        } => {
+            valid_history_scope(session.as_deref(), instance_id.as_deref(), node.as_deref())
+                && thread_id.as_deref().is_none_or(valid_identity)
+                && !(before_seq.is_some() && after_seq.is_some())
+                && before_seq.is_none_or(|cursor| cursor > 0 && valid_cursor(cursor))
+                && after_seq.is_none_or(valid_cursor)
         }
         InboxOp::Send {
             session,
@@ -162,4 +191,43 @@ pub(super) fn receive_peer(lua: &Lua, payload: &str, source: &str) -> mlua::Resu
     let request: Table = decode.call(payload)?;
     let ack: Table = hook.call((request, source))?;
     encode.call((Value::Table(ack), Value::Nil))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_rejects_partial_scopes_and_conflicting_cursors() {
+        let history = |fields: serde_json::Value| -> InboxOp {
+            let mut operation = serde_json::json!({"kind": "history"});
+            operation
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::from_value(operation).unwrap()
+        };
+
+        let archive = history(serde_json::json!({"thread_id": "thread", "before_seq": 1}));
+        assert!(validate(&archive).is_ok());
+        assert!(validate_paired_id(&archive, None).is_ok());
+
+        for fields in [
+            serde_json::json!({"session": "agent"}),
+            serde_json::json!({"instance_id": "instance"}),
+            serde_json::json!({"node": "foreign"}),
+            serde_json::json!({"thread_id": "\n"}),
+            serde_json::json!({"before_seq": 0}),
+            serde_json::json!({"before_seq": 10, "after_seq": 8}),
+            serde_json::json!({"after_seq": u64::MAX}),
+        ] {
+            assert!(validate(&history(fields)).is_err());
+        }
+        assert!(validate(&history(serde_json::json!({
+            "session": "agent",
+            "instance_id": "instance",
+            "after_seq": 0,
+        })))
+        .is_ok());
+    }
 }
