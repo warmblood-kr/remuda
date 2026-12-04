@@ -85,8 +85,7 @@ pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
     }
 }
 
-/// The binary the installer just wrote: this one's path. On Linux a file
-/// replaced by rename reads as `PATH (deleted)`, and PATH is the new file.
+/// The installed daemon beside this CLI, or the previous combined executable.
 pub fn installed_binary() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let text = exe.to_string_lossy();
@@ -94,7 +93,7 @@ pub fn installed_binary() -> std::io::Result<PathBuf> {
         Some(path) => PathBuf::from(path),
         None => exe,
     };
-    path.canonicalize()
+    crate::daemon::executable::companion_or_legacy(path)?.canonicalize()
 }
 
 /// The build `binary --version` names, or `None` if it does not say.

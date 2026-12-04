@@ -29,6 +29,14 @@ pub fn companion(cli: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
+pub fn companion_or_legacy(cli: PathBuf) -> io::Result<PathBuf> {
+    Ok(companion(&cli)?.unwrap_or(cli))
+}
+
+pub fn explicit_start_required(cli: &Path) -> bool {
+    cli.with_file_name(".remuda-cli-only").is_file()
+}
+
 pub(super) fn cli_sibling(daemon: &Path) -> PathBuf {
     daemon.with_file_name(CLI)
 }

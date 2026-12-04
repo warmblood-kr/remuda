@@ -415,7 +415,7 @@ fn dispatch_cli_command(
     }
     match command {
         "" if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
-            with_daemon(server, path, |path| {
+            with_existing_daemon(server, path, |path| {
                 run_default_browser(server, path, skew.clone())
             })
         }
@@ -428,14 +428,7 @@ fn dispatch_cli_command(
         "doctor" => doctor_command(server, path, rest),
         "force-close" => force_close_command(path, rest),
         "upgrade" => run_upgrade(path, rest),
-        "daemon" => match ensure_no_args("daemon", rest) {
-            Err(code) => code,
-            Ok(()) => match daemon::serve_with_runtime(path, &daemon::runtime_dir()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => fail(e),
-                Err(e) => fail(format!("daemon: {e}")),
-            },
-        },
+        "daemon" => daemon_command(server, path, rest),
         "stop" => stop(server, path, rest),
         "reload" => reload_command(server, path, rest),
         "ls" => ls_command(server, path, rest),
@@ -519,7 +512,7 @@ fn ensure_no_args(verb: &str, args: &[&str]) -> Result<(), ExitCode> {
         "help" => "Show Remuda commands and quick examples. Example: remuda help",
         "version" => "Print the version of this CLI binary. Example: remuda version",
         "doctor" => "Show CLI, daemon and session host storage diagnostics",
-        "daemon" => "Run the background daemon in this process",
+        "daemon" => "Start or run a local daemon explicitly",
         "gui" => "Open the separately built read-only GUI for the default server",
         "ls" => "List sessions for the selected server. Example: remuda ls",
         "repl" => {
@@ -790,9 +783,9 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     };
     let binary = match values.get("binary").and_then(serde_json::Value::as_str) {
         Some(binary) => PathBuf::from(binary),
-        None => match std::env::current_exe() {
+        None => match daemon_binary_for_cli() {
             Ok(exe) => exe,
-            Err(error) => return fail(format!("cannot find own binary: {error}")),
+            Err(error) => return fail(error),
         },
     };
     if binary.to_string_lossy().ends_with(" (deleted)") {
@@ -1808,10 +1801,10 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
                 Err(error) => fail(format!("cluster control: {error}")),
             }
         }
-        ClusterCommand::Remote(target) => {
+        ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
             let node = remote_node_label(remuda::platform::hostname::hostname);
             cluster_remote(server, path, &node, target.as_deref())
-        }
+        }),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
             bind_addr,
@@ -3318,10 +3311,8 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
             }
             let source = poller.source();
             let selection = poller.selection();
-            with_daemon(
-                server,
-                path,
-                |path| match remuda::cluster_tui::run_with_remote_selection(
+            with_existing_daemon(server, path, |path| {
+                match remuda::cluster_tui::run_with_remote_selection(
                     path,
                     node,
                     target.as_deref(),
@@ -3330,10 +3321,10 @@ fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => fail(format!("cluster remote: {error}")),
-                },
-            )
+                }
+            })
         }
-        None => with_daemon(server, path, |path| {
+        None => with_existing_daemon(server, path, |path| {
             match remuda::cluster_tui::run(path, node, target.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(format!("cluster remote: {error}")),
@@ -3350,7 +3341,7 @@ fn cluster_remote_node_screen(
     target: &remuda::cluster::membership::addressing::RemoteTargetAddress,
 ) -> ExitCode {
     if !target.peer {
-        return with_daemon(server, path, |path| {
+        return with_existing_daemon(server, path, |path| {
             match remuda::tui::run(path, server, None) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(format!("cluster remote: {error}")),
@@ -3362,7 +3353,7 @@ fn cluster_remote_node_screen(
         Err(error) => return fail(format!("cluster remote: {}: {error}", target.node_fp)),
     };
     let label = format!("{} (remote)", target.node_fp);
-    with_daemon(server, path, |path| {
+    with_existing_daemon(server, path, |path| {
         match remuda::tui::run_port(path, &port, &label, None) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("cluster remote: {error}")),
@@ -6095,7 +6086,7 @@ fn attach_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             return fail("--mouse expects true or false; run `remuda attach --help` for usage")
         }
     };
-    with_daemon(server, path, |path| ride_with_mouse(path, name, mouse))
+    with_existing_daemon(server, path, |path| ride_with_mouse(path, name, mouse))
 }
 
 /// `run` used to mean "run a Lua script". Refuse, do not fall back: executing a
@@ -6386,8 +6377,8 @@ fn version_skew(argv: &[&str], path: &Path) -> Result<Option<String>, String> {
 /// A reload keeps host-backed sessions or refuses and says why, so it is
 /// safe advice; `stop` ends every session.
 #[cfg(unix)]
-const SKEW_CURE: &str = "the daemon is not this build — `remuda reload` moves it \
-     onto this one and keeps host-backed sessions, or says why it cannot.";
+const SKEW_CURE: &str = "the CLI and daemon are from different builds — `remuda doctor` shows both. \
+     `remuda reload` moves the daemon onto the locally installed daemon build and keeps host-backed sessions, or says why it cannot.";
 #[cfg(windows)]
 const SKEW_CURE: &str = "the daemon is not this build — `remuda stop` replaces it, and \
      its sessions and Lua image go with it.";
@@ -6995,7 +6986,7 @@ fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode
             fail(error)
         }
         Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => fail(format!(
-            "no daemon running for {server:?} (socket {}); start one with remuda run ... or remuda -e ...",
+            "no daemon running for {server:?} (socket {}); run `remuda -s {server} daemon start` or use `remuda browser HOST`",
             path.display(),
         )),
         Err(error) => fail(format!(
@@ -7008,6 +6999,14 @@ fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode
 /// Connect, or start the daemon when nothing proves one is running. The one
 /// place a connect error is worded, so no caller blames a daemon that isn't.
 fn ensure_daemon(server: &str, path: &Path) -> Result<(), String> {
+    ensure_daemon_with(server, path, start_daemon)
+}
+
+fn ensure_daemon_with(
+    server: &str,
+    path: &Path,
+    start: impl FnOnce(&str, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     match remuda::connection::ipc::connect(path) {
         Ok(_) => Ok(()),
         Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => {
@@ -7020,7 +7019,7 @@ fn ensure_daemon(server: &str, path: &Path) -> Result<(), String> {
                     path.display(),
                 ));
             }
-            start_daemon(server, path)
+            start(server, path)
         }
         // A path the transport cannot even name proves nothing about a daemon.
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Err(error.to_string()),
@@ -7440,11 +7439,55 @@ fn report_started_daemon(server: &str, path: &Path) {
     }
 }
 
-/// Spawn ourselves as the daemon and wait for the socket to answer. Wait on a
-/// successful *connect*, not on the file existing, and pass `-s <server>`
-/// through — a bare `remuda daemon` re-derives `"default"` and never matches.
+fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
+    match args {
+        ["-h" | "--help" | "help"] => {
+            println!("Usage: remuda [-s SERVER] daemon [start]\nStart the installed daemon explicitly. With no subcommand, run the legacy foreground daemon.");
+            ExitCode::SUCCESS
+        }
+        ["start"] => match ensure_daemon_with(server, path, |server, path| {
+            let cli = std::env::current_exe().map_err(|error| error.to_string())?;
+            let executable = daemon::executable::companion(&cli)
+                .map_err(|error| format!("cannot inspect installed daemon: {error}"))?
+                .ok_or(
+                    "no remuda-daemon executable beside the CLI; install the Remuda node first",
+                )?;
+            start_daemon_binary(server, path, executable)
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        },
+        [] => match daemon::serve_with_runtime(path, &daemon::runtime_dir()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
+            Err(error) => fail(format!("daemon: {error}")),
+        },
+        _ => fail("Usage: remuda [-s SERVER] daemon [start]"),
+    }
+}
+
+fn daemon_binary_for_cli() -> Result<PathBuf, String> {
+    let cli =
+        std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
+    daemon::executable::companion_or_legacy(cli)
+        .map_err(|error| format!("cannot inspect installed daemon: {error}"))
+}
+
 fn start_daemon(server: &str, path: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find own binary: {e}"))?;
+    let cli =
+        std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
+    if daemon::executable::explicit_start_required(&cli) {
+        return Err(format!(
+            "no daemon running for {server:?}; start the node with `remuda -s {server} daemon start`"
+        ));
+    }
+    let executable = daemon::executable::companion_or_legacy(cli)
+        .map_err(|error| format!("cannot inspect installed daemon: {error}"))?;
+    start_daemon_binary(server, path, executable)
+}
+
+/// Start the selected daemon and wait for a successful socket connection.
+fn start_daemon_binary(server: &str, path: &Path, exe: PathBuf) -> Result<(), String> {
     daemon::prepare_socket_path(path, Some(&daemon::runtime_dir()))
         .map_err(|e| format!("cannot prepare daemon socket directory: {e}"))?;
     // Keep stderr in a file beside the socket. The daemon outlives this client,

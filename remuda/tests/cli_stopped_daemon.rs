@@ -39,6 +39,35 @@ fn run_bounded(dir: &Path, args: &[&str], limit: Duration) -> (std::process::Out
 }
 
 #[test]
+fn passive_workspace_commands_require_an_existing_daemon() {
+    let dir = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/private/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+    .join(format!("remuda-passive-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let socket = daemon::socket_path_in(&dir, "s");
+    for args in [
+        &["ls"][..],
+        &["attach", "sample"][..],
+        &["cluster", "remote"][..],
+    ] {
+        let (output, _) = run_bounded(&dir, args, Duration::from_secs(10));
+        if socket.exists() {
+            let _ = run_bounded(&dir, &["stop", "-f"], Duration::from_secs(10));
+            panic!("{args:?} started a daemon");
+        }
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("daemon start"),
+            "{args:?}: {output:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cli_commands_fail_once_on_version_timeout_for_a_stopped_daemon() {
     let dir = std::env::temp_dir().join(format!("remuda-stopped-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
