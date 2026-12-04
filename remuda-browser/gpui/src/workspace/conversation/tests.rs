@@ -618,6 +618,108 @@ fn direct_mobile_composer_keeps_send_inline_and_scrolls_after_two_rows(cx: &mut 
 }
 
 #[gpui::test]
+fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::default(),
+            message: json!({
+                "message_id": "topic",
+                "thread_id": "topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Re: Message from operator",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "A short message",
+                "is_read": true,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1250.), px(740.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.pending && state(gui).timeline.page.is_some()
+    });
+    click(cx, "topic-topic");
+    wait_for(&view, cx, |gui| {
+        let timeline = &state(gui).timeline;
+        !gui.conversation.pending
+            && timeline.thread_id.as_deref() == Some("topic")
+            && timeline.page.is_some()
+    });
+    view.update(cx, |gui, cx| {
+        let timeline = &mut gui.conversation_state_mut().unwrap().timeline;
+        timeline.next_refresh = Instant::now() + Duration::from_secs(30);
+        let page = timeline.page.as_mut().unwrap();
+        assert_eq!(presentation::topic(page, "topic"), None);
+        page.messages[0].subject = "Re: Release plan".into();
+        assert_eq!(
+            presentation::topic(page, "topic").as_deref(),
+            Some("Release plan")
+        );
+        let mut outgoing = page.messages[0].clone();
+        outgoing.message_id = "outgoing".into();
+        outgoing.from.kind = Some("operator".into());
+        page.messages.push(outgoing);
+        cx.notify();
+    });
+    for width in [1250., 402.] {
+        cx.simulate_resize(gpui::size(px(width), px(740.)));
+        let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
+        let incoming = cx.debug_bounds("conversation-message-topic").unwrap();
+        let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
+        let draft = cx.debug_bounds("conversation-draft").unwrap();
+        assert!(cx.debug_bounds("conversation-related-topics").is_none());
+        assert!(incoming.bottom() < outgoing.top());
+        assert!(outgoing.bottom() <= timeline.bottom());
+        assert!(timeline.bottom() - outgoing.bottom() <= px(16.));
+        assert!(timeline.bottom() <= draft.top());
+        assert!(outgoing.size.width <= px(520.));
+        if width > 1000. {
+            assert!(outgoing.right() > incoming.right());
+        }
+    }
+
+    view.update(cx, |gui, cx| {
+        let timeline = &mut gui.conversation_state_mut().unwrap().timeline;
+        let page = timeline.page.as_mut().unwrap();
+        page.messages[0].text = "An incoming line of the transcript. ".repeat(170);
+        timeline.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
+    let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
+    assert!(outgoing.bottom() <= timeline.bottom());
+    assert!(
+        view.read_with(cx, |gui, _| state(gui).timeline.scroll.max_offset().y
+            > px(0.))
+    );
+    view.update(cx, |gui, cx| {
+        state(gui)
+            .timeline
+            .scroll
+            .set_offset(gpui::Point::default());
+        cx.notify();
+    });
+    let first = cx.debug_bounds("conversation-message-topic").unwrap();
+    assert!(first.top() >= timeline.top());
+    assert!(first.top() - timeline.top() <= px(16.));
+}
+
+#[gpui::test]
 fn edge_swipe_tracks_progress_and_only_commits_when_released(cx: &mut TestAppContext) {
     use gpui::{BackGestureEvent, BackGesturePhase};
 

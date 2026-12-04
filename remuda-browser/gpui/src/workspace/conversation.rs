@@ -766,7 +766,11 @@ impl LocalGui {
                         .gap_4()
                         .child(main)
                         .when(use_rail && in_thread && !archive, |layout| {
-                            layout.child(presentation::context_panel(state, busy || !current, cx))
+                            layout.children(presentation::context_panel(
+                                state,
+                                busy || !current,
+                                cx,
+                            ))
                         }),
                 )
             })
