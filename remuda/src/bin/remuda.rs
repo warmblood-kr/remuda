@@ -6378,8 +6378,8 @@ fn version_skew(argv: &[&str], path: &Path) -> Result<Option<String>, String> {
 /// A reload keeps host-backed sessions or refuses and says why, so it is
 /// safe advice; `stop` ends every session.
 #[cfg(unix)]
-const SKEW_CURE: &str = "the CLI and daemon are from different builds — `remuda doctor` shows both. \
-     `remuda reload` moves the daemon onto the locally installed daemon build and keeps host-backed sessions, or says why it cannot.";
+const SKEW_CURE: &str = "CLI and daemon builds differ. `remuda reload` uses the locally installed daemon build and keeps host-backed sessions, or says why it cannot. \
+     `remuda doctor` shows both builds.";
 #[cfg(windows)]
 const SKEW_CURE: &str = "the daemon is not this build — `remuda stop` replaces it, and \
      its sessions and Lua image go with it.";
