@@ -13,7 +13,7 @@
 # Windows has its own installer, docs/install.ps1, because a `uname` case arm
 # cannot run there. The two hold disjoint halves of one platform list and
 # `scripts/check-install.py` fails the build if either half drifts from the
-# release matrix. See steps/010.
+# release matrix. See docs/steps/010.
 
 set -eu
 

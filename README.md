@@ -15,7 +15,7 @@ host or alias. The remote workspace can run without a local Remuda daemon.
 Use **Sessions** to select and interact with a running terminal. Use **Drive**
 to open project documents in tabs. A wide window opens the document beside the terminal. Use each pane header
 to maximize its pane or restore the split.
-See the [desktop and Document Browser guide](gui/README.md) for supported
+See the [desktop and Document Browser guide](remuda-browser/gpui/README.md) for supported
 formats, connection requirements, and document delivery.
 
 ![Remuda desktop Sessions tab with a session tree and release-check terminal](docs/assets/desktop-sessions.png)
@@ -23,7 +23,7 @@ formats, connection requirements, and document delivery.
 ![Remuda desktop Drive tab with an example folder, terminal, and Markdown document side by side](docs/assets/desktop-drive.png)
 
 The images show a macOS development build and use example data. See the
-[capture details](gui/README.md#desktop-capture-and-verification).
+[capture details](remuda-browser/gpui/README.md#desktop-capture-and-verification).
 
 ## Terminal and CLI
 
@@ -101,7 +101,7 @@ remuda browser open-document remuda:///project/design.md
 ```
 
 The command prints a JSON receipt. Check its status and share the URI if the
-reader needs to open it manually. The [Document Browser guide](gui/README.md#open-a-document-from-a-session)
+reader needs to open it manually. The [Document Browser guide](remuda-browser/gpui/README.md#open-a-document-from-a-session)
 covers request IDs, multiple windows, permissions, and the legacy credential
 route.
 
@@ -241,9 +241,9 @@ shipped binary through raw mode and the Ctrl-\ detach. Nobody has yet run
 `remuda attach` by hand in Windows Terminal or conhost, so the interactive
 feel — resize behaviour, key handling under a real console host — is
 **untested**, not merely undocumented. The TUI added in
-[`steps/012`](steps/012-a-front-door.md) is in the same position and one step
+[`docs/steps/012`](docs/steps/012-a-front-door.md) is in the same position and one step
 further out: it has never been drawn on a Windows console at all. The port and
-its evidence are in [`steps/010-windows.md`](steps/010-windows.md).
+its evidence are in [`docs/steps/010-windows.md`](docs/steps/010-windows.md).
 
 ### Install or update each component
 
@@ -357,7 +357,7 @@ unavailable, not proof that no process remains. Do not unlink a socket that
 may belong to a live daemon. An installed Butler poller may start the daemon
 again after it stops.
 
-[`steps/013`](steps/013-a-daemon-that-says-which-build-it-is.md) has the incident,
+[`docs/steps/013`](docs/steps/013-a-daemon-that-says-which-build-it-is.md) has the incident,
 and what each half does and does not cover.
 
 Every command checks [`latest.json`](https://warmblood-kr.github.io/remuda/latest.json)
@@ -422,7 +422,7 @@ remuda.tool{
 A word is callable and carries its own description, so the next tool is written
 out of the last: `remuda.tools.idle_workers{seconds = "60"}` is a normal call
 from any script. `wait_for` ships this way rather than in Rust, so the path is
-exercised rather than merely present. [`steps/014`](steps/014-a-tool-registry.md)
+exercised rather than merely present. [`docs/steps/014`](docs/steps/014-a-tool-registry.md)
 has the ruling and the ceilings.
 
 ## Status
@@ -456,7 +456,7 @@ The diagram is based on the [domain layout revision](https://github.com/warmbloo
 ```
   remuda-core: policy and orchestration. compiles to wasm32.
   -------------------- AgentProcess -----------------------
-  remuda: actual PTYs, processes, and terminal emulation.
+  remuda-node: actual PTYs, processes, and terminal emulation.
 ```
 
 The Remuda library exposes domain paths such as `remuda::session`,
@@ -473,6 +473,25 @@ That gate is real but **partial**, and the measurement is recorded in
 for wasm — the axis a pty crate sits on — and it does *not* catch a bare
 `Command`, `fs`, or `Instant` call, because wasm32 ships std stubs that compile
 and fail only at runtime. Closing that second axis needs a lint, not a target.
+
+## Repository layout
+
+| Source | Role |
+|---|---|
+| [`remuda-core/`](remuda-core/) | Shared domain types and policy |
+| [`remuda-node/`](remuda-node/) | CLI, node daemon, session host, and the client library used by the Browser |
+| [`remuda-browser/gpui/`](remuda-browser/gpui/) | Native Browser for macOS, Windows, and iOS |
+| [`remuda-browser/android/`](remuda-browser/android/) | Android Browser app and JNI bridge |
+
+The root Cargo workspace contains Core and Node. The two Browser builds use
+their own manifests and lockfiles. The Node package is `remuda-node` and
+exposes the Rust library as `remuda`. The GPUI package is `remuda-browser`
+and produces the `remuda-gui` executable.
+
+[`specs/`](specs/) describes current behavior. [`docs/`](docs/) contains
+guides and design decisions, with past development records in
+[`docs/steps/`](docs/steps/). [`scripts/`](scripts/) contains build and
+verification automation, and [`tools/`](tools/) contains standalone utilities.
 
 ## Build
 

@@ -9,12 +9,12 @@ references are at main `4b4154ca`; `remote.rs` is in PR #757.
 
 - The physical controller lease is per connection. `Release` with an act in
   flight marks the lease draining; it is freed only when the whole act
-  finishes ([`control.rs:76`](../remuda/src/session/host/operations/control.rs),
+  finishes ([`control.rs:76`](../remuda-node/src/session/host/operations/control.rs),
   `finish_act` at :86). A dropped connection drains the same way.
 - `Acquire` answers `controller_busy` while another connection holds the
   lease (`server.rs:278`). There is no preemption request.
 - `Owner::claim` bumps the durable writer epoch
-  ([`recovery.rs:30`](../remuda/src/session/host/lifecycle/recovery.rs)). The old
+  ([`recovery.rs:30`](../remuda-node/src/session/host/lifecycle/recovery.rs)). The old
   daemon's next inventory commit fails with `StaleFence` before any RPC.
 - `Owner::resume` (`recovery.rs:88`) adopts a pending act under the new fence,
   acquires the lease, and sends `Recover` with the original key. The host

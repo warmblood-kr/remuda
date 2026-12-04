@@ -162,7 +162,7 @@ example, has a classifier that may deny an action such as merging a pull
 request, granting itself a permission, or driving itself without a human.
 Those denials come from Claude Code. They are not part of remuda's design,
 and remuda has no setting that changes them
-([steps/037](https://github.com/warmblood-kr/remuda/blob/main/steps/037-a-launched-session-may-schedule-its-own-upkeep.md)
+([docs/steps/037](https://github.com/warmblood-kr/remuda/blob/main/docs/steps/037-a-launched-session-may-schedule-its-own-upkeep.md)
 records one such case). Do not use a door in this document to redo an action
 your harness denied: the denial is the result. Stop and report it to whoever
 gave you the task.

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PRINCIPLES = ROOT / "PRINCIPLES.md"
 CI = ROOT / ".github/workflows/ci.yml"
 WORKFLOWS = ROOT / ".github/workflows"
-CLIPPY = ROOT / "core/clippy.toml"
+CLIPPY = ROOT / "remuda-core/clippy.toml"
 
 # The document must keep growing only with real principles; a parser that finds
 # nothing must fail rather than pass. See PRINCIPLES.md §2.
@@ -85,9 +85,13 @@ for path in workflow_files:
 clippy_keys = set(re.findall(r"^([a-z][a-z0-9-]*)\s*=", clippy, re.M))
 clippy_paths = set(re.findall(r'path\s*=\s*"([^"]+)"', clippy))
 
+product_manifests = sorted(ROOT.glob("remuda-*/Cargo.toml"))
+product_manifests.extend(sorted(ROOT.glob("remuda-browser/*/Cargo.toml")))
 test_sources = "\n".join(
     p.read_text(encoding="utf-8")
-    for p in sorted(ROOT.glob("*/tests/*.rs")) + sorted(ROOT.glob("*/src/*.rs"))
+    for manifest in product_manifests
+    for pattern in ("tests/*.rs", "src/*.rs")
+    for p in sorted(manifest.parent.glob(pattern))
 )
 test_fns = set(re.findall(r"^\s*fn ([a-z_][a-z0-9_]*)\(", test_sources, re.M))
 
