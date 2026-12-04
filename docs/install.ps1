@@ -1,11 +1,13 @@
 # remuda installer for Windows — also the upgrader. `remuda upgrade` re-runs
 # this exact script, so there is one download-and-verify path rather than two.
+# remuda-install-components-v1
 #
 #   $env:REMUDA_CHANNEL='nightly'; $env:REMUDA_INSTALL_BUTLER='1'; irm https://warmblood-kr.github.io/remuda/install.ps1 | iex
 #
 #   $env:REMUDA_CHANNEL     stable|nightly  default: the channel already installed, else stable
+#   $env:REMUDA_INSTALL_COMPONENT          cli|daemon|all, default: all
 #   $env:REMUDA_INSTALL_DIR <dir>           default: %LOCALAPPDATA%\Programs\remuda\bin
-#   $env:REMUDA_INSTALL_BUTLER=1            also install warmblood-kr/remuda-butler
+#   $env:REMUDA_INSTALL_BUTLER=1            also install warmblood-kr/remuda-butler with all
 #   $env:REMUDA_NO_MODIFY_PATH=1            leave PATH alone; say so if the install dir is not on it
 #
 # This mirrors docs/install.sh: resolve the channel version first, then verify
@@ -22,6 +24,14 @@ $Index = 'https://warmblood-kr.github.io/remuda/latest.json'
 # how `remuda upgrade` runs it.
 function Die($message) {
     throw "install.ps1: $message"
+}
+
+$component = if ($env:REMUDA_INSTALL_COMPONENT) { $env:REMUDA_INSTALL_COMPONENT } else { 'all' }
+if ($component -cnotin 'cli', 'daemon', 'all') {
+    Die "unknown install component '$component' - cli, daemon or all"
+}
+if ($component -ne 'all' -and $env:REMUDA_INSTALL_BUTLER -eq '1') {
+    Die 'REMUDA_INSTALL_BUTLER requires the all component'
 }
 
 function File-Sha256($path) {
@@ -59,16 +69,19 @@ $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $profileDir 'AppData\Local' }
 $dataDir = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { $localAppData }
 $dataDir = Join-Path $dataDir 'remuda'
-$channelFile = Join-Path $dataDir 'channel'
+$cliChannelFile = Join-Path $dataDir 'channel'
+$daemonChannelFile = Join-Path $dataDir 'daemon-channel'
+$channelFile = if ($component -eq 'daemon') { $daemonChannelFile } else { $cliChannelFile }
 
 $channel = $env:REMUDA_CHANNEL
-if (-not $channel -and (Test-Path $channelFile)) {
-    # Test-Path only proves the file exists, not that it has content — an
-    # empty channel file makes Get-Content -Raw return $null, and $null.Trim()
-    # is the same "cannot call a method on a null-valued expression" crash as
-    # the arch bug below.
-    $raw = Get-Content -Raw $channelFile
-    if ($raw) { $channel = $raw.Trim() }
+if (-not $channel) {
+    foreach ($file in $channelFile, $cliChannelFile) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            $raw = Get-Content -Raw -LiteralPath $file
+            if ($raw) { $channel = $raw.Trim() }
+            if ($channel) { break }
+        }
+    }
 }
 if (-not $channel) { $channel = 'stable' }
 if ($channel -ne 'stable' -and $channel -ne 'nightly') {
@@ -166,20 +179,57 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { Die "cannot unpack $asset" }
     $unpacked = Join-Path $tmp 'remuda.exe'
-    if (-not (Test-Path $unpacked)) { Die "$asset does not contain remuda.exe" }
+    if ($component -ne 'daemon' -and -not (Test-Path -LiteralPath $unpacked -PathType Leaf)) {
+        Die "$asset does not contain remuda.exe"
+    }
+    $hostFile = Join-Path $tmp 'remuda-session-host.exe'
+    $daemonFile = Join-Path $tmp 'remuda-daemon.exe'
+    $hasDaemon = Test-Path -LiteralPath $daemonFile
+    if ($hasDaemon) {
+        foreach ($file in $daemonFile, $hostFile) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
+                ((Get-Item -Force -LiteralPath $file).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Die "$asset does not contain a valid daemon and session host pair"
+            }
+        }
+        if ($component -ne 'cli') {
+            $hostBuild = @(& $hostFile version) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $hostBuild.Length -gt 200 -or
+                $hostBuild -cnotmatch ('^' + [regex]::Escape($version) + '\+[A-Za-z0-9._+-]+$')) {
+                Die 'session host build does not match release version'
+            }
+            $daemonBuild = @(& $daemonFile --version) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $daemonBuild -cne "remuda $hostBuild") {
+                Die 'daemon does not match session host build'
+            }
+        }
+    } elseif ($component -ne 'all') {
+        Die "$asset predates separate CLI and daemon installation"
+    }
 
     $installDir = if ($env:REMUDA_INSTALL_DIR) { $env:REMUDA_INSTALL_DIR } else { Join-Path $localAppData 'Programs\remuda\bin' }
+    if ($component -eq 'all' -and -not $hasDaemon -and
+        (Test-Path -LiteralPath (Join-Path $installDir 'remuda-daemon.exe'))) {
+        Die 'this release predates the installed dedicated daemon; select a release with a daemon and session host pair'
+    }
     New-Item -ItemType Directory -Force -Path $installDir, $dataDir | Out-Null
     # Absolute, because it is about to be written to PATH, where a relative
     # entry means a different directory in every shell.
     $installDir = (Get-Item -Force -LiteralPath $installDir).FullName
     $installed = Join-Path $installDir 'remuda.exe'
+    $marker = Join-Path $installDir '.remuda-cli-only'
+    if ($component -ne 'daemon' -and (Test-Path -LiteralPath $marker)) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+            ((Get-Item -Force -LiteralPath $marker).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Die "invalid CLI-only marker: $marker"
+        }
+    }
 
     # Keep each Browser GUI beside its build ID so running windows and CLI
     # rollback keep their matching binary. Older releases have no GUI payload.
     $gui = Join-Path $tmp 'remuda-gui.exe'
     $guiIdFile = Join-Path $tmp 'remuda-gui.build'
-    if ((Test-Path -LiteralPath $gui) -or (Test-Path -LiteralPath $guiIdFile)) {
+    if ($component -eq 'all' -and ((Test-Path -LiteralPath $gui) -or (Test-Path -LiteralPath $guiIdFile))) {
         foreach ($path in @($gui, $guiIdFile)) {
             if (!(Test-Path -LiteralPath $path -PathType Leaf) -or
                 ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -217,38 +267,47 @@ try {
         Write-Host "install.ps1: Browser GUI -> $slotGui"
     }
 
-    # remuda.exe and remuda-session-host.exe are one pair: the daemon starts the
-    # host from beside itself. A release older than the pair has no host, and
-    # then no host from a different build may stay beside the new daemon either.
-    $pair = @('remuda-session-host.exe', 'remuda.exe')
-    $hostUnpacked = Test-Path (Join-Path $tmp 'remuda-session-host.exe')
+    $nodeBins = @('remuda-session-host.exe')
+    if ($hasDaemon) { $nodeBins += 'remuda-daemon.exe' }
+    $bins = switch ($component) {
+        'cli' { 'remuda.exe' }
+        'daemon' { $nodeBins }
+        'all' { $nodeBins + 'remuda.exe' }
+    }
 
-    # Copy the installed pair aside as .prev first, for rollback. A .prev pair
-    # with no host is still one pair, so a stale host .prev goes too.
-    if (Test-Path $installed) {
-        foreach ($bin in $pair) {
-            $current = Join-Path $installDir $bin
-            if (Test-Path $current) {
-                Copy-Item -Force $current "$current.prev"
-            } else {
-                Remove-Item -Force -ErrorAction SilentlyContinue "$current.prev"
-            }
+    # Keep the prior binaries in the selected component for rollback.
+    foreach ($bin in $bins) {
+        $current = Join-Path $installDir $bin
+        if (Test-Path -LiteralPath $current) {
+            Copy-Item -Force -LiteralPath $current -Destination "$current.prev"
+        } elseif ($component -eq 'all' -and (Test-Path -LiteralPath $installed)) {
+            Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath "$current.prev"
         }
     }
 
+    if ($component -eq 'cli') {
+        $markerStage = Join-Path $installDir (".remuda-cli-only.incoming-" + [guid]::NewGuid())
+        Set-Content -LiteralPath $markerStage -Value 'cli' -NoNewline
+        Move-Item -Force -LiteralPath $markerStage -Destination $marker
+    }
     # Windows refuses to overwrite a RUNNING executable but allows renaming it,
     # which is this platform's version of install.sh's land-by-rename: `remuda
     # upgrade` runs this while that very binary is executing. The host lands
     # first, so a new daemon never starts beside an old host.
-    foreach ($bin in $pair) {
+    foreach ($bin in $bins) {
+        $source = Join-Path $tmp $bin
         $target = Join-Path $installDir $bin
         $retired = Join-Path $installDir (".$bin.old-" + [guid]::NewGuid())
-        if (Test-Path $target) { Move-Item -Force $target $retired }
-        if ($bin -eq 'remuda.exe' -or $hostUnpacked) {
+        if (Test-Path -LiteralPath $target) {
+            Move-Item -Force -LiteralPath $target -Destination $retired
+        }
+        if (Test-Path -LiteralPath $source -PathType Leaf) {
             try {
-                Move-Item -Force (Join-Path $tmp $bin) $target
+                Move-Item -Force -LiteralPath $source -Destination $target
             } catch {
-                if (Test-Path $retired) { Move-Item -Force $retired $target }
+                if (Test-Path -LiteralPath $retired) {
+                    Move-Item -Force -LiteralPath $retired -Destination $target
+                }
                 Die "cannot place $bin in $installDir - $($_.Exception.Message)"
             }
         }
@@ -256,8 +315,16 @@ try {
             Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
-    Set-Content -Path $channelFile -Value $channel -NoNewline
+    if ($component -eq 'all') {
+        if (Test-Path -LiteralPath $marker) { Remove-Item -Force -LiteralPath $marker }
+        if ($hasDaemon) { Set-Content -LiteralPath $daemonChannelFile -Value $channel -NoNewline }
+    }
+    Set-Content -LiteralPath $channelFile -Value $channel -NoNewline
 
+    if ($component -eq 'daemon') {
+        Write-Host "install.ps1: remuda daemon $version -> $(Join-Path $installDir 'remuda-daemon.exe') ($channel channel)"
+        return
+    }
     Write-Host "install.ps1: remuda $version -> $installed ($channel channel)"
     # Nothing on a stock Windows has %LOCALAPPDATA%\Programs\remuda\bin on PATH, and a hint to add it
     # is one more step between the one-liner and `remuda` being a command. So

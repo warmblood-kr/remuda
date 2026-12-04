@@ -1,12 +1,14 @@
 #!/bin/sh
 # remuda installer — also the upgrader. `remuda upgrade` re-runs this exact
 # script, so there is one download-and-verify path rather than two.
+# remuda-install-components-v1
 #
 #   curl -fsSL https://warmblood-kr.github.io/remuda/install.sh | REMUDA_CHANNEL=nightly REMUDA_INSTALL_BUTLER=1 sh
 #
 #   REMUDA_CHANNEL=stable|nightly   default: the channel already installed, else stable
+#   REMUDA_INSTALL_COMPONENT=cli|daemon|all   default: all
 #   REMUDA_INSTALL_DIR=<dir>        default: ~/.local/bin (Termux: $PREFIX/bin)
-#   REMUDA_INSTALL_BUTLER=1         also install warmblood-kr/remuda-butler
+#   REMUDA_INSTALL_BUTLER=1         also install warmblood-kr/remuda-butler with all
 #
 # Windows has its own installer, docs/install.ps1, because a `uname` case arm
 # cannot run there. The two hold disjoint halves of one platform list and
@@ -22,6 +24,15 @@ die() {
 	echo "install.sh: $*" >&2
 	exit 1
 }
+
+component="${REMUDA_INSTALL_COMPONENT:-all}"
+case "$component" in
+cli | daemon | all) ;;
+*) die "unknown install component '$component' — cli, daemon or all" ;;
+esac
+if [ "$component" != all ] && [ "${REMUDA_INSTALL_BUTLER:-}" = 1 ]; then
+	die "REMUDA_INSTALL_BUTLER requires the all component"
+fi
 
 if command -v curl >/dev/null 2>&1; then
 	fetch() { curl -fsSL "$1"; }
@@ -43,10 +54,14 @@ fi
 
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/remuda"
 channel_file="$data_dir/channel"
+[ "$component" != daemon ] || channel_file="$data_dir/daemon-channel"
 
 channel="${REMUDA_CHANNEL:-}"
-if [ -z "$channel" ] && [ -r "$channel_file" ]; then
-	channel=$(cat "$channel_file")
+if [ -z "$channel" ]; then
+	for file in "$channel_file" "$data_dir/channel"; do
+		[ ! -r "$file" ] || channel=$(cat "$file")
+		[ -z "$channel" ] || break
+	done
 fi
 channel="${channel:-stable}"
 case "$channel" in
@@ -146,14 +161,42 @@ awk -v want="$asset" '{ sub(/^\.\//, "", $2); if ($2 == want) print $1 "  " $2 }
 [ -s expected ] || die "$asset is not listed in SHA256SUMS"
 sha256 -c expected >/dev/null || die "checksum mismatch on $asset — refusing to install"
 tar -xzf "$asset"
-[ -f remuda ] || die "$asset does not contain ./remuda"
+[ "$component" = daemon ] || [ -f remuda ] || die "$asset does not contain ./remuda"
+
+host=remuda-session-host
+[ -f "$host" ] || host=
+daemon=
+if [ -e remuda-daemon ] || [ -L remuda-daemon ]; then
+	[ -f remuda-daemon ] && [ ! -L remuda-daemon ] && [ -x remuda-daemon ] &&
+		[ -n "$host" ] && [ ! -L "$host" ] && [ -x "$host" ] ||
+		die "$asset does not contain a valid daemon and session host pair"
+	daemon=remuda-daemon
+	if [ "$component" != cli ]; then
+		build=$(./remuda-session-host version) || die "cannot read session host build"
+		case "$build" in "$version"+?*) ;; *) die "session host build does not match release version" ;; esac
+		case "$build" in *[!A-Za-z0-9._+-]*) die "invalid session host build identifier" ;; esac
+		[ "${#build}" -le 200 ] || die "invalid session host build identifier"
+		got=$(./remuda-daemon --version) || die "cannot read daemon build"
+		[ "$got" = "remuda $build" ] || die "daemon does not match session host build"
+	fi
+elif [ "$component" != all ]; then
+	die "$asset predates separate CLI and daemon installation"
+fi
 
 install_dir_default="$HOME/.local/bin"
 if [ "$termux" = yes ] && [ -n "${PREFIX:-}" ]; then
 	install_dir_default="$PREFIX/bin"
 fi
 install_dir="${REMUDA_INSTALL_DIR:-$install_dir_default}"
+if [ "$component" = all ] && [ -z "$daemon" ] &&
+	{ [ -e "$install_dir/remuda-daemon" ] || [ -L "$install_dir/remuda-daemon" ]; }; then
+	die "this release predates the installed dedicated daemon; select a release with a daemon and session host pair"
+fi
 mkdir -p "$install_dir" "$data_dir"
+marker="$install_dir/.remuda-cli-only"
+if [ "$component" != daemon ] && { [ -e "$marker" ] || [ -L "$marker" ]; }; then
+	[ -f "$marker" ] && [ ! -L "$marker" ] || die "invalid CLI-only marker: $marker"
+fi
 
 # A new macOS GUI archive must opt into a bounded build-ID probe. Old archives
 # have none of these members and keep the original installation path.
@@ -292,26 +335,27 @@ stage_gui() {
 	fi
 	rm -f "$stage"
 }
-stage_gui
 
-# remuda and remuda-session-host are one pair: the daemon starts the host from
-# beside itself. A release older than the pair has no host, and then no host
-# from a different build may stay beside the new daemon either.
-host=remuda-session-host
-[ -f "$host" ] || host=
+# A legacy GUI archive belongs to the combined installation.
+case "$component" in
+cli) bins=remuda; previous=remuda ;;
+daemon) bins="$host $daemon"; previous="$bins" ;;
+all)
+	stage_gui
+	bins="$host $daemon remuda"
+	previous="remuda remuda-session-host $daemon"
+	;;
+esac
 
-# Copy the installed pair aside as .prev first, for rollback. A .prev pair with
-# no host is still one pair, so a stale host.prev goes too.
-if [ -f "$install_dir/remuda" ]; then
-	for bin in remuda remuda-session-host; do
-		if [ -f "$install_dir/$bin" ]; then
-			cp -p "$install_dir/$bin" "$install_dir/.$bin.prev.incoming"
-			mv -f "$install_dir/.$bin.prev.incoming" "$install_dir/$bin.prev"
-		else
-			rm -f "$install_dir/$bin.prev"
-		fi
-	done
-fi
+# Keep the prior binaries in the selected component for rollback.
+for bin in $previous; do
+	if [ -f "$install_dir/$bin" ]; then
+		cp -p "$install_dir/$bin" "$install_dir/.$bin.prev.incoming"
+		mv -f "$install_dir/.$bin.prev.incoming" "$install_dir/$bin.prev"
+	elif [ "$component" = all ] && [ -f "$install_dir/remuda" ]; then
+		rm -f "$install_dir/$bin.prev"
+	fi
+done
 
 # A running daemon keeps starting session hosts after this install, and it
 # must start its own build's host, never the new one. So each host is also
@@ -333,22 +377,35 @@ keep_versioned() {
 	# Newest first when pruning, so the previous and current builds survive.
 	touch "$kept"
 }
-[ ! -f "$install_dir/remuda-session-host" ] || keep_versioned "$install_dir/remuda-session-host"
+if [ "$component" != cli ] && [ -f "$install_dir/remuda-session-host" ]; then
+	keep_versioned "$install_dir/remuda-session-host"
+fi
 
 # Land each by rename, never by writing in place: `remuda upgrade` runs this
 # while that very binary is executing, and truncating it would be ETXTBSY (or
 # worse, a half-written binary). A rename swaps the directory entry and leaves
 # the running process on its old inode. The host lands first, so a new daemon
 # never starts beside an old host.
-for bin in $host remuda; do
+for bin in $bins; do
 	cp "$bin" "$install_dir/.$bin.incoming"
 	chmod 755 "$install_dir/.$bin.incoming"
 done
-for bin in $host remuda; do
+if [ "$component" = cli ]; then
+	marker_stage=$(mktemp "$install_dir/.remuda-cli-only.incoming.XXXXXX")
+	printf '%s\n' cli >"$marker_stage"
+	mv -f "$marker_stage" "$marker"
+fi
+for bin in $bins; do
 	mv -f "$install_dir/.$bin.incoming" "$install_dir/$bin"
 done
-[ -n "$host" ] || rm -f "$install_dir/remuda-session-host"
-[ -z "$host" ] || keep_versioned "$install_dir/remuda-session-host"
+if [ "$component" = all ]; then
+	rm -f "$marker"
+	[ -n "$host" ] || rm -f "$install_dir/remuda-session-host"
+	[ -z "$daemon" ] || printf '%s\n' "$channel" >"$data_dir/daemon-channel"
+fi
+if [ "$component" != cli ] && [ -n "$host" ]; then
+	keep_versioned "$install_dir/remuda-session-host"
+fi
 if [ "$gui_deferred" = yes ]; then
 	# Check actual installed bytes after landing both members. Keep the same
 	# collision and provenance checks as a normal GUI install.
@@ -357,13 +414,19 @@ if [ "$gui_deferred" = yes ]; then
 	fi
 	stage_gui
 fi
-# shellcheck disable=SC2012 # build names are checked above: no odd characters
-ls -t "$install_dir"/remuda-session-host-* 2>/dev/null | tail -n +4 | while IFS= read -r old; do
-	rm -f "$old"
-done
+if [ "$component" != cli ]; then
+	# shellcheck disable=SC2012 # build names are checked above: no odd characters
+	ls -t "$install_dir"/remuda-session-host-* 2>/dev/null | tail -n +4 | while IFS= read -r old; do
+		rm -f "$old"
+	done
+fi
 
 echo "$channel" >"$channel_file"
 
+if [ "$component" = daemon ]; then
+	echo "install.sh: remuda daemon $version -> $install_dir/remuda-daemon ($channel channel)" >&2
+	exit 0
+fi
 echo "install.sh: remuda $version -> $install_dir/remuda ($channel channel)" >&2
 case ":$PATH:" in
 *":$install_dir:"*) ;;
