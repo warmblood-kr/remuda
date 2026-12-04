@@ -2,7 +2,7 @@
 
 This is the shape of remuda's scripting surface, in present tense — what it
 is and why, not a log of how it got here. History belongs in `git log` and
-`steps/`; this file gets rewritten in place as the shape changes.
+`docs/steps/`; this file gets rewritten in place as the shape changes.
 
 ## Two layers
 

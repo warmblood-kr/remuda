@@ -18,7 +18,7 @@ The standby renews its lease through the issuer while the app is connected. Each
 Legacy client invitations keep their existing permissions. Use an operator invitation to enroll a device for standby access.
 
 For the macOS and Windows workspace over local or SSH connections, see the
-[desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/gui/README.md).
+[desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md).
 
 ## Shared workspace architecture
 

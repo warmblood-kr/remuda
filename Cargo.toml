@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "remuda"]
+members = ["remuda-core", "remuda-node"]
 exclude = ["vendor/portable-pty", "vendor/vt100"]
 
 [patch.crates-io]
@@ -13,7 +13,7 @@ portable-pty = { path = "vendor/portable-pty" }
 #
 # The first cut of this crate separated pure policy from host code with a Cargo
 # FEATURE (`native`). That was weaker than it looked, and the measurement is in
-# `core/Cargo.toml`: the wasm target catches a host *crate*, but a bare
+# `remuda-core/Cargo.toml`: the wasm target catches a host *crate*, but a bare
 # `Command` or `Instant` written straight into the pure layer compiled clean.
 #
 # A crate boundary is not a rule — it is arithmetic. `remuda-core` does not list
@@ -21,7 +21,7 @@ portable-pty = { path = "vendor/portable-pty" }
 # forget and no lint to silence. The layering is now enforced by cargo itself:
 #
 #     remuda-core     pure policy. no host deps. builds for wasm32.
-#     remuda   pty, processes, terminal emulation. depends on core.
+#     remuda-node     pty, processes, terminal emulation. depends on core.
 #
 # The dependency arrow points one way and cargo rejects the other, which is the
 # property a linter can only ask for politely.

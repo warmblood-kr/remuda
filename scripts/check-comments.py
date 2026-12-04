@@ -13,7 +13,7 @@ measured to catch 1 file of 15 while 20 catches 7. A cap that almost nothing
 crosses is a description, not a limit.
 
 A block over either cap is usually one of three things, and each has a better
-home: history (git log), a rationale (steps/, PRINCIPLES.md), or a proof (a test
+home: history (git log), a rationale (docs/steps/, PRINCIPLES.md), or a proof (a test
 name).
 
 Run it yourself:  python3 scripts/check-comments.py
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CAP = 3
 MODULE_CAP = 20
-SRC = [ROOT / "core" / "src", ROOT / "remuda" / "src"]
+SRC = [ROOT / "remuda-core" / "src", ROOT / "remuda-node" / "src"]
 
 
 def blocks(lines: list[str]):
@@ -76,7 +76,7 @@ if problems:
         print(f"  - {p}", file=sys.stderr)
     print(
         f"\n{len(problems)} over cap. History belongs in git log, rationale in "
-        "steps/, proof in a test name. Keep here only what a reader must not miss.",
+        "docs/steps/, proof in a test name. Keep here only what a reader must not miss.",
         file=sys.stderr,
     )
     sys.exit(1)

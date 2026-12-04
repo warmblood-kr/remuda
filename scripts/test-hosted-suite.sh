@@ -59,7 +59,7 @@ else
 fi
 # shellcheck disable=SC2086 # targets is one flag plus one plain target name
 TMPDIR="$run" REMUDA_EXPERIMENTAL_SESSION_HOST=1 \
-    cargo test -p remuda $targets --no-fail-fast -- "$@"
+    cargo test -p remuda-node $targets --no-fail-fast -- "$@"
 status=$?
 
 leaked=$(hosts_of_run)

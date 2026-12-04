@@ -88,7 +88,7 @@ impl Repository {
         let revision = command("git", &["rev-parse", "HEAD"], &root)?;
         let revision = std::str::from_utf8(&revision)?.trim_end().to_owned();
         let mut packages = metadata(&root, "Cargo.toml")?.packages;
-        packages.extend(metadata(&root, "gui/Cargo.toml")?.packages);
+        packages.extend(metadata(&root, "remuda-browser/gpui/Cargo.toml")?.packages);
         packages.sort_by(|a, b| a.manifest_path.cmp(&b.manifest_path));
         packages.dedup_by(|a, b| a.manifest_path == b.manifest_path);
 

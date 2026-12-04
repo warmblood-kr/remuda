@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that every step in `steps/` states its outcome before and after.
+"""Verify that every step in `docs/steps/` states its outcome before and after.
 
 정수님, 2026-09-10: *"미리, 현재는 어떠한데 이걸 만들면 어떻게 될거다/고쳐질거다
 같은, 일종의 desired outcome을 정의해서 기재해두고, 실제 구현한 다음에는, expected
@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STEPS = ROOT / "steps"
+STEPS = ROOT / "docs" / "steps"
 
 REQUIRED = ["Before", "Desired outcome", "Expected", "Actual"]
 # Words that look like an answer and are not one. A step doc filled with these
@@ -36,16 +36,16 @@ PLACEHOLDERS = {"", "-", "n/a", "na", "tbd", "todo", "todo.", "pending", "?"}
 problems: list[str] = []
 
 if not STEPS.is_dir():
-    print(f"no steps/ directory at {STEPS}", file=sys.stderr)
+    print(f"no docs/steps/ directory at {STEPS}", file=sys.stderr)
     sys.exit(1)
 
 docs = sorted(STEPS.glob("*.md"))
 if not docs:
-    problems.append("steps/ has no step documents — the parser or the tree is broken")
+    problems.append("docs/steps/ has no step documents — the parser or the tree is broken")
 
 # The number IS the reading order, and two branches in flight both take the next
 # one. Git merges them without a conflict — the filenames differ — and the README
-# is then left linking `steps/013` at two documents.
+# is then left linking `docs/steps/013` at two documents.
 numbers: dict[str, list[str]] = {}
 for doc in docs:
     if match := re.match(r"(\d+)-", doc.name):
@@ -82,7 +82,7 @@ for doc in docs:
         )
 
 if problems:
-    print("steps/ does not record outcomes the way this repo requires:\n", file=sys.stderr)
+    print("docs/steps/ does not record outcomes the way this repo requires:\n", file=sys.stderr)
     for p in problems:
         print(f"  - {p}", file=sys.stderr)
     print(

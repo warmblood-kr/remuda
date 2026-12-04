@@ -6,8 +6,8 @@ on:
     paths:
       - Cargo.lock
       - Cargo.toml
-      - core/**
-      - remuda/**
+      - remuda-core/**
+      - remuda-node/**
       - packages/**
       - scripts/generate-lua-reference.sh
       - docs/lua-reference.rst

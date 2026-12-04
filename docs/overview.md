@@ -6,7 +6,7 @@ already saddled and stepped forward](remuda.jpg)
 Open local sessions with `remuda gui` or connect over SSH with
 `remuda browser --gui HOST`. The workspace includes a session tree, an
 interactive terminal, and Drive document tabs. The
-[desktop guide](https://github.com/warmblood-kr/remuda/blob/main/gui/README.md)
+[desktop guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md)
 covers connection requirements and document delivery.
 
 ## tmux for coding agents
@@ -63,5 +63,5 @@ predictions that turned out wrong:
   — the rules, each naming the mechanism that enforces it
 - [design.md](design.md) — the current shape of the scripting surface, kept
   in present tense and rewritten in place as it changes
-- [steps/](https://github.com/warmblood-kr/remuda/tree/main/steps) — one
+- [docs/steps/](https://github.com/warmblood-kr/remuda/tree/main/steps) — one
   document per slice: what was wanted, what was expected, what actually happened
