@@ -22,16 +22,6 @@ fn safe_area(window: &Window, view: &UIView) -> Bounds<Pixels> {
     Bounds::from_corners(point(left, top), point(right, bottom))
 }
 
-pub(crate) fn safe_bounds(window: &Window) -> Bounds<Pixels> {
-    ui_view(window).map_or(
-        Bounds {
-            origin: Default::default(),
-            size: window.viewport_size(),
-        },
-        |view| safe_area(window, view),
-    )
-}
-
 pub(crate) fn usable_bounds(window: &Window) -> Bounds<Pixels> {
     let Some(view) = ui_view(window) else {
         return window.fully_visible_bounds();

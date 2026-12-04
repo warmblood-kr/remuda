@@ -464,6 +464,67 @@ fn advance_sidebar_motion(cx: &mut VisualTestContext, duration: Duration) {
 }
 
 #[gpui::test]
+fn mobile_document_and_session_modes_share_the_header_at_both_widths(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        let mut gui = LocalGui::with_platform(platform.inside_usable_viewport());
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            message: json!({
+                "message_id": "topic",
+                "thread_id": "topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Design plan",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "A test message",
+                "is_read": true,
+            }),
+        });
+        let session = Session {
+            name: "worker".into(),
+            instance_id: Some("instance".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        gui.catalog_state.sessions.replace(vec![session.clone()]);
+        gui.select_session(None, session);
+        let focus = cx.focus_handle();
+        gui.live_focus = Some(focus.clone());
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        gui
+    });
+    for width in [402., 1194.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        let center_y = cx.debug_bounds("session-drawer-toggle").unwrap().center().y;
+        for tab in [
+            "local-terminal-tab",
+            "local-conversation-tab",
+            "local-document-tab",
+        ] {
+            assert_eq!(cx.debug_bounds(tab).unwrap().center().y, center_y);
+        }
+        assert!(cx.debug_bounds("session-mode-conversation").is_none());
+        click(cx, "local-document-tab");
+        assert!(view.read_with(cx, |gui, app| {
+            gui.documents.as_ref().unwrap().read(app).showing_document()
+        }));
+        click(cx, "local-conversation-tab");
+        assert!(cx.debug_bounds("conversation-pane").is_some());
+        assert!(view.read_with(cx, |gui, app| {
+            !gui.documents.as_ref().unwrap().read(app).showing_document()
+        }));
+    }
+}
+
+#[gpui::test]
 fn edge_swipe_tracks_progress_and_only_commits_when_released(cx: &mut TestAppContext) {
     use gpui::{BackGestureEvent, BackGesturePhase};
 

@@ -1004,7 +1004,7 @@ fn paired_browser(
     let mut catalog = PairedCatalog::new(connection.clone(), Instant::now());
     let initial = catalog.observe(nodes);
     let mut gui = LocalGui::with_components(
-        platform.without_keyboard_inset(),
+        platform.inside_usable_viewport(),
         WorkspaceTerminal::paired(connection.clone()),
         Box::new(catalog),
         Some(Arc::new(connection.clone())),

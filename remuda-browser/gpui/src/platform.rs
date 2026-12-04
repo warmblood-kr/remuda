@@ -97,31 +97,15 @@ impl WorkspacePlatform {
         }
     }
 
-    #[cfg(target_os = "ios")]
-    pub(crate) fn without_keyboard_inset(mut self) -> Self {
-        self.viewport = crate::platform::ios::viewport::safe_bounds;
-        self
-    }
-
-    #[cfg(target_os = "android")]
-    pub(crate) fn without_keyboard_inset(mut self) -> Self {
-        // The pairing window already positions the Android workspace inside the system bars.
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    pub(crate) fn inside_usable_viewport(mut self) -> Self {
+        // The pairing shell already positions its children inside the usable viewport.
         self.inset_workspace = false;
         self
     }
 
     pub(crate) fn viewport(self, window: &Window) -> Bounds<Pixels> {
         (self.viewport)(window)
-    }
-
-    pub(crate) fn editor_keyboard_inset(self, window: &Window, visible: Bounds<Pixels>) -> Pixels {
-        #[cfg(target_os = "ios")]
-        if self.mobile {
-            let docked = crate::platform::ios::viewport::usable_bounds(window);
-            return (visible.bottom() - docked.bottom()).max(gpui::px(0.));
-        }
-        let _ = (self, window, visible);
-        gpui::px(0.)
     }
 
     pub(crate) fn defaults_to_conversation(self, window: &Window) -> bool {
