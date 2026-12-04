@@ -170,6 +170,8 @@ struct LocalGui {
     selection: Option<Selection>,
     preview: Option<Screen>,
     terminal_scroll: terminal_view::HistoryScroll,
+    terminal_cells_scroll: gpui::ScrollHandle,
+    terminal_visible: bool,
     terminal_selection: terminal_view::TextSelection,
     preview_refresh: SelectedRefresh<Selection>,
     preview_sender: mpsc::Sender<PreviewResult>,
@@ -264,6 +266,8 @@ impl LocalGui {
             selection: None,
             preview: None,
             terminal_scroll: Default::default(),
+            terminal_cells_scroll: gpui::ScrollHandle::new(),
+            terminal_visible: false,
             terminal_selection: Default::default(),
             preview_refresh: SelectedRefresh::default(),
             preview_sender,
@@ -304,6 +308,8 @@ impl LocalGui {
         self.selection = None;
         self.preview = None;
         self.terminal_scroll = Default::default();
+        self.terminal_cells_scroll = gpui::ScrollHandle::new();
+        self.terminal_visible = false;
         self.terminal_selection.clear();
         self.preview_received = None;
         self.preview_failed = false;
@@ -771,6 +777,26 @@ impl LocalGui {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn update_terminal_visibility(&mut self, visible: bool) {
+        let was_visible = std::mem::replace(&mut self.terminal_visible, visible);
+        let opening = visible && !was_visible;
+        if opening {
+            self.terminal_cells_scroll
+                .set_offset(gpui::Point::default());
+            if self.terminal_scroll.offset != 0 {
+                self.terminal_scroll = Default::default();
+                self.cancel_preview_request();
+                self.schedule_preview();
+            }
+        }
+        // A captured screen can exceed the pane, especially after mobile reflow.
+        // Follow the bottom while it is visible and preserve deliberate scrollback.
+        let scroll = &self.terminal_cells_scroll;
+        if visible && (opening || scroll.max_offset().y + scroll.offset().y <= px(1.)) {
+            scroll.scroll_to_bottom();
+        }
     }
 
     fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
@@ -2955,6 +2981,73 @@ printf '\001'"#,
             touch_phase: gpui::TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
+    }
+
+    #[gpui::test]
+    fn terminal_pane_opens_at_latest_output_and_preserves_scrollback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            let mut gui = LocalGui::new();
+            gui.documents = Some(cx.new(|cx| browser::Browser::local(None, focus, cx)));
+            gui.catalog_state.sessions.replace(vec![row("agent")]);
+            pause_preview_worker(&mut gui);
+            gui.select_session(None, gui.catalog_state.sessions[0].clone());
+            gui.preview = Some(
+                Screen::from_cells(
+                    (0..80)
+                        .map(|index| {
+                            vec![remuda_core::session::agent::StyledCell {
+                                text: format!("output row {index}"),
+                                ..Default::default()
+                            }]
+                        })
+                        .collect(),
+                )
+                .unwrap(),
+            );
+            gui
+        });
+        let assert_latest = |cx: &mut gpui::VisualTestContext| {
+            let content = cx.debug_bounds("selectable-terminal").unwrap();
+            view.read_with(cx, |gui, _| {
+                let scroll = &gui.terminal_cells_scroll;
+                assert!(scroll.max_offset().y > px(50.));
+                assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+                assert!((content.bottom() - scroll.bounds().bottom()).abs() <= px(1.));
+            });
+        };
+        cx.simulate_resize(gpui::size(px(840.), px(520.)));
+        assert_latest(cx);
+
+        wheel_up(cx);
+        let scrolled = view.read_with(cx, |gui, _| {
+            let scroll = &gui.terminal_cells_scroll;
+            assert!(scroll.max_offset().y + scroll.offset().y > px(1.));
+            scroll.offset()
+        });
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(
+            view.read_with(cx, |gui, _| gui.terminal_cells_scroll.offset()),
+            scrolled
+        );
+
+        view.update_in(cx, |gui, window, cx| {
+            gui.terminal_scroll.offset = 3;
+            gui.documents
+                .as_ref()
+                .unwrap()
+                .update(cx, |docs, cx| docs.seed_test_document(window, cx));
+            cx.notify();
+        });
+        assert!(cx.debug_bounds("selectable-terminal").is_none());
+        let terminal = cx.debug_bounds("local-terminal-tab").unwrap();
+        cx.simulate_click(terminal.center(), gpui::Modifiers::none());
+        assert_latest(cx);
+        assert_eq!(view.read_with(cx, |gui, _| gui.terminal_scroll.offset), 0);
+        cx.simulate_resize(gpui::size(px(420.), px(440.)));
+        assert_latest(cx);
     }
 
     fn mouse_reporting_gui(live: Option<live_session::LiveSession>) -> LocalGui {
