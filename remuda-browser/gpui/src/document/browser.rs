@@ -1,0 +1,3567 @@
+use crate::theme::{sidebar_theme, theme};
+use crate::workspace::session::Selection;
+use gpui::{
+    div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
+    WindowBounds, WindowOptions,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
+use remuda::cluster::operator::browser::{ssh_arguments, Client, Operation};
+use remuda::document::delivery::wire::{self, Reply};
+use remuda::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda::drive::chunk::DriveReadError;
+use remuda::drive::listing::{DriveEntry, DriveListing};
+use remuda::{CommandBuilder, PtyAgent};
+use remuda_core::session::agent::{AgentProcess, Size};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{mpsc, Arc},
+};
+
+use super::media as browser_media;
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+use super::webview as native_document;
+use crate::terminal::view::{self as terminal_view, Screen, Viewport};
+use crate::workspace::layout::DocumentSplit;
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+use remuda::document::web::{self, Navigation};
+
+const SPLIT_WIDTH: f32 = 1120.;
+const SIDEBAR_WIDTH: f32 = 208.;
+
+struct Document {
+    uri: String,
+    source_node: Option<String>,
+    revision: String,
+    media: browser_media::Document,
+    original: Arc<[u8]>,
+    request: Option<DocumentRequest>,
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    web_page: Option<Arc<web::Page>>,
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    reader_available: bool,
+}
+
+enum DriveSource {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    Paired(remuda::cluster::operator::pairing::PairedConnection),
+    Remote(Arc<Client>),
+    Local,
+    Workspace(DeliveryConnection),
+}
+
+impl DriveSource {
+    fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Workspace(connection) => {
+                remuda::cluster::operator::browser::read_workspace_document(uri, |op| {
+                    connection.workspace_request(op)
+                })
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Paired(drive) => return drive.read_drive(uri).map_err(|error| error.to_string()),
+            Self::Remote(client) => client.read_file(uri),
+            Self::Local => remuda::cluster::operator::browser::read_local_drive(uri),
+        }
+        .map_err(|error| error.to_string())
+    }
+    fn list(
+        &self,
+        directory: Option<String>,
+        after: Option<String>,
+    ) -> Result<DriveListing, String> {
+        match self {
+            Self::Workspace(connection) => {
+                let op = remuda_core::protocol::WorkspaceDocumentOp::List { directory, after };
+                match connection.workspace_request(op) {
+                    Ok(Reply::Directory(listing)) => Ok(listing),
+                    _ => Err("Drive listing is unavailable on the connected node.".into()),
+                }
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Paired(drive) => match drive.list_drive(directory, after) {
+                Ok(Reply::Directory(listing)) => Ok(listing),
+                Ok(Reply::Denied) => {
+                    Err("This node has not shared that Drive folder with this device.".into())
+                }
+                Ok(_) => Err("Could not load Drive.".into()),
+                Err(error) => Err(error.to_string()),
+            },
+            Self::Remote(client) => list(
+                client,
+                match after {
+                    Some(after) => Operation::ListMore { directory, after },
+                    None => Operation::List { directory },
+                },
+            ),
+            Self::Local => remuda::cluster::operator::browser::list_local_drive(
+                directory.as_deref(),
+                after.as_deref(),
+            )
+            .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum FileLinkOrigin {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    Paired(remuda::cluster::operator::pairing::BoundPairedSession),
+    Local,
+    ClusterPeer {
+        peer: String,
+        session: String,
+        instance: String,
+    },
+    LocalSession {
+        node: String,
+        session: String,
+        instance: String,
+    },
+    BrowserPeer {
+        workspace: crate::connection::ssh::SshWorkspace,
+        session: String,
+        instance: String,
+    },
+    WorkspacePeer {
+        connection: DeliveryConnection,
+        peer: String,
+        session: String,
+        instance: String,
+    },
+    Unavailable,
+}
+
+#[derive(Clone)]
+enum DriveAction {
+    List(Option<String>),
+    More(Option<String>, String),
+    Open { uri: String, from_sidebar: bool },
+    OpenFile(url::Url, FileLinkOrigin),
+    Refresh(Vec<RefreshDirectory>),
+}
+
+#[derive(Clone)]
+struct RefreshDirectory {
+    directory: Option<String>,
+    parent: Option<String>,
+    loaded_entries: usize,
+}
+
+enum DriveResult {
+    Directory(DriveListing, bool),
+    Document(Document),
+    Refreshed(HashMap<Option<String>, DriveListing>),
+}
+
+struct Drive {
+    actions: mpsc::SyncSender<(u64, DriveAction)>,
+    results: mpsc::Receiver<(u64, Result<DriveResult, String>)>,
+    listings: HashMap<Option<String>, DriveListing>,
+    expanded: HashSet<String>,
+    selected: Option<String>,
+    last_action: Option<DriveAction>,
+    call: u64,
+    pending: bool,
+    error: Option<String>,
+}
+
+impl Drive {
+    fn new(source: Arc<DriveSource>) -> Self {
+        let (actions, incoming) = mpsc::sync_channel(2);
+        let (return_result, results) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((id, action)) = incoming.recv() {
+                let result = match action {
+                    DriveAction::List(directory) => source
+                        .list(directory, None)
+                        .map(|listing| DriveResult::Directory(listing, false)),
+                    DriveAction::More(directory, after) => source
+                        .list(directory, Some(after))
+                        .map(|listing| DriveResult::Directory(listing, true)),
+                    DriveAction::Refresh(directories) => {
+                        refresh_drive(directories, |directory, after| {
+                            source.list(directory, after)
+                        })
+                        .map(DriveResult::Refreshed)
+                    }
+                    DriveAction::Open { uri, .. } => {
+                        read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
+                    }
+                    DriveAction::OpenFile(url, origin) => {
+                        read_linked_file(url, origin).map(DriveResult::Document)
+                    }
+                };
+                if return_result.send((id, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            actions,
+            results,
+            listings: HashMap::new(),
+            expanded: HashSet::new(),
+            selected: None,
+            last_action: None,
+            call: 0,
+            pending: false,
+            error: None,
+        }
+    }
+
+    fn send(&mut self, action: DriveAction) {
+        self.call = self.call.wrapping_add(1);
+        self.last_action = Some(action.clone());
+        self.pending = self.actions.try_send((self.call, action)).is_ok();
+        self.error = (!self.pending).then(|| "Drive is busy. Try again.".into());
+    }
+
+    fn request_listing(&mut self, directory: Option<String>, after: Option<String>) {
+        if self.pending {
+            return;
+        }
+        self.send(match after {
+            Some(after) => DriveAction::More(directory, after),
+            None => DriveAction::List(directory),
+        });
+    }
+
+    fn refresh(&mut self) {
+        if self.pending {
+            return;
+        }
+        let mut directories = vec![RefreshDirectory {
+            directory: None,
+            parent: None,
+            loaded_entries: self
+                .listings
+                .get(&None)
+                .map_or(0, |page| page.entries.len()),
+        }];
+        directories.extend(self.rows().into_iter().filter_map(|(parent, _, entry)| {
+            if !entry.is_directory || !self.expanded.contains(&entry.uri) {
+                return None;
+            }
+            let directory = Some(entry.uri);
+            let loaded_entries = self
+                .listings
+                .get(&directory)
+                .map_or(0, |page| page.entries.len());
+            Some(RefreshDirectory {
+                directory,
+                parent,
+                loaded_entries,
+            })
+        }));
+        self.send(DriveAction::Refresh(directories));
+    }
+
+    fn rows(&self) -> Vec<(Option<String>, usize, DriveEntry)> {
+        fn append(
+            drive: &Drive,
+            directory: Option<String>,
+            depth: usize,
+            rows: &mut Vec<(Option<String>, usize, DriveEntry)>,
+        ) {
+            if depth >= 64 {
+                return;
+            }
+            if let Some(listing) = drive.listings.get(&directory) {
+                for entry in &listing.entries {
+                    rows.push((directory.clone(), depth, entry.clone()));
+                    if entry.is_directory && drive.expanded.contains(&entry.uri) {
+                        append(drive, Some(entry.uri.clone()), depth + 1, rows);
+                    }
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        append(self, None, 0, &mut rows);
+        rows
+    }
+}
+
+fn refresh_drive(
+    directories: Vec<RefreshDirectory>,
+    mut list: impl FnMut(Option<String>, Option<String>) -> Result<DriveListing, String>,
+) -> Result<HashMap<Option<String>, DriveListing>, String> {
+    let mut refreshed: HashMap<Option<String>, DriveListing> = HashMap::new();
+    for RefreshDirectory {
+        directory,
+        parent,
+        loaded_entries,
+    } in directories
+    {
+        if let Some(uri) = &directory {
+            let still_visible = refreshed.get(&parent).is_some_and(|page| {
+                page.entries
+                    .iter()
+                    .any(|entry| entry.is_directory && &entry.uri == uri)
+            });
+            if !still_visible {
+                continue;
+            }
+        }
+        let mut page = list(directory.clone(), None)?;
+        while page.entries.len() < loaded_entries {
+            let Some(after) = page.next.take() else { break };
+            let next = list(directory.clone(), Some(after.clone()))?;
+            if next.next.as_ref() == Some(&after) || next.entries.is_empty() {
+                return Err("Drive pagination did not advance".into());
+            }
+            page.append_page(next);
+        }
+        refreshed.insert(directory, page);
+    }
+    Ok(refreshed)
+}
+
+fn list(client: &Client, operation: Operation) -> Result<DriveListing, String> {
+    match client.send(&operation) {
+        Ok(Reply::Directory(listing)) => Ok(listing),
+        Ok(Reply::Denied) => Err("Drive access was denied".into()),
+        _ => Err("Could not load this Drive folder".into()),
+    }
+}
+
+type AssetJob = (u64, browser_media::Document);
+
+struct Assets {
+    requests: mpsc::SyncSender<AssetJob>,
+    results: mpsc::Receiver<AssetJob>,
+}
+
+impl Assets {
+    fn new(source: Arc<DriveSource>) -> Self {
+        let (requests, input) = mpsc::sync_channel::<AssetJob>(1);
+        let (output, results) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while let Ok((generation, mut media)) = input.recv() {
+                media.load_assets(|path| source.read(&format!("remuda:///{path}")).ok());
+                if output.send((generation, media)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { requests, results }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Content {
+    Terminal,
+    Document,
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+#[derive(Default)]
+struct NativeDocument {
+    selected: bool,
+    failed: bool,
+    opening: bool,
+    preview: Option<native_document::Preview>,
+    receipt_deadline: Option<Instant>,
+    external_link: Option<url::Url>,
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+impl NativeDocument {
+    fn hide(&mut self, cx: &App) {
+        self.opening = false;
+        self.external_link = None;
+        if let Some(preview) = &mut self.preview {
+            preview.hide(cx);
+        }
+    }
+}
+
+struct DocumentTab {
+    generation: u64,
+    document: Document,
+    pending_presentation: Option<DocumentRequest>,
+    painted: Rc<Cell<bool>>,
+    scroll: gpui::ScrollHandle,
+    zoom: f32,
+    pan_start: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    native_preview: NativeDocument,
+}
+
+impl DocumentTab {
+    fn unseen(&self) -> bool {
+        self.pending_presentation.is_some() && !self.painted.get()
+    }
+}
+
+pub(crate) struct Browser {
+    access: DocumentAccess,
+    platform: crate::platform::WorkspacePlatform,
+    destination: String,
+    embedded: bool,
+    documents: mpsc::Receiver<Document>,
+    displayed: mpsc::Sender<Receipt>,
+    document_tabs: Vec<DocumentTab>,
+    document_index: usize,
+    link_error: Option<String>,
+    download_pending: bool,
+    download_status: Option<String>,
+    active: Content,
+    show_drive: bool,
+    drive: Option<Drive>,
+    assets: Option<Assets>,
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    native_source: Option<Arc<DriveSource>>,
+    document_generation: u64,
+    drive_scroll: gpui::ScrollHandle,
+    last_input: Option<Instant>,
+    document_split: DocumentSplit,
+    terminal: Option<PtyAgent>,
+    screen: Screen,
+    terminal_scroll: terminal_view::HistoryScroll,
+    terminal_selection: terminal_view::TextSelection,
+    panel_bounds: Rc<Cell<Option<Bounds<gpui::Pixels>>>>,
+    viewport: Viewport,
+    focus: FocusHandle,
+    document_focus: FocusHandle,
+    drive_focus: FocusHandle,
+    split: bool,
+    maximized: Option<Content>,
+}
+
+pub fn open(
+    app: &mut App,
+    bounds: Bounds<gpui::Pixels>,
+    destination: String,
+    client: Option<Client>,
+) {
+    let mut command = CommandBuilder::new("ssh");
+    command.args(
+        crate::connection::ssh::AUTHENTICATED_SSH_OPTIONS
+            .iter()
+            .copied(),
+    );
+    command.args(ssh_arguments(&destination));
+    command.env("TERM", "xterm-256color");
+    command.env_remove("REMUDA_BROWSER_CLIENT");
+    let (terminal, screen) = match PtyAgent::spawn(command, Size::new(100, 30)) {
+        Ok(terminal) => (Some(terminal), Screen::default()),
+        Err(error) => (
+            None,
+            Screen {
+                text: format!("Could not connect to {destination}: {error}"),
+                ..Screen::default()
+            },
+        ),
+    };
+    app.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        |window, app| {
+            window.set_window_title("Remuda Browser");
+            #[cfg(windows)]
+            crate::platform::windows::icon::install(window);
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::lifecycle::install_window(
+                window,
+                app,
+                crate::platform::macos::lifecycle::WindowKind::Browser,
+            );
+            crate::workspace::apply_theme(window, app);
+            let focus = app.focus_handle();
+            focus.focus(window, app);
+            let handle = window.window_handle();
+            app.new(|cx: &mut Context<Browser>| {
+                cx.observe_window_activation(window, |_, _, cx| cx.notify())
+                    .detach();
+                cx.spawn(async move |view, cx| loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    if handle
+                        .update(cx, |_, window, cx| {
+                            view.update(cx, |browser, cx| browser.tick(window, cx))
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                })
+                .detach();
+                Browser::new(
+                    destination,
+                    DocumentAccess::new(DeliveryConnection::Unsupported, client),
+                    terminal,
+                    screen,
+                    focus,
+                    cx,
+                )
+            })
+        },
+    )
+    .expect("open native Browser window");
+    app.activate(true);
+}
+
+impl Browser {
+    fn new(
+        destination: String,
+        access: DocumentAccess,
+        terminal: Option<PtyAgent>,
+        screen: Screen,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        let (send_document, documents) = mpsc::sync_channel(1);
+        let (displayed, results) = mpsc::channel();
+        if access.subscribes() {
+            delivery::subscribe(access.clone(), send_document, results);
+        }
+        let source = access.drive_source().map(Arc::new);
+        let drive = source.clone().map(Drive::new);
+        let assets = source.clone().map(Assets::new);
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let native_source = source.filter(|_| native_document::enabled());
+        let platform = crate::platform::WorkspacePlatform::current();
+        Self {
+            embedded: access.embedded(),
+            access,
+            platform,
+            destination,
+            documents,
+            displayed,
+            document_tabs: Vec::new(),
+            document_index: 0,
+            link_error: None,
+            download_pending: false,
+            download_status: None,
+            active: Content::Terminal,
+            show_drive: false,
+            drive,
+            assets,
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+            native_source,
+            document_generation: 0,
+            drive_scroll: Default::default(),
+            last_input: None,
+            document_split: DocumentSplit::new(platform.touch_dividers),
+            terminal,
+            screen,
+            terminal_scroll: Default::default(),
+            terminal_selection: Default::default(),
+            panel_bounds: Default::default(),
+            viewport: Default::default(),
+            focus,
+            document_focus: cx.focus_handle(),
+            drive_focus: cx.focus_handle(),
+            split: false,
+            maximized: None,
+        }
+    }
+
+    pub(crate) fn local(client: Option<Client>, focus: FocusHandle, cx: &mut App) -> Self {
+        Self::new(
+            String::new(),
+            DocumentAccess::new(DeliveryConnection::Local, client),
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        )
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    pub(crate) fn paired(
+        drive: remuda::cluster::operator::pairing::PairedConnection,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        Self::new(
+            String::new(),
+            DocumentAccess::new(DeliveryConnection::Paired(drive), None),
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        )
+    }
+
+    pub(crate) fn ssh(
+        workspace: crate::connection::ssh::SshWorkspace,
+        client: Option<Client>,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        Self::new(
+            String::new(),
+            DocumentAccess::new(DeliveryConnection::Ssh(workspace), client),
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_test_document(&mut self, window: &mut Window, cx: &mut App) {
+        let uri = "remuda:///pilot/plan.md".to_owned();
+        self.open_document(
+            read(|_| Ok(b"# Design plan".to_vec()), uri, None).unwrap(),
+            true,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn mark_terminal_input(&mut self) {
+        self.last_input = Some(Instant::now());
+    }
+
+    pub(crate) fn showing_document(&self) -> bool {
+        self.maximized.unwrap_or(self.active) == Content::Document
+    }
+    pub(crate) fn has_document(&self) -> bool {
+        !self.document_tabs.is_empty()
+    }
+    pub(crate) fn unseen_document(&self) -> bool {
+        self.document_tabs.iter().any(DocumentTab::unseen)
+    }
+    fn document_tab(&self) -> Option<&DocumentTab> {
+        self.document_tabs.get(self.document_index)
+    }
+    fn document_tab_mut(&mut self) -> Option<&mut DocumentTab> {
+        self.document_tabs.get_mut(self.document_index)
+    }
+    fn switch_document_tab(&mut self, index: usize, cx: &App) {
+        if index != self.document_index {
+            self.hide_native_document(cx);
+            self.document_index = index;
+        }
+    }
+    pub(crate) fn owns_document_focus(&self, window: &Window, cx: &App) -> bool {
+        self.document_focus.contains_focused(window, cx)
+    }
+    pub(crate) fn select_terminal(&mut self, cx: &App) {
+        self.active = Content::Terminal;
+        self.maximized = None;
+        self.hide_native_document(cx);
+    }
+    pub(crate) fn focus_terminal_for_input(&mut self, window: &Window, cx: &App) {
+        self.active = Content::Terminal;
+        if self.maximized.is_some() {
+            self.maximized = Some(Content::Terminal);
+        }
+        if !Self::wide(window) || !self.split_requested() {
+            self.hide_native_document(cx);
+        }
+    }
+
+    pub(crate) fn select_document(&mut self, window: &mut Window, cx: &mut App) {
+        self.active = Content::Document;
+        self.maximized = None;
+        self.document_focus.focus(window, cx);
+    }
+    pub(crate) fn select_drive(&mut self, window: &mut Window, cx: &mut App) {
+        self.show_drive = true;
+        self.drive_focus.focus(window, cx);
+        if let Some(drive) = &mut self.drive {
+            if !drive.listings.contains_key(&None) {
+                drive.request_listing(None, None);
+            }
+        }
+    }
+    pub(crate) fn split_requested(&self) -> bool {
+        self.split && self.maximized.is_none()
+    }
+    pub(crate) fn maximized(&self) -> Option<Content> {
+        self.maximized
+    }
+    pub(crate) fn toggle_pane(&mut self, pane: Content, window: &mut Window, cx: &mut App) {
+        if !self.has_document() {
+            return;
+        }
+        self.split = true;
+        self.maximized = if self.maximized == Some(pane) {
+            None
+        } else {
+            Some(pane)
+        };
+        self.active = pane;
+        match pane {
+            Content::Terminal => {
+                self.hide_native_document(cx);
+                self.focus.focus(window, cx);
+            }
+            Content::Document => self.document_focus.focus(window, cx),
+        }
+    }
+
+    pub(crate) fn wide(window: &Window) -> bool {
+        f32::from(window.viewport_size().width) >= SPLIT_WIDTH
+    }
+
+    /// Reports a completed user open from the Drive navigation.
+    pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut opened_from_drive = false;
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        if let Some(intent) = self
+            .document_tab()
+            .and_then(|tab| tab.native_preview.preview.as_ref()?.take_navigation())
+        {
+            match intent {
+                Navigation::Drive(uri) => {
+                    self.open_drive_link(&uri);
+                    cx.notify();
+                }
+                Navigation::External(url) => {
+                    if let Some(tab) = self.document_tab_mut() {
+                        tab.native_preview.external_link = Some(url);
+                    }
+                    cx.notify();
+                }
+                Navigation::Page | Navigation::Deny => {}
+            }
+        }
+        for (index, tab) in self.document_tabs.iter_mut().enumerate() {
+            if tab.painted.get() && tab.pending_presentation.take().is_some() {
+                cx.notify();
+            }
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+            if tab.native_preview.selected && tab.unseen() {
+                if tab
+                    .native_preview
+                    .receipt_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    tab.pending_presentation = None;
+                    cx.notify();
+                } else if index == self.document_index && tab.native_preview.preview.is_some() {
+                    // Check the native view on the next real Document paint.
+                    window.refresh();
+                }
+            }
+            #[cfg(not(any(
+                target_os = "macos",
+                windows,
+                target_os = "ios",
+                target_os = "android"
+            )))]
+            let _ = index;
+        }
+        if let Ok(document) = self.documents.try_recv() {
+            let terminal_maximized = self.maximized == Some(Content::Terminal);
+            let typing = terminal_maximized
+                || ((self.embedded || self.focus.is_focused(window))
+                    && self
+                        .last_input
+                        .is_some_and(|last| last.elapsed() < Duration::from_secs(2)));
+            if !typing && !window.is_window_active() {
+                cx.activate(true);
+                window.activate_window();
+            }
+            if typing && Self::wide(window) && !self.showing_document() {
+                self.split = true;
+            }
+            let selected_tab = self.document_index;
+            self.open_document(document, !typing, window, cx);
+            if terminal_maximized {
+                self.document_index = selected_tab;
+            }
+            cx.notify();
+            window.refresh();
+        }
+        if let Some(drive) = &mut self.drive {
+            while let Ok((id, result)) = drive.results.try_recv() {
+                if id != drive.call {
+                    continue;
+                }
+                drive.pending = false;
+                match result {
+                    Ok(DriveResult::Directory(mut listing, append)) => {
+                        let directory = match drive.last_action.take() {
+                            Some(
+                                DriveAction::List(directory) | DriveAction::More(directory, _),
+                            ) => directory,
+                            _ => continue,
+                        };
+                        if append {
+                            if let Some(mut previous) = drive.listings.remove(&directory) {
+                                previous.append_page(listing);
+                                listing = previous;
+                            }
+                        }
+                        drive.listings.insert(directory, listing);
+                    }
+                    Ok(DriveResult::Refreshed(listings)) => {
+                        drive.last_action = None;
+                        drive
+                            .expanded
+                            .retain(|uri| listings.contains_key(&Some(uri.clone())));
+                        drive.listings = listings;
+                        if let Some(selected) = &drive.selected {
+                            if !drive
+                                .listings
+                                .values()
+                                .any(|page| page.entries.iter().any(|entry| &entry.uri == selected))
+                            {
+                                drive.selected = None;
+                            }
+                        }
+                    }
+                    Ok(DriveResult::Document(document)) => {
+                        opened_from_drive = matches!(
+                            drive.last_action.take(),
+                            Some(DriveAction::Open {
+                                from_sidebar: true,
+                                ..
+                            })
+                        );
+                        let drive_had_focus = self.drive_focus.is_focused(window);
+                        self.open_document(document, true, window, cx);
+                        if self.maximized == Some(Content::Terminal) {
+                            self.toggle_pane(Content::Document, window, cx);
+                        }
+                        if drive_had_focus {
+                            self.drive_focus.focus(window, cx);
+                        }
+                        cx.notify();
+                        break;
+                    }
+                    Err(error)
+                        if matches!(
+                            drive.last_action,
+                            Some(DriveAction::Open { .. } | DriveAction::OpenFile(..))
+                        ) =>
+                    {
+                        self.link_error = Some(error);
+                        self.active = Content::Document;
+                        self.maximized = None;
+                        self.split = false;
+                        drive.last_action = None;
+                    }
+                    Err(error) => drive.error = Some(error),
+                }
+                cx.notify();
+            }
+        }
+        if let Some(assets) = &self.assets {
+            while let Ok((generation, media)) = assets.results.try_recv() {
+                if let Some(tab) = self
+                    .document_tabs
+                    .iter_mut()
+                    .find(|tab| tab.generation == generation)
+                {
+                    tab.document.media = media;
+                    cx.notify();
+                }
+            }
+        }
+        if Self::wide(window) || self.active == Content::Terminal {
+            self.refresh_terminal(cx);
+        }
+        opened_from_drive
+    }
+
+    fn open_document(
+        &mut self,
+        document: Document,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.link_error = None;
+        self.split = true;
+        let mut document = document;
+        let request = document.request.take();
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let native_enabled = self.native_source.is_some();
+        let existing = self.document_tabs.iter().position(|tab| {
+            tab.document.uri == document.uri && tab.document.source_node == document.source_node
+        });
+        if let Some(index) = existing
+            .filter(|&index| self.document_tabs[index].document.revision == document.revision)
+        {
+            self.switch_document_tab(index, cx);
+            let tab = &mut self.document_tabs[index];
+            if request.is_some() {
+                tab.pending_presentation = request;
+                tab.painted = Default::default();
+                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+                if tab.native_preview.selected {
+                    tab.native_preview.receipt_deadline =
+                        Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
+                }
+            }
+        } else {
+            self.hide_native_document(cx);
+            self.document_generation = self.document_generation.wrapping_add(1);
+            if document.uri.starts_with("remuda://")
+                && document.media.asset_paths().next().is_some()
+            {
+                if let Some(assets) = &self.assets {
+                    let _ = assets
+                        .requests
+                        .try_send((self.document_generation, document.media.clone()));
+                }
+            }
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+            let native_preview = NativeDocument {
+                selected: document.web_page.is_some() && native_enabled,
+                receipt_deadline: (document.web_page.is_some()
+                    && native_enabled
+                    && request.is_some())
+                .then(|| Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL),
+                ..NativeDocument::default()
+            };
+            let tab = DocumentTab {
+                generation: self.document_generation,
+                document,
+                pending_presentation: request,
+                painted: Default::default(),
+                scroll: Default::default(),
+                zoom: 1.,
+                pan_start: None,
+                #[cfg(any(
+                    target_os = "macos",
+                    windows,
+                    target_os = "ios",
+                    target_os = "android"
+                ))]
+                native_preview,
+            };
+            self.document_index = existing.unwrap_or(self.document_tabs.len());
+            if let Some(index) = existing {
+                let previous = std::mem::replace(&mut self.document_tabs[index], tab);
+                previous.document.media.release_images(window);
+            } else {
+                self.document_tabs.push(tab);
+            }
+        }
+        if let Some(tab) = self.document_tab() {
+            if let Some(request) = &tab.pending_presentation {
+                delivery::trace_request(&request.id, format_args!("opened tab {}", tab.generation));
+            }
+        }
+        if focus {
+            self.active = Content::Document;
+            if !Self::wide(window) {
+                self.document_focus.focus(window, cx);
+            }
+        }
+    }
+
+    fn close_document_at(&mut self, index: usize, window: &mut Window, cx: &mut App) {
+        if index >= self.document_tabs.len() {
+            return;
+        }
+        if index != self.document_index {
+            let closed = self.document_tabs.remove(index);
+            closed.document.media.release_images(window);
+            if index < self.document_index {
+                self.document_index -= 1;
+            }
+            self.document_focus.focus(window, cx);
+            return;
+        }
+        self.hide_native_document(cx);
+        let closed = self.document_tabs.remove(self.document_index);
+        closed.document.media.release_images(window);
+        if self.document_tabs.is_empty() {
+            self.maximized = None;
+            self.split = false;
+            self.document_index = 0;
+            self.active = Content::Terminal;
+            self.focus.focus(window, cx);
+        } else {
+            self.document_index = self.document_index.min(self.document_tabs.len() - 1);
+            self.document_focus.focus(window, cx);
+        }
+    }
+
+    fn refresh_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal.as_mut() {
+            if let Some(size) = self.viewport.get() {
+                if terminal.size() != size && terminal.is_alive() {
+                    let _ = terminal.resize(size);
+                }
+            }
+            let scroll = self.terminal_scroll.offset;
+            if let Ok(mut screen) = terminal
+                .screen_cells_at(scroll)
+                .map_err(|e| e.to_string())
+                .and_then(Screen::from_cells)
+            {
+                screen.wrapped = terminal.row_wrapped_at(scroll).unwrap_or_default();
+                if screen != self.screen {
+                    self.screen = screen;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        use remuda::terminal::mouse::{route_mouse_event, MouseAction, SgrMouse};
+        use remuda_core::session::agent::MouseMode;
+
+        let Some(terminal) = &mut self.terminal else {
+            return;
+        };
+        let lines = self.terminal_scroll.wheel_lines(event.delta);
+        if lines == 0 {
+            return;
+        }
+        let mouse = terminal.mouse_state();
+        if mouse.mode != MouseMode::None && self.terminal_scroll.offset == 0 {
+            if let Some(bounds) = self.panel_bounds.get() {
+                let size = terminal.size();
+                let cell = |relative: gpui::Pixels, extent: gpui::Pixels, count: u16| {
+                    (f32::from(relative) / f32::from(extent) * f32::from(count))
+                        .clamp(0., f32::from(count.saturating_sub(1))) as u16
+                        + 1
+                };
+                let wheel = SgrMouse {
+                    button: if lines > 0 { 64 } else { 65 },
+                    x: cell(
+                        event.position.x - bounds.left(),
+                        bounds.size.width,
+                        size.cols(),
+                    ),
+                    y: cell(
+                        event.position.y - bounds.top(),
+                        bounds.size.height,
+                        size.rows(),
+                    ),
+                    release: false,
+                };
+                if let MouseAction::Forward(input) = route_mouse_event(wheel, mouse, true, 0) {
+                    for _ in 0..lines.unsigned_abs().min(8) {
+                        let _ = terminal.write(&input);
+                    }
+                }
+            }
+        } else if self.terminal_scroll.shift(lines, terminal.scrollback_len()) {
+            self.refresh_terminal(cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .terminal_selection
+            .copy(&event.keystroke, Some(&self.screen), cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(input) = crate::terminal::live_session::key_bytes(&event.keystroke) {
+            if let Some(terminal) = self.terminal.as_mut() {
+                self.last_input = Some(Instant::now());
+                if let Err(error) = terminal.write(&input) {
+                    self.screen = Screen {
+                        text: error.to_string(),
+                        ..Screen::default()
+                    };
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    /// Open an explicit VFS link through the same scoped reader as the Drive list.
+    pub(crate) fn open_drive_link(&mut self, uri: &str) {
+        use remuda::terminal::links::Target;
+        if !matches!(Target::parse(uri), Some(Target::Drive(_))) {
+            return;
+        }
+        let error = match &self.drive {
+            None => "This connection cannot read Drive documents.",
+            Some(drive) if drive.pending => "A document is already loading. Try again.",
+            Some(_) => {
+                self.visit(uri.to_owned(), false, false);
+                return;
+            }
+        };
+        self.link_error = Some(error.into());
+        self.active = Content::Document;
+        self.maximized = None;
+        self.split = false;
+    }
+
+    fn visit(&mut self, uri: String, directory: bool, from_sidebar: bool) {
+        if let Some(drive) = &mut self.drive {
+            drive.selected = Some(uri.clone());
+            if directory {
+                if !drive.expanded.remove(&uri) {
+                    let key = Some(uri.clone());
+                    if !drive.listings.contains_key(&key) && drive.pending {
+                        return;
+                    }
+                    drive.expanded.insert(uri);
+                    if !drive.listings.contains_key(&key) {
+                        drive.request_listing(key, None);
+                    }
+                }
+            } else if !drive.pending {
+                drive.send(DriveAction::Open { uri, from_sidebar });
+            }
+        }
+    }
+
+    fn drive_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.drive_focus.is_focused(window) {
+            return;
+        }
+        let Some(drive) = &mut self.drive else {
+            return;
+        };
+        let rows = drive.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let index = rows
+            .iter()
+            .position(|(_, _, row)| Some(&row.uri) == drive.selected.as_ref());
+        let current = index.unwrap_or_default();
+        match event.keystroke.key.as_str() {
+            "up" | "down" | "home" | "end" => {
+                let next = match event.keystroke.key.as_str() {
+                    "up" => current.saturating_sub(1),
+                    "down" => index.map_or(0, |i| (i + 1).min(rows.len() - 1)),
+                    "end" => rows.len() - 1,
+                    _ => 0,
+                };
+                drive.selected = Some(rows[next].2.uri.clone());
+            }
+            "left" => {
+                let (parent, _, entry) = &rows[current];
+                if !drive.expanded.remove(&entry.uri) {
+                    drive.selected = parent.clone();
+                }
+            }
+            "right" => {
+                let (_, _, entry) = &rows[current];
+                if entry.is_directory {
+                    if drive.expanded.contains(&entry.uri) {
+                        if let Some((Some(parent), _, child)) = rows.get(current + 1) {
+                            if parent == &entry.uri {
+                                drive.selected = Some(child.uri.clone());
+                            }
+                        }
+                    } else {
+                        self.visit(entry.uri.clone(), true, true);
+                    }
+                }
+            }
+            "enter" => {
+                let entry = &rows[current].2;
+                self.visit(entry.uri.clone(), entry.is_directory, true);
+            }
+            _ => return,
+        }
+        if let Some(next) = self.drive.as_ref().and_then(|drive| {
+            rows.iter()
+                .position(|(_, _, row)| Some(&row.uri) == drive.selected.as_ref())
+        }) {
+            self.drive_scroll.scroll_to_item(next);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let switcher = Tabs::new("browser-sidebar-tabs")
+            .flex()
+            .gap_1()
+            .p_2()
+            .child(
+                tab("sessions-mode", "Sessions", !self.show_drive).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.show_drive = false;
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                tab("drive-mode", "Drive", self.show_drive).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.select_drive(window, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        let body = if self.show_drive {
+            self.drive_listing(cx)
+        } else {
+            div()
+                .p_2()
+                .child(
+                    button("connected-session", self.destination.clone(), true)
+                        .truncate()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.active = Content::Terminal;
+                            this.focus.focus(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("browser-sidebar")
+            .w(px(SIDEBAR_WIDTH))
+            .flex_none()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(sidebar_theme().browser_sidebar))
+            .text_color(rgb(sidebar_theme().browser_sidebar_fg))
+            .text_sm()
+            .child(switcher)
+            .child(body)
+            .into_any_element()
+    }
+
+    pub(crate) fn drive_listing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(drive) = &self.drive else {
+            return div()
+                .p_3()
+                .child("Drive connection is not configured.")
+                .into_any_element();
+        };
+        let rows = drive.rows();
+        let pages = drive
+            .listings
+            .iter()
+            .filter_map(|(directory, page)| {
+                if directory.as_ref().is_some_and(|uri| {
+                    !drive.expanded.contains(uri) || !rows.iter().any(|(_, _, row)| &row.uri == uri)
+                }) {
+                    return None;
+                }
+                Some((
+                    directory.clone(),
+                    page.next.clone()?,
+                    page.directory.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let entries = div()
+            .id("drive-entries")
+            .track_scroll(&self.drive_scroll)
+            .track_focus(&self.drive_focus)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .on_key_down(cx.listener(Self::drive_key))
+            .children(rows.iter().map(|(_, depth, entry)| {
+                let uri = entry.uri.clone();
+                let directory = entry.is_directory;
+                let folder_state = if drive.expanded.contains(&uri) {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                };
+                let selected = drive.selected.as_ref() == Some(&uri);
+                let full_name = uri.clone();
+                let row_id = format!("drive:{uri}");
+                div()
+                    .id(gpui::SharedString::from(row_id.clone()))
+                    .debug_selector(move || row_id.clone())
+                    .ml(px((*depth).min(12) as f32 * 12.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .py_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(sidebar_theme().control_hover)))
+                    .when(selected, |row| {
+                        row.bg(rgb(sidebar_theme().selected))
+                            .text_color(rgb(sidebar_theme().on_selected))
+                    })
+                    .child(
+                        div()
+                            .w(px(13.))
+                            .flex_none()
+                            .when(directory, |d| d.child(folder_state)),
+                    )
+                    .child(drive_icon(entry))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.name.clone()),
+                    )
+                    .when_some(entry.size.filter(|_| !directory), |d, size| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(sidebar_theme().muted))
+                                .child(drive_file_size(size)),
+                        )
+                    })
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| crate::widgets::FullName(full_name.clone()))
+                            .into()
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.drive_focus.focus(window, cx);
+                        this.visit(uri.clone(), directory, true);
+                        cx.notify();
+                    }))
+            }))
+            .children(pages.into_iter().map(|(directory, after, name)| {
+                let id = gpui::SharedString::from(format!("drive-more:{after}:{directory:?}"));
+                button(
+                    id,
+                    name.map_or_else(
+                        || "Load more".into(),
+                        |uri| format!("Load more · {}", uri.rsplit('/').next().unwrap_or_default()),
+                    ),
+                    false,
+                )
+                .truncate()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.drive_focus.focus(window, cx);
+                    if let Some(drive) = &mut this.drive {
+                        drive.request_listing(directory.clone(), Some(after.clone()));
+                    }
+                    cx.notify();
+                }))
+            }))
+            .when(drive.pending, |d| d.child(div().p_2().child("Loading…")))
+            .when(
+                !drive.pending && drive.error.is_none() && rows.is_empty(),
+                |d| d.child(div().p_2().child("No documents")),
+            )
+            .when_some(drive.error.clone(), |d, error| {
+                d.child(
+                    div().p_2().child(error).child(
+                        action_button("drive-retry", "Retry")
+                            .justify_start()
+                            .disabled(drive.pending || drive.last_action.is_none())
+                            .on_click(cx.listener(|this, event, window, cx| {
+                                let Some(drive) =
+                                    this.drive.as_mut().filter(|drive| !drive.pending)
+                                else {
+                                    return;
+                                };
+                                let Some(action) = drive.last_action.clone() else {
+                                    return;
+                                };
+                                drive.send(action);
+                                if drive.pending || !matches!(event, gpui::ClickEvent::Keyboard(_))
+                                {
+                                    this.drive_focus.focus(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+            });
+        let refresh = icon_button("drive-refresh", IconName::RefreshCw, "Refresh Drive")
+            .disabled(drive.pending)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(drive) = &mut this.drive {
+                    drive.refresh();
+                    cx.notify();
+                }
+            }));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(div().flex_none().px_2().child(refresh))
+            .child(crate::widgets::scroll_area(
+                &self.drive_scroll,
+                ScrollbarMode::Always,
+                sidebar_theme(),
+                entries,
+            ))
+            .into_any_element()
+    }
+
+    pub(crate) fn terminal_link_handler(
+        browser: gpui::WeakEntity<Self>,
+        selection: Option<&Selection>,
+    ) -> terminal_view::LinkHandler {
+        let selection = selection.cloned();
+        std::rc::Rc::new(move |uri, _, cx| {
+            use remuda::terminal::links::Target;
+            match Target::parse(uri) {
+                Some(Target::Drive(_)) => {
+                    let _ = browser.update(cx, |this, cx| {
+                        this.open_drive_link(uri);
+                        cx.notify();
+                    });
+                }
+                Some(Target::Web(url)) => cx.open_url(url.as_str()),
+                Some(Target::File(url)) => {
+                    let _ = browser.update(cx, |this, cx| {
+                        let origin = this.access.terminal_origin(selection.as_ref());
+                        let error = match (&mut this.drive, origin) {
+                            (_, FileLinkOrigin::Unavailable) | (None, _) => Some(
+                                "This connection cannot read files from the session's host.".into(),
+                            ),
+                            (Some(drive), _) if drive.pending => {
+                                Some("A document is already loading. Try again.".into())
+                            }
+                            (Some(drive), origin) => {
+                                drive.send(DriveAction::OpenFile(url, origin));
+                                drive.error.take()
+                            }
+                        };
+                        if let Some(error) = error {
+                            this.link_error = Some(error);
+                            this.active = Content::Document;
+                            this.maximized = None;
+                            this.split = false;
+                        }
+                        cx.notify();
+                    });
+                }
+                None => {}
+            }
+        })
+    }
+
+    fn terminal_with_layout(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
+        let terminal = self.terminal_panel(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(layout_controls, |pane| {
+                pane.child(
+                    div().flex().justify_end().child(
+                        pane_layout_button(
+                            "terminal-layout",
+                            self.maximized == Some(Content::Terminal),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_pane(Content::Terminal, window, cx);
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
+            .child(terminal)
+            .into_any_element()
+    }
+
+    fn terminal_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let panel_bounds = self.panel_bounds.clone();
+        let open = Self::terminal_link_handler(cx.entity().downgrade(), None);
+        div()
+            .id("browser-terminal")
+            .debug_selector(|| "browser-terminal".into())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.active = Content::Terminal;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(Self::key_down))
+            .on_scroll(cx.listener(|this, event, _, cx| this.scroll_terminal(event, cx)))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| panel_bounds.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(terminal_view::measure(self.viewport.clone()))
+            .child(self.screen.view(&self.terminal_selection, Some(open)))
+            .into_any_element()
+    }
+
+    pub(crate) fn hide_native_document(&mut self, cx: &App) {
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        if let Some(tab) = self.document_tab_mut() {
+            tab.native_preview.hide(cx);
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let _ = cx;
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    fn native_panel(tab: &DocumentTab, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let generation = tab.generation;
+        let painted = tab.painted.clone();
+        let element = tab
+            .native_preview
+            .preview
+            .as_ref()
+            .map(|preview| preview.element(cx, tab.zoom));
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .children(element)
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, app| {
+                        if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                            return;
+                        }
+                        let _ = view.update(app, |this, cx| {
+                            let Some(tab) = this.document_tab_mut().filter(|tab| {
+                                tab.generation == generation && tab.native_preview.selected
+                            }) else {
+                                return;
+                            };
+                            if let Some(preview) = &tab.native_preview.preview {
+                                if tab.unseen() && preview.observe_presentation(cx) {
+                                    this.acknowledge_document(generation, &painted);
+                                }
+                                return;
+                            }
+                            if tab.native_preview.opening {
+                                return;
+                            }
+                            tab.native_preview.opening = true;
+                            let view = view.clone();
+                            window.on_next_frame(move |window, app| {
+                                let _ = view.update(app, |this, cx| {
+                                    let Some(source) = this.native_source.clone() else {
+                                        return;
+                                    };
+                                    let Some(tab) = this
+                                        .document_tab_mut()
+                                        .filter(|tab| tab.generation == generation)
+                                    else {
+                                        return;
+                                    };
+                                    if !std::mem::take(&mut tab.native_preview.opening) {
+                                        return;
+                                    }
+                                    let Some(page) = tab.document.web_page.clone() else {
+                                        return;
+                                    };
+                                    let from_drive = tab.document.uri.starts_with("remuda://");
+                                    let uri = if from_drive {
+                                        tab.document.uri.clone()
+                                    } else {
+                                        format!(
+                                            "remuda:///file-preview/{}.html",
+                                            tab.document.revision
+                                        )
+                                    };
+                                    let asset: native_document::ReadAsset = Arc::new(move |uri| {
+                                        from_drive.then(|| source.read(uri).ok()).flatten()
+                                    });
+                                    match native_document::Preview::open(
+                                        window, cx, &uri, page, asset,
+                                    ) {
+                                        Ok(preview) => tab.native_preview.preview = Some(preview),
+                                        Err(error) => {
+                                            eprintln!("remuda: native document preview: {error}");
+                                            tab.native_preview.selected = false;
+                                            tab.native_preview.failed = true;
+                                            // The Reader can acknowledge the document after its own paint.
+                                            tab.painted = Default::default();
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    fn acknowledge_document(&self, generation: u64, painted: &Rc<Cell<bool>>) {
+        let Some(tab) = self
+            .document_tab()
+            .filter(|tab| tab.generation == generation && Rc::ptr_eq(&tab.painted, painted))
+        else {
+            return;
+        };
+        if let Some(request) = tab.pending_presentation.as_ref().filter(|request| {
+            request.uri == tab.document.uri
+                && tab.document.source_node.as_ref().is_none_or(|node| {
+                    request
+                        .origin
+                        .as_ref()
+                        .is_some_and(|origin| &origin.node == node)
+                })
+        }) {
+            if !painted.replace(true) {
+                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+                let renderer = if tab.native_preview.selected {
+                    "native"
+                } else {
+                    "reader"
+                };
+                #[cfg(not(any(
+                    target_os = "macos",
+                    windows,
+                    target_os = "ios",
+                    target_os = "android"
+                )))]
+                let renderer = "reader";
+                delivery::trace_request(
+                    &request.id,
+                    format_args!("presented tab {generation} using {renderer}"),
+                );
+                let _ = self.displayed.send((request.clone(), Outcome::Displayed));
+            }
+        }
+    }
+
+    fn download_document(&mut self, cx: &mut Context<Self>) {
+        if self.download_pending {
+            return;
+        }
+        let Some(tab) = self.document_tab() else {
+            return;
+        };
+        let document = &tab.document;
+        let bytes = document.original.clone();
+        let filename = document_filename(&document.uri);
+        #[cfg(target_os = "android")]
+        self.download_with_android_picker(filename, bytes, cx);
+        #[cfg(not(target_os = "android"))]
+        self.download_with_file_picker(filename, bytes, cx);
+    }
+
+    #[cfg(target_os = "android")]
+    fn download_with_android_picker(
+        &mut self,
+        filename: String,
+        bytes: Arc<[u8]>,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = cx
+            .try_global::<native_document::Documents>()
+            .ok_or_else(|| "Android file picker is unavailable".to_string())
+            .and_then(|host| host.0.save(&filename, &bytes));
+        self.download_pending = true;
+        self.download_status = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match destination {
+                Ok(receiver) => receiver
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("The save dialog closed unexpectedly.".into())),
+                Err(error) => Err(error),
+            };
+            let status = match result {
+                Ok(true) => Some(format!("Saved {filename}")),
+                Ok(false) => None,
+                Err(error) => Some(format!("Could not save document: {error}")),
+            };
+            let _ = view.update(cx, |this, cx| this.finish_download(status, cx));
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn download_with_file_picker(
+        &mut self,
+        filename: String,
+        bytes: Arc<[u8]>,
+        cx: &mut Context<Self>,
+    ) {
+        let home = std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let downloads = home.join("Downloads");
+        let directory = if downloads.is_dir() {
+            &downloads
+        } else {
+            &home
+        };
+        let destination = cx.prompt_for_new_path(directory, Some(&filename));
+        self.download_pending = true;
+        self.download_status = None;
+        cx.notify();
+
+        cx.spawn(async move |view, cx| {
+            let status = match destination.await {
+                Ok(Ok(Some(path))) => {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            save_download(&path, &bytes)?;
+                            Ok::<_, std::io::Error>(path)
+                        })
+                        .await;
+                    Some(match result {
+                        Ok(path) => format!("Saved {}", path.display()),
+                        Err(error) => format!("Could not save document: {error}"),
+                    })
+                }
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => Some(format!("Could not open save dialog: {error}")),
+                Err(_) => Some("The save dialog closed unexpectedly.".into()),
+            };
+            let _ = view.update(cx, |this, cx| this.finish_download(status, cx));
+        })
+        .detach();
+    }
+
+    fn finish_download(&mut self, status: Option<String>, cx: &mut Context<Self>) {
+        self.download_pending = false;
+        self.download_status = status;
+        cx.notify();
+    }
+
+    fn document_tab_bar(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.document_tabs.len();
+        let tabs = Tabs::new("document-tabs")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .gap_1()
+            .px_2()
+            .bg(rgb(theme().doc_bar))
+            .children(self.document_tabs.iter().enumerate().map(|(index, tab)| {
+                let generation = tab.generation;
+                let selected = index == self.document_index;
+                let title = tab.document.media.title.clone();
+                let full_name = format!("{}\n{}", title, tab.document.uri);
+                let close_label = format!("Close {title}");
+                let label = if tab.unseen() {
+                    format!("{title} •")
+                } else {
+                    title
+                };
+                let tab = Tab::new(("document-tab", generation as usize))
+                    .debug_selector(move || format!("document-tab-{generation}"))
+                    .selected(selected)
+                    .accessibility_label(full_name.clone())
+                    .set_position(index + 1, count)
+                    .pl_2()
+                    .pr_1()
+                    .py_1()
+                    .max_w(px(176.))
+                    .flex_none()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .focus_visible(|d| {
+                        d.bg(rgb(theme().doc_hover))
+                            .text_color(rgb(theme().on_selected))
+                    })
+                    .child(div().truncate().child(label))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| crate::widgets::FullName(full_name.clone()))
+                            .into()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(index) = this
+                            .document_tabs
+                            .iter()
+                            .position(|tab| tab.generation == generation)
+                        {
+                            this.switch_document_tab(index, cx);
+                            cx.notify();
+                        }
+                    }));
+                let close = Button::new(("close-document-tab", generation as usize))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .line_height(gpui::TextStyle::default().line_height)
+                    .cursor_pointer()
+                    .focus_visible(|d| {
+                        d.bg(rgb(theme().doc_hover))
+                            .text_color(rgb(theme().on_selected))
+                    })
+                    .debug_selector(move || {
+                        if selected {
+                            "close-document".into()
+                        } else {
+                            format!("close-document-{generation}")
+                        }
+                    })
+                    .flex_none()
+                    .accessibility_label(close_label)
+                    .child(IconName::Close);
+                div()
+                    .id(("document-tab-group", generation as usize))
+                    .debug_selector(move || format!("document-tab-group-{generation}"))
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .rounded_sm()
+                    .bg(rgb(if selected {
+                        theme().doc_selected
+                    } else {
+                        theme().doc_tab
+                    }))
+                    .text_color(rgb(if selected {
+                        theme().on_selected
+                    } else {
+                        theme().doc_ink
+                    }))
+                    .when(!selected, |group| {
+                        group.hover(|style| {
+                            style
+                                .bg(rgb(theme().doc_hover))
+                                .text_color(rgb(theme().on_selected))
+                        })
+                    })
+                    .child(tab)
+                    .child(close.on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(index) = this
+                            .document_tabs
+                            .iter()
+                            .position(|tab| tab.generation == generation)
+                        {
+                            this.close_document_at(index, window, cx);
+                            cx.notify();
+                        }
+                    })))
+            }));
+        div()
+            .id("document-tab-bar")
+            .debug_selector(|| "document-tab-bar".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .bg(rgb(theme().doc_bar))
+            .child(tabs)
+            .child(
+                icon_button("download-document", IconName::Download, "Download original")
+                    .disabled(self.download_pending)
+                    .on_click(cx.listener(|this, _, _, cx| this.download_document(cx))),
+            )
+            .when(layout_controls, |bar| {
+                bar.child(
+                    pane_layout_button(
+                        "document-layout",
+                        self.maximized == Some(Content::Document),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_pane(Content::Document, window, cx);
+                        cx.notify();
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(crate) fn document_panel(
+        &mut self,
+        pane_width: f32,
+        dragging: bool,
+        layout_controls: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // The OS-owned HTML surface receives pointer events. Hide it while
+        // dragging so the GPUI divider can follow the pointer over the pane.
+        if dragging {
+            self.hide_native_document(cx);
+        }
+        if let Some(error) = self.link_error.clone() {
+            self.hide_native_document(cx);
+            return div()
+                .flex_1()
+                .p_6()
+                .child(error)
+                .child(
+                    action_button("dismiss-file-link-error", "Dismiss").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.link_error = None;
+                            if !this.has_document() {
+                                this.select_terminal(cx);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element();
+        }
+        let Some(tab) = self.document_tab() else {
+            return div()
+                .flex_1()
+                .p_6()
+                .child("Open a document from Drive")
+                .into_any_element();
+        };
+        let document = &tab.document;
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let pending_external = tab.native_preview.external_link.as_ref().map(|url| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .child(div().flex_1().truncate().child(url.as_str().to_owned()))
+                .child(
+                    action_button("open-external-document-link", "Open in browser").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(url) = this
+                                .document_tab_mut()
+                                .and_then(|tab| tab.native_preview.external_link.take())
+                            {
+                                cx.open_url(url.as_str());
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+                .child(
+                    icon_button("dismiss-external-link", IconName::X, "Dismiss").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(tab) = this.document_tab_mut() {
+                                tab.native_preview.external_link = None;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+        });
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let pending_external = None::<AnyElement>;
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let is_image = document.media.is_image()
+            || (tab.native_preview.selected
+                && document
+                    .web_page
+                    .as_ref()
+                    .is_some_and(|page| page.is_image()));
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let is_image = document.media.is_image();
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let reader_active = !tab.native_preview.selected && document.reader_available;
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let reader_active = true;
+        let presentation = (reader_active && tab.unseen()).then(|| {
+            let view = cx.weak_entity();
+            let generation = tab.generation;
+            let painted = tab.painted.clone();
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, _, app| {
+                    if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                        let _ = view.update(app, |this, _| {
+                            this.acknowledge_document(generation, &painted)
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
+        let view = cx.weak_entity();
+        let can_open_drive_links = document.uri.starts_with("remuda://");
+        let body = document.media.render(
+            (pane_width - 48.).max(100.),
+            tab.zoom,
+            move |path, _, app| {
+                if !can_open_drive_links {
+                    return;
+                }
+                let _ = view.update(app, |this, cx| {
+                    this.visit(format!("remuda:///{path}"), false, false);
+                    cx.notify();
+                });
+            },
+        );
+        let fallback = || {
+            crate::widgets::scroll_area(
+                &tab.scroll,
+                ScrollbarMode::Always,
+                theme(),
+                div()
+                    .id(gpui::SharedString::from(format!(
+                        "document:{}",
+                        document.uri
+                    )))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .track_scroll(&tab.scroll)
+                    .debug_selector(|| "browser-document-scroll".into())
+                    .when(document.media.is_image() && tab.zoom > 1., |panel| {
+                        panel
+                            .cursor(if tab.pan_start.is_some() {
+                                gpui::CursorStyle::ClosedHand
+                            } else {
+                                gpui::CursorStyle::OpenHand
+                            })
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                    if let Some(tab) = this.document_tab_mut() {
+                                        tab.pan_start = Some((event.position, tab.scroll.offset()));
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                |this, event: &gpui::MouseMoveEvent, _, cx| {
+                                    let Some(tab) = this.document_tab_mut() else {
+                                        return;
+                                    };
+                                    let Some((start, scroll)) = tab.pan_start else {
+                                        return;
+                                    };
+                                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                                        let offset = scroll + (event.position - start);
+                                        let max = tab.scroll.max_offset();
+                                        tab.scroll.set_offset(gpui::point(
+                                            offset.x.clamp(-max.x, px(0.)),
+                                            offset.y.clamp(-max.y, px(0.)),
+                                        ));
+                                    } else {
+                                        tab.pan_start = None;
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                            .on_mouse_up(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(tab) = this.document_tab_mut() {
+                                        tab.pan_start = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                    })
+                    .p_6()
+                    .child(body),
+            )
+            .into_any_element()
+        };
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let body = if tab.native_preview.selected {
+            if dragging {
+                div().flex_1().into_any_element()
+            } else {
+                Self::native_panel(tab, cx)
+            }
+        } else {
+            fallback()
+        };
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let body = fallback();
+
+        div()
+            .id("browser-document")
+            .debug_selector(|| "browser-document-body".into())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme().doc_paper))
+            .text_color(rgb(theme().doc_ink))
+            .relative()
+            .track_focus(&self.document_focus)
+            .child(self.document_tab_bar(layout_controls, cx))
+            .children(pending_external)
+            .when_some(self.download_status.clone(), |pane, status| {
+                pane.child(div().px_2().py_1().text_sm().truncate().child(status))
+            })
+            .when(is_image, |pane| {
+                pane.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .p_2()
+                        .bg(rgb(theme().doc_bar))
+                        .justify_end()
+                        .child(
+                            icon_button("zoom-in", IconName::ZoomIn, "Zoom in").on_click(
+                                cx.listener(|this, event, window, cx| {
+                                    if let Some(tab) = this.document_tab_mut() {
+                                        tab.zoom = (tab.zoom * 1.25).min(8.);
+                                    }
+                                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                        this.document_focus.focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            icon_button("zoom-fit", IconName::Image, "Fit image to pane").on_click(
+                                cx.listener(|this, event, window, cx| {
+                                    if let Some(tab) = this.document_tab_mut() {
+                                        tab.zoom = 1.;
+                                        tab.pan_start = None;
+                                    }
+                                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                        this.document_focus.focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+            })
+            .when(
+                {
+                    #[cfg(any(
+                        target_os = "macos",
+                        windows,
+                        target_os = "ios",
+                        target_os = "android"
+                    ))]
+                    {
+                        tab.native_preview.failed
+                    }
+                    #[cfg(not(any(
+                        target_os = "macos",
+                        windows,
+                        target_os = "ios",
+                        target_os = "android"
+                    )))]
+                    {
+                        false
+                    }
+                },
+                |panel| panel.child(div().px_3().py_2().child("Native preview unavailable")),
+            )
+            .child(body)
+            .when_some(presentation, |d, marker| d.child(marker))
+            .into_any_element()
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        if let Some(terminal) = self.terminal.as_mut() {
+            let _ = terminal.terminate();
+        }
+    }
+}
+
+#[derive(Clone)]
+enum DeliveryConnection {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    Paired(remuda::cluster::operator::pairing::PairedConnection),
+    Unsupported,
+    Local,
+    Ssh(crate::connection::ssh::SshWorkspace),
+    Peer {
+        via: Arc<DeliveryConnection>,
+        fingerprint: String,
+        poll_gate: Arc<std::sync::Mutex<()>>,
+    },
+}
+
+struct OpenReadError {
+    outcome: Outcome,
+    message: String,
+}
+
+impl From<String> for OpenReadError {
+    fn from(message: String) -> Self {
+        let outcome = if message == DriveReadError::TooLarge.to_string() {
+            Outcome::TooLarge
+        } else {
+            Outcome::ReadFailed
+        };
+        Self { outcome, message }
+    }
+}
+
+impl DeliveryConnection {
+    fn workspace_request(
+        &self,
+        op: remuda_core::protocol::WorkspaceDocumentOp,
+    ) -> std::io::Result<Reply> {
+        use remuda_core::protocol::Request;
+        let response = match self {
+            Self::Peer {
+                via,
+                fingerprint,
+                poll_gate,
+            } => {
+                let _guard = if matches!(via.as_ref(), Self::Ssh(_))
+                    && matches!(op, remuda_core::protocol::WorkspaceDocumentOp::Poll { .. })
+                {
+                    match poll_gate.try_lock() {
+                        Ok(guard) => Some(guard),
+                        Err(_) => return Ok(Reply::Event(None)),
+                    }
+                } else {
+                    None
+                };
+                via.request(&Request::WorkspacePeerDocument {
+                    peer: fingerprint.clone(),
+                    operation: op,
+                })
+            }
+            _ => self.request(&Request::WorkspaceDocument(op)),
+        }?;
+        wire::decode_reply(response)
+    }
+
+    fn request(
+        &self,
+        request: &remuda_core::protocol::Request,
+    ) -> std::io::Result<remuda_core::protocol::Response> {
+        match self {
+            Self::Local => wire::daemon_request(&remuda::daemon::socket_path("default"), request),
+            Self::Ssh(workspace) => workspace.request(request),
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Paired(drive) => drive.workspace_request(request),
+            _ => Err(std::io::Error::other("workspace is not connected")),
+        }
+    }
+
+    fn read(
+        &self,
+        client: Option<&Client>,
+        request: DocumentRequest,
+    ) -> Result<Document, OpenReadError> {
+        if !request.uri.starts_with("file://") {
+            use remuda::cluster::operator::browser::read_workspace_open_document;
+            let bytes = match client {
+                Some(client) => client.read_open_document(&request.uri),
+                None => read_workspace_open_document(&request.uri, |op| self.workspace_request(op)),
+            }
+            .map_err(|error| OpenReadError {
+                outcome: if error == DriveReadError::TooLarge {
+                    Outcome::TooLarge
+                } else {
+                    Outcome::ReadFailed
+                },
+                message: error.to_string(),
+            })?;
+            return Ok(read(|_| Ok(bytes), request.uri.clone(), Some(request))?);
+        }
+        let Some(origin) = request.origin.as_ref() else {
+            return Err(String::from("Document source is missing.").into());
+        };
+        let session = origin.session.clone();
+        let instance = origin.instance_id.clone();
+        let origin = match self {
+            Self::Local
+                if origin.node == "local"
+                    || remuda::cluster::membership::nodes::load()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|(local, _)| local.node_fp == origin.node) =>
+            {
+                FileLinkOrigin::LocalSession {
+                    node: origin.node.clone(),
+                    session,
+                    instance,
+                }
+            }
+            Self::Local => FileLinkOrigin::ClusterPeer {
+                peer: origin.node.clone(),
+                session,
+                instance,
+            },
+            Self::Ssh(workspace) if workspace.source_node() == Some(&origin.node) => {
+                FileLinkOrigin::BrowserPeer {
+                    workspace: workspace.clone(),
+                    session,
+                    instance,
+                }
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Peer {
+                via, fingerprint, ..
+            } if fingerprint == &origin.node && matches!(via.as_ref(), Self::Paired(_)) => {
+                let Self::Paired(drive) = via.as_ref() else {
+                    unreachable!()
+                };
+                drive
+                    .bind_document(origin)
+                    .map(FileLinkOrigin::Paired)
+                    .ok_or_else(|| String::from("Document source is not connected."))?
+            }
+            Self::Peer { fingerprint, .. } if fingerprint == &origin.node => {
+                FileLinkOrigin::WorkspacePeer {
+                    connection: self.clone(),
+                    peer: fingerprint.clone(),
+                    session,
+                    instance,
+                }
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Paired(drive) => drive
+                .bind_document(origin)
+                .map(FileLinkOrigin::Paired)
+                .ok_or_else(|| String::from("Document source is not connected."))?,
+            Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
+                return Err(String::from("Document source is not connected.").into())
+            }
+        };
+        let Some(remuda::terminal::links::Target::File(url)) =
+            remuda::terminal::links::Target::parse(&request.uri)
+        else {
+            return Err(String::from("Invalid source file URI.").into());
+        };
+        let mut document = read_linked_file(url, origin)?;
+        document.uri.clone_from(&request.uri);
+        document.request = Some(request);
+        Ok(document)
+    }
+}
+
+#[derive(Clone)]
+struct DocumentAccess {
+    connection: DeliveryConnection,
+    client: Option<Arc<Client>>,
+    poll_gate: Arc<std::sync::Mutex<()>>,
+}
+
+impl DocumentAccess {
+    fn new(connection: DeliveryConnection, client: Option<Client>) -> Self {
+        Self {
+            connection,
+            client: client.map(Arc::new),
+            poll_gate: Arc::default(),
+        }
+    }
+
+    fn embedded(&self) -> bool {
+        !matches!(self.connection, DeliveryConnection::Unsupported)
+    }
+
+    fn subscribes(&self) -> bool {
+        self.client.is_some()
+            || (!cfg!(test)
+                && match &self.connection {
+                    DeliveryConnection::Local | DeliveryConnection::Ssh(_) => true,
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
+                    DeliveryConnection::Paired(drive) => drive.is_operator(),
+                    DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => false,
+                })
+    }
+
+    fn drive_source(&self) -> Option<DriveSource> {
+        if let Some(client) = &self.client {
+            return Some(DriveSource::Remote(client.clone()));
+        }
+        match &self.connection {
+            DeliveryConnection::Local => Some(DriveSource::Local),
+            DeliveryConnection::Ssh(_) => Some(DriveSource::Workspace(self.connection.clone())),
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            DeliveryConnection::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
+            DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => None,
+        }
+    }
+
+    fn terminal_origin(&self, selection: Option<&Selection>) -> FileLinkOrigin {
+        let Some(selection) = selection else {
+            return FileLinkOrigin::Unavailable;
+        };
+        let peer = selection.peer.as_deref();
+        let name = &selection.name;
+        let id = &selection.instance;
+        match (&self.connection, peer) {
+            (DeliveryConnection::Local, None) => FileLinkOrigin::Local,
+            (DeliveryConnection::Local, Some(peer)) => FileLinkOrigin::ClusterPeer {
+                peer: peer.to_owned(),
+                session: name.clone(),
+                instance: id.clone(),
+            },
+            (DeliveryConnection::Ssh(workspace), None) => FileLinkOrigin::BrowserPeer {
+                workspace: workspace.clone(),
+                session: name.clone(),
+                instance: id.clone(),
+            },
+            (DeliveryConnection::Ssh(_), Some(peer)) => FileLinkOrigin::WorkspacePeer {
+                connection: self.peer_connection(peer.to_owned()),
+                peer: peer.to_owned(),
+                session: name.clone(),
+                instance: id.clone(),
+            },
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            (DeliveryConnection::Paired(drive), Some(node)) => drive
+                .bind(Some(node), name, id)
+                .map_or(FileLinkOrigin::Unavailable, FileLinkOrigin::Paired),
+            _ => FileLinkOrigin::Unavailable,
+        }
+    }
+
+    fn peer_connection(&self, fingerprint: String) -> DeliveryConnection {
+        DeliveryConnection::Peer {
+            via: Arc::new(self.connection.clone()),
+            fingerprint,
+            poll_gate: self.poll_gate.clone(),
+        }
+    }
+}
+
+impl DocumentSource for DocumentAccess {
+    type Document = Document;
+
+    fn poll(&self, instance: &str) -> std::io::Result<Option<DocumentRequest>> {
+        match &self.client {
+            Some(client) => client
+                .send(&Operation::Poll {
+                    instance: instance.to_owned(),
+                })
+                .map(Reply::into_polled_document)
+                .map_err(std::io::Error::other),
+            None => wire::poll(instance, |operation| {
+                self.connection.workspace_request(operation)
+            }),
+        }
+    }
+
+    fn finish(&self, instance: &str, receipt: Receipt) -> std::io::Result<()> {
+        match &self.client {
+            Some(client) => {
+                let (request, outcome) = receipt;
+                client
+                    .send(&Operation::Finish {
+                        instance: instance.to_owned(),
+                        request,
+                        outcome,
+                    })
+                    .map_err(std::io::Error::other)
+                    .and_then(Reply::confirm_receipt)
+            }
+            None => wire::finish(instance, receipt, |operation| {
+                self.connection.workspace_request(operation)
+            }),
+        }
+    }
+
+    fn read(&self, request: DocumentRequest) -> Result<Document, Outcome> {
+        let id = request.id.clone();
+        self.connection
+            .read(self.client.as_deref(), request)
+            .map_err(|error| {
+                eprintln!("remuda: Open Document {}: {}", id, error.message);
+                error.outcome
+            })
+    }
+
+    fn discover(&self) -> std::io::Result<Vec<String>> {
+        if self.client.is_some() {
+            return Ok(Vec::new());
+        }
+        let operation = remuda_core::protocol::WorkspaceDocumentOp::Peers;
+        match self.connection.workspace_request(operation)? {
+            Reply::WorkspacePeers(peers) => Ok(peers),
+            _ => Err(std::io::Error::other(
+                "workspace document peers unavailable",
+            )),
+        }
+    }
+
+    fn peer(&self, fingerprint: String) -> Option<Self> {
+        Some(Self {
+            connection: self.peer_connection(fingerprint),
+            client: None,
+            poll_gate: self.poll_gate.clone(),
+        })
+    }
+}
+
+fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, String> {
+    use std::io::Read as _;
+    let (source_node, bytes) = match origin {
+        FileLinkOrigin::Local => {
+            let path = url.to_file_path().map_err(|_| "Invalid local file path")?;
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                return Err("The link does not point to a readable regular file.".into());
+            }
+            let file = options.open(path).map_err(|error| error.to_string())?;
+            if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+                return Err("The link does not point to a regular file.".into());
+            }
+            let mut bytes = Vec::new();
+            file.take(1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            if bytes.len() > 1024 * 1024 {
+                return Err("The linked file exceeds the 1 MiB preview limit.".into());
+            }
+            (None, bytes)
+        }
+        FileLinkOrigin::LocalSession {
+            node,
+            session,
+            instance,
+        } => {
+            let socket = remuda::daemon::socket_path("default");
+            let bytes = remuda::cluster::operator::browser::read_session_file_using(
+                &session,
+                &instance,
+                url.as_str(),
+                |request| remuda::connection::local::request(&socket, &request),
+            )
+            .map_err(|error| error.to_string())?;
+            (Some(node), bytes)
+        }
+        FileLinkOrigin::ClusterPeer {
+            peer,
+            session,
+            instance,
+        } => {
+            let bytes = remuda::cluster::operator::browser::read_cluster_session_file(
+                &peer,
+                &session,
+                &instance,
+                url.as_str(),
+            )
+            .map_err(|error| error.to_string())?;
+            (Some(peer), bytes)
+        }
+        FileLinkOrigin::BrowserPeer {
+            workspace,
+            session,
+            instance,
+        } => {
+            let bytes = remuda::cluster::operator::browser::read_session_file_using(
+                &session,
+                &instance,
+                url.as_str(),
+                |request| workspace.request(&request),
+            )
+            .map_err(|error| error.to_string())?;
+            let source = workspace
+                .source_node()
+                .unwrap_or_else(|| workspace.destination());
+            (Some(source.to_owned()), bytes)
+        }
+        FileLinkOrigin::WorkspacePeer {
+            connection,
+            peer,
+            session,
+            instance,
+        } => {
+            use remuda_core::protocol::{Request, WorkspaceDocumentOp};
+            let DeliveryConnection::Peer { via, .. } = connection else {
+                return Err(String::from("Document source is not connected.").into());
+            };
+            let bytes = remuda::cluster::operator::browser::read_session_file_using(
+                &session,
+                &instance,
+                url.as_str(),
+                |request| {
+                    let Request::ReadSessionFile {
+                        name,
+                        instance_id,
+                        uri,
+                        offset,
+                        revision,
+                    } = request
+                    else {
+                        return Err(std::io::Error::other("unexpected session file request"));
+                    };
+                    via.request(&Request::WorkspacePeerDocument {
+                        peer: peer.clone(),
+                        operation: WorkspaceDocumentOp::ReadSessionChunk {
+                            name,
+                            instance_id,
+                            uri,
+                            offset,
+                            revision,
+                        },
+                    })
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            (Some(peer), bytes)
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        FileLinkOrigin::Paired(transport) => (
+            Some(transport.source_node().to_owned()),
+            transport
+                .read_session_file(url.as_str())
+                .map_err(|error| error.to_string())?,
+        ),
+        FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
+    };
+    let mut document = decode_document(url.path(), url.to_string(), bytes, None)?;
+    document.source_node = source_node;
+    Ok(document)
+}
+
+fn document_filename(uri: &str) -> String {
+    let name = if let Ok(uri) = remuda_core::drive::VfsUri::parse(uri) {
+        uri.path.rsplit('/').next().map(str::to_owned)
+    } else {
+        url::Url::parse(uri)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .and_then(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+    };
+    let name = name.unwrap_or_default().replace(['/', '\\', ':'], "_");
+    let name = name.trim_matches(|c: char| c.is_control() || c == '.' || c == ' ');
+    if name.is_empty() || name.chars().any(char::is_control) {
+        "document".into()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn save_download(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn read(
+    load: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    uri: String,
+    request: Option<DocumentRequest>,
+) -> Result<Document, String> {
+    let path = remuda_core::drive::VfsUri::parse(&uri)
+        .map_err(|error| error.to_string())?
+        .path;
+    let bytes = load(&uri)?;
+    decode_document(&path, uri, bytes, request)
+}
+
+fn decode_document(
+    path: &str,
+    uri: String,
+    bytes: Vec<u8>,
+    request: Option<DocumentRequest>,
+) -> Result<Document, String> {
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
+    let decoded = browser_media::decode(path, &bytes);
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    let (media, reader_available) = match decoded {
+        Ok(media) => (media, true),
+        Err(error) if web_page.is_some() => (browser_media::unavailable_reader(path, error), false),
+        Err(error) => return Err(error),
+    };
+    #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+    let media = decoded?;
+    let revision = remuda::drive::store::sha256_hex(&bytes);
+    let original: Arc<[u8]> = Arc::from(bytes);
+    Ok(Document {
+        uri,
+        source_node: None,
+        revision,
+        media,
+        original,
+        request,
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        web_page,
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        reader_available,
+    })
+}
+
+fn tab(id: &'static str, label: &'static str, selected: bool) -> Tab {
+    Tab::new(id)
+        .debug_selector(move || id.into())
+        .selected(selected)
+        .styles(|style| {
+            style.selected(|style| {
+                style
+                    .bg(rgb(theme().doc_selected))
+                    .text_color(rgb(theme().on_selected))
+            })
+        })
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+        .focus_visible(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+        .child(label)
+}
+
+pub(crate) fn pane_layout_button(id: &'static str, maximized: bool) -> Button {
+    if maximized {
+        icon_button(id, IconName::Minimize, "Restore split")
+    } else {
+        icon_button(id, IconName::Maximize, "Maximize pane")
+    }
+}
+
+pub(crate) fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    styled_action_button(Button::new(id).debug_selector(move || id.into()))
+        .flex_none()
+        .accessibility_label(label)
+        .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(label.into())).into())
+        .child(icon)
+}
+
+fn action_button(id: &'static str, label: &'static str) -> Button {
+    styled_action_button(Button::new(id).debug_selector(move || id.into())).child(label)
+}
+
+fn styled_action_button(button: Button) -> Button {
+    button
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .line_height(gpui::TextStyle::default().line_height)
+        .cursor_pointer()
+        .styles(|style| style.disabled(|style| style.opacity(0.55)))
+        .hover(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+        .focus_visible(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+}
+
+fn drive_icon(entry: &DriveEntry) -> IconName {
+    if entry.is_directory {
+        return IconName::Folder;
+    }
+    match entry
+        .name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("md" | "txt" | "rst") => IconName::FileText,
+        Some("html" | "htm" | "css" | "js" | "json") => IconName::FileCode,
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "svg") => {
+            IconName::FileImage
+        }
+        _ => IconName::File,
+    }
+}
+
+fn drive_file_size(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MiB", size as f64 / (1024. * 1024.))
+    } else if size >= 1024 {
+        format!("{:.1} KiB", size as f64 / 1024.)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    selected: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .when(selected, |d| {
+            d.bg(rgb(theme().doc_selected))
+                .text_color(rgb(theme().on_selected))
+        })
+        .hover(|d| {
+            d.bg(rgb(theme().doc_hover))
+                .text_color(rgb(theme().on_selected))
+        })
+        .child(label.into())
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = Self::wide(window)
+            && self.has_document()
+            && self.terminal.is_some()
+            && self.split_requested();
+        let has_unseen = self.unseen_document();
+        let layout_controls = Self::wide(window) && self.has_document() && self.terminal.is_some();
+        let available = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
+        let (terminal_width, document_width) = if wide {
+            self.document_split.widths(available)
+        } else {
+            self.document_split.stop();
+            (available, available)
+        };
+        let mut content = div().flex().flex_1().min_w_0().min_h_0().flex_col().when(
+            !Self::wide(window),
+            |content| {
+                content.child(
+                    Tabs::new("browser-content-tabs")
+                        .flex()
+                        .gap_2()
+                        .p_2()
+                        .bg(rgb(theme().doc_bar))
+                        .child(
+                            tab("terminal-tab", "Terminal", self.active == Content::Terminal)
+                                .debug_selector(|| "browser-terminal-tab".into())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.select_terminal(cx);
+                                    this.focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            tab(
+                                "document-tab",
+                                if has_unseen {
+                                    "Document •"
+                                } else {
+                                    "Document"
+                                },
+                                self.active == Content::Document,
+                            )
+                            .debug_selector(|| "browser-document-tab".into())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_document(window, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+            },
+        );
+        if wide {
+            let terminal = self.terminal_with_layout(layout_controls, cx);
+            let document = self.document_panel(
+                document_width,
+                self.document_split.dragging(),
+                layout_controls,
+                cx,
+            );
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .min_h_0()
+                            .w(px(terminal_width))
+                            .flex_none()
+                            .child(terminal),
+                    )
+                    .child(self.document_split.divider().on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.document_split
+                                .start(f32::from(event.position.x), available);
+                            this.hide_native_document(cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(document),
+            );
+        } else if self.showing_document() {
+            content = content.child(self.document_panel(
+                document_width,
+                self.document_split.dragging(),
+                layout_controls,
+                cx,
+            ));
+        } else {
+            self.hide_native_document(cx);
+            content = content.child(self.terminal_with_layout(layout_controls, cx));
+        }
+        div()
+            .flex()
+            .size_full()
+            .when(self.platform.inset_workspace, |root| {
+                let visible = self.platform.viewport(window);
+                let top = visible.origin.y;
+                let bottom = window.viewport_size().height - visible.bottom();
+                root.pt(top).pb(bottom)
+            })
+            .text_color(rgb(theme().doc_ink))
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if this.document_split.mouse_move(event, available) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.document_split.stop() {
+                        cx.notify();
+                    }
+                }),
+            )
+            // Leave the PTY's plain Tab and Shift+Tab handling intact.
+            .capture_key_down(|event, window, cx| {
+                crate::widgets::workspace_tab_navigation(event, window, cx, true)
+            })
+            .on_key_down(|event, window, cx| {
+                crate::widgets::workspace_tab_navigation(event, window, cx, false)
+            })
+            .child(self.sidebar(cx))
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_file_link_reads_a_document_without_falling_back_for_remote_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("linked file.md");
+        std::fs::write(&source, "# Linked document").unwrap();
+        let uri = url::Url::from_file_path(source).unwrap();
+        let local = DocumentAccess::new(DeliveryConnection::Local, None);
+        let disconnected = DocumentAccess::new(DeliveryConnection::Unsupported, None);
+        let local_selection = Selection {
+            peer: None,
+            name: "session".into(),
+            instance: "instance".into(),
+        };
+        let document =
+            read_linked_file(uri.clone(), local.terminal_origin(Some(&local_selection))).unwrap();
+        assert_eq!(document.media.title, "Linked document");
+        assert!(
+            read_linked_file(uri, disconnected.terminal_origin(Some(&local_selection))).is_err()
+        );
+        let peer_selection = Selection {
+            peer: Some("peer".into()),
+            ..local_selection
+        };
+        assert!(matches!(
+            local.terminal_origin(Some(&peer_selection)),
+            FileLinkOrigin::ClusterPeer { peer, session, instance }
+                if peer == "peer" && session == "session" && instance == "instance"
+        ));
+        assert!(matches!(
+            local.terminal_origin(None),
+            FileLinkOrigin::Unavailable
+        ));
+    }
+
+    #[test]
+    fn refresh_reloads_visible_folders_and_uses_fresh_pagination() {
+        let folder = "remuda:///folder".to_owned();
+        let removed = "remuda:///gone".to_owned();
+        let new_file = "remuda:///folder/new.md".to_owned();
+        let entry = |uri: &str, is_directory| DriveEntry {
+            name: uri.rsplit('/').next().unwrap().into(),
+            uri: uri.into(),
+            is_directory,
+            size: None,
+        };
+        let plan = vec![
+            RefreshDirectory {
+                directory: None,
+                parent: None,
+                loaded_entries: 2,
+            },
+            RefreshDirectory {
+                directory: Some(folder.clone()),
+                parent: None,
+                loaded_entries: 1,
+            },
+            RefreshDirectory {
+                directory: Some(removed.clone()),
+                parent: None,
+                loaded_entries: 1,
+            },
+        ];
+        let listings = refresh_drive(plan, |directory, after| {
+            let (entries, next) = match (directory.as_deref(), after.as_deref()) {
+                (None, None) => (vec![entry("remuda:///a.md", false)], Some("fresh".into())),
+                (None, Some("fresh")) => (vec![entry(&folder, true)], None),
+                (Some(uri), None) if uri == folder => (vec![entry(&new_file, false)], None),
+                other => panic!("unexpected refresh request {other:?}"),
+            };
+            Ok(DriveListing {
+                directory,
+                entries,
+                complete: next.is_none(),
+                next,
+            })
+        })
+        .unwrap();
+        assert_eq!(listings[&None].entries.len(), 2);
+        assert!(listings[&None].complete);
+        assert_eq!(listings[&Some(folder)].entries[0].uri, new_file);
+        assert!(!listings.contains_key(&Some(removed)));
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    #[test]
+    fn drive_and_bus_preserve_html_for_native_preview() {
+        let html = b"<title>Document</title><p id='counter'>0</p>";
+        let uri = "remuda:///pilot/example.html";
+        let request = DocumentRequest {
+            id: "example".into(),
+            uri: uri.into(),
+            origin: None,
+        };
+        for source in [None, Some(request)] {
+            let result = read(|_| Ok(html.to_vec()), uri.into(), source.clone()).unwrap();
+            assert_eq!(
+                result.web_page.as_ref().map(|page| page.bytes.as_slice()),
+                Some(html.as_slice())
+            );
+            assert_eq!(result.request, source);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    #[test]
+    fn native_preview_retains_html_that_exceeds_the_reader_limit() {
+        let start = "<html><p>Plan</p><!--";
+        let end = "--></html>";
+        let html = format!(
+            "{start}{}{end}",
+            "a".repeat(10_000_000 - start.len() - end.len())
+        );
+        let uri = "remuda:///pilot/large.html";
+        assert!(browser_media::decode("large.html", html.as_bytes()).is_err());
+        let document = read(|_| Ok(html.as_bytes().to_vec()), uri.into(), None).unwrap();
+        assert_eq!(
+            document.web_page.as_ref().map(|page| page.bytes.as_slice()),
+            Some(html.as_bytes())
+        );
+        assert!(!document.reader_available);
+    }
+
+    #[gpui::test]
+    #[ignore = "launched by the isolated two-listener document acceptance"]
+    fn daemonless_receipt_acceptance(cx: &mut gpui::TestAppContext) {
+        let client = Client::from_env()
+            .unwrap()
+            .expect("isolated Browser credentials");
+        cx.update(|app| {
+            let bounds = Bounds::centered(None, gpui::size(px(1000.), px(650.)), app);
+            open(app, bounds, "fixture".into(), Some(client));
+        });
+        let end = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < end {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(120));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "launched by the isolated session workdir Browser acceptance"]
+    fn daemonless_workdir_receipt_acceptance(cx: &mut gpui::TestAppContext) {
+        let workspace = crate::connection::ssh::SshWorkspace::connect("fixture").unwrap();
+        let client = Client::from_env().unwrap().unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            Browser::ssh(workspace, Some(client), focus, cx)
+        });
+        let end = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < end {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(120));
+            cx.run_until_parked();
+            view.update_in(cx, |browser, window, cx| {
+                browser.tick(window, cx);
+                if let Some(tab) = browser.document_tab() {
+                    assert_eq!(browser.document_tabs.len(), 1);
+                    assert_eq!(tab.document.media.title, "GUI project preview");
+                }
+            });
+            cx.update(|window, app| window.draw(app).clear(app));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn document(request: Option<DocumentRequest>) -> Document {
+        read(
+            |_| Ok(b"# Design plan\n\nMake it readable.".to_vec()),
+            "remuda:///pilot/plan.md".into(),
+            request,
+        )
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn drive_and_bus_open_the_same_reader_across_layouts(cx: &mut gpui::TestAppContext) {
+        let (actions, drive_commands) = mpsc::sync_channel(2);
+        let (send_drive_result, results) = mpsc::channel();
+        let (send_document, documents) = mpsc::sync_channel(1);
+        let (displayed, receipt) = mpsc::channel();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            Browser {
+                access: DocumentAccess::new(DeliveryConnection::Unsupported, None),
+                platform: crate::platform::WorkspacePlatform::current(),
+                destination: "pilot".into(),
+                embedded: false,
+                documents,
+                displayed,
+                document_tabs: Vec::new(),
+                document_index: 0,
+                link_error: None,
+                download_pending: false,
+                download_status: None,
+                active: Content::Terminal,
+                show_drive: false,
+                drive: Some(Drive {
+                    actions,
+                    results,
+                    listings: HashMap::new(),
+                    expanded: HashSet::new(),
+                    selected: None,
+                    last_action: None,
+                    call: 0,
+                    pending: false,
+                    error: None,
+                }),
+                assets: None,
+                #[cfg(any(
+                    target_os = "macos",
+                    windows,
+                    target_os = "ios",
+                    target_os = "android"
+                ))]
+                native_source: None,
+                document_generation: 0,
+                drive_scroll: Default::default(),
+                last_input: None,
+                document_split: Default::default(),
+                terminal: None,
+                screen: Screen::default(),
+                terminal_scroll: Default::default(),
+                terminal_selection: Default::default(),
+                panel_bounds: Default::default(),
+                viewport: Default::default(),
+                focus,
+                document_focus: cx.focus_handle(),
+                drive_focus: cx.focus_handle(),
+                split: false,
+                maximized: None,
+            }
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        assert!(cx.debug_bounds("browser-terminal-tab").is_some());
+        assert!(cx.debug_bounds("browser-document-tab").is_some());
+        assert!(cx.debug_bounds("browser-document-body").is_none());
+        cx.update(|window, app| window.draw(app).clear(app));
+        cx.simulate_keystrokes("ctrl-tab end");
+        assert!(view.read_with(cx, |browser, _| !browser.show_drive));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(view.read_with(cx, |browser, _| browser.show_drive));
+        let (listing_id, listing) = drive_commands.try_recv().unwrap();
+        assert!(matches!(listing, DriveAction::List(None)));
+        send_drive_result
+            .send((
+                listing_id,
+                Ok(DriveResult::Directory(
+                    DriveListing {
+                        directory: None,
+                        entries: Vec::new(),
+                        complete: true,
+                        next: None,
+                    },
+                    false,
+                )),
+            ))
+            .unwrap();
+        view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+        let sessions = cx.debug_bounds("sessions-mode").unwrap();
+        cx.simulate_click(sessions.center(), gpui::Modifiers::none());
+        assert!(view.read_with(cx, |browser, _| !browser.show_drive));
+
+        let request = DocumentRequest {
+            id: "requested-plan".into(),
+            uri: document(None).uri,
+            origin: None,
+        };
+        send_document
+            .send(document(Some(request.clone())))
+            .ok()
+            .unwrap();
+        view.update_in(cx, |browser, window, cx| {
+            browser.last_input = Some(Instant::now());
+            assert!(!browser.tick(window, cx));
+            assert!(browser.active == Content::Terminal);
+            let tab = browser.document_tab().unwrap();
+            assert_eq!(tab.pending_presentation, Some(request.clone()));
+            let generation = tab.generation;
+            let painted = tab.painted.clone();
+            browser.acknowledge_document(generation.wrapping_sub(1), &painted);
+            browser.acknowledge_document(generation, &Rc::new(Cell::new(false)));
+            browser
+                .document_tab_mut()
+                .unwrap()
+                .pending_presentation
+                .as_mut()
+                .unwrap()
+                .uri = "remuda:///old".into();
+            browser.acknowledge_document(generation, &painted);
+            browser.document_tab_mut().unwrap().pending_presentation = Some(request.clone());
+        });
+        assert!(
+            receipt.try_recv().is_err(),
+            "hidden content cannot report displayed"
+        );
+
+        view.update_in(cx, |browser, _window, cx| {
+            browser.show_drive = true;
+            browser.screen =
+                Screen::from_cells(vec![vec![remuda_core::session::agent::StyledCell {
+                    text: "Design plan".into(),
+                    hyperlink: Some(request.uri.clone()),
+                    ..Default::default()
+                }]])
+                .unwrap();
+            cx.notify();
+        });
+        let link = cx.debug_bounds("terminal-link-0-0").unwrap();
+        cx.simulate_click(link.center(), gpui::Modifiers::none());
+        view.update_in(cx, |browser, window, cx| {
+            let (id, action) = drive_commands.try_recv().unwrap();
+            assert!(matches!(action,
+                DriveAction::Open { ref uri, from_sidebar: false } if uri == &request.uri));
+            send_drive_result
+                .send((id, Ok(DriveResult::Document(document(None)))))
+                .ok()
+                .unwrap();
+            assert!(!browser.tick(window, cx));
+            assert!(browser.active == Content::Document);
+            assert_eq!(browser.document_tab().unwrap().document.uri, request.uri);
+            assert_eq!(browser.document_tabs.len(), 1);
+        });
+        assert!(cx.debug_bounds("browser-document-body").is_some());
+        assert_eq!(
+            receipt.try_recv().ok(),
+            Some((request.clone(), Outcome::Displayed))
+        );
+        let terminal = cx.debug_bounds("browser-terminal-tab").unwrap();
+        cx.simulate_click(terminal.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("browser-document-body").is_none());
+        cx.simulate_keystrokes("ctrl-shift-tab end space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(cx.debug_bounds("browser-document-body").is_some());
+        assert!(
+            receipt.try_recv().is_err(),
+            "switching tabs cannot report a duplicate receipt"
+        );
+
+        cx.simulate_resize(gpui::size(px(1420.), px(720.)));
+        view.update_in(cx, |browser, window, cx| {
+            assert!(Browser::wide(window));
+            assert_eq!(browser.document_tab().unwrap().document.uri, request.uri);
+            cx.notify();
+        });
+        let document_bounds = cx.debug_bounds("browser-document-body").unwrap();
+        assert!(
+            document_bounds.size.width > px(1000.),
+            "{document_bounds:?}"
+        );
+
+        view.update_in(cx, |browser, window, cx| {
+            let markdown = (0..90)
+                .map(|line| format!("Paragraph {line}\n\n"))
+                .collect::<String>();
+            browser.open_document(
+                read(
+                    |_| Ok(markdown.into_bytes()),
+                    "remuda:///pilot/long.md".into(),
+                    None,
+                )
+                .unwrap(),
+                true,
+                window,
+                cx,
+            );
+            cx.notify();
+        });
+        let reader = cx.debug_bounds("browser-document-scroll").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: reader.center(),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -6.)),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        assert!(cx.read(|app| view.read(app).document_tab().unwrap().scroll.offset().y < px(0.)));
+
+        let folder = "remuda:///pilot/sub".to_owned();
+        view.update_in(cx, |browser, window, cx| {
+            browser.drive.as_mut().unwrap().listings.insert(
+                None,
+                DriveListing {
+                    directory: Some("remuda:///pilot".into()),
+                    entries: vec![DriveEntry {
+                        name: "sub".into(),
+                        uri: folder.clone(),
+                        is_directory: true,
+                        size: None,
+                    }],
+                    complete: true,
+                    next: None,
+                },
+            );
+            browser.select_drive(window, cx);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("down right");
+        let (id, command) = drive_commands.try_recv().unwrap();
+        assert!(matches!(command, DriveAction::List(Some(uri)) if uri == folder));
+        send_drive_result
+            .send((id, Err("Temporary failure".into())))
+            .unwrap();
+        view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+        view.update(cx, |browser, cx| {
+            browser.drive.as_mut().unwrap().pending = true;
+            cx.notify();
+        });
+        let retry = cx.debug_bounds("drive-retry").unwrap();
+        cx.simulate_click(retry.center(), gpui::Modifiers::none());
+        assert!(drive_commands.try_recv().is_err());
+        view.update_in(cx, |browser, window, cx| {
+            browser.drive.as_mut().unwrap().pending = false;
+            browser.drive_focus.focus(window, cx);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        let (id, command) = drive_commands.try_recv().unwrap();
+        assert!(drive_commands.try_recv().is_err());
+        assert!(matches!(command, DriveAction::List(Some(uri)) if uri == folder));
+        send_drive_result
+            .send((
+                id,
+                Ok(DriveResult::Directory(
+                    DriveListing {
+                        directory: Some(folder.clone()),
+                        entries: vec![DriveEntry {
+                            name: "plan.md".into(),
+                            uri: format!("{folder}/plan.md"),
+                            is_directory: false,
+                            size: Some(12),
+                        }],
+                        complete: true,
+                        next: None,
+                    },
+                    false,
+                )),
+            ))
+            .ok()
+            .unwrap();
+        view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+        cx.simulate_keystrokes("down");
+        assert!(cx.read(|app| {
+            let drive = view.read(app).drive.as_ref().unwrap();
+            drive.rows().len() == 2
+                && drive.selected.as_deref() == Some("remuda:///pilot/sub/plan.md")
+        }));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(
+            cx.read(|app| view.read(app).drive.as_ref().unwrap().rows().len()),
+            1
+        );
+
+        let image = image::DynamicImage::new_rgba8(32, 24);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        view.update_in(cx, |browser, window, cx| {
+            browser.open_document(
+                read(
+                    |_| Ok(png.into_inner()),
+                    "remuda:///pilot/image.png".into(),
+                    None,
+                )
+                .unwrap(),
+                true,
+                window,
+                cx,
+            );
+            browser.document_focus.focus(window, cx);
+            cx.notify();
+        });
+        let zoom = cx.debug_bounds("zoom-in").unwrap();
+        cx.simulate_click(zoom.center(), gpui::Modifiers::none());
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser.document_tab().unwrap().zoom),
+            1.25
+        );
+        let image_panel = cx.debug_bounds("browser-document-scroll").unwrap();
+        let from = image_panel.center();
+        let to = gpui::point(from.x - px(48.), from.y - px(48.));
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: from,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseMoveEvent {
+            pressed_button: Some(gpui::MouseButton::Left),
+            position: to,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: to,
+            ..Default::default()
+        });
+        assert!(
+            view.read_with(cx, |b, _| b.document_tab().unwrap().scroll.offset().x
+                < px(0.))
+        );
+        let first = cx.debug_bounds("document-tab-1").unwrap();
+        let third = cx.debug_bounds("document-tab-3").unwrap();
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser
+                .document_tab()
+                .unwrap()
+                .document
+                .uri
+                .clone()),
+            request.uri
+        );
+        cx.simulate_click(third.center(), gpui::Modifiers::none());
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser.document_tab().unwrap().zoom),
+            1.25
+        );
+        let fit = cx.debug_bounds("zoom-fit").unwrap();
+        cx.simulate_click(fit.center(), gpui::Modifiers::none());
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser.document_tab().unwrap().zoom),
+            1.
+        );
+        view.update_in(cx, |browser, window, cx| {
+            assert!(browser.owns_document_focus(window, cx))
+        });
+
+        let download_dir = tempfile::tempdir().unwrap();
+        let destination = download_dir.path().join("snapshot.png");
+        let original = view.read_with(cx, |browser, _| {
+            browser.document_tab().unwrap().document.original.clone()
+        });
+        let download = cx.debug_bounds("download-document").unwrap();
+        cx.simulate_click(download.center(), gpui::Modifiers::none());
+        cx.simulate_new_path_selection(|_| Some(destination.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&destination).unwrap(), original.as_ref());
+        assert!(view.read_with(cx, |browser, _| !browser.download_pending));
+
+        cx.simulate_click(download.center(), gpui::Modifiers::none());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |browser, _| !browser.download_pending));
+
+        let close = cx.debug_bounds("close-document").unwrap();
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("browser-document-body").is_some());
+        assert!(view.read_with(cx, |browser, _| {
+            let tab = browser.document_tab().unwrap();
+            browser.document_tabs.len() == 2 && tab.scroll.offset().y < px(0.)
+        }));
+        let first_group = cx.debug_bounds("document-tab-group-1").unwrap();
+        let inactive_close = cx.debug_bounds("close-document-1").unwrap();
+        assert!(first_group.contains(&first.center()));
+        assert!(first_group.contains(&inactive_close.center()));
+        cx.simulate_click(inactive_close.center(), gpui::Modifiers::none());
+        assert!(view.read_with(cx, |browser, _| {
+            browser.document_tabs.len() == 1 && browser.document_tab().unwrap().generation == 2
+        }));
+        let close = cx.debug_bounds("close-document").unwrap();
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("browser-document-body").is_none());
+        view.update_in(cx, |browser, window, _| {
+            assert!(browser.focus.is_focused(window))
+        });
+
+        let update = DocumentRequest {
+            id: "updated-plan".into(),
+            uri: request.uri.clone(),
+            origin: None,
+        };
+        view.update_in(cx, |browser, window, cx| {
+            browser.open_document(document(None), true, window, cx);
+            let first = browser.document_tab().unwrap();
+            let generation = first.generation;
+            let painted = first.painted.clone();
+            let refreshed = read(
+                |_| Ok(b"# Revised plan\n\nNew content.".to_vec()),
+                update.uri.clone(),
+                Some(update.clone()),
+            )
+            .unwrap();
+            browser.open_document(refreshed, true, window, cx);
+            browser.acknowledge_document(generation, &painted);
+            assert!(receipt.try_recv().is_err());
+            assert_eq!(browser.document_tabs.len(), 1);
+            let current = browser.document_tab().unwrap();
+            assert_ne!(current.generation, generation);
+            assert_eq!(current.document.media.title, "Revised plan");
+            cx.notify();
+        });
+        assert_eq!(receipt.try_recv().ok(), Some((update, Outcome::Displayed)));
+
+        view.update_in(cx, |browser, window, cx| {
+            let next = "remuda:///pilot/second.md";
+            assert!(browser.showing_document());
+            browser.visit(next.into(), false, true);
+            let (id, action) = drive_commands.try_recv().unwrap();
+            assert!(matches!(action, DriveAction::Open { uri, from_sidebar: true } if uri == next));
+            let second = read(|_| Ok(b"# Another plan".to_vec()), next.into(), None).unwrap();
+            send_drive_result
+                .send((id, Ok(DriveResult::Document(second))))
+                .unwrap();
+            assert!(browser.tick(window, cx));
+            assert_eq!(browser.document_tab().unwrap().document.uri, next);
+        });
+    }
+}

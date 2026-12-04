@@ -7,9 +7,9 @@ on:
     paths:
       - '.github/workflows/browser-release.yml'
       - 'scripts/browser-release-index.jq'
-      - 'gui/**'
-      - '!gui/ios/**'
-      - '!gui/README.md'
+      - 'remuda-browser/gpui/**'
+      - '!remuda-browser/gpui/ios/**'
+      - '!remuda-browser/gpui/README.md'
   workflow_dispatch:
 
 permissions:
@@ -49,7 +49,7 @@ jobs:
             tag="$GITHUB_REF_NAME"
             channel=stable
           else
-            base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' gui/Cargo.toml)
+            base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' remuda-browser/gpui/Cargo.toml)
             [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
             version="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
             tag="browser-$version"
@@ -92,7 +92,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: browser-release-${{ matrix.target }}
-          workspaces: gui -> target
+          workspaces: remuda-browser/gpui -> target
           env-vars: GPUI_FXC_PATH
           cache-bin: false
       - name: Build and verify the Browser executable
@@ -105,8 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          cargo build --release --locked --manifest-path gui/Cargo.toml --bin remuda-gui --target "$TARGET"
-          executable="./gui/target/$TARGET/release/remuda-gui$SUFFIX"
+          cargo build --release --locked --manifest-path remuda-browser/gpui/Cargo.toml --bin remuda-gui --target "$TARGET"
+          executable="./remuda-browser/gpui/target/$TARGET/release/remuda-gui$SUFFIX"
           got=$("$executable" --internal-build-id)
           if [ "$got" != "$REMUDA_VERSION+$REMUDA_BUILD" ]; then
             echo "::error::Browser build ID was '$got'"

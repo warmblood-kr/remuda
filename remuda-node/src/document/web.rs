@@ -1,0 +1,445 @@
+//! The document viewer's presentation and origin policy, shared by desktop and mobile.
+
+use crate::drive::store::MAX_BLOB_BYTES;
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{html, CowStr, Event, Parser, Tag, TagEnd};
+use remuda_core::drive::{validate_path, VfsUri};
+use std::sync::atomic::{AtomicU64, Ordering};
+use url::Url;
+
+const MAX_MARKDOWN_BYTES: u64 = 1024 * 1024;
+const HTML: &str = "text/html; charset=utf-8";
+const IMAGE_QUERY: &str = "remuda-image";
+const IMAGE_VIEWER: &str = r#"<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>:root{color-scheme:light dark}body{margin:0}img{display:block;height:auto;margin:0 auto;user-select:none}</style>
+<img src="?remuda-image" alt="" draggable="false">
+<script>
+const image = document.querySelector('img');
+let zoom = 1, pan;
+function fit() {
+    const width = Math.min(image.naturalWidth, document.documentElement.clientWidth);
+    if (width) image.style.width = (width * zoom) + 'px';
+    image.style.cursor = zoom > 1 ? 'grab' : 'auto';
+}
+window.remudaImageZoom = value => {
+    zoom = value;
+    fit();
+    if (zoom === 1) window.scrollTo(0, 0);
+};
+image.addEventListener('load', fit);
+window.addEventListener('resize', fit);
+image.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.pointerType !== 'mouse' || zoom <= 1) return;
+    image.setPointerCapture(event.pointerId);
+    pan = {x: event.clientX, y: event.clientY, left: window.scrollX, top: window.scrollY};
+    image.style.cursor = 'grabbing';
+    event.preventDefault();
+});
+image.addEventListener('pointermove', event => {
+    if (pan) window.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
+});
+image.addEventListener('lostpointercapture', () => {
+    pan = undefined;
+    image.style.cursor = zoom > 1 ? 'grab' : 'auto';
+});
+fit();
+</script>"#;
+
+pub struct Page {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    pub script: bool,
+    image: Option<(&'static str, Vec<u8>)>,
+}
+
+impl Page {
+    pub fn is_image(&self) -> bool {
+        self.image.is_some()
+    }
+
+    pub fn response(&self, url: &str) -> (&'static str, &[u8]) {
+        if let Some((mime, bytes)) = &self.image {
+            if Url::parse(url).is_ok_and(|url| url.query() == Some(IMAGE_QUERY)) {
+                return (mime, bytes);
+            }
+        }
+        (self.mime, &self.bytes)
+    }
+}
+
+fn is_html(path: &str) -> bool {
+    matches!(extension(path).as_str(), "html" | "htm")
+}
+
+pub fn limit(path: &str) -> u64 {
+    if is_html(path) || asset_type(path).is_some_and(|mime| mime.starts_with("image/")) {
+        MAX_BLOB_BYTES
+    } else {
+        MAX_MARKDOWN_BYTES
+    }
+}
+
+pub fn asset_type(path: &str) -> Option<&'static str> {
+    Some(match extension(path).as_str() {
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => return None,
+    })
+}
+
+fn extension(path: &str) -> String {
+    path.rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .rsplit_once('.')
+        .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase())
+}
+
+pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
+    if original.len() as u64 > limit(path) {
+        return Err("This document is too large to preview.");
+    }
+    if let Some(mime) = asset_type(path).filter(|mime| mime.starts_with("image/")) {
+        return Ok(Page {
+            mime: HTML,
+            bytes: IMAGE_VIEWER.as_bytes().to_vec(),
+            script: true,
+            image: Some((mime, original.to_vec())),
+        });
+    }
+    let ext = extension(path);
+    let (mime, bytes, script) = match ext.as_str() {
+        "md" | "markdown" | "txt" | "html" | "htm" => {
+            let source =
+                std::str::from_utf8(original).map_err(|_| "This document is not UTF-8 text.")?;
+            match ext.as_str() {
+                "md" | "markdown" => (HTML, markdown(source).into_bytes(), false),
+                "txt" => (
+                    HTML,
+                    wrap(&format!("<pre>{}</pre>", escape(source))).into_bytes(),
+                    false,
+                ),
+                _ => (HTML, original.to_vec(), true),
+            }
+        }
+        _ => {
+            let text = std::str::from_utf8(original)
+                .map_err(|_| "This document format is unavailable in the WebView.")?;
+            (
+                HTML,
+                wrap(&format!("<pre>{}</pre>", escape(text))).into_bytes(),
+                false,
+            )
+        }
+    };
+    Ok(Page {
+        mime,
+        bytes,
+        script,
+        image: None,
+    })
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn wrap(body: &str) -> String {
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{{color-scheme:light dark}}body{{font:16px/1.55 system-ui,sans-serif;margin:clamp(12px,4vw,42px);overflow-wrap:anywhere}}
+table{{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;margin:1em 0}}
+th,td{{border:1px solid color-mix(in srgb, currentColor 28%, transparent);padding:.35em .65em;text-align:start}}
+th,pre,code{{background:color-mix(in srgb,currentColor 8%,transparent)}}
+pre{{padding:.7em;overflow:auto}}blockquote{{border-inline-start:.2em solid;padding-inline-start:1em;margin-inline-start:0}}
+img{{max-width:100%;height:auto}}
+</style></head><body>{body}</body></html>"#
+    )
+}
+
+fn markdown(source: &str) -> String {
+    let source = super::markdown::pipe_tables(source);
+    let mut body = String::new();
+    html::push_html(
+        &mut body,
+        Parser::new_ext(&source, super::markdown::options()).map(|event| match event {
+            Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
+            Event::Start(Tag::MetadataBlock(_)) => {
+                Event::Html(CowStr::Borrowed("<pre class=\"metadata\">"))
+            }
+            Event::End(TagEnd::MetadataBlock(_)) => Event::Html(CowStr::Borrowed("</pre>")),
+            other => other,
+        }),
+    );
+    wrap(&body)
+}
+
+pub enum Navigation {
+    Page,
+    Drive(String),
+    External(Url),
+    Deny,
+}
+
+pub struct Origin {
+    document: VfsUri,
+    url: Url,
+    windows_https: bool,
+}
+
+impl Origin {
+    pub fn new(uri: &str, scheme: &str, windows_https: bool) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let document = VfsUri::parse(uri).ok()?;
+        let name = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut url = Url::parse(&format!("{scheme}://document-{name}.invalid/")).ok()?;
+        url.path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .extend(document.path.split('/'));
+        Some(Self {
+            document,
+            url,
+            windows_https,
+        })
+    }
+
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
+    pub fn https_url(&self) -> Option<Url> {
+        if !self.windows_https {
+            return None;
+        }
+        Url::parse(&format!(
+            "https://{}.{}{}",
+            self.url.scheme(),
+            self.url.host_str()?,
+            &self.url[url::Position::BeforePath..],
+        ))
+        .ok()
+    }
+
+    fn path(&self, url: &Url) -> Option<String> {
+        let host = self.url.host_str()?;
+        let matches = (url.scheme() == self.url.scheme() && url.host_str() == Some(host))
+            || (self.windows_https
+                && url.scheme() == "https"
+                && url.host_str() == Some(format!("{}.{host}", self.url.scheme()).as_str()));
+        if !matches
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return None;
+        }
+        decoded_path(url.path_segments()?)
+    }
+
+    pub fn resolve(&self, target: &str) -> Navigation {
+        let Ok(url) = Url::parse(target) else {
+            return Navigation::Deny;
+        };
+        if let Some(path) = self.path(&url) {
+            return if self.document.path == path {
+                Navigation::Page
+            } else {
+                Navigation::Drive(self.drive_uri(&path))
+            };
+        }
+        if url.scheme() == "remuda" {
+            return match crate::terminal::links::Target::parse(target) {
+                Some(crate::terminal::links::Target::Drive(uri)) => {
+                    let Some(path) = decoded_path(uri.path.split('/')) else {
+                        return Navigation::Deny;
+                    };
+                    Navigation::Drive(VfsUri::format(uri.cluster.as_deref().unwrap_or(""), &path))
+                }
+                _ => Navigation::Deny,
+            };
+        }
+        if matches!(url.scheme(), "http" | "https")
+            && url
+                .host_str()
+                .is_some_and(|host| !host.ends_with(".invalid"))
+            && url.username().is_empty()
+            && url.password().is_none()
+        {
+            return Navigation::External(url);
+        }
+        Navigation::Deny
+    }
+
+    pub fn is_page(&self, url: &str) -> bool {
+        matches!(self.resolve(url), Navigation::Page)
+    }
+
+    fn drive_uri(&self, path: &str) -> String {
+        VfsUri::format(self.document.cluster.as_deref().unwrap_or(""), path)
+    }
+
+    pub fn asset(&self, url: &str) -> Option<(&'static str, String)> {
+        let path = self.path(&Url::parse(url).ok()?)?;
+        let directory = self
+            .document
+            .path
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory);
+        if !directory.is_empty()
+            && !path
+                .strip_prefix(directory)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        {
+            return None;
+        }
+        Some((asset_type(&path)?, self.drive_uri(&path)))
+    }
+
+    pub fn policy(&self, script: bool) -> String {
+        let origin = if self.windows_https {
+            format!(
+                "https://{}.{}",
+                self.url.scheme(),
+                self.url.host_str().unwrap()
+            )
+        } else {
+            format!("{}://{}", self.url.scheme(), self.url.host_str().unwrap())
+        };
+        let scripts = if script {
+            format!("{origin} 'unsafe-inline'")
+        } else {
+            "'none'".into()
+        };
+        format!(
+            "default-src 'none'; script-src {scripts}; style-src {origin} 'unsafe-inline'; img-src {origin} data:; font-src {origin}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+    }
+}
+
+fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut path = String::new();
+    for segment in segments {
+        let segment = percent_decode_str(segment).decode_utf8().ok()?;
+        if segment.is_empty() || segment.contains('/') {
+            return None;
+        }
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(&segment);
+    }
+    validate_path(&path).ok()?;
+    Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_preview_loads_relative_assets_from_the_csp_origin() {
+        let origin = Origin::new(
+            "remuda://cluster/reports/한 글/index.html",
+            "remuda-preview",
+            true,
+        )
+        .unwrap();
+        let page = origin.https_url().unwrap();
+        let script = page.join("app.js").unwrap();
+        assert!(origin.is_page(page.as_str()));
+        assert_eq!(
+            origin.asset(script.as_str()).unwrap().1,
+            "remuda://cluster/reports/한 글/app.js"
+        );
+        assert!(origin
+            .policy(true)
+            .contains(&page.origin().ascii_serialization()));
+    }
+
+    #[test]
+    fn both_table_spellings_render_semantic_headers_and_cells() {
+        for source in [
+            "|col1|col2|\n|val1|val2|",
+            "|col1|col2|\n|--|--|\n|val1|val2|",
+        ] {
+            let page = prepare("notes.md", source.as_bytes()).unwrap();
+            let html = String::from_utf8(page.bytes).unwrap();
+            assert!(html.contains("<th>col1</th><th>col2</th>"), "{html}");
+            assert!(html.contains("<td>val1</td><td>val2</td>"), "{html}");
+            assert!(!page.script);
+        }
+    }
+
+    #[test]
+    fn preserves_fences_and_escapes_raw_html_in_markdown() {
+        let html = markdown(
+            "~~~text\n|col1|col2|\n|val1|val2|\n~~~\n\n| prose |\n\n<script>alert(1)</script>\n\n[next](remuda:///guide.md)",
+        );
+        assert!(!html.contains("<table>"));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("href=\"remuda:///guide.md\""));
+    }
+
+    #[test]
+    fn image_view_serves_the_original_bytes_and_type() {
+        let original = b"image fixture";
+        let page = prepare("picture.png", original).unwrap();
+        assert!(page.is_image());
+        assert_eq!(
+            page.response("https://document-1.invalid/picture.png").0,
+            HTML
+        );
+        assert_eq!(
+            page.response("https://document-1.invalid/picture.png?remuda-image"),
+            ("image/png", original.as_slice())
+        );
+    }
+
+    #[test]
+    fn navigation_and_resources_keep_the_granted_origin_separate() {
+        let origin = Origin::new("remuda://team/guide/index.md", "https", false).unwrap();
+        let url = |path: &str| origin.url().join(path).unwrap().to_string();
+        assert!(origin.is_page(&url("#note")));
+        assert!(matches!(
+            origin.resolve("remuda://team/guide/%ED%95%9C%EA%B8%80%20notes.md"),
+            Navigation::Drive(uri) if uri == "remuda://team/guide/한글 notes.md"
+        ));
+        assert!(matches!(
+            origin.resolve("remuda://team/%2e%2e/secret.md"),
+            Navigation::Deny
+        ));
+        assert!(
+            matches!(origin.resolve(&url("../next.md")), Navigation::Drive(uri) if uri == "remuda://team/next.md")
+        );
+        assert!(matches!(
+            origin.resolve("https://github.com/warmblood-kr/remuda"),
+            Navigation::External(_)
+        ));
+        assert!(matches!(
+            origin.resolve("file:///etc/passwd"),
+            Navigation::Deny
+        ));
+        assert!(matches!(
+            origin.resolve("https://document-999.invalid/next.md"),
+            Navigation::Deny
+        ));
+        assert!(origin.asset(&url("../secret.png")).is_none());
+        assert_eq!(
+            origin.asset(&url("picture.png")).unwrap().1,
+            "remuda://team/guide/picture.png"
+        );
+    }
+}

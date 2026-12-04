@@ -2,8 +2,8 @@
 
 Host-backed sessions (`REMUDA_EXPERIMENTAL_SESSION_HOST=1`) aim to behave
 exactly like in-process ones. Parity tests run each scenario against both
-backends (`remuda/tests/hosted_parity*.rs`, harness
-`remuda/tests/daemon_support/parity.rs`). What still differs, on purpose or
+backends (`remuda-node/tests/hosted_parity*.rs`, harness
+`remuda-node/tests/daemon_support/parity.rs`). What still differs, on purpose or
 for now:
 
 | Difference | Why | Caller sees |
@@ -31,7 +31,7 @@ A host whose private directory (and so its socket) has been deleted can never
 be reached, adopted or closed by any daemon again. It keeps its PTY and its
 program running until the program exits on its own. Tests used to leak
 hundreds of these per run; their fixtures now stop their own hosts
-(`remuda/tests/daemon_support/hosts.rs`), so the product is unchanged.
+(`remuda-node/tests/daemon_support/hosts.rs`), so the product is unchanged.
 
 Option: such a host ends itself and its program. That frees PTYs and stops
 programs nobody can reach. The risk is ending a user's program, perhaps

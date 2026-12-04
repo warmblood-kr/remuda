@@ -31,10 +31,10 @@ can forget to raise. Measured 2026-09-09: with four deliberate leaks planted in
 the pure layer, `wasm32-unknown-unknown` caught `std::os::unix::*` (3 errors) and
 let `Command`, `fs::read_to_string`, and `Instant` through with **zero** — wasm32
 ships std stubs that compile and fail only at runtime. So the crate split closes
-the dependency axis, and `core/clippy.toml` closes the hand-written-syscall axis.
+the dependency axis, and `remuda-core/clippy.toml` closes the hand-written-syscall axis.
 Two mechanisms because one measurement showed one gap.
 
-**Enforced by:** CI job `wasm-boundary` · CI job `gates-can-fail` · `core/clippy.toml`
+**Enforced by:** CI job `wasm-boundary` · CI job `gates-can-fail` · `remuda-core/clippy.toml`
 
 ## 2. A gate that has never gone red is a claim, not a control
 
@@ -191,7 +191,7 @@ is monotonic — every question asked of time here is "how long since", never
 advance time deliberately, and retrofitting injection means rewriting every call
 site. Built on day one, before there were call sites.
 
-**Enforced by:** `core/clippy.toml` (`std::time::Instant`, `std::time::SystemTime`,
+**Enforced by:** `remuda-core/clippy.toml` (`std::time::Instant`, `std::time::SystemTime`,
 `std::thread::sleep` are denied) · CI job `lint`
 
 ## 8. Set thresholds while the code is small
@@ -201,12 +201,12 @@ Size limits go in before the code outgrows them.
 **Why.** A limit chosen after the fact is a description, not a limit — it gets
 set wherever the code already is. These were set at three source files.
 
-**Enforced by:** `core/clippy.toml` (`too-many-arguments-threshold`,
+**Enforced by:** `remuda-core/clippy.toml` (`too-many-arguments-threshold`,
 `too-many-lines-threshold`, `cognitive-complexity-threshold`) · CI job `lint`
 
 ## 9. State the outcome before building, and capture it after
 
-Every unit of work gets a `steps/NNN-name.md`: **Before** (what is true now and
+Every unit of work gets a `docs/steps/NNN-name.md`: **Before** (what is true now and
 what is wrong with it), **Desired outcome**, **Expected**, and **Actual** —
 where Actual is captured output, not a report of it.
 
@@ -233,7 +233,7 @@ what a screenshot is for a UI.
 ## 10. The embedded language's API is frozen by a script, not by intent
 
 Every version of the Lua surface has a script written against it in
-`remuda/tests/api/`, and CI runs all of them on every commit. Widening the API
+`remuda-node/tests/api/`, and CI runs all of them on every commit. Widening the API
 means adding `v2.lua`; it never means editing `v1.lua`.
 
 Capability metadata lists (spec/report versions, features) are extensible:
@@ -259,7 +259,7 @@ cannot keep `v1.lua` running, the honest act is to delete the file in the open,
 not to adjust it.
 
 **Enforced by:** CI job `test` (runs `every_frozen_api_version_still_runs`) ·
-CI job `gates-can-fail` · `remuda/tests/api/v1.lua`
+CI job `gates-can-fail` · `remuda-node/tests/api/v1.lua`
 
 ## 11. The two ends of a download must be checked against each other
 
@@ -306,7 +306,7 @@ a machine actually wrote, and the pipeline-status bug needs a URL that actually
 for three platforms and a server; CI has those only on a release run, which is
 after the merge that would ship the break. `install-path-is-consistent` catches
 the drift axis on every commit, which is the part that can be automated. The
-manual rehearsal, and its captured output, is in `steps/009-versioning-and-install.md`.)*
+manual rehearsal, and its captured output, is in `docs/steps/009-versioning-and-install.md`.)*
 
 ## 13. A gate can fail by being absent, and that looks like nothing at all
 

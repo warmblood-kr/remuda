@@ -12,7 +12,7 @@ Owner approval #206 fixes the first implementation scope: the `remuda.session` t
 
 ### Core Lua surface
 
-The inventory below covers every name in `remuda/src/script.rs` `BINDINGS` (79 names), including the names added by `remuda/src/tools.lua`. Purely local Lua functions are implementation details and are outside the public `remuda.*` surface. The public table and registry should eventually be derived from these classifications.
+The inventory below covers every name in `remuda-node/src/script.rs` `BINDINGS` (79 names), including the names added by `remuda-node/src/tools.lua`. Purely local Lua functions are implementation details and are outside the public `remuda.*` surface. The public table and registry should eventually be derived from these classifications.
 
 | Current name(s) | Class | What it does / proposal |
 |---|---|---|
@@ -51,7 +51,7 @@ The remaining currently bound names are internal mechanisms. Retain under `_` or
 | `_event_counts`, `_schedule_fire_counts` | Internal mechanism | Mutable counters backing public diagnostic readers. |
 | `_run_due_schedules` | Internal mechanism | Ticker callback that runs due schedules. |
 | `_refresh_sessions_buffer`, `_sync_window_shown` | Internal mechanism | Refreshes the built-in sessions buffer and keeps window selection synchronized. |
-| `_mod_launch_options` | Internal mechanism (injected by CLI) | `remuda/src/bin/remuda.rs` injects launch options and Butler reads them during startup. Keep private as a handoff slot, not a public Lua word. |
+| `_mod_launch_options` | Internal mechanism (injected by CLI) | `remuda-node/src/bin/remuda.rs` injects launch options and Butler reads them during startup. Keep private as a handoff slot, not a public Lua word. |
 | `_process_spawn`, `_process_killpg` | Internal mechanism | Low-level process launch and daemon shutdown reaping. `_process_killpg` is platform-specific. |
 | `_activate_module`, `_module_set_field`, `_lifecycle_start_active` | Internal mechanism | Module activation, namespace field ownership, and lifecycle startup bookkeeping. `_activate_module` and `_module_set_field` are removed from `remuda` after transfer into the Lua named registry. |
 
@@ -93,7 +93,7 @@ The literal matcher also sees `_butler_` and `_butler_matrix_*` wildcard-like me
 
 ### Rust wire Request surface
 
-`core/src/protocol.rs` currently defines every `Request` variant below. This wire protocol is already a vocabulary of indivisible operations; Lua composites should be built from it rather than creating undocumented transport operations.
+`remuda-core/src/protocol.rs` currently defines every `Request` variant below. This wire protocol is already a vocabulary of indivisible operations; Lua composites should be built from it rather than creating undocumented transport operations.
 
 | `Request` variant | Class | Meaning |
 |---|---|---|
@@ -188,12 +188,12 @@ A composite may call other composites; each layer still has a named unit. The sc
 
 1. **Add names in API v5.** Introduce the new nested vocabulary alongside every current spelling. Each deprecated flat alias emits a clear notice once per process per old spelling, naming its replacement. Notices are suppressed in tests/CI with `REMUDA_SUPPRESS_DEPRECATIONS=1`. Keep arguments, results, errors, and timing identical.
 2. **Migrate consumers.** Update core Lua, the Butler mod, examples, and tests to use the new names. Keep flat aliases live throughout API v5. Confirm `BINDINGS` and live table assertions reflect both surfaces intentionally.
-3. **Freeze each API version.** `remuda/tests/api/v1.lua` through `v4.lua` are historical compatibility contracts: do not rewrite old assertions to bless a changed meaning. Add `remuda/tests/api/v5.lua` for the new words; keep v1-v4 green and unchanged. API v5 carries both the new names and deprecated flat aliases.
+3. **Freeze each API version.** `remuda-node/tests/api/v1.lua` through `v4.lua` are historical compatibility contracts: do not rewrite old assertions to bless a changed meaning. Add `remuda-node/tests/api/v5.lua` for the new words; keep v1-v4 green and unchanged. API v5 carries both the new names and deprecated flat aliases.
 
    A deliberate removal retires the old fixture as `vN.lua.superseded` and adds
    a new `vN+1.lua` that validates the replacement contract; see
-   `remuda/tests/api/SUPERSEDED.md`. Frozen files are never edited in place.
-4. **Preserve frozen caller indirection.** Frozen fixtures can monkeypatch flat words: `remuda/tests/api/v4.lua` replaces `remuda.key` and asserts that `expect` key actions call it. Therefore, while the frozen API fixture is loaded, composites must resolve through the old flat slot (or a new nested wrapper must dynamically call that slot), rather than capturing/using a nested implementation that bypasses reassignment. Apply the same rule to advice on flat function paths: calls through a promoted name must remain observable through existing advised/replaced flat names for the compatibility period. Frozen fixtures stay unchanged. Deprecation notices should be emitted once per old spelling per process by default; tests/CI set `REMUDA_SUPPRESS_DEPRECATIONS=1` so frozen API output remains stable and quiet.
+   `remuda-node/tests/api/SUPERSEDED.md`. Frozen files are never edited in place.
+4. **Preserve frozen caller indirection.** Frozen fixtures can monkeypatch flat words: `remuda-node/tests/api/v4.lua` replaces `remuda.key` and asserts that `expect` key actions call it. Therefore, while the frozen API fixture is loaded, composites must resolve through the old flat slot (or a new nested wrapper must dynamically call that slot), rather than capturing/using a nested implementation that bypasses reassignment. Apply the same rule to advice on flat function paths: calls through a promoted name must remain observable through existing advised/replaced flat names for the compatibility period. Frozen fixtures stay unchanged. Deprecation notices should be emitted once per old spelling per process by default; tests/CI set `REMUDA_SUPPRESS_DEPRECATIONS=1` so frozen API output remains stable and quiet.
 5. **Guard the protocol-derived surface.** `script.rs` surface test compares `pairs(remuda)` top-level keys against `BINDINGS`; new namespace table keys must therefore be included in `BINDINGS`. The existing `buffer` and `window` tables prove this is supported. Nested members are currently unguarded, so add a nested-surface check that asserts each namespace table’s intended keys. Update registry metadata in the same change as each new binding; preserve the no-accidental-word guarantee.
 6. **Remove in API v6.** Remove deprecated flat aliases only in v6, after v5 has carried both spellings and consumers have migrated. Keep v1-v4 unchanged as historical contracts and v5 as the transition contract.
 

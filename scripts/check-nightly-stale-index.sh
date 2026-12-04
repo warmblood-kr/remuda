@@ -18,7 +18,7 @@ expected_nightly=$(sed -n 's/.*"nightly"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\
 [ -n "$expected_nightly" ] || { echo "check-nightly-stale-index: no nightly version in latest.json" >&2; exit 1; }
 remuda_bin=${REMUDA_BIN:-$ROOT/target/debug/remuda}
 if [ ! -x "$remuda_bin" ]; then
-	CARGO_TARGET_DIR="$ROOT/target" cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p remuda --bin remuda
+	CARGO_TARGET_DIR="$ROOT/target" cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p remuda-node --bin remuda
 fi
 [ -x "$remuda_bin" ] || { echo "check-nightly-stale-index: remuda binary is missing: $remuda_bin" >&2; exit 1; }
 
@@ -78,7 +78,7 @@ grep -F '"nightly":"0.1.0-nightly.20260929120000.abcdef1"' "$tmp/latest.json" >/
 }
 echo "ok — stale nightly candidate leaves the newer latest.json pointer intact"
 
-# Match remuda/src/distribution.rs numeric ordering: 0.10.0 outranks 0.9.0.
+# Match remuda-node/src/distribution.rs numeric ordering: 0.10.0 outranks 0.9.0.
 printf '{"stable":"0.9.0","nightly":"0.1.0-nightly.20260929120000.abcdef1"}\n' \
 	>"$tmp/numeric.json"
 numeric_result=$("$remuda_bin" _latest-index "$tmp/numeric.json" stable 0.10.0 2026-09-29T00:00:00Z)

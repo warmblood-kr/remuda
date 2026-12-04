@@ -7,7 +7,7 @@ account, and Element on your phone.
 To open the desktop workspace on Apple silicon macOS or x64 Windows, install
 the [desktop nightly](https://github.com/warmblood-kr/remuda#install-the-browser-nightly)
 and run `remuda gui`. Use `remuda browser --gui HOST` for a daemon you reach
-over SSH. The [desktop guide](https://github.com/warmblood-kr/remuda/blob/main/gui/README.md)
+over SSH. The [desktop guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md)
 covers Sessions, Drive, and document opens. Continue below to set up Butler
 and reach it from your phone.
 

@@ -1,0 +1,201 @@
+package dev.remuda.dryfit;
+
+import android.content.Intent;
+import android.graphics.Rect;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowInsets;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import dev.gpui.mobile.GpuiInputActivity;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/** Device services for the shared Rust Browser. */
+public final class MainActivity extends GpuiInputActivity {
+    private static final int CREATE_DOCUMENT = 4291;
+    private byte[] pendingSave;
+    private PairingStore credentials;
+    private OnBackInvokedCallback backCallback;
+    private final Map<Long, DocumentWebView> documents = new HashMap<>();
+
+    @Override protected void onCreate(Bundle state) {
+        credentials = new PairingStore(this);
+        super.onCreate(state);
+        View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((view, insets) -> {
+            reportInsets(view, insets);
+            return view.onApplyWindowInsets(insets);
+        });
+        decor.requestApplyInsets();
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = MainActivity::nativeBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        }
+        openLink(getIntent());
+    }
+
+    private void reportInsets(View decor, WindowInsets insets) {
+        float density = getResources().getDisplayMetrics().density;
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            // Use the full window's bottom as the origin for the inset. The rendering
+            // surface may already have resized, depending on the Android version.
+            float keyboardTop = imeBottom > bars.bottom
+                    ? (getWindowManager().getCurrentWindowMetrics().getBounds().height()
+                            - imeBottom) / density : -1;
+            nativeInsets(bars.left / density, bars.top / density,
+                    bars.right / density, bars.bottom / density, keyboardTop);
+        } else {
+            float keyboardTop = -1;
+            if (insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom()) {
+                Rect visible = new Rect();
+                decor.getWindowVisibleDisplayFrame(visible);
+                int[] origin = new int[2];
+                decor.getLocationOnScreen(origin);
+                keyboardTop = (visible.bottom - origin[1]) / density;
+            }
+            nativeInsets(insets.getStableInsetLeft() / density,
+                    insets.getStableInsetTop() / density,
+                    insets.getStableInsetRight() / density,
+                    insets.getStableInsetBottom() / density, keyboardTop);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openLink(intent);
+    }
+
+    private static void openLink(Intent intent) {
+        Uri uri = intent == null ? null : intent.getData();
+        if (uri != null && "remuda-browser".equals(uri.getScheme())
+                && "pair".equals(uri.getHost())) {
+            nativeOpenLink(uri.toString());
+        }
+    }
+
+    public byte[] readCredential(String account) throws Exception {
+        return credentials.read(account);
+    }
+
+    public void writeCredential(String account, byte[] bytes) throws Exception {
+        credentials.write(account, bytes);
+    }
+
+    public void removeCredential(String account) throws Exception {
+        credentials.remove(account);
+    }
+
+    public String legacyProfile() {
+        return credentials.legacyProfile();
+    }
+
+    public byte[] legacyKey() throws Exception {
+        return credentials.legacyKey();
+    }
+
+    public void saveDocument(String name, byte[] bytes) {
+        runOnUiThread(() -> {
+            pendingSave = bytes;
+            Intent chooser = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            chooser.addCategory(Intent.CATEGORY_OPENABLE);
+            chooser.setType("application/octet-stream");
+            chooser.putExtra(Intent.EXTRA_TITLE, name);
+            try {
+                startActivityForResult(chooser, CREATE_DOCUMENT);
+            } catch (RuntimeException error) {
+                pendingSave = null;
+                nativeSaveResult(false, error.toString());
+            }
+        });
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != CREATE_DOCUMENT) return;
+        byte[] bytes = pendingSave;
+        pendingSave = null;
+        Uri target = data == null ? null : data.getData();
+        if (result != RESULT_OK || target == null || bytes == null) {
+            nativeSaveResult(false, null);
+            return;
+        }
+        new Thread(() -> {
+            try (OutputStream file = getContentResolver().openOutputStream(target, "wt")) {
+                if (file == null) throw new IOException("Could not open the selected file");
+                file.write(bytes);
+            } catch (IOException | RuntimeException error) {
+                nativeSaveResult(false, error.toString());
+                return;
+            }
+            nativeSaveResult(true, null);
+        }, "Remuda document save").start();
+    }
+
+    public void openDocument(long id, String url, String policy, boolean script) {
+        runOnUiThread(() -> {
+            DocumentWebView view = new DocumentWebView(this, id, url, policy, script);
+            documents.put(id, view);
+            view.open(this);
+        });
+    }
+
+    public void frameDocument(long id, float x, float y, float width, float height) {
+        withDocument(id, view -> view.frame(x, y, width, height));
+    }
+
+    public void hideDocument(long id) {
+        withDocument(id, view -> view.setVisibility(View.GONE));
+    }
+
+    public void zoomDocument(long id, float zoom) {
+        withDocument(id, view -> view.evaluateJavascript("window.remudaImageZoom(" + zoom + ")", null));
+    }
+
+    public void closeDocument(long id) {
+        runOnUiThread(() -> {
+            DocumentWebView view = documents.remove(id);
+            if (view != null) view.close();
+        });
+    }
+
+    private void withDocument(long id, Consumer<DocumentWebView> update) {
+        runOnUiThread(() -> {
+            DocumentWebView view = documents.get(id);
+            if (view != null) update.accept(view);
+        });
+    }
+
+    @Override public void onBackPressed() {
+        nativeBack();
+    }
+
+    @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        }
+        if (pendingSave != null) {
+            pendingSave = null;
+            nativeSaveResult(false, null);
+        }
+        for (DocumentWebView view : documents.values()) view.close();
+        documents.clear();
+        super.onDestroy();
+    }
+
+    private static native void nativeOpenLink(String url);
+    private static native void nativeBack();
+    private static native void nativeSaveResult(boolean saved, String error);
+    private static native void nativeInsets(float left, float top, float right, float bottom,
+            float keyboardTop);
+}

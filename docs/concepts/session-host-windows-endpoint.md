@@ -4,7 +4,7 @@ Transport-only slice of #902: an owner-only Windows named-pipe control
 endpoint with capability authentication and bounded framing. It does not make
 the Windows host usable. Unix endpoint/channel code is untouched.
 
-## API (`remuda/src/session/host/endpoint/windows.rs`, `cfg(windows)`)
+## API (`remuda-node/src/session/host/endpoint/windows.rs`, `cfg(windows)`)
 
 - `Endpoint::bind(private_dir)` creates the private directory, writes a 32-byte
   capability and reserves the pipe name.
