@@ -184,7 +184,7 @@ fn run_cli(args: Vec<String>) -> ExitCode {
     }
     if argv.first() == Some(&"tray") {
         if stdin_enabled || server != "default" {
-            return fail("remuda tray uses the default daemon and does not accept --stdin");
+            return fail("remuda tray supports the default profile and does not accept --stdin");
         }
         return tray_command(&argv[1..]);
     }
@@ -268,7 +268,7 @@ fn gui_command(server: &str, args: &[&str]) -> ExitCode {
 
 fn tray_command(args: &[&str]) -> ExitCode {
     if matches!(args, ["-h" | "--help" | "help"]) {
-        println!("Usage: remuda tray\nStart the desktop tray and connect to the default daemon.");
+        println!("Usage: remuda tray\nStart the desktop Browser tray.");
         return ExitCode::SUCCESS;
     }
     if let Err(code) = ensure_no_args("tray", args) {
@@ -289,9 +289,6 @@ fn tray_command(args: &[&str]) -> ExitCode {
             }
             Err(error) => return fail(error),
         };
-        if let Err(error) = ensure_daemon("default", &daemon::socket_path("default")) {
-            return fail(error);
-        }
         use std::process::{Command, Stdio};
         let mut command = Command::new(gui);
         command
@@ -1067,7 +1064,9 @@ remuda — a pty manager you can attach to
   remuda browser                 open the local GUI or choose a remote host
   remuda browser [USER@]HOST      open remote Remuda over SSH
   remuda browser --gui [HOST]    open the native Remuda client
-  remuda tray                    start the desktop tray and default daemon
+  remuda tray                    start the desktop Browser tray
+  remuda daemon start            start the installed local daemon
+  remuda daemon install|upgrade  install or update the daemon and session host
   remuda cluster remote [node[/session]] a node's session screen, or the cluster tree
   remuda cluster listen [--bind ADDR] [--allow-public] configure the daemon listener
                                   --foreground holds the listener in this terminal
@@ -1174,7 +1173,9 @@ remuda — terminal orchestration for coding agents
   remuda browser                 open the local GUI or choose a remote host
   remuda browser [USER@]HOST      open remote Remuda over SSH
   remuda browser --gui [HOST]    open the native Remuda client
-  remuda tray                    start the desktop tray and default daemon
+  remuda tray                    start the desktop Browser tray
+  remuda daemon start            start the installed local daemon
+  remuda daemon install|upgrade  install or update the daemon and session host
   remuda cluster remote [node[/session]] a node's session screen, or the cluster tree
   remuda cluster listen [--bind ADDR] [--allow-public] configure the daemon listener
                                   --foreground holds the listener in this terminal
@@ -6446,7 +6447,7 @@ fn should_announce_update(
     last_shown: Option<std::time::SystemTime>,
     now: std::time::SystemTime,
 ) -> bool {
-    if matches!(argv, ["daemon"] | ["mcp"]) {
+    if matches!(argv.first(), Some(&"daemon" | &"mcp")) {
         return false;
     }
     dist::should_show_update_notice(
@@ -6482,7 +6483,32 @@ fn run_upgrade(path: &Path, args: &[&str]) -> ExitCode {
     if let Err(e) = dist::upgrade(channel.as_deref()) {
         return fail(e);
     }
-    after_upgrade(path, no_reload)
+    if dist::cli_only() {
+        println!("CLI updated. Use `remuda daemon upgrade` for the node and `remuda app browser upgrade` for the app.");
+        ExitCode::SUCCESS
+    } else {
+        after_upgrade(path, no_reload)
+    }
+}
+
+fn run_daemon_install(path: &Path, verb: &str, args: &[&str]) -> ExitCode {
+    if matches!(args, ["-h" | "--help" | "help"]) {
+        println!("Usage: remuda daemon {verb} [--channel stable|nightly] [--no-reload]");
+        return ExitCode::SUCCESS;
+    }
+    let (channel, no_reload) = match upgrade_cli_parse(args) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    if let Err(error) = dist::install_daemon(channel.as_deref()) {
+        return fail(error);
+    }
+    if verb == "upgrade" {
+        after_upgrade(path, no_reload)
+    } else {
+        println!("Next: run `remuda daemon start` to start the installed node.");
+        ExitCode::SUCCESS
+    }
 }
 
 #[cfg(unix)]
@@ -6509,7 +6535,7 @@ fn after_upgrade(path: &Path, no_reload: bool) -> ExitCode {
     match upgrade::after_upgrade(path, &installed) {
         AfterUpgrade::NoDaemon => {
             eprintln!(
-                "No daemon is running, so no session needed moving; the next remuda command starts the new version.\n{UPGRADE_NEXT}"
+                "No daemon is running. Run `remuda daemon start` to start the installed version.\n{UPGRADE_NEXT}"
             );
             ExitCode::SUCCESS
         }
@@ -6540,12 +6566,16 @@ fn after_upgrade(path: &Path, no_reload: bool) -> ExitCode {
 }
 
 #[cfg(windows)]
-fn after_upgrade(_path: &Path, _no_reload: bool) -> ExitCode {
+fn after_upgrade(_path: &Path, no_reload: bool) -> ExitCode {
+    if no_reload {
+        eprintln!("Node files updated. The running daemon keeps its current version.");
+        return ExitCode::SUCCESS;
+    }
     eprintln!(
-        "The running daemon and its sessions keep using the old version until you run `remuda stop` (that ends those sessions); the next remuda command starts the new version."
+        "The running daemon and its sessions keep using the old version until you run `remuda stop` (that ends those sessions)."
     );
     eprintln!(
-        "Next: run `remuda stop` when your sessions can end, then `remuda --version` to check the installed version."
+        "To restart when your sessions can end, run `remuda stop` and then `remuda daemon start`."
     );
     ExitCode::SUCCESS
 }
@@ -6659,6 +6689,14 @@ fn send_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
 fn run_internal_command(argv: &[&str]) -> Option<ExitCode> {
     match argv.first().copied() {
         Some("_latest-index") => Some(run_latest_index(&argv[1..])),
+        #[cfg(any(target_os = "macos", windows))]
+        Some("_retain-browser") => Some(match &argv[1..] {
+            [cli] => match dist::browser::retain_bundle(Path::new(cli)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(error),
+            },
+            _ => fail("Usage: remuda _retain-browser INSTALLED_CLI"),
+        }),
         #[cfg(unix)]
         Some(remuda::reload::CANDIDATE_VERB) => Some(run_reload_candidate(&argv[1..])),
         _ => None,
@@ -7442,27 +7480,29 @@ fn report_started_daemon(server: &str, path: &Path) {
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start]\nStart the installed daemon explicitly. With no subcommand, run the legacy foreground daemon.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
+        [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
             let executable = daemon::executable::companion(&cli)
                 .map_err(|error| format!("cannot inspect installed daemon: {error}"))?
-                .ok_or(
-                    "no remuda-daemon executable beside the CLI; install the Remuda node first",
-                )?;
+                .ok_or("no remuda-daemon executable beside the CLI; run `remuda daemon install`")?;
             start_daemon_binary(server, path, executable)
         }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(error),
         },
+        [] if dist::cli_only() => fail(
+            "this is a CLI-only installation; use `remuda daemon install` and `remuda daemon start`",
+        ),
         [] => match daemon::serve_with_runtime(path, &daemon::runtime_dir()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade]"),
     }
 }
 

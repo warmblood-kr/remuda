@@ -18,6 +18,7 @@ pub const EXECUTABLE: &str = if cfg!(windows) {
 const INDEX: &str = "https://warmblood-kr.github.io/remuda/browser-latest.json";
 const RELEASES: &str = "https://github.com/warmblood-kr/remuda/releases/download";
 const SELECTION: &str = "browser-selection.json";
+const LEGACY_BUILD: &str = "legacy-build";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
 
@@ -61,7 +62,48 @@ pub fn selected(cli: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 pub fn bundled(cli: &Path, build: &str) -> Result<Option<PathBuf>, String> {
-    build_slot(&store(cli)?, build, false)
+    let root = store(cli)?;
+    if let Some(path) = build_slot(&root, build, false)? {
+        return Ok(Some(path));
+    }
+    let retained = root.join(LEGACY_BUILD);
+    if !check_entry(&retained, false)? {
+        return Ok(None);
+    }
+    let mut build = String::new();
+    fs::File::open(retained)
+        .and_then(|file| file.take(201).read_to_string(&mut build))
+        .map_err(|error| format!("cannot read retained Browser build: {error}"))?;
+    build_slot(&root, &build, false)
+}
+
+/// Preserve the previously installed CLI's known GUI slot before a CLI update.
+pub fn retain_bundle(cli: &Path) -> Result<(), String> {
+    let root = store(cli)?;
+    if !check_entry(&root, true)? {
+        return Ok(());
+    }
+    let output = crate::platform::process::run_sync(
+        vec![cli.to_string_lossy().into_owned(), "--version".into()],
+        None,
+        2.0,
+        None,
+        None,
+    )
+    .map_err(|error| error.to_string())?;
+    if output.code != 0 || output.timed_out {
+        return Err("cannot read the installed CLI build".into());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let build = stdout
+        .trim()
+        .strip_prefix("remuda ")
+        .ok_or("invalid installed CLI version")?;
+    if build_slot(&root, build, false)?.is_some() {
+        atomic::write_atomic(&root.join(LEGACY_BUILD), build.as_bytes(), 0o600)
+            .map_err(|error| format!("cannot retain the bundled Browser: {error}"))?;
+    }
+    Ok(())
 }
 
 pub fn install(cli: &Path, channel: Option<&str>) -> Result<String, String> {

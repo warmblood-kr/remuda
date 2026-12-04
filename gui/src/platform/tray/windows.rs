@@ -173,7 +173,7 @@ unsafe fn show_menu(window: HWND) {
                 INVITE_BROWSER,
                 w!("Invite Remuda Browser…"),
             ) != 0
-            && AppendMenuW(menu, MF_STRING, UPGRADE_REMUDA, w!("Upgrade Remuda")) != 0
+            && AppendMenuW(menu, MF_STRING, UPGRADE_REMUDA, w!("Update Browser")) != 0
             && AppendMenuW(menu, MF_STRING, ABOUT_REMUDA, w!("About Remuda")) != 0
             && AppendMenuW(menu, MF_STRING, QUIT_TRAY, w!("Quit Tray")) != 0
             && GetCursorPos(&mut cursor) != 0

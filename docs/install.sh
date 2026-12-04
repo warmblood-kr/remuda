@@ -347,6 +347,12 @@ all)
 	;;
 esac
 
+# Preserve a previously bundled Browser when the split archive replaces its CLI.
+if [ "$target" = aarch64-apple-darwin ] && [ "$component" != daemon ] &&
+	[ -n "$daemon" ] && [ -x "$install_dir/remuda" ] && [ -d "$install_dir/.remuda-gui/builds" ]; then
+	./remuda _retain-browser "$install_dir/remuda" || die "cannot retain the installed Browser"
+fi
+
 # Keep the prior binaries in the selected component for rollback.
 for bin in $previous; do
 	if [ -f "$install_dir/$bin" ]; then

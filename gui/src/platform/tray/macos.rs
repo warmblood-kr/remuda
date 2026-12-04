@@ -90,7 +90,7 @@ pub(super) fn run() -> io::Result<super::Action> {
         );
         invite.setTarget(Some(&target));
         let upgrade = menu.addItemWithTitle_action_keyEquivalent(
-            ns_string!("Upgrade Remuda"),
+            ns_string!("Update Browser"),
             Some(sel!(upgradeRemuda:)),
             ns_string!(""),
         );

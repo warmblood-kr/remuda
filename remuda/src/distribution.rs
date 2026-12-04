@@ -53,15 +53,47 @@ pub fn is_channel(name: &str) -> bool {
 /// Absolute path of the CLI that started the installed desktop tray.
 pub const TRAY_CLI_ENV: &str = "REMUDA_TRAY_CLI";
 
+pub fn cli_only() -> bool {
+    std::env::current_exe()
+        .ok()
+        .as_deref()
+        .is_some_and(crate::daemon::executable::explicit_start_required)
+}
+
 /// Re-run the published install script with the channel pinned. It replaces the
 /// binary by rename, so upgrading from a running `remuda` is safe.
 pub fn upgrade(channel: Option<&str>) -> Result<(), String> {
     let channel = channel.map(str::to_string).unwrap_or_else(self::channel);
-    if !is_channel(&channel) {
+    let component = cli_only().then_some("cli");
+    install_component(&channel, component)
+}
+
+pub fn install_daemon(channel: Option<&str>) -> Result<(), String> {
+    let channel = channel.map(str::to_owned).unwrap_or_else(|| {
+        std::fs::read_to_string(channel_path().with_file_name("daemon-channel"))
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| is_channel(value))
+            .unwrap_or_else(self::channel)
+    });
+    install_component(&channel, Some("daemon"))
+}
+
+fn install_component(channel: &str, component: Option<&str>) -> Result<(), String> {
+    if !is_channel(channel) {
         return Err(format!("unknown channel {channel:?} — stable or nightly"));
     }
-    eprintln!("remuda: upgrading on the {channel} channel…");
-    let status = installer_command(&channel)
+    let mut installer = installer_command(channel);
+    if let Some(component) = component {
+        let cli = std::env::current_exe().map_err(|error| error.to_string())?;
+        let install_dir = cli.parent().ok_or("cannot locate the CLI installation")?;
+        installer
+            .env("REMUDA_INSTALL_DIR", install_dir)
+            .env("REMUDA_INSTALL_COMPONENT", component);
+    }
+    let product = component.unwrap_or("node");
+    eprintln!("remuda: installing {product} on the {channel} channel…");
+    let status = installer
         .status()
         .map_err(|e| format!("cannot run the installer: {e}"))?;
     if status.success() {
@@ -79,10 +111,14 @@ fn installer_command(channel: &str) -> Command {
     let mut command = Command::new("sh");
     command.arg("-c").arg(format!(
         "set -e; t=$(mktemp); trap 'rm -f \"$t\"' EXIT; \
-         curl -fsSL --max-time 120 -o \"$t\" {INSTALL_URL}; sh \"$t\""
+         curl -fsSL --max-time 120 -o \"$t\" {INSTALL_URL}; \
+         if [ -n \"${{REMUDA_INSTALL_COMPONENT:-}}\" ] && ! grep -Fxq '# remuda-install-components-v1' \"$t\"; then \
+             echo 'The published installer does not support component installs yet.' >&2; exit 1; \
+         fi; sh \"$t\""
     ));
     command
         .env("REMUDA_CHANNEL", channel)
+        .env_remove("REMUDA_INSTALL_COMPONENT")
         .env_remove("REMUDA_INSTALL_BUTLER");
     command
 }
@@ -98,11 +134,14 @@ fn installer_command(channel: &str) -> Command {
         "$ErrorActionPreference='Stop'; \
          $t = Join-Path ([IO.Path]::GetTempPath()) ('remuda-install-' + [guid]::NewGuid() + '.ps1'); \
          try {{ Invoke-WebRequest -UseBasicParsing -Uri '{INSTALL_URL}' -OutFile $t; \
+         if ($env:REMUDA_INSTALL_COMPONENT -and -not (Select-String -LiteralPath $t -Pattern '^# remuda-install-components-v1$' -Quiet)) \
+         {{ throw 'The published installer does not support component installs yet.' }}; \
          & powershell -NoProfile -ExecutionPolicy Bypass -File $t; exit $LASTEXITCODE }} \
          finally {{ Remove-Item -Force -ErrorAction SilentlyContinue $t }}"
     ));
     command
         .env("REMUDA_CHANNEL", channel)
+        .env_remove("REMUDA_INSTALL_COMPONENT")
         .env_remove("REMUDA_INSTALL_BUTLER");
     command
 }

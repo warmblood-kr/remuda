@@ -275,6 +275,13 @@ try {
         'all' { $nodeBins + 'remuda.exe' }
     }
 
+    if ($hasDaemon -and $component -ne 'daemon' -and
+        (Test-Path -LiteralPath $installed -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $installDir '.remuda-gui\builds') -PathType Container)) {
+        & $unpacked _retain-browser $installed
+        if ($LASTEXITCODE -ne 0) { Die 'cannot retain the installed Browser' }
+    }
+
     # Keep the prior binaries in the selected component for rollback.
     foreach ($bin in $bins) {
         $current = Join-Path $installDir $bin
