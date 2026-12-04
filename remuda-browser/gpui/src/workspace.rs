@@ -1635,7 +1635,30 @@ mod tests {
                 b"draft\r"
             );
         });
-        cx.simulate_keystrokes("tab tab tab tab tab end");
+        let traverse_tabs =
+            |cx: &mut gpui::VisualTestContext,
+             key: &str,
+             target: fn(&LocalGui) -> Option<&gpui::FocusHandle>| {
+                // Sidebar actions can add stops between the two groups.
+                for _ in 0..16 {
+                    cx.simulate_keystrokes(key);
+                    let arrived = view.update_in(cx, |gui, window, cx| {
+                        let editor = gui.line_input.as_ref().unwrap();
+                        assert!(!gpui::Focusable::focus_handle(editor.state.read(cx), cx)
+                            .contains_focused(window, cx));
+                        assert_eq!(editor.bytes(cx).unwrap(), b"draft\r");
+                        assert!(!gui.drive_selected);
+                        assert!(!gui.documents.as_ref().unwrap().read(cx).showing_document());
+                        target(gui).unwrap().contains_focused(window, cx)
+                    });
+                    if arrived {
+                        return;
+                    }
+                }
+                panic!("{key} never reached the expected workspace tab group");
+            };
+        traverse_tabs(cx, "tab", |gui| gui.content_tabs_focus.as_ref());
+        cx.simulate_keystrokes("end");
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .content_tabs_focus
@@ -1647,7 +1670,7 @@ mod tests {
             assert!(!gui.drive_selected);
             assert!(!gui.documents.as_ref().unwrap().read(app).showing_document());
         });
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
+        traverse_tabs(cx, "shift-tab", |gui| gui.sidebar_tabs_focus.as_ref());
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .sidebar_tabs_focus

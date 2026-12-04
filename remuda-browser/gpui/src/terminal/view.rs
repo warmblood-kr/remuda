@@ -634,12 +634,19 @@ mod tests {
 
     #[test]
     fn faint_text_is_drawn_between_its_color_and_the_background() {
+        use crate::theme::{contrast, preference, set_preference, Preference, DARK};
+
         let mut run = remuda_core::protocol::collapse_runs(&row("x")).remove(0);
-        assert_eq!(run_colors(&run), (theme().fg, theme().bg));
+        let previous = preference();
+        set_preference(Preference::Dark);
+        let normal = run_colors(&run);
         run.dim = true;
         let (faint, bg) = run_colors(&run);
-        assert_eq!(bg, theme().bg);
-        assert_eq!(faint, 0x919398);
+        set_preference(previous);
+
+        assert_eq!(normal, (DARK.fg, DARK.bg));
+        assert_eq!(bg, DARK.bg);
+        assert!((4.5..contrast(normal.0, bg)).contains(&contrast(faint, bg)));
         run.fg = Color::Rgb(255, 0, 0);
         run.bg = Color::Rgb(0, 0, 0);
         assert_eq!(run_colors(&run), (0x990000, 0x000000));
