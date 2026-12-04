@@ -102,7 +102,7 @@ fn upgrade(cli: &Path) -> Result<(), String> {
     let install_dir = cli
         .parent()
         .ok_or("Cannot locate the installation directory.")?;
-    let output = cli_command(cli, &["upgrade"])
+    let output = cli_command(cli, &["app", "browser", "upgrade"])
         .env("REMUDA_INSTALL_DIR", install_dir)
         .output()
         .map_err(|error| error.to_string())?;
@@ -259,8 +259,8 @@ mod tests {
             r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-case "$1" in
-    upgrade)
+case "$*" in
+    'app browser upgrade')
         test "$REMUDA_INSTALL_DIR" = "$(pwd)"
         touch upgraded
         ;;

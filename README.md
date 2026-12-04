@@ -245,14 +245,54 @@ feel — resize behaviour, key handling under a real console host — is
 further out: it has never been drawn on a Windows console at all. The port and
 its evidence are in [`steps/010-windows.md`](steps/010-windows.md).
 
+### Install or update each component
+
+For a desktop that only browses a remote Remuda node, install the CLI with
+`REMUDA_INSTALL_COMPONENT=cli` and follow the Browser install command.
+
+```sh
+curl -fsSL https://warmblood-kr.github.io/remuda/install.sh | REMUDA_CHANNEL=nightly REMUDA_INSTALL_COMPONENT=cli sh
+remuda app browser install --channel nightly
+remuda browser --gui
+```
+
+```powershell
+$env:REMUDA_CHANNEL='nightly'; $env:REMUDA_INSTALL_COMPONENT='cli'; irm https://warmblood-kr.github.io/remuda/install.ps1 | iex
+remuda app browser install --channel nightly
+remuda browser --gui
+```
+
+Use `remuda app browser upgrade` or **Update Browser** in the Tray to update
+the macOS or Windows app. Use `remuda app browser rollback` to activate the
+previous installed app. The Browser follows its own release channel.
+
+To run sessions on this machine, install and start the node explicitly.
+
+```sh
+remuda daemon install
+remuda daemon start
+remuda daemon upgrade
+```
+
+The daemon and matching session host are installed together. An explicitly
+CLI-only install keeps its CLI-only update behavior under `remuda upgrade`.
+It can connect to an installed daemon after `remuda daemon start`. Butler
+still uses the `remuda mod` commands.
+
 ### Channels
 
 Two, in the shape rustup uses:
 
 | channel | built from | version string |
 |---|---|---|
-| `stable` (default) | a `vX.Y.Z` tag | `0.1.0` |
-| `nightly` | every commit on `main` | `0.1.0-nightly.20260910.abc1234` |
+| `stable` (default) | a `node-vX.Y.Z` or `browser-vX.Y.Z` tag on a commit in `main` | `0.1.0` |
+| `nightly` | changes to the component on `main` | `0.1.0-nightly.20260910120000.abc1234` |
+
+Node and Browser versions advance independently. A push to `main` filters
+changed paths. Node source and packaging changes trigger the Node workflow,
+and desktop GUI changes trigger the Browser workflow. For a shared change
+that also needs a new Browser build, run the Browser workflow manually from
+`main`. Browser reads `browser-latest.json` for its channels.
 
 Nightly installs read a versioned release tag from `latest.json`; those releases
 are immutable and the newest ten are retained. The rolling `nightly` release is
@@ -274,20 +314,12 @@ remuda upgrade                      # follow the channel you installed
 remuda upgrade --channel stable     # switch tracks
 ```
 
-`remuda upgrade` re-runs that same install script — one download-and-verify path
-rather than two — and lands the new binary by rename, so upgrading while a daemon
-is running does not disturb it.
+`remuda upgrade` uses the existing installer and retains the combined CLI and
+node upgrade for combined installs. Use `remuda doctor` to see the installed
+CLI and running daemon builds.
 
-⚠ **It does not disturb the daemon because it does not replace it.** A daemon
-outlives every client on purpose, so after an upgrade the new binary is talking to
-a daemon still running the old code, and the first request whose *shape* changed
-fails. Every command asks the daemon which build it is and prints one line when
-the answer is not its own — but a daemon started before that handshake existed
-cannot answer, so the client names the skew from its own side instead, on the
-request the old code could not read.
-
-On Unix, `remuda upgrade` then reloads the daemon into the new build, and
-`remuda reload` does the same by hand. The running daemon hands its socket and
+On Unix, a node upgrade reloads the running daemon into the installed daemon
+build, and `remuda reload` does the same by hand. The running daemon hands its socket and
 its host-backed sessions to the new build, and those sessions keep running.
 If anything goes wrong before the new daemon serves, the old one takes them
 back. A reload refuses, and changes nothing, when it would lose a session:

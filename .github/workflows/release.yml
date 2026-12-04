@@ -1,16 +1,14 @@
 name: release
 
-# Two channels, ONE workflow, because the thing that breaks an installer is two
-# build matrices drifting apart. `scripts/check-install.py` also asserts this
-# matrix matches the triples docs/install.sh offers.
+# Stable and nightly use one node matrix. `scripts/check-install.py` checks
+# that its targets match the installers. Desktops ship in browser-release.yml.
 #
-#   push a tag v1.2.3  →  release "v1.2.3", marked latest      (stable)
+#   push a tag node-v1.2.3  →  release "node-v1.2.3", marked latest (stable)
 #   push to main       →  immutable versioned prerelease plus a rolling
 #                         `nightly` alias for older installers
 #
 # The publish job writes the new version into docs/latest.json on main, which
-# GitHub Pages serves. `paths-ignore` is what stops that commit from starting
-# another nightly.
+# GitHub Pages serves. Only source and packaging inputs trigger a node build.
 #
 # ⚠ THERE IS NO `pull_request:` TRIGGER HERE, AND THERE MUST NEVER BE ONE.
 # The macOS build runs on a physical machine in the office (see that job). A
@@ -21,9 +19,17 @@ name: release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
-    paths-ignore:
-      - docs/latest.json
+    tags: ["node-v*"]
+    paths:
+      - '.github/workflows/release.yml'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'core/**'
+      - 'remuda/**'
+      - 'vendor/**'
+      - 'docs/install.sh'
+      - 'docs/install.ps1'
   workflow_dispatch:
 
 permissions:
@@ -45,6 +51,8 @@ jobs:
       targets: ${{ steps.v.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       - id: v
         # Derived, never hand-maintained. `dist::is_newer` sorts the prerelease
         # LEXICALLY, and a sha has no order — so the stamp is to the SECOND, not
@@ -52,7 +60,15 @@ jobs:
         run: |
           set -eu
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version="${GITHUB_REF_NAME#v}"
+            version="${GITHUB_REF_NAME#node-v}"
+            if ! [[ "$GITHUB_REF_NAME" =~ ^node-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Expected a stable node-vMAJOR.MINOR.PATCH tag"
+              exit 1
+            fi
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::The Node stable tag must point to a commit in main"
+              exit 1
+            }
             echo "tag=$GITHUB_REF_NAME"  >> "$GITHUB_OUTPUT"
             echo "channel=stable"        >> "$GITHUB_OUTPUT"
           else
@@ -106,12 +122,10 @@ jobs:
             os: macos-15
             bin: remuda
             host: remuda-session-host
-            gui: remuda-gui
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             bin: remuda.exe
             host: remuda-session-host.exe
-            gui: remuda-gui.exe
     runs-on: ${{ matrix.os }}
     # A self-hosted runner can be busy, offline, or simply not permitted to
     # serve this repository, and GitHub leaves such a job QUEUED rather than
@@ -162,7 +176,7 @@ jobs:
           REMUDA_BUILD: gha.${{ github.run_number }}.${{ github.run_attempt }}.${{ github.sha }}
         # The daemon starts the host from beside its own executable, so the two
         # ship as one pair from one build or not at all.
-        run: cargo build --release --bin remuda --bin remuda-session-host --target ${{ matrix.target }}
+        run: cargo build --release --locked --bin remuda --bin remuda-daemon --bin remuda-session-host --target ${{ matrix.target }}
 
       - name: the binary reports the version it was built with
         # A build-time env var that silently fails to reach the binary produces
@@ -177,36 +191,10 @@ jobs:
           got=$(./target/${{ matrix.target }}/release/${{ matrix.bin }} --version)
           [ "$got" = "remuda ${{ needs.plan.outputs.version }}+gha.${{ github.run_number }}.${{ github.run_attempt }}.${{ github.sha }}" ] \
             || { echo "::error::--version said '$got'"; exit 1; }
-
-      - name: locate Windows shader compiler
-        if: needs.plan.outputs.channel == 'nightly' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          if (!$fxc) { throw 'Windows SDK shader compiler fxc.exe was not found' }
-          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
-
-      - name: build and verify nightly Browser GUI
-        if: needs.plan.outputs.channel == 'nightly' && matrix.gui != ''
-        env:
-          REMUDA_VERSION: ${{ needs.plan.outputs.version }}
-          REMUDA_BUILD: gha.${{ github.run_number }}.${{ github.run_attempt }}.${{ github.sha }}
-        run: |
-          set -eu
-          target='${{ matrix.target }}'
-          gui='${{ matrix.gui }}'
-          output="target/$target/release"
-          cargo build --release --locked --manifest-path gui/Cargo.toml --target "$target" --target-dir "$PWD/target"
-          build="$REMUDA_VERSION+$REMUDA_BUILD"
-          got=$("$output/$gui" --internal-build-id)
-          [ "$got" = "$build" ] || { echo "::error::GUI build ID was '$got'"; exit 1; }
-          printf '%s\n' "$build" > "$output/remuda-gui.build"
-          if [ "$RUNNER_OS" = macOS ]; then
-            "$output/$gui" --internal-font-check
-            cargo build --release --locked -p remuda --features installer-probe-experimental --bin remuda-installer-probe --target "$target"
-            printf '%s\n' remuda-gui-archive-v1 > "$output/remuda-gui.contract"
-          fi
+          daemon="./target/${{ matrix.target }}/release/remuda-daemon"
+          if [ "$RUNNER_OS" = Windows ]; then daemon="$daemon.exe"; fi
+          [ "$("$daemon" --version)" = "$got" ]
+          [ "$(./target/${{ matrix.target }}/release/${{ matrix.host }} version)" = "${got#remuda }" ]
 
       - name: set up QEMU for Termux smoke
         if: matrix.target == 'aarch64-linux-android'
@@ -230,13 +218,9 @@ jobs:
           name="remuda-${{ needs.plan.outputs.version }}-${{ matrix.target }}"
           mkdir -p dist
           output="target/${{ matrix.target }}/release"
-          set -- ${{ matrix.bin }} ${{ matrix.host }}
-          if [ -f "$output/remuda-gui.build" ]; then
-            set -- "$@" '${{ matrix.gui }}' remuda-gui.build
-            if [ "$RUNNER_OS" = macOS ]; then
-              set -- "$@" remuda-gui.contract remuda-installer-probe
-            fi
-          fi
+          daemon=remuda-daemon
+          if [ "$RUNNER_OS" = Windows ]; then daemon="$daemon.exe"; fi
+          set -- ${{ matrix.bin }} "$daemon" ${{ matrix.host }}
           tar -czf "dist/$name.tar.gz" -C "$output" "$@"
           # A tarball missing either half of the pair is a release that fails
           # only later, on the opt-in host path, in a user's terminal.
@@ -272,7 +256,7 @@ jobs:
     # anywhere and only main or a tag publishes.
     if: |
       always() && needs.plan.result == 'success'
-      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/node-v'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -354,7 +338,7 @@ jobs:
               --title "nightly $VERSION" \
               --notes "Rolling build of main. Version \`$VERSION\`." dist/*
           else
-            gh release create "$TAG" --latest --title "$TAG" \
+            gh release create "$TAG" --verify-tag --latest --title "$TAG" \
               --generate-notes dist/*
           fi
 

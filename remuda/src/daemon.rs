@@ -12,6 +12,7 @@
 //! connection stops speaking the protocol and becomes a raw byte pipe, in both
 //! directions, until either end hangs up.
 
+pub mod executable;
 pub mod pending;
 #[cfg(unix)]
 pub mod reload;

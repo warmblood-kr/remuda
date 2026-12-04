@@ -65,6 +65,83 @@ mod macos {
             .join("remuda-gui")
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn independent_browser_install_upgrade_and_rollback_leave_node_state_alone() {
+        use sha2::{Digest, Sha256};
+
+        let scratch = Scratch::new("standalone-app");
+        scratch.install_cli();
+        let curl = scratch.0.join("curl");
+        std::fs::write(&curl, r#"#!/bin/sh
+for url do :; done
+case "$url" in
+    https://warmblood-kr.github.io/remuda/browser-latest.json) file=index ;;
+    https://github.com/warmblood-kr/remuda/releases/download/browser-*-nightly.*/remuda-browser-aarch64-apple-darwin|\
+    https://github.com/warmblood-kr/remuda/releases/download/browser-v0.8.1/remuda-browser-aarch64-apple-darwin) file=asset ;;
+    *) exit 2 ;;
+esac
+cat "$REMUDA_TEST_BROWSER_FIXTURE/$file"
+"#).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let publish = |channel: &str, version: &str, label: &str, corrupt: bool| {
+            let build = format!("{version}+fixture");
+            let bytes = format!("#!/bin/sh\nprintf '%s\\n' '{label}'\n");
+            let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+            let index = serde_json::json!({
+                "schema": 1,
+                (channel): {
+                    "aarch64-apple-darwin": {
+                        "version": version,
+                        "build": build,
+                        "sha256": digest,
+                    }
+                }
+            });
+            std::fs::write(scratch.0.join("index"), index.to_string()).unwrap();
+            std::fs::write(
+                scratch.0.join("asset"),
+                if corrupt { "bad" } else { &bytes },
+            )
+            .unwrap();
+        };
+        let command = |args: &[&str]| {
+            scratch
+                .command()
+                .env("PATH", format!("{}:/usr/bin:/bin", scratch.0.display()))
+                .env("REMUDA_TEST_BROWSER_FIXTURE", &scratch.0)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let run = |args: &[&str]| {
+            let result = command(args);
+            assert!(result.status.success(), "{result:?}");
+            String::from_utf8(result.stdout).unwrap()
+        };
+
+        publish("nightly", "0.1.0-nightly.1.a", "first", false);
+        run(&["app", "browser", "install", "--channel", "nightly"]);
+        assert_eq!(run(&["browser", "--gui"]), "first\n");
+        publish("nightly", "0.1.0-nightly.2.b", "second", false);
+        run(&["app", "browser", "upgrade"]);
+        assert_eq!(run(&["gui"]), "second\n");
+        publish("nightly", "0.1.0-nightly.3.c", "third", true);
+        let failure = command(&["app", "browser", "upgrade"]);
+        assert!(!failure.status.success(), "{failure:?}");
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains("checksum"),
+            "{failure:?}"
+        );
+        assert_eq!(run(&["gui"]), "second\n");
+        run(&["app", "browser", "rollback"]);
+        assert_eq!(run(&["gui"]), "first\n");
+        publish("stable", "0.8.1", "stable", false);
+        run(&["app", "browser", "upgrade", "--channel", "stable"]);
+        assert_eq!(run(&["gui"]), "stable\n");
+        scratch.assert_untouched();
+    }
+
     #[test]
     fn browser_launches_local_discovery_or_explicit_ssh_without_starting_a_daemon() {
         let scratch = Scratch::new("browser-entry");
@@ -251,6 +328,16 @@ mod macos {
             .file_type()
             .is_symlink());
         scratch.assert_untouched();
+
+        let corrupt = Scratch::new("manual-with-corrupt-store");
+        corrupt.install_cli();
+        std::fs::write(corrupt.0.join(".remuda-gui"), "not a directory").unwrap();
+        sibling(&corrupt, "#!/bin/sh\nexit 37\n");
+        assert_eq!(
+            corrupt.command().arg("gui").status().unwrap().code(),
+            Some(37)
+        );
+        corrupt.assert_untouched();
     }
     fn sibling(scratch: &Scratch, contents: &str) {
         let path = scratch.0.join("remuda-gui");

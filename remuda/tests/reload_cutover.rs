@@ -73,8 +73,16 @@ impl Daemon {
     /// `env` reaches the candidate too: it inherits the daemon's environment.
     fn spawn(root: &Root, hosted: bool, env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_remuda"));
+        command.args(["-s", "s", "daemon"]);
+        Self::spawn_command(root, hosted, env, command)
+    }
+    fn spawn_command(
+        root: &Root,
+        hosted: bool,
+        env: &[(&str, &str)],
+        mut command: Command,
+    ) -> Self {
         command
-            .args(["-s", "s", "daemon"])
             .env("REMUDA_RUNTIME_DIR", &root.0)
             .env("HOME", &root.0)
             .env("XDG_STATE_HOME", root.0.join("state"))
@@ -162,6 +170,52 @@ fn text(out: &Output) -> (String, String) {
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+#[test]
+fn dedicated_daemon_accepts_cli_requests_and_keeps_a_hosted_session_on_reload() {
+    let root = Root::new("dedicated");
+    let path = root.socket();
+    let binary = env!("CARGO_BIN_EXE_remuda-daemon");
+    let mut command = Command::new(binary);
+    command
+        .args(["--server", "s"])
+        .env("XDG_CONFIG_HOME", root.0.join("config"))
+        .env("XDG_DATA_HOME", root.0.join("data"));
+    let mut original = Daemon::spawn_command(&root, true, &[], command);
+    new_session(&path, "one");
+    wait_for(&path, "one", "$");
+    assert_eq!(
+        send_line(&path, "one", "echo DEDICATED-$((3*4))"),
+        Response::Ok
+    );
+    wait_for(&path, "one", "DEDICATED-12");
+    let listed = root.remuda(&["ls"]);
+    assert!(
+        listed.status.success() && text(&listed).0.contains("one"),
+        "{listed:?}"
+    );
+
+    let check = root.remuda(&["reload", "--check", "--binary", binary]);
+    assert!(
+        check.status.success() && text(&check).0.starts_with("ready:"),
+        "{check:?}"
+    );
+    assert_eq!(root.lock_pid(), original.0.id());
+
+    let reload = root.remuda(&["reload", "--binary", binary]);
+    assert!(
+        reload.status.success() && text(&reload).0.starts_with("reloaded:"),
+        "{reload:?}"
+    );
+    assert!(original.exited());
+    assert_ne!(root.lock_pid(), original.0.id());
+    wait_for(&path, "one", "DEDICATED-12");
+    assert_eq!(
+        send_line(&path, "one", "echo DEDICATED-$((5*5))"),
+        Response::Ok
+    );
+    wait_for(&path, "one", "DEDICATED-25");
 }
 
 #[test]
