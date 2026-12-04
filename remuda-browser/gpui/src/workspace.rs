@@ -291,8 +291,10 @@ impl LocalGui {
             cx,
             Duration::from_millis(150),
             |gui, window, cx| {
-                gui.tick(window, cx);
-                cx.notify();
+                let changed = gui.tick(window, cx);
+                if changed || !gui.platform.mobile || !gui.showing_conversation(window) {
+                    cx.notify();
+                }
             },
         ));
     }
@@ -841,11 +843,19 @@ impl LocalGui {
         }
     }
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
         if let Some(documents) = &self.documents {
-            let was_document = documents.read(cx).showing_document();
+            let before = documents.read(cx);
+            let was_document = before.showing_document();
+            let was_unseen = before.unseen_document();
             let opened_from_drive = documents.update(cx, |docs, cx| docs.tick(window, cx));
-            let became_document = !was_document && documents.read(cx).showing_document();
+            let after = documents.read(cx);
+            let showing_document = after.showing_document();
+            let became_document = !was_document && showing_document;
+            changed |= opened_from_drive
+                || was_document != showing_document
+                || was_unseen != after.unseen_document();
             if opened_from_drive {
                 self.close_sidebar_overlay(window, cx);
             }
@@ -856,13 +866,14 @@ impl LocalGui {
                 self.keep_latest_reply_visible();
             }
         }
-        self.drain();
+        let had_input = (self.live.is_some(), self.line_input.is_some());
+        changed |= self.drain();
         if self.live.is_some() && self.showing_conversation(window) {
             self.stop_terminal_for_conversation();
         }
-        self.tick_conversation(window, cx);
+        changed |= self.tick_conversation(window, cx);
         self.update_selected_node_status();
-        self.tick_catalog(Instant::now());
+        changed |= self.tick_catalog(Instant::now());
         let offline = self.selected_peer_offline();
         if self.live.is_some()
             && (offline
@@ -930,18 +941,22 @@ impl LocalGui {
         }
         if let Some(event) = self.live.as_ref().and_then(live_session::LiveSession::poll) {
             self.apply_live_event(event, window, cx);
+            changed = true;
         }
         let live_period = self
             .platform
             .composer
             .preview_period(self.live.is_some(), self.line_input.is_some());
-        if self.terminal.preview_due(
-            Instant::now(),
-            self.preview_refresh.active().is_some(),
-            live_period,
-        ) {
+        if !(self.platform.mobile && self.showing_conversation(window))
+            && self.terminal.preview_due(
+                Instant::now(),
+                self.preview_refresh.active().is_some(),
+                live_period,
+            )
+        {
             self.schedule_preview();
         }
+        changed || had_input != (self.live.is_some(), self.line_input.is_some())
     }
     fn apply_live_event(
         &mut self,
@@ -1025,13 +1040,15 @@ impl LocalGui {
         self.apply_catalog_effects(effects);
     }
 
-    fn tick_catalog(&mut self, now: Instant) {
+    fn tick_catalog(&mut self, now: Instant) -> bool {
         let effects = self.catalog.tick(
             &mut self.catalog_state,
             CatalogInterest::new(self.selection.as_ref(), &self.expanded_peers),
             now,
         );
+        let changed = !effects.is_empty();
         self.apply_catalog_effects(effects);
+        changed
     }
 
     fn apply_catalog_effects(&mut self, effects: Vec<CatalogEffect>) {
@@ -1211,12 +1228,14 @@ impl LocalGui {
         });
     }
 
-    fn drain(&mut self) {
+    fn drain(&mut self) -> bool {
+        let mut changed = false;
         while let Ok((ticket, selection, result)) = self.preview_results.try_recv() {
             if self.preview_refresh.complete(ticket) == Some(&selection)
                 && self.selection.as_ref() == Some(&selection)
                 && self.selection_current(&selection)
             {
+                changed = true;
                 match result {
                     Ok(body) => {
                         self.terminal.clear_preview_retry();
@@ -1264,7 +1283,9 @@ impl LocalGui {
             &mut self.catalog_state,
             CatalogInterest::new(self.selection.as_ref(), &self.expanded_peers),
         );
+        changed |= !effects.is_empty();
         self.apply_catalog_effects(effects);
+        changed
     }
 }
 #[cfg(not(target_os = "android"))]
