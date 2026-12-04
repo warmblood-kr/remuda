@@ -19,9 +19,9 @@ pub(crate) mod layout;
 mod node_operations;
 #[cfg(target_os = "ios")]
 mod pairing;
-mod phone;
 pub(crate) mod session;
 mod session_tree;
+mod sidebar;
 pub(crate) mod worker;
 
 use crate::connection::ssh::{BootstrapFailure, SshWorkspace};
@@ -71,6 +71,7 @@ gpui_kit::assets::icon_assets!(
         Folder,
         Keyboard,
         Maximize,
+        Menu,
         MessageSquare,
         Minimize,
         RefreshCw,
@@ -123,7 +124,8 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
-    phone: phone::PhoneNavigation,
+    sidebar: sidebar::SidebarNavigation,
+    sidebar_menu_focus: Option<gpui::FocusHandle>,
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
@@ -144,6 +146,8 @@ struct LocalGui {
     preview_failed: bool,
     preview_failure: Option<preview::Failure>,
     line_input: Option<line_input::LineInput>,
+    #[cfg(target_os = "ios")]
+    dictation: composer::dictation::Dictation,
     line_submission: remuda_core::workspace::line_submission::LineSubmission,
     clipboard_images: clipboard_image::ClipboardImages,
     line_history: HashMap<Selection, line_input::LineHistory>,
@@ -213,7 +217,8 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
-            phone: phone::PhoneNavigation::default(),
+            sidebar: sidebar::SidebarNavigation::default(),
+            sidebar_menu_focus: None,
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
@@ -234,6 +239,8 @@ impl LocalGui {
             preview_failed: false,
             preview_failure: None,
             line_input: None,
+            #[cfg(target_os = "ios")]
+            dictation: Default::default(),
             line_submission: Default::default(),
             clipboard_images: Default::default(),
             line_history: HashMap::new(),
@@ -334,7 +341,6 @@ impl LocalGui {
             }
             return;
         }
-        self.phone.close();
         self.conversation.archive_visible = false;
         if self.selection.as_ref() == Some(&s) {
             return;
@@ -367,6 +373,8 @@ impl LocalGui {
     }
 
     fn detach(&mut self) {
+        #[cfg(target_os = "ios")]
+        self.dictation.discard();
         self.line_input = None;
         self.line_submission = Default::default();
         if self.stop_input_transport() {
@@ -501,6 +509,12 @@ impl LocalGui {
     }
 
     fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.dictation.active() {
+            self.dictation.cancel(window, cx);
+            cx.notify();
+            return;
+        }
         if self
             .line_input
             .as_ref()
@@ -516,6 +530,10 @@ impl LocalGui {
     }
 
     fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.dictation.active() {
+            return;
+        }
         if !self.input_current() {
             cx.notify();
             return;
@@ -706,13 +724,16 @@ impl LocalGui {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(documents) = &self.documents {
             let was_document = documents.read(cx).showing_document();
-            documents.update(cx, |docs, cx| docs.tick(window, cx));
-            if !was_document && documents.read(cx).showing_document() {
-                if self.phone.compact(window) {
-                    self.phone.close();
-                } else if browser::Browser::wide(window) && self.showing_conversation(window) {
-                    self.keep_latest_reply_visible();
-                }
+            let opened_from_drive = documents.update(cx, |docs, cx| docs.tick(window, cx));
+            let became_document = !was_document && documents.read(cx).showing_document();
+            if opened_from_drive {
+                self.close_sidebar_overlay(window, cx);
+            }
+            if became_document
+                && browser::Browser::wide(window)
+                && self.showing_conversation(window)
+            {
+                self.keep_latest_reply_visible();
             }
         }
         self.drain();
@@ -739,6 +760,12 @@ impl LocalGui {
                 || docs.maximized() == Some(browser::Content::Document)
                 || (!browser::Browser::wide(window) && docs.showing_document())
         });
+        #[cfg(target_os = "ios")]
+        if reading_document || self.showing_conversation(window) {
+            self.dictation.keep_preview_and_stop(window, cx);
+        } else {
+            self.dictation.tick(window, cx);
+        }
         // Focusing a workspace control does not activate another pane.
         let navigating_controls = [
             &self.sidebar_tabs_focus,
@@ -2825,9 +2852,10 @@ mod tests {
     #[gpui::test]
     fn workspace_touch_profile_controls_composer_and_divider(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.set_reduce_motion(true);
             let platform = WorkspacePlatform::touch(|window| Bounds {
-                origin: gpui::point(px(0.), px(20.)),
-                size: gpui::size(window.viewport_size().width, px(200.)),
+                origin: gpui::point(px(14.), px(20.)),
+                size: gpui::size(window.viewport_size().width - px(28.), px(200.)),
             });
             let mut gui = LocalGui::with_platform(platform);
             gui.catalog_state.sessions.replace(vec![row("agent")]);
@@ -2853,8 +2881,21 @@ mod tests {
         assert!(cx.debug_bounds("line-composer").is_some());
         assert!(cx.debug_bounds("send-terminal-line").is_some());
         assert!(cx.debug_bounds("tree-find").is_none());
-        assert_eq!(cx.debug_bounds("session-sidebar").unwrap().top(), px(20.));
+        assert!(cx.debug_bounds("session-sidebar").is_none());
+        cx.simulate_resize(gpui::size(px(402.), px(874.)));
+        let toggle = cx.debug_bounds("session-drawer-toggle").unwrap();
+        assert!(toggle.left() >= px(14.) && toggle.top() >= px(20.));
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        let overlay = cx.debug_bounds("session-sidebar").unwrap();
+        assert_eq!(overlay.left(), px(14.));
+        assert_eq!(overlay.top(), px(20.));
+        assert_eq!(overlay.right(), px(388.));
+        let close = cx.debug_bounds("session-drawer-close").unwrap();
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
         cx.simulate_resize(gpui::size(px(1000.), px(620.)));
+        let toggle = cx.debug_bounds("session-drawer-toggle").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        assert_eq!(cx.debug_bounds("session-sidebar").unwrap().top(), px(20.));
         assert_eq!(
             cx.debug_bounds("sidebar-divider").unwrap().size.width,
             px(20.)

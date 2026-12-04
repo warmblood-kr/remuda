@@ -1,5 +1,6 @@
 //! Shared rendering and focus helpers for workspace and document views.
 use crate::theme::theme;
+pub(crate) mod editing;
 use gpui::{div, prelude::*, px, rgb, App, Context, Window};
 
 struct KitInitialized;

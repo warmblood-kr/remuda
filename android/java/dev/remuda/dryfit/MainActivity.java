@@ -20,6 +20,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,24 +32,31 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 import static dev.remuda.dryfit.WorkspaceStyle.*;
 
 public class MainActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private final Conversation conversation = new Conversation(this);
-    private final SessionDrawer sessions = new SessionDrawer(this, conversation::resume);
+    private WorkspaceSidebar sidebar;
+    private OnBackInvokedCallback workspaceBack;
+    private Runnable documentBack;
+    private Selection activeSelection;
+    private LinearLayout titleBar;
     private final ConcurrentHashMap<String, String> nodeLabels = new ConcurrentHashMap<>();
     private LinearLayout content;
     private LinearLayout chrome;
     private LinearLayout footer;
     private ScrollView scroll;
+    private DocumentWebView documentPreview;
     private View readingAnchor;
     private PairingStore store;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         store = new PairingStore(this);
+        sidebar = new WorkspaceSidebar(this);
         if (!openInvitation(getIntent())) startWorkspace();
     }
 
@@ -120,7 +129,10 @@ public class MainActivity extends Activity {
                 Arrays.fill(key, (byte) 0);
             }
             return catalog();
-        }, this::showSessions, () -> drawFailure(this::showPairing));
+        }, nodes -> {
+            sidebar.reset();
+            showSessions(nodes);
+        }, () -> drawFailure(this::showPairing));
     }
 
     JSONArray catalog() throws Exception {
@@ -145,34 +157,45 @@ public class MainActivity extends Activity {
                 });
     }
 
-    private void showSessions(JSONArray nodes) throws Exception {
-        screen("Sessions");
-        LinearLayout toolbar = actions();
-        action(toolbar, "Drive", false, () -> new DriveView(this).open(this::loadSessions));
-        iconAction(toolbar, "↻", "Refresh", this::loadSessions);
-        space(content, 9);
-        sessions.populate(content, nodes, null, conversation::resume);
-        action(actions(), "Pair another cluster", false, this::showPairing);
+    private void showSessions(JSONArray nodes) {
+        screen("Remuda");
+        sidebar.catalog(nodes);
+        workspaceMenu(null, conversation::resume, () -> () -> showSessions(nodes));
+        action("Choose a session", sidebar::show);
+        action("Pair another cluster", this::showPairing);
     }
 
-    void showTerminal(Selection selection) {
+    void showTerminal(Selection selection) { showTerminal(selection, "", 0); }
+
+    private void showTerminal(Selection selection, String draft, int scrollY) {
         run("Loading terminal…", () -> (JSONArray) command(new JSONObject()
                 .put("kind", "preview").put("target", selection.target())), rows -> {
-            sessionHeader(selection, () -> sessions.open(selection, () -> showTerminal(selection)),
-                    "Conversation", () -> conversation.resume(selection));
+            terminalHeader(selection);
             StringBuilder terminal = new StringBuilder();
             for (int i = 0; i < rows.length(); i++) terminal.append(rows.getString(i)).append('\n');
             TextView snapshot = label(terminal.toString());
             snapshot.setTypeface(Typeface.MONOSPACE);
             snapshot.setTextIsSelectable(true);
-            terminalComposer(selection);
-        }, () -> drawFailure(() -> sessionHeader(selection,
-                () -> sessions.open(selection, () -> showTerminal(selection)),
-                "Conversation", () -> conversation.resume(selection))));
+            EditText editor = terminalComposer(selection, draft);
+            workspaceMenu(selection, this::showTerminal, () -> {
+                String currentDraft = editor.getText().toString();
+                int offset = scrollPosition();
+                return () -> showTerminal(selection, currentDraft, offset);
+            });
+            restoreScroll(scrollY);
+        }, () -> drawFailure(() -> {
+            terminalHeader(selection);
+            EditText editor = terminalComposer(selection, draft);
+            workspaceMenu(selection, this::showTerminal, () -> {
+                String currentDraft = editor.getText().toString();
+                return () -> showTerminal(selection, currentDraft, scrollY);
+            });
+        }));
     }
 
-    private void terminalComposer(Selection selection) {
+    private EditText terminalComposer(Selection selection, String draft) {
         EditText editor = field(footer, "Terminal input");
+        editor.setText(draft);
         editor.setSingleLine(true);
         editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         editor.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -198,19 +221,38 @@ public class MainActivity extends Activity {
                 send.setEnabled(true);
             });
         });
+        return editor;
     }
 
-    void sessionHeader(Selection selection, Runnable sessions, String viewName, Runnable otherView) {
+    private void terminalHeader(Selection selection) {
         screen("Terminal", true);
         secondary(chrome, selection.label + " / " + selection.session);
-        LinearLayout tabs = actions(chrome);
-        action(tabs, "Sessions", false, sessions);
-        action(tabs, viewName, false, otherView);
+        action(actions(chrome), "Conversation", false, () -> conversation.resume(selection));
         space(content, 8);
     }
 
-    void openSessions(Selection selection) {
-        sessions.open(selection, () -> conversation.resume(selection));
+    void workspaceMenu(Selection selection, SessionDrawer.Pick pick, Supplier<Runnable> captureReturn) {
+        activeSelection = selection;
+        sidebar.renderMenu(titleBar, selection, pick, captureReturn);
+    }
+
+    void sidebarBackChanged(boolean open) {
+        if (Build.VERSION.SDK_INT < 33) return;
+        boolean enabled = open || documentBack != null;
+        if (enabled && workspaceBack == null) {
+            workspaceBack = this::onBackPressed;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, workspaceBack);
+        } else if (!enabled && workspaceBack != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(workspaceBack);
+            workspaceBack = null;
+        }
+    }
+
+    @Override public void onBackPressed() {
+        if (sidebar.back()) return;
+        if (documentBack != null) documentBack.run();
+        else super.onBackPressed();
     }
 
     Object command(JSONObject command) throws Exception {
@@ -310,11 +352,13 @@ public class MainActivity extends Activity {
         return field;
     }
 
-    void action(String title, Runnable listener) {
+    void action(String title, Runnable listener) { action(content, title, listener); }
+
+    void action(LinearLayout parent, String title, Runnable listener) {
         TextView control = button(this, title, false, listener);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.topMargin = dp(this, 6);
-        content.addView(control, size);
+        parent.addView(control, size);
     }
 
     LinearLayout actions() {
@@ -364,11 +408,40 @@ public class MainActivity extends Activity {
     LinearLayout chrome() { return chrome; }
     LinearLayout footer() { return footer; }
 
+    void documentScreen(String title, DocumentWebView preview, Runnable back, Runnable reopen) {
+        screen(title, true);
+        LinearLayout root = (LinearLayout) scroll.getParent();
+        int index = root.indexOfChild(scroll);
+        root.removeViewAt(index);
+        root.addView(preview, index, new LinearLayout.LayoutParams(-1, 0, 1f));
+        documentPreview = preview;
+        documentBack = back;
+        workspaceMenu(activeSelection, conversation::resume, () -> reopen);
+        preview.open();
+    }
+
+    private void closeDocument() {
+        documentBack = null;
+        if (documentPreview == null) return;
+        if (documentPreview.getParent() instanceof LinearLayout) {
+            ((LinearLayout) documentPreview.getParent()).removeView(documentPreview);
+        }
+        documentPreview.close();
+        documentPreview = null;
+    }
+
+    @Override protected void onDestroy() {
+        closeDocument();
+        sidebarBackChanged(false);
+        super.onDestroy();
+    }
+
     void screen(String title) {
         screen(title, false);
     }
 
     void screen(String title, boolean fixedThreadControls) {
+        closeDocument();
         View focused = getCurrentFocus();
         if (focused instanceof EditText) {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
@@ -401,22 +474,30 @@ public class MainActivity extends Activity {
             chrome = content;
             content.setPadding(pad, pad, pad, pad);
         }
-        if (Build.VERSION.SDK_INT >= 35) {
-            root.setOnApplyWindowInsetsListener((view, value) -> {
-                Insets bars = value.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                root.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return value;
-            });
-        }
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         if (fixedThreadControls) root.addView(footer, -1, -2);
-        setContentView(root);
+        SidebarHost shell = sidebar.host();
+        sidebar.body(root);
+        if (shell.getParent() == null) {
+            if (Build.VERSION.SDK_INT >= 35) {
+                shell.setOnApplyWindowInsetsListener((view, value) -> {
+                    Insets bars = value.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                    shell.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    return value;
+                });
+            }
+            setContentView(shell);
+        }
         styleSystemBars(getWindow());
         content.requestFocus();
+        titleBar = line(this);
+        chrome.addView(titleBar);
         TextView heading = text(this, title, 24, TEXT, true);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        chrome.addView(heading);
+        LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(0, -2, 1);
+        titleSize.setMarginStart(dp(this, 6));
+        titleBar.addView(heading, titleSize);
     }
 
     void styleSystemBars(Window window) {

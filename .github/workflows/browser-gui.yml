@@ -2,16 +2,13 @@ name: browser-gui
 
 on:
   pull_request:
-    paths: &browser_paths
+    paths:
       - '.github/workflows/browser-gui.yml'
       - 'gui/**'
       - 'core/**'
       - 'remuda/**'
       - 'vendor/**'
       - 'Cargo.*'
-  push:
-    branches: [main]
-    paths: *browser_paths
 
 concurrency:
   group: browser-gui-${{ github.event.pull_request.number || github.ref }}
@@ -22,7 +19,7 @@ jobs:
     name: Build Browser for ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    # Release packages are built and checked separately in release.yml.
+    # Release packages are built and checked separately in browser-release.yml.
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -57,7 +54,7 @@ jobs:
             gui -> target
           env-vars: GPUI_FXC_PATH
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Build Browser
         run: cargo build --locked --manifest-path gui/Cargo.toml
       - name: Verify Windows provider, Kit composer and scrollbar

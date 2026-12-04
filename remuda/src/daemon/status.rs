@@ -38,19 +38,10 @@ fn sample_loop(cache: &Mutex<Sample>, host_storage: impl Fn() -> (Option<bool>, 
     let mut system = System::new();
     let mut disks = Disks::new();
     let mount = system_mount();
-    let cli_path = std::env::current_exe().ok();
-    // Linux can append this suffix when the installed file was replaced
-    // before the first status request.
-    #[cfg(target_os = "linux")]
-    let cli_path = cli_path.map(|path| {
-        if let Some(original) = path
-            .to_str()
-            .and_then(|path| path.strip_suffix(" (deleted)"))
-        {
-            return PathBuf::from(original);
-        }
-        path
-    });
+    let cli_path = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .map(super::executable::cli_sibling);
     let mut cli_build = None;
     system.refresh_cpu_usage();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -101,8 +92,7 @@ fn sample_loop(cache: &Mutex<Sample>, host_storage: impl Fn() -> (Option<bool>, 
     }
 }
 
-// Probe the executable at the daemon's launch path, so an atomically replaced
-// CLI can report its own build while the old daemon is still running.
+// The CLI may have been replaced while the daemon kept running.
 fn installed_cli_version(path: &Path) -> Option<String> {
     let output = crate::platform::process::run_sync(
         vec![path.to_str()?.to_owned(), "--version".into()],

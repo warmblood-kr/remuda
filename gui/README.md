@@ -70,11 +70,17 @@ keeps the terminal selected and marks the document tab.
 
 Drive and Butler requests open documents in the same tab list. Opening the
 same URI selects its existing tab. Closing the active tab releases its
-resources and selects a neighboring tab when one remains. Markdown, PNG,
-JPEG, GIF (first frame), and WebP use the reader. HTML uses native WebView by
-default on macOS and Windows, including self-contained CSS and JavaScript.
-Select **Reader** for the static view. Relative resources use the document's
-VFS read authorization. Large images in the reader can be zoomed and scrolled.
+resources and selects a neighboring tab when one remains. macOS, Windows,
+iOS, and Android use their native WebViews to display HTML, Markdown, text,
+and supported images. HTML can use inline CSS and JavaScript and authorized
+relative Drive assets. Markdown supports GFM tables, footnotes, and task lists.
+Remuda also accepts a shorthand table with adjacent pipe-delimited rows of
+the same width, using the first row as the header.
+
+A Drive link opens in the workspace. Use **Open in browser** when the desktop
+or iOS workspace displays an external link. Android opens external links in
+the system browser after a tap. Each Drive read uses the current connection's
+existing permissions.
 
 ### Open a document from a session
 

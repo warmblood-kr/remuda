@@ -6,6 +6,9 @@ use gpui_kit::base::input::{
 use remuda::session::input::MAX_BATCH;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod dictation;
+
 const HISTORY_LIMIT: usize = 100;
 pub(crate) type LineHistory = Rc<RefCell<VecDeque<String>>>;
 

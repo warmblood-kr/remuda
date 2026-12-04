@@ -1,13 +1,9 @@
 package dev.remuda.dryfit;
 
-import android.app.Dialog;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -27,54 +23,14 @@ final class SessionDrawer {
     interface Pick { void session(Selection selection); }
 
     private final MainActivity activity;
-    private final Pick select;
     private final Set<String> expanded = new HashSet<>();
     private final Map<String, HealthSample> healthSamples = new HashMap<>();
 
-    SessionDrawer(MainActivity activity, Pick select) {
-        this.activity = activity;
-        this.select = select;
-    }
+    SessionDrawer(MainActivity activity) { this.activity = activity; }
 
-    void open(Selection current, Runnable returnToWorkspace) {
-        Dialog dialog = new Dialog(activity);
-        ScrollView scroll = new ScrollView(activity);
-        LinearLayout rows = column();
-        int padding = dip(14);
-        rows.setPadding(padding, padding, padding, padding);
-        rows.setBackgroundColor(CHROME);
-        scroll.setFillViewport(true);
-        scroll.addView(rows);
-        LinearLayout bar = line(activity);
-        rows.addView(bar);
-        bar.addView(text(activity, "Sessions", 22, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        bar.addView(iconButton(activity, "×", "Close", dialog::dismiss));
-        action(rows, "Drive", () -> {
-            dialog.dismiss();
-            new DriveView(activity).open(returnToWorkspace);
-        });
-        dialog.setContentView(scroll);
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            activity.styleSystemBars(window);
-            int available = activity.getResources().getDisplayMetrics().widthPixels;
-            window.setLayout(Math.min(dip(350), available * 86 / 100),
-                    WindowManager.LayoutParams.MATCH_PARENT);
-            window.setGravity(Gravity.START | Gravity.TOP);
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        }
-        TextView status = label(rows, "Loading sessions…");
-        activity.background(activity::catalog, nodes -> {
-            if (!dialog.isShowing()) return;
-            rows.removeView(status);
-            populate(rows, nodes, current, selection -> {
-                dialog.dismiss();
-                select.session(selection);
-            });
-        }, () -> {
-            if (dialog.isShowing()) status.setText("Cluster temporarily unavailable");
-        });
+    void reset() {
+        expanded.clear();
+        healthSamples.clear();
     }
 
     void populate(LinearLayout rows, JSONArray nodes, Selection current, Pick pick) throws JSONException {

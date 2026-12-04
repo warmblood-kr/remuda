@@ -4180,6 +4180,8 @@ fn restart_daemon(path: &Path, server: &str) -> Result<(), String> {
     }
     let exe =
         std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
+    let exe = crate::daemon::executable::companion_or_legacy(exe)
+        .map_err(|error| format!("cannot inspect installed daemon: {error}"))?;
     let mut command = std::process::Command::new(exe);
     command
         .args(["-s", server, "daemon"])

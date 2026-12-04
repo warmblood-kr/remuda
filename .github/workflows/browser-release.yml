@@ -1,0 +1,226 @@
+name: browser-release
+
+on:
+  push:
+    branches: [main]
+    tags: ["browser-v*"]
+    paths:
+      - '.github/workflows/browser-release.yml'
+      - 'scripts/browser-release-index.jq'
+      - 'gui/**'
+      - '!gui/ios/**'
+      - '!gui/README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
+      targets: ${{ steps.release.outputs.targets }}
+      channel: ${{ steps.release.outputs.channel }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+      - id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! [[ "$GITHUB_REF_NAME" =~ ^browser-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Expected a stable browser-vMAJOR.MINOR.PATCH tag"
+              exit 1
+            fi
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::The Browser stable tag must point to a commit in main"
+              exit 1
+            }
+            version="${GITHUB_REF_NAME#browser-v}"
+            tag="$GITHUB_REF_NAME"
+            channel=stable
+          else
+            base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' gui/Cargo.toml)
+            [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
+            tag="browser-$version"
+            channel=nightly
+          fi
+          targets=$(sed -n 's/^ *- target: \(.*\)$/\1/p' .github/workflows/browser-release.yml | xargs)
+          test -n "$targets"
+          {
+            printf 'version=%s\n' "$version"
+            printf 'build=gha.%s.%s.%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA"
+            printf 'targets=%s\n' "$targets"
+            printf 'channel=%s\n' "$channel"
+            printf 'tag=%s\n' "$tag"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            suffix: ''
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            suffix: .exe
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate Windows shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK shader compiler fxc.exe was not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: browser-release-${{ matrix.target }}
+          workspaces: gui -> target
+          env-vars: GPUI_FXC_PATH
+          cache-bin: false
+      - name: Build and verify the Browser executable
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.suffix }}
+          REMUDA_VERSION: ${{ needs.plan.outputs.version }}
+          REMUDA_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          cargo build --release --locked --manifest-path gui/Cargo.toml --bin remuda-gui --target "$TARGET"
+          executable="./gui/target/$TARGET/release/remuda-gui$SUFFIX"
+          got=$("$executable" --internal-build-id)
+          if [ "$got" != "$REMUDA_VERSION+$REMUDA_BUILD" ]; then
+            echo "::error::Browser build ID was '$got'"
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            "$executable" --internal-font-check
+          fi
+          mkdir browser-dist
+          cp "$executable" "browser-dist/remuda-browser-$TARGET$SUFFIX"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-release-${{ matrix.target }}
+          path: browser-dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/browser-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.version }}+${{ needs.plan.outputs.build }}
+      TARGETS: ${{ needs.plan.outputs.targets }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-release-*
+          merge-multiple: true
+          path: browser-dist
+      - name: Validate the asset matrix and publish the Browser release
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/browser-candidate.json"
+          printf '{}\n' > "$candidate"
+          assets=()
+          for target in $TARGETS; do
+            suffix=
+            if [[ "$target" == *-windows-* ]]; then suffix=.exe; fi
+            file="browser-dist/remuda-browser-$target$suffix"
+            if [ ! -s "$file" ]; then
+              echo "::error::missing nonempty Browser executable for $target"
+              exit 1
+            fi
+            assets+=("$file")
+            sha=$(sha256sum -- "$file")
+            jq --arg target "$target" --arg version "$VERSION" --arg build "$BUILD" \
+              --arg sha "${sha%% *}" '.[$target] = {version:$version, build:$build, sha256:$sha}' \
+              "$candidate" > "$candidate.next"
+            mv "$candidate.next" "$candidate"
+          done
+          if [ "$CHANNEL" = stable ]; then
+            release_flags=(--verify-tag --generate-notes)
+          else
+            release_flags=(--prerelease --target "$GITHUB_SHA" --notes "Standalone Remuda Browser executables.")
+          fi
+          gh release create "$TAG" --latest=false --title "Browser $CHANNEL $VERSION" \
+            "${release_flags[@]}" "${assets[@]}"
+          verify_public() {
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+            for file in "${assets[@]}"; do
+              curl --fail --silent --show-error --location --max-time 60 --range 0-0 \
+                --output /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/${file##*/}"
+            done
+          }
+          verify_public
+          # The existing node release gate also rechecks after GitHub propagation.
+          sleep 60
+          verify_public
+      - name: Advance the Browser index
+        shell: bash
+        run: |
+          set -euo pipefail
+          index=docs/browser-latest.json
+          candidate="$RUNNER_TEMP/browser-candidate.json"
+          next="$RUNNER_TEMP/browser-next.json"
+          index_rule="$RUNNER_TEMP/browser-release-index.jq"
+          cp scripts/browser-release-index.jq "$index_rule"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            if [ "$CHANNEL" = nightly ]; then
+              previous=$(jq -r '[.nightly[]?.build | split(".")[-1]] | unique | if length > 1 then error("mixed Browser builds") else .[0] // "" end' "$index")
+              if [ -n "$previous" ]; then
+                [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
+                if ! git merge-base --is-ancestor "$previous" "$GITHUB_SHA"; then
+                  echo "Browser index points to a commit outside this candidate's history"
+                  exit 0
+                fi
+              fi
+            fi
+            jq -e --arg channel "$CHANNEL" --arg version "$VERSION" --slurpfile candidate "$candidate" -f "$index_rule" "$index" > "$next"
+            if jq -e --slurpfile next "$next" '. == $next[0]' "$index" >/dev/null; then
+              echo "Browser index is already current or newer"
+              exit 0
+            fi
+            cp "$next" "$index"
+            git add "$index"
+            git commit -m "release: Browser $CHANNEL is now $VERSION"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Browser index push raced with another change (attempt $attempt)"
+          done
+          echo "::error::Could not advance the Browser index after three attempts"
+          exit 1

@@ -32,6 +32,10 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record speech to draft terminal input.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe speech into an editable Remuda draft.</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 	<key>UIApplicationSceneManifest</key>

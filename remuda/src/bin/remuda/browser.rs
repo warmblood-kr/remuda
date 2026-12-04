@@ -99,7 +99,9 @@ fn launch_gui(args: &[&str]) -> ExitCode {
     };
     let executable = match super::gui_managed::choose(&cli, remuda::dist::BUILD_VERSION) {
         Ok(Some(path)) => path,
-        Ok(None) => return super::fail("Remuda Browser GUI is missing from this installation. Install a nightly that includes the GUI."),
+        Ok(None) => {
+            return super::fail("Remuda Browser GUI is missing. Run `remuda app browser install`.")
+        }
         Err(error) => return super::fail(format!("cannot locate Remuda Browser: {error}")),
     };
     match Command::new(&executable).args(args).spawn() {

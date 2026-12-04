@@ -2,7 +2,7 @@
 
 use super::{action_button, inbox, theme, LocalGui, Message, Request, Selection};
 use gpui::{div, prelude::*, px, rgb, App, Context, Entity, Window};
-use gpui_kit::base::input::{Input, InputState};
+use gpui_kit::base::input::InputState;
 use remuda_core::workspace::inbox::InboxOp;
 
 use inbox::{GroupRecipient, RecipientRole};
@@ -204,7 +204,10 @@ impl LocalGui {
                         .on_click(cx.listener(|gui, _, window, _| {
                             gui.platform.request_keyboard(window);
                         }))
-                        .child(Input::new(subject)),
+                        .child(crate::widgets::editing::text_field(
+                            subject,
+                            self.platform.mobile,
+                        )),
                 )
             })
             .when(!matches!(composition.kind, Kind::ReplyAll(_)), |pane| {

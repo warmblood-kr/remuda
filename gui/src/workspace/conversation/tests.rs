@@ -468,8 +468,16 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     assert_eq!(message["text"], "확인했습니다");
 }
 
+fn advance_sidebar_motion(cx: &mut VisualTestContext, duration: Duration) {
+    let executor = cx.update(|_, app| app.background_executor().clone());
+    executor.advance_clock(duration);
+    cx.update(|window, app| window.draw(app).clear(app));
+}
+
 #[gpui::test]
-fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppContext) {
+fn edge_swipe_tracks_progress_and_only_commits_when_released(cx: &mut TestAppContext) {
+    use gpui::{BackGestureEvent, BackGesturePhase};
+
     let (_, cx) = cx.add_window_view(|window, cx| {
         let mut gui = gui_for(
             window,
@@ -485,16 +493,169 @@ fn paired_phone_geometry_keeps_the_tablet_terminal_default(cx: &mut TestAppConte
                 remote_leader: None,
             },
         );
-        gui.phone = crate::workspace::phone::PhoneNavigation::paired();
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    let content = cx.debug_bounds("session-pane");
+    let swipe = |cx: &mut VisualTestContext, phase, progress| {
+        cx.simulate_event(BackGestureEvent {
+            phase,
+            start_position: gpui::point(px(2.), px(180.)),
+            progress,
+        });
+        advance_sidebar_motion(cx, Duration::ZERO);
+    };
+
+    swipe(cx, BackGesturePhase::Started, 0.);
+    swipe(cx, BackGesturePhase::Progressed, 0.4);
+    let partial = cx
+        .debug_bounds("session-sidebar")
+        .expect("visible, moving sidebar");
+    assert!(partial.left() < px(0.) && partial.right() > px(0.));
+    assert_eq!(cx.debug_bounds("session-pane"), content);
+    swipe(cx, BackGesturePhase::Cancelled, 0.4);
+    assert_eq!(cx.debug_bounds("session-sidebar"), Some(partial));
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+
+    swipe(cx, BackGesturePhase::Started, 0.);
+    swipe(cx, BackGesturePhase::Progressed, 0.7);
+    swipe(cx, BackGesturePhase::Committed, 0.7);
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert_eq!(cx.debug_bounds("session-sidebar").unwrap().left(), px(0.));
+    assert_eq!(cx.debug_bounds("session-pane"), content);
+
+    let grip = cx.debug_bounds("sidebar-dismiss-grip").unwrap().center();
+    let drag = |cx: &mut VisualTestContext, id, phase, x, y| {
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(id),
+            phase,
+            position: grip + gpui::point(px(x), px(y)),
+            ..Default::default()
+        });
+        advance_sidebar_motion(cx, Duration::ZERO);
+    };
+    drag(cx, 1, gpui::TouchPhase::Started, 0., 0.);
+    drag(cx, 1, gpui::TouchPhase::Moved, -20., 100.);
+    drag(cx, 1, gpui::TouchPhase::Ended, -20., 140.);
+    assert_eq!(cx.debug_bounds("session-sidebar").unwrap().left(), px(0.));
+
+    drag(cx, 2, gpui::TouchPhase::Started, 0., 0.);
+    drag(cx, 2, gpui::TouchPhase::Moved, -145., 0.);
+    assert_eq!(
+        cx.debug_bounds("session-sidebar").unwrap().left(),
+        px(-145.)
+    );
+    drag(cx, 2, gpui::TouchPhase::Ended, -145., 0.);
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert_eq!(cx.debug_bounds("session-pane"), content);
+
+    cx.simulate_resize(gpui::size(px(1080.), px(780.)));
+    let undocked_content = cx.debug_bounds("session-pane");
+    swipe(cx, BackGesturePhase::Started, 0.);
+    swipe(cx, BackGesturePhase::Progressed, 0.12);
+    let partial = cx
+        .debug_bounds("session-sidebar")
+        .expect("moving tablet sidebar");
+    assert!(partial.left() < px(0.) && partial.right() > px(0.));
+    assert_eq!(cx.debug_bounds("session-pane"), undocked_content);
+    assert!(cx.debug_bounds("sidebar-divider").is_none());
+    swipe(cx, BackGesturePhase::Committed, 0.2);
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("sidebar-divider").is_some());
+    let docked_content = cx.debug_bounds("session-pane");
+    assert_ne!(docked_content, undocked_content);
+
+    let grip = cx.debug_bounds("sidebar-dismiss-grip").unwrap().center();
+    for (phase, offset) in [
+        (gpui::TouchPhase::Started, 0.),
+        (gpui::TouchPhase::Moved, -140.),
+        (gpui::TouchPhase::Ended, -140.),
+    ] {
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(3),
+            phase,
+            position: grip + gpui::point(px(offset), px(0.)),
+            ..Default::default()
+        });
+        advance_sidebar_motion(cx, Duration::ZERO);
+        assert_eq!(cx.debug_bounds("session-pane"), docked_content);
+    }
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert_eq!(cx.debug_bounds("session-pane"), undocked_content);
+}
+
+#[gpui::test]
+fn mobile_sidebar_starts_closed_and_keeps_the_tablet_terminal_default(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
         gui
     });
     cx.simulate_resize(gpui::size(px(1080.), px(780.)));
-    assert!(cx.debug_bounds("session-drawer-toggle").is_none());
-    assert!(cx.debug_bounds("preview").is_some());
-    cx.simulate_resize(gpui::size(px(874.), px(402.)));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
     assert!(cx.debug_bounds("session-drawer-toggle").is_some());
+    assert!(cx.debug_bounds("preview").is_some());
+    view.update_in(cx, |gui, window, app| {
+        gui.sidebar_menu_focus.as_ref().unwrap().focus(window, app);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert!(cx.debug_bounds("sidebar-divider").is_none());
+    let opening_content = cx.debug_bounds("session-pane");
+    advance_sidebar_motion(cx, Duration::from_millis(90));
+    assert_eq!(cx.debug_bounds("session-pane"), opening_content);
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("sidebar-divider").is_some());
+
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    let sidebar = cx.debug_bounds("session-sidebar").unwrap();
+    assert_eq!(sidebar.size.width, px(402.));
+    assert!(cx.debug_bounds("sidebar-divider").is_none());
+    let content = cx.debug_bounds("session-pane").unwrap();
+    click(cx, "session-drawer-close");
+    advance_sidebar_motion(cx, Duration::from_millis(500));
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert_eq!(cx.debug_bounds("session-pane"), Some(content));
     assert!(cx.debug_bounds("preview").is_none());
     assert!(cx.debug_bounds("conversation-pane").is_some());
+    cx.update(|_, app| app.set_reduce_motion(true));
+    click(cx, "session-drawer-toggle");
+    assert_eq!(cx.debug_bounds("session-sidebar").unwrap().left(), px(0.));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    assert_eq!(cx.debug_bounds("session-pane"), Some(content));
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.selection.as_ref().unwrap().name, "worker");
+        assert_eq!(
+            gui.line_input.as_ref().unwrap().bytes(app).unwrap(),
+            b"terminal draft\r"
+        );
+    });
 }
 
 /// The inbox connection is a stand-in. VFS reading and the shared Browser are real.
@@ -506,7 +667,6 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         workspace::{
             catalog::{DisconnectedCatalog, PeerSessions},
             node_operations::{NodeOperations, NodeTarget},
-            phone::PhoneNavigation,
             Peer,
         },
     };
@@ -586,7 +746,6 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
             size: window.viewport_size(),
         }));
         gui.catalog = Box::new(DisconnectedCatalog);
-        gui.phone = PhoneNavigation::paired();
         gui.node_operations = Some(Arc::new(NodeSample));
         gui.conversation = WorkspaceConversation::with_inbox(PhoneInbox(Arc::clone(&requests)));
         let focus = cx.focus_handle();
@@ -629,7 +788,8 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         gui
     });
     cx.simulate_resize(gpui::size(px(402.), px(874.)));
-    assert!(cx.debug_bounds("session-sidebar").is_some());
+    assert!(cx.debug_bounds("session-sidebar").is_none());
+    click(cx, "session-drawer-toggle");
     click(cx, "node-peer-0");
     assert!(cx.debug_bounds("session-sidebar").is_none());
     assert!(cx.debug_bounds("selected-node-status").is_some());

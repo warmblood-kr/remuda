@@ -6,7 +6,7 @@ use gpui::{
     Render, ScrollEvent, ScrollSource, StatefulInteractiveElement, Styled, Subscription,
     TextInputAction, TouchPhase, Window, WindowBounds, WindowOptions,
 };
-use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState};
 use remuda::{
     cluster::join_line::validate_endpoint,
     net::{
@@ -930,7 +930,7 @@ fn paired_browser(
     let mut catalog = PairedCatalog::new(connection.clone(), Instant::now());
     let initial = catalog.observe(nodes);
     let mut gui = LocalGui::with_components(
-        crate::platform::WorkspacePlatform::current().edge_to_edge(),
+        crate::platform::WorkspacePlatform::current().without_keyboard_inset(),
         WorkspaceTerminal::paired(connection.clone()),
         Box::new(catalog),
         Some(Arc::new(connection.clone())),
@@ -938,7 +938,6 @@ fn paired_browser(
     gui.conversation = super::conversation::WorkspaceConversation::with_inbox(
         super::conversation::inbox::PairedInbox(connection.clone()),
     );
-    gui.phone = super::phone::PhoneNavigation::paired();
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =
@@ -975,7 +974,7 @@ fn input_field(id: &'static str, state: &Entity<InputState>) -> impl IntoElement
             input.update(cx, |state, cx| state.focus(window, cx));
             window.request_virtual_keyboard();
         })
-        .child(Input::new(state))
+        .child(crate::widgets::editing::text_field(state, true))
 }
 
 fn control(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {

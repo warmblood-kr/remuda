@@ -166,8 +166,10 @@ final class Conversation {
         activity.secondary(activity.chrome(), selection.label + " / " + selection.session);
         LinearLayout bar = activity.actions(activity.chrome());
         activity.action(bar, "Topics", false, () -> open(selection));
-        activity.action(bar, "Sessions", false, () -> rememberThread(selection,
-                () -> activity.openSessions(selection)));
+        activity.workspaceMenu(selection, this::resume, () -> {
+            state.threadOffset = activity.scrollPosition();
+            return () -> resume(selection);
+        });
         activity.action(bar, "Terminal", false, () -> rememberThread(selection,
                 () -> activity.showTerminal(selection)));
         Cursor cursor = state.threadCursor;
@@ -361,7 +363,7 @@ final class Conversation {
                 state.composing = false;
                 resume(selection);
             });
-            activity.action(bar, "Sessions", false, () -> activity.openSessions(selection));
+            activity.workspaceMenu(selection, this::resume, () -> () -> resume(selection));
             controls = activity.content();
             space(controls, 12);
         }
@@ -456,7 +458,10 @@ final class Conversation {
         activity.screen("Topics");
         activity.secondary(selection.label + " / " + selection.session);
         LinearLayout toolbar = activity.actions();
-        activity.action(toolbar, "Sessions", false, () -> leave(selection, () -> activity.openSessions(selection)));
+        activity.workspaceMenu(selection, this::resume, () -> {
+            reading(selection).offset = activity.scrollPosition();
+            return () -> resume(selection);
+        });
         activity.action(toolbar, "Terminal", false, () -> leave(selection, () -> activity.showTerminal(selection)));
         return toolbar;
     }
