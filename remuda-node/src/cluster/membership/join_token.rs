@@ -1163,6 +1163,7 @@ mod tests {
         assert!(!reopened.client_is_paired(&[8; 32]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn owner_invitation_is_single_use_and_bound_to_one_device() {
         let directory = TestDirectory::new();
