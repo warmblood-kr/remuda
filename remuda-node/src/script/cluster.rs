@@ -311,6 +311,12 @@ pub fn rows(snapshot: &ClusterSnapshot) -> Vec<NodeRow> {
 pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
     let cluster_table = lua.create_table()?;
     cluster_table.set(
+        "owner_mailbox_id",
+        lua.create_function(|_, ()| {
+            cluster::operator::inbox::owner_mailbox_id().map_err(mlua::Error::external)
+        })?,
+    )?;
+    cluster_table.set(
         "nodes",
         lua.create_function(|lua, ()| -> mlua::Result<(Value, Option<String>)> {
             let snapshot = match cluster::membership::nodes::snapshot() {

@@ -1,4 +1,4 @@
-//! Access a paired operator's mailbox through an explicitly trusted relay.
+//! Access the owner's mailbox from paired devices and trusted relays.
 
 use crate::cluster::{
     encoding::fingerprint,
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{self, Read},
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -19,6 +20,7 @@ use std::{
 pub(in crate::cluster) const CLIENT: &[u8] = b"remuda-operator-inbox-v1\n";
 pub(in crate::cluster) const RELAY: &[u8] = b"remuda-operator-inbox-relay-v1\n";
 const TIMEOUT: Duration = Duration::from_secs(3);
+const MAILBOX_FILE: &str = "browser-owner-mailbox";
 // Relay JSON adds an authenticated SHA-256 fingerprint with 43 unpadded
 // Base64 characters, plus its wrapper and a longer protocol prefix.
 const RELAY_ENVELOPE_BYTES: usize = RELAY.len() + br#"{"device":"SHA256:","request":}"#.len() + 43;
@@ -149,6 +151,85 @@ impl Home {
         }
         Ok(reply)
     }
+
+    pub(in crate::cluster) fn reply_to_owner(&self, payload: &[u8]) -> io::Result<PairedReply> {
+        let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
+        let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
+        if request.home != local.node_fp {
+            return Err(denied());
+        }
+        let mailbox = match std::env::var("REMUDA_BUTLER_OPERATOR_MAILBOX_ID") {
+            Ok(id) if valid_mailbox_id(&id) => id,
+            Ok(_) => return Err(io::Error::other("invalid configured operator mailbox ID")),
+            Err(std::env::VarError::NotPresent) => owner_mailbox_id()?.ok_or_else(denied)?,
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        let dispatch = self
+            .0
+            .as_ref()
+            .ok_or_else(|| io::Error::other("workspace inbox is unavailable"))?;
+        let reply = dispatch(request.operation, mailbox, request.request_id)
+            .map(Response::Value)
+            .unwrap_or_else(Response::error);
+        Ok(PairedReply::Outcome(reply))
+    }
+}
+
+fn mailbox_path() -> io::Result<PathBuf> {
+    Ok(storage::cluster_state_dir()?
+        .join("cluster")
+        .join(MAILBOX_FILE))
+}
+
+pub(crate) fn owner_mailbox_id() -> io::Result<Option<String>> {
+    match read_mailbox_id(&mailbox_path()?) {
+        Ok(id) => Ok(Some(id)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(in crate::cluster) fn provision_owner_mailbox(directory: &Path) -> io::Result<()> {
+    let _lock = storage::StateLock::acquire(directory)?;
+    let path = directory.join(MAILBOX_FILE);
+    match read_mailbox_id(&path) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut bytes = [0u8; 16];
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis();
+    bytes[..6].copy_from_slice(&timestamp.to_be_bytes()[10..]);
+    getrandom::fill(&mut bytes[6..]).map_err(|error| io::Error::other(error.to_string()))?;
+    let value = u128::from_be_bytes(bytes);
+    let alphabet = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let id: Vec<u8> = (0..26)
+        .rev()
+        .map(|digit| alphabet[((value >> (digit * 5)) & 31) as usize])
+        .collect();
+    storage::atomic_write(&path, &id)
+}
+
+fn read_mailbox_id(path: &Path) -> io::Result<String> {
+    storage::check_existing_private_file(path)?;
+    let file = std::fs::File::open(path)?;
+    storage::check_private_file(&file, "browser owner mailbox", path)?;
+    let mut id = String::new();
+    file.take(27).read_to_string(&mut id)?;
+    if !valid_mailbox_id(&id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid browser owner mailbox ID",
+        ));
+    }
+    Ok(id)
+}
+
+fn valid_mailbox_id(id: &str) -> bool {
+    crate::cluster::inbox::is_id(id) && id.as_bytes()[0] <= b'7'
 }
 
 pub(in crate::cluster) fn route(

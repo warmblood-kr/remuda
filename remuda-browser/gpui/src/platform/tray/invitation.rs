@@ -66,7 +66,7 @@ pub(super) fn open() {
 
 fn mint() -> io::Result<Invitation> {
     let cli = super::installed_cli()?;
-    let output = super::cli_command(&cli, &["cluster", "invite", "--client"]).output()?;
+    let output = super::cli_command(&cli, &["cluster", "invite", "--owner"]).output()?;
     if !output.status.success() {
         return Err(io::Error::other(
             "Could not create a Browser invitation. Check that the cluster is initialized and the listener is reachable.",
@@ -170,7 +170,7 @@ impl Render for InviteWindow {
                     .child("Scan with your phone or tablet camera and compare the fingerprints.")
                     .child(div().text_xs().child(invitation.fingerprint.clone()))
                     .child(div().text_sm().text_color(rgb(colors.muted)).child(
-                        "Read and send terminal input · Single use · Expires after 10 minutes",
+                        "Read/write Terminal and Conversation · Single use · Expires after 10 minutes",
                     ));
             }
             Stage::Failed(error) => {

@@ -22,6 +22,8 @@ const MAX_OUTSTANDING_TOKENS: usize = 16;
 const MAX_TOKEN_FILE_SIZE: usize = 8 * 1024;
 const JOIN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const TERMINAL_INPUT_GRANT: u8 = 1;
+const OWNER_WORKSPACE_GRANT: u8 = 2;
+const REVOKED_OWNER: u8 = 3;
 const NOISE_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_SHA256";
 const MAX_OPERATOR_ENROLLMENT_SIZE: u64 = 512;
 const OPERATOR_RENEWAL_AGE_SECONDS: u64 = MAX_OPERATOR_READ_LEASE_SECONDS / 2;
@@ -111,6 +113,11 @@ impl JoinTokenStore {
         self.mint_with_hash(client_terminal_token_hash)
     }
 
+    pub(crate) fn mint_owner(&self) -> io::Result<MintedJoinToken> {
+        crate::cluster::operator::inbox::provision_owner_mailbox(&self.directory)?;
+        self.mint_with_hash(owner_token_hash)
+    }
+
     /// Mint a single-use operator invitation bound to the selected standby.
     pub fn mint_operator(&self, standby_fingerprint: &str) -> io::Result<MintedJoinToken> {
         validate_standby_fingerprint(standby_fingerprint)?;
@@ -197,30 +204,55 @@ impl JoinTokenStore {
                 "invalid client public key",
             ));
         }
-        let terminal = self.consume_client_with(token, || {
-            let mut grant = peer_key.to_vec();
-            grant.push(TERMINAL_INPUT_GRANT);
-            storage::atomic_write(&self.client_path(peer_key)?, &grant)
+        let owner = self.consume_hash(owner_token_hash(token)?, || {
+            self.write_client_grant(peer_key, Some(OWNER_WORKSPACE_GRANT))
         });
+        let terminal = match owner {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => self
+                .consume_client_with(token, || {
+                    self.write_client_grant(peer_key, Some(TERMINAL_INPUT_GRANT))
+                }),
+            result => return result,
+        };
         match terminal {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                self.consume_hash(client_token_hash(token)?, || {
-                    if self.client_may_send_terminal_input(peer_key) {
-                        return Ok(());
-                    }
-                    storage::atomic_write(&self.client_path(peer_key)?, peer_key)
-                })
-            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => self
+                .consume_hash(client_token_hash(token)?, || {
+                    self.write_client_grant(peer_key, None)
+                }),
             result => result,
         }
     }
 
     pub(crate) fn client_is_paired(&self, peer_key: &[u8]) -> bool {
-        self.client_terminal_grant(peer_key).is_some()
+        matches!(
+            self.client_grant(peer_key),
+            Some(0 | TERMINAL_INPUT_GRANT | OWNER_WORKSPACE_GRANT)
+        )
     }
 
     pub(crate) fn client_may_send_terminal_input(&self, peer_key: &[u8]) -> bool {
-        self.client_terminal_grant(peer_key) == Some(true)
+        matches!(
+            self.client_grant(peer_key),
+            Some(TERMINAL_INPUT_GRANT | OWNER_WORKSPACE_GRANT)
+        )
+    }
+
+    pub(in crate::cluster) fn client_owns_workspace(&self, peer_key: &[u8]) -> bool {
+        self.client_grant(peer_key) == Some(OWNER_WORKSPACE_GRANT)
+    }
+
+    pub(in crate::cluster) fn revoke_owner(&self, peer_key: &[u8]) -> io::Result<bool> {
+        let _guard = storage::StateLock::acquire(&self.directory)?;
+        match self.client_grant(peer_key) {
+            Some(REVOKED_OWNER) => Ok(true),
+            Some(OWNER_WORKSPACE_GRANT) => {
+                let mut record = peer_key.to_vec();
+                record.push(REVOKED_OWNER);
+                storage::atomic_write(&self.client_path(peer_key)?, &record)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Enroll an authenticated client for operator read access. This does not
@@ -424,7 +456,23 @@ impl JoinTokenStore {
         Ok(self.client_path(peer_key)?.with_extension("operator"))
     }
 
-    fn client_terminal_grant(&self, peer_key: &[u8]) -> Option<bool> {
+    fn write_client_grant(&self, peer_key: &[u8], permission: Option<u8>) -> io::Result<()> {
+        let previous = self.client_grant(peer_key).unwrap_or_default();
+        if previous == REVOKED_OWNER {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "owner device was revoked",
+            ));
+        }
+        if previous > permission.unwrap_or_default() {
+            return Ok(());
+        }
+        let mut record = peer_key.to_vec();
+        record.extend(permission);
+        storage::atomic_write(&self.client_path(peer_key)?, &record)
+    }
+
+    fn client_grant(&self, peer_key: &[u8]) -> Option<u8> {
         let key = self
             .client_path(peer_key)
             .and_then(|path| {
@@ -438,8 +486,10 @@ impl JoinTokenStore {
             return None;
         }
         match &key[32..] {
-            [] => Some(false),
-            [TERMINAL_INPUT_GRANT] => Some(true),
+            [] => Some(0),
+            [permission @ (TERMINAL_INPUT_GRANT | OWNER_WORKSPACE_GRANT | REVOKED_OWNER)] => {
+                Some(*permission)
+            }
             _ => None,
         }
     }
@@ -731,6 +781,11 @@ fn client_token_hash(token: &str) -> io::Result<String> {
 fn client_terminal_token_hash(token: &str) -> io::Result<String> {
     let digest = token_hash(token)?;
     hash_bytes(format!("remuda-client-terminal-invite-v1:{digest}").as_bytes())
+}
+
+fn owner_token_hash(token: &str) -> io::Result<String> {
+    let digest = token_hash(token)?;
+    hash_bytes(format!("remuda-owner-workspace-invite-v1:{digest}").as_bytes())
 }
 
 fn operator_token_hash(
@@ -1085,6 +1140,56 @@ mod tests {
         assert!(store.pair_client(&new.token, &[8; 32]).is_err());
         std::fs::remove_file(store.client_path(&peer).unwrap()).unwrap();
         assert!(!store.client_may_send_terminal_input(&peer));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn previous_tray_enrollment_is_recognized_without_redeeming_again() {
+        let directory = TestDirectory::new();
+        crate::cluster::identity::init_identity_at(&directory.0).unwrap();
+        let clock = Arc::new(ManualWallClock::new(100));
+        let store = JoinTokenStore::open_at(&directory.0, clock.clone()).unwrap();
+        let device = [7; 32];
+        let mut existing_grant = device.to_vec();
+        // Workspace enrollments written by the earlier local Node end in byte 2.
+        existing_grant.push(2);
+        storage::atomic_write(&store.client_path(&device).unwrap(), &existing_grant).unwrap();
+        drop(store);
+
+        let reopened = JoinTokenStore::open_at(&directory.0, clock).unwrap();
+        assert!(reopened.client_is_paired(&device));
+        assert!(reopened.client_may_send_terminal_input(&device));
+        assert!(reopened.client_owns_workspace(&device));
+        assert!(!reopened.client_is_paired(&[8; 32]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_invitation_is_single_use_and_bound_to_one_device() {
+        let directory = TestDirectory::new();
+        crate::cluster::identity::init_identity_at(&directory.0).unwrap();
+        let store =
+            JoinTokenStore::open_at(&directory.0, Arc::new(ManualWallClock::new(100))).unwrap();
+        let owner = store.mint_owner().unwrap();
+        let device = [7; 32];
+        let other = [8; 32];
+
+        assert!(store.verify_and_consume(&owner.token).is_err());
+        store.pair_client(&owner.token, &device).unwrap();
+        assert!(store.client_owns_workspace(&device));
+        assert!(store.client_may_send_terminal_input(&device));
+        assert!(store.pair_client(&owner.token, &other).is_err());
+        assert!(!store.client_owns_workspace(&other));
+
+        let ordinary = store.mint_client().unwrap();
+        store.pair_client(&ordinary.token, &device).unwrap();
+        assert!(store.client_owns_workspace(&device));
+        assert!(store.revoke_owner(&device).unwrap());
+        let fresh = store.mint_owner().unwrap();
+        assert!(store.pair_client(&fresh.token, &device).is_err());
+        assert!(!store.client_is_paired(&device));
+        store.pair_client(&fresh.token, &other).unwrap();
+        assert!(store.client_owns_workspace(&other));
     }
 
     static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
