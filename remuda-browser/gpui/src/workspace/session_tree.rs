@@ -136,14 +136,20 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 }
 
 impl LocalGui {
-    pub(super) fn close_sidebar_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_sidebar_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let placement =
             SidebarPlacement::for_width(f32::from(self.platform.viewport(window).size.width));
         if placement != SidebarPlacement::Docked
             && self.sidebar.visible(placement, self.platform.mobile)
         {
             self.set_sidebar_open(false, window, cx);
+            return true;
         }
+        false
     }
 
     pub(super) fn set_sidebar_open(
@@ -1270,17 +1276,18 @@ impl Render for LocalGui {
             .clone();
         let showing_conversation = self.showing_conversation(window);
         let showing_archive = self.conversation.archive_visible;
-        let keyboard_inset = self.platform.editor_keyboard_inset(window, visible);
         let conversation_available = self.conversation.supports(self.selection.as_ref());
-        let session_mode =
-            (!showing_archive && conversation_available && (workspace_wide || docs.is_none()))
-                .then(|| {
-                    self.conversation
-                        .controls
-                        .get_or_insert_with(|| cx.focus_handle())
-                        .clone()
-                });
-        let content_tabs = docs.as_ref().filter(|_| !workspace_wide).map(|docs| {
+        let header_docs = docs
+            .as_ref()
+            .filter(|_| !workspace_wide || self.platform.mobile);
+        let session_mode = (!showing_archive && conversation_available && header_docs.is_none())
+            .then(|| {
+                self.conversation
+                    .controls
+                    .get_or_insert_with(|| cx.focus_handle())
+                    .clone()
+            });
+        let content_tabs = header_docs.map(|docs| {
             let unread = docs.read(cx).unseen_document();
             div().flex().gap_2().px_3().py_1().child(
                 Tabs::new("local-content-tabs")
@@ -1371,10 +1378,10 @@ impl Render for LocalGui {
                 div()
                     .id("workspace-sidebar-overlay")
                     .absolute()
-                    .left(left)
-                    .right(right)
-                    .top(top)
-                    .bottom(bottom)
+                    .inset_0()
+                    .when(self.platform.inset_workspace, |drawer| {
+                        drawer.top(top).bottom(bottom).left(left).right(right)
+                    })
                     .occlude()
                     .child(sidebar_scrim)
                     .child(tree),
@@ -1543,6 +1550,7 @@ impl Render for LocalGui {
                                 browser::icon_button("tree-theme", IconName::SunMoon, crate::theme::preference().label())
                                     .on_click(|_, _, cx| {
                                         crate::theme::cycle();
+                                        crate::widgets::sync_input_palette(cx);
                                         cx.refresh_windows();
                                     }),
                             )
@@ -1735,9 +1743,6 @@ impl Render for LocalGui {
                                         .flex()
                                         .flex_col()
                                         .p_4()
-                                        .when(keyboard_inset > px(0.), |pane| {
-                                            pane.pb(window.rem_size() + keyboard_inset)
-                                        })
                                         .when_some(session_mode, |pane, focus| {
                                             pane.child(
                                                 Tabs::new("session-mode")

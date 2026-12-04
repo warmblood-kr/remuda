@@ -2,6 +2,7 @@
 
 pub(super) use remuda::workspace::inbox;
 mod group;
+mod history;
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -9,13 +10,15 @@ mod tests;
 use super::{session_tree::action_button, LocalGui, Selection};
 use crate::theme::theme;
 use gpui::{
-    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, ScrollHandle,
-    Window,
+    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, Pixels,
+    ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, Window,
 };
-use gpui_kit::base::{input::TextareaState, ScrollbarMode};
+use gpui_kit::base::{input::TextareaState, Popover, ScrollbarMode};
 use inbox::{Inbox, Message, NativeInbox, Page, Request};
 use std::{
+    cell::Cell,
     collections::HashMap,
+    rc::Rc,
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc,
@@ -34,11 +37,27 @@ pub(super) struct WorkspaceConversation {
     pub(super) controls: Option<FocusHandle>,
 }
 
-type ResultPage = (
-    Option<Selection>,
-    Request,
-    Result<inbox::Reply, inbox::Failure>,
-);
+struct ResultPage {
+    selection: Option<Selection>,
+    thread: Option<String>,
+    result: ConversationReply,
+}
+
+#[derive(Clone)]
+enum ConversationRequest {
+    Mail(Request),
+    History(history::Read),
+}
+
+enum ConversationReply {
+    Mail(Request, Result<inbox::Reply, inbox::Failure>),
+    History(history::Read, Result<history::Batch, inbox::Failure>),
+}
+
+struct ReadFailure {
+    message: String,
+    retry: ConversationRequest,
+}
 
 struct Conversation {
     editor: Entity<TextareaState>,
@@ -54,9 +73,14 @@ struct Timeline {
     thread_id: Option<String>,
     scroll: ScrollHandle,
     page: Option<Page>,
-    cursors: Vec<Option<u64>>,
+    history: history::Cursor,
+    anchor_extent: Rc<Cell<Option<Pixels>>>,
+    next_older: Instant,
     opened: Option<Message>,
     opened_links: Vec<String>,
+    read_failure: Option<ReadFailure>,
+    latest_pull: Option<Pixels>,
+    reveal_sent: Option<String>,
     next_refresh: Instant,
 }
 
@@ -105,7 +129,7 @@ impl WorkspaceConversation {
             .or_insert_with(|| Conversation::new(window, cx));
     }
 
-    fn request(&mut self, selection: Option<&Selection>, request: Request) {
+    fn dispatch(&mut self, selection: Option<&Selection>, request: ConversationRequest) {
         if self.pending {
             return;
         }
@@ -118,14 +142,32 @@ impl WorkspaceConversation {
         };
         let inbox = inbox.clone();
         self.pending = true;
+        let thread = match selection {
+            Some(selection) => self.drafts.get(selection),
+            None => self.archive.as_ref(),
+        }
+        .and_then(|conversation| conversation.timeline.thread_id.clone());
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
         std::thread::spawn(move || {
-            let result = match &selection {
-                Some(selection) => request.execute(&*inbox, selection),
-                None => request.execute_archive(&*inbox),
+            let result = match request {
+                ConversationRequest::Mail(request) => {
+                    let result = match &selection {
+                        Some(selection) => request.execute(&*inbox, selection),
+                        None => request.execute_archive(&*inbox),
+                    };
+                    ConversationReply::Mail(request, result)
+                }
+                ConversationRequest::History(request) => ConversationReply::History(
+                    request,
+                    request.execute(&*inbox, selection.as_ref(), thread.as_deref()),
+                ),
             };
-            let _ = reply.send((selection, request, result));
+            let _ = reply.send(ResultPage {
+                selection,
+                thread,
+                result,
+            });
         });
     }
 
@@ -136,23 +178,22 @@ impl WorkspaceConversation {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Ok((target, request, result)) = self.replies.1.try_recv() {
+        if let Ok(response) = self.replies.1.try_recv() {
             self.pending = false;
-            let state = match &target {
+            let state = match &response.selection {
                 Some(selection) => self.drafts.get_mut(selection),
                 None => self.archive.as_mut(),
             };
             if let Some(conversation) = state {
-                conversation.complete(request, result, window, cx);
+                conversation.complete(response, window, cx);
             }
         }
         if self.archive_visible && visible {
             let state = self
                 .archive
                 .get_or_insert_with(|| Conversation::new(window, cx));
-            if Instant::now() >= state.timeline.next_refresh {
-                let request = state.timeline.refresh();
-                self.request(None, request);
+            if let Some(request) = state.timeline.poll() {
+                self.dispatch(None, ConversationRequest::History(request));
             }
             return;
         }
@@ -161,8 +202,8 @@ impl WorkspaceConversation {
         };
         self.ensure(selection, window, cx);
         let state = &self.drafts[selection];
-        if Instant::now() >= state.timeline.next_refresh {
-            self.request(Some(selection), state.timeline.refresh());
+        if let Some(request) = state.timeline.poll() {
+            self.dispatch(Some(selection), ConversationRequest::History(request));
         }
     }
 }
@@ -173,7 +214,7 @@ impl Conversation {
         Self {
             editor: cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .auto_grow(2, 6)
+                    .auto_grow(1, 2)
                     .placeholder("Write a message")
                     .submit_on_enter(false)
             }),
@@ -186,19 +227,61 @@ impl Conversation {
         }
     }
 
-    fn complete(
-        &mut self,
-        request: Request,
-        result: Result<inbox::Reply, inbox::Failure>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
-        match result {
-            Ok(inbox::Reply::Page(page)) => {
-                self.timeline.replace_page(&request, page);
+    fn show_thread(&mut self, thread_id: String) -> bool {
+        if self.timeline.thread_id.as_ref() == Some(&thread_id) {
+            return false;
+        }
+        let previous = std::mem::replace(&mut self.timeline, Timeline::new(Some(thread_id)));
+        if self.behind_thread.is_none() {
+            self.behind_thread = Some(previous);
+        }
+        true
+    }
+
+    fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) {
+        let same_timeline = self.timeline.thread_id == response.thread;
+        let (request, result) = match response.result {
+            ConversationReply::Mail(request, result) => {
+                if !same_timeline && !request.is_write() {
+                    return;
+                }
+                (request, result)
             }
+            ConversationReply::History(request, result) => {
+                if same_timeline {
+                    match result {
+                        Ok(batch) => {
+                            if self.timeline.read_failure.as_ref().is_some_and(|failure| {
+                                matches!(failure.retry, ConversationRequest::History(retry) if retry == request)
+                            }) {
+                                self.timeline.read_failure = None;
+                            }
+                            self.timeline.accept(batch);
+                        }
+                        Err(error) => {
+                            self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
+                            self.timeline.next_older = self.timeline.next_refresh;
+                            self.timeline.read_failure = Some(ReadFailure {
+                                message: error.message,
+                                retry: ConversationRequest::History(request),
+                            });
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        match result {
+            Ok(inbox::Reply::Page(_)) => {}
             Ok(inbox::Reply::Opened(message)) => {
+                if self
+                    .timeline
+                    .read_failure
+                    .as_ref()
+                    .is_some_and(|failure| matches!(&failure.retry, ConversationRequest::Mail(_)))
+                {
+                    self.timeline.read_failure = None;
+                }
                 if let Some(row) = self.timeline.page.as_mut().and_then(|page| {
                     page.messages
                         .iter_mut()
@@ -209,7 +292,7 @@ impl Conversation {
                 self.timeline.opened_links = remuda::document::links::in_message(&message.text);
                 self.timeline.opened = Some(*message);
             }
-            Ok(inbox::Reply::Sent { queued }) => {
+            Ok(inbox::Reply::Sent { message_id, queued }) => {
                 if let Some(text) = request.sent_text() {
                     self.editor.update(cx, |editor, cx| {
                         if editor.value().as_ref() == text
@@ -224,15 +307,22 @@ impl Conversation {
                 self.notice = Some(if queued {
                     "Message queued for delivery".into()
                 } else {
-                    "Message sent".into()
+                    "Saved to inbox".into()
                 });
+                self.timeline.reveal_sent = Some(message_id);
                 self.timeline.next_refresh = Instant::now();
             }
-            Err(error) => {
+            Err(error) if request.is_write() => {
                 if !self.unconfirmed {
                     self.notice = Some(error.message);
                 }
-                self.unconfirmed |= request.is_write() && error.uncertain;
+                self.unconfirmed |= error.uncertain;
+            }
+            Err(error) => {
+                self.timeline.read_failure = Some(ReadFailure {
+                    message: error.message,
+                    retry: ConversationRequest::Mail(request),
+                });
             }
         }
     }
@@ -244,42 +334,170 @@ impl Timeline {
             thread_id,
             scroll: ScrollHandle::new(),
             page: None,
-            cursors: vec![None],
+            history: history::Cursor::Unloaded,
+            anchor_extent: Rc::new(Cell::new(None)),
+            next_older: Instant::now(),
             opened: None,
             opened_links: Vec::new(),
+            read_failure: None,
+            latest_pull: None,
+            reveal_sent: None,
             next_refresh: Instant::now(),
         }
     }
 
-    fn page_request(&self, cursor: Option<u64>, movement: inbox::PageMove) -> Request {
-        match &self.thread_id {
-            Some(thread_id) => Request::Thread {
-                thread_id: thread_id.clone(),
-                after_seq: cursor,
-                movement,
-            },
-            None => Request::Page(cursor, movement),
+    fn poll(&self) -> Option<history::Read> {
+        let now = Instant::now();
+        let near_top = self.history.has_older()
+            && self.scroll.bounds().size.height > px(0.)
+            && self.scroll.offset().y > -px(24.)
+            && now >= self.next_older;
+        // Locate a just-sent message before fetching older history.
+        if near_top && self.reveal_sent.is_none() {
+            return Some(self.history.read(true));
         }
+        (now >= self.next_refresh).then(|| self.history.read(false))
     }
 
-    fn refresh(&self) -> Request {
-        self.page_request(*self.cursors.last().unwrap(), inbox::PageMove::Current)
-    }
-
-    fn replace_page(&mut self, request: &Request, page: Page) {
-        if let Some((cursor, movement)) = request.page_movement() {
-            match movement {
-                inbox::PageMove::Current => {}
-                inbox::PageMove::Newer => self.cursors.push(cursor),
-                inbox::PageMove::Older => {
-                    self.cursors.pop();
+    fn pull_for_latest(&mut self, event: &ScrollEvent, line_height: Pixels) -> bool {
+        if event.source != ScrollSource::Touch {
+            return false;
+        }
+        let upward = -event.delta.pixel_delta(line_height).y;
+        match event.touch_phase {
+            TouchPhase::Started => {
+                let distance_to_end =
+                    (self.scroll.max_offset().y + self.scroll.offset().y).max(px(0.));
+                self.latest_pull = (self.page.is_some()
+                    && self.scroll.bounds().contains(&event.position)
+                    && distance_to_end <= px(24.)
+                    && upward >= px(0.))
+                .then_some(upward - distance_to_end);
+                false
+            }
+            TouchPhase::Moved => {
+                if let Some(distance) = &mut self.latest_pull {
+                    *distance += upward;
                 }
+                false
             }
-            if movement != inbox::PageMove::Current {
-                self.scroll.set_offset(gpui::Point::default());
+            TouchPhase::Ended => self
+                .latest_pull
+                .take()
+                .is_some_and(|distance| distance + upward >= px(56.)),
+            TouchPhase::Cancelled => {
+                self.latest_pull = None;
+                false
             }
         }
-        self.page = Some(page);
+    }
+
+    fn accept(&mut self, mut batch: history::Batch) {
+        use history::Direction;
+        let now = Instant::now();
+        self.next_older = now + Duration::from_millis(120);
+        let follow = self.scroll.max_offset().y + self.scroll.offset().y < px(24.);
+        self.next_refresh = if self.history.accept(&mut batch) {
+            now
+        } else {
+            now + Duration::from_secs(4)
+        };
+        let page = self.page.get_or_insert_with(|| Page {
+            messages: Vec::new(),
+            next_after_seq: None,
+            previous_before_seq: None,
+            newest_seq: None,
+        });
+        let known = page
+            .messages
+            .iter()
+            .map(|message| message.message_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        batch
+            .messages
+            .retain(|message| !known.contains(message.message_id.as_str()));
+        drop(known);
+        let added = !batch.messages.is_empty();
+        match batch.direction {
+            Direction::Older if added => {
+                self.anchor_extent.set(Some(self.scroll.max_offset().y));
+                page.messages.splice(..0, batch.messages);
+            }
+            _ => page.messages.extend(batch.messages),
+        }
+        let sent_visible = self.reveal_sent.as_ref().is_some_and(|id| {
+            page.messages
+                .iter()
+                .any(|message| &message.message_id == id)
+        });
+        if sent_visible {
+            self.reveal_sent = None;
+        }
+        if sent_visible
+            || matches!(batch.direction, Direction::Recent)
+            || (added && follow && matches!(batch.direction, Direction::Newer))
+        {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    fn keep_scroll_position(
+        &self,
+        content: impl IntoElement,
+        cx: &Context<LocalGui>,
+    ) -> impl IntoElement {
+        let extent = self.anchor_extent.clone();
+        let scroll = self.scroll.clone();
+        let viewport_height = scroll.bounds().size.height;
+        let followed_end = scroll.max_offset().y + scroll.offset().y < px(24.);
+        let view = cx.weak_entity();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(content)
+            .child(
+                gpui::canvas(
+                    |bounds, _, _| bounds,
+                    move |_, bounds, window, _| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase.capture()
+                                && event.source == ScrollSource::Touch
+                                && bounds.contains(&event.position)
+                            {
+                                let _ = view.update(cx, |gui, cx| {
+                                    gui.conversation_pull(event, window, cx);
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_children_prepainted(move |_, window, _| {
+                if let Some(previous) = extent.take() {
+                    let delta = (scroll.max_offset().y - previous).max(px(0.));
+                    let mut offset = scroll.offset();
+                    offset.y -= delta;
+                    let scroll = scroll.clone();
+                    window.on_next_frame(move |window, _| {
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                } else if followed_end
+                    && viewport_height > px(0.)
+                    && scroll.bounds().size.height != viewport_height
+                {
+                    let scroll = scroll.clone();
+                    window.on_next_frame(move |window, _| {
+                        scroll.scroll_to_bottom();
+                        window.refresh();
+                    });
+                }
+            })
     }
 }
 
@@ -290,16 +508,31 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = self.conversation_state_mut() {
-            if state.timeline.thread_id.as_deref() == Some(thread_id.as_str()) {
-                return;
-            }
-            let previous = std::mem::replace(&mut state.timeline, Timeline::new(Some(thread_id)));
-            if state.behind_thread.is_none() {
-                state.behind_thread = Some(previous);
-            }
+        if self
+            .conversation_state_mut()
+            .is_some_and(|state| state.show_thread(thread_id))
+        {
             self.tick_conversation(window, cx);
         }
+    }
+
+    pub(super) fn close_conversation_thread(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.conversation_state_mut() else {
+            return false;
+        };
+        let Some(mut timeline) = state.behind_thread.take() else {
+            return false;
+        };
+        timeline.next_refresh = Instant::now();
+        state.timeline = timeline;
+        state.reply_to = None;
+        window.dismiss_virtual_keyboard();
+        cx.notify();
+        true
     }
 
     fn conversation_state_mut(&mut self) -> Option<&mut Conversation> {
@@ -373,24 +606,78 @@ impl LocalGui {
     }
 
     fn conversation_action(&mut self, request: Request, window: &Window, cx: &mut Context<Self>) {
-        if self.conversation.archive_visible {
-            if let Some(state) = self.conversation.archive.as_mut() {
+        if request.is_write() {
+            if let Some(state) = self
+                .conversation_state_mut()
+                .filter(|state| !state.unconfirmed)
+            {
                 state.notice = None;
             }
-            self.conversation.request(None, request);
-            cx.notify();
-            return;
         }
-        if let Some(selection) = self.selection.as_ref().filter(|selection| {
+        self.dispatch_conversation(ConversationRequest::Mail(request), window, cx);
+    }
+
+    fn dispatch_conversation(
+        &mut self,
+        request: ConversationRequest,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation.archive_visible {
+            self.conversation.dispatch(None, request);
+        } else if let Some(selection) = self.selection.as_ref().filter(|selection| {
             self.showing_conversation(window) && self.selection_current(selection)
         }) {
-            if let Some(state) = self.conversation.drafts.get_mut(selection) {
-                if !state.unconfirmed {
-                    state.notice = None;
-                }
+            self.conversation.dispatch(Some(selection), request);
+        }
+        cx.notify();
+    }
+
+    fn refresh_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request) = self
+            .conversation_state_mut()
+            .map(|state| state.timeline.history.read(false))
+        {
+            self.dispatch_conversation(ConversationRequest::History(request), window, cx);
+        }
+    }
+
+    fn retry_conversation_read(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(request) = self
+            .conversation_state_mut()
+            .and_then(|state| state.timeline.read_failure.as_ref())
+            .map(|failure| failure.retry.clone())
+        {
+            self.dispatch_conversation(request, window, cx);
+        }
+    }
+
+    fn conversation_pull(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::sidebar::SidebarPlacement;
+
+        if !self.platform.mobile {
+            return;
+        }
+        let placement =
+            SidebarPlacement::for_width(f32::from(self.platform.viewport(window).size.width));
+        let obscured = (placement != SidebarPlacement::Docked
+            && self.sidebar.visible(placement, true))
+            || gpui_kit::base::GlobalState::is_in_deferred_context(cx);
+        let refresh = self.conversation_state_mut().is_some_and(|state| {
+            if obscured {
+                state.timeline.latest_pull = None;
+                false
+            } else {
+                state.timeline.pull_for_latest(event, window.line_height())
             }
-            self.conversation.request(Some(selection), request);
-            cx.notify();
+        });
+        if refresh {
+            self.refresh_conversation(window, cx);
         }
     }
 
@@ -416,7 +703,8 @@ impl LocalGui {
                 reply_to: state
                     .reply_to
                     .as_ref()
-                    .map(|message| message.message_id.clone()),
+                    .map(|message| message.message_id.clone())
+                    .or_else(|| state.timeline.thread_id.clone()),
             })
         } else {
             None
@@ -484,7 +772,6 @@ impl LocalGui {
             .as_ref()
             .map(|selection| selection.name.as_str());
         let busy = self.conversation.pending;
-        let recipient = title.to_owned();
         let current = archive
             || self
                 .selection
@@ -511,11 +798,6 @@ impl LocalGui {
             })
             .when_some(state, |pane, state| {
                 let in_thread = state.timeline.thread_id.is_some();
-                let may_send = !state.editor.read(cx).value().trim().is_empty()
-                    || state
-                        .group
-                        .as_ref()
-                        .is_some_and(group::Composition::allows_empty_body);
                 let main = div()
                     .flex()
                     .flex_col()
@@ -524,6 +806,14 @@ impl LocalGui {
                     .min_h_0()
                     .gap_2()
                     .child(conversation_toolbar(state, busy || !current, cx))
+                    .when(state.timeline.page.is_none() && busy, |pane| {
+                        pane.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme().muted))
+                                .child("Loading conversation…"),
+                        )
+                    })
                     .when(in_thread, |pane| {
                         pane.child(presentation::thread_messages(
                             state,
@@ -550,6 +840,32 @@ impl LocalGui {
                             ))
                         },
                     )
+                    .when_some(state.timeline.read_failure.as_ref(), |pane, failure| {
+                        pane.child(
+                            div()
+                                .id("conversation-read-failure")
+                                .debug_selector(|| "conversation-read-failure".into())
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(rgb(theme().muted))
+                                        .child(failure.message.clone()),
+                                )
+                                .child(
+                                    action_button("conversation-retry-read", "Retry", false)
+                                        .disabled(busy || !current)
+                                        .on_click(cx.listener(|gui, _, window, cx| {
+                                            gui.retry_conversation_read(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .when_some(state.group.as_ref(), |pane, composition| {
                         pane.child(self.group_fields(composition, busy || state.unconfirmed, cx))
                     })
@@ -609,95 +925,7 @@ impl LocalGui {
                         )
                     })
                     .when(!archive || state.group.is_some(), |pane| {
-                        pane.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .min_w_0()
-                                .w_full()
-                                .max_w(px(746.))
-                                .mx_auto()
-                                .pt_2()
-                                .border_t_1()
-                                .border_color(rgb(theme().border))
-                                .child(
-                                    div()
-                                        .id("conversation-draft")
-                                        .debug_selector(|| "conversation-draft".into())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .bg(rgb(theme().input))
-                                        .p_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(theme().border))
-                                        .on_click(cx.listener(|gui, _, window, _| {
-                                            gui.platform.request_keyboard(window);
-                                        }))
-                                        .child(crate::widgets::editing::text_area(
-                                            &state.editor,
-                                            self.platform.mobile,
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .truncate()
-                                                .text_color(rgb(theme().muted))
-                                                .child(format!("To · {recipient}")),
-                                        )
-                                        .child(
-                                            action_button(
-                                                "conversation-send",
-                                                state.group.as_ref().map_or(
-                                                    if state.reply_to.is_some() {
-                                                        "Send reply"
-                                                    } else {
-                                                        "Send"
-                                                    },
-                                                    group::Composition::button_label,
-                                                ),
-                                                true,
-                                            )
-                                            .bg(rgb(if may_send {
-                                                theme().primary
-                                            } else {
-                                                theme().surface
-                                            }))
-                                            .text_color(rgb(if may_send {
-                                                theme().on_primary
-                                            } else {
-                                                theme().muted
-                                            }))
-                                            .px_4()
-                                            .py_2()
-                                            .disabled(
-                                                !may_send
-                                                    || busy
-                                                    || !current
-                                                    || state.unconfirmed
-                                                    || state
-                                                        .group
-                                                        .as_ref()
-                                                        .is_some_and(|group| !group.has_targets()),
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.send_conversation(window, cx)
-                                                }),
-                                            ),
-                                        ),
-                                ),
-                        )
+                        pane.child(self.conversation_composer(state, title, busy || !current, cx))
                     });
                 pane.child(
                     div()
@@ -708,10 +936,122 @@ impl LocalGui {
                         .gap_4()
                         .child(main)
                         .when(use_rail && in_thread && !archive, |layout| {
-                            layout.child(presentation::context_panel(state, busy || !current, cx))
+                            layout.children(presentation::context_panel(
+                                state,
+                                busy || !current,
+                                cx,
+                            ))
                         }),
                 )
             })
+    }
+
+    fn conversation_composer(
+        &self,
+        state: &Conversation,
+        title: &str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let group = state.group.as_ref();
+        let may_send = state
+            .editor
+            .read(cx)
+            .text()
+            .chars()
+            .any(|c| !c.is_whitespace())
+            || group.is_some_and(group::Composition::allows_empty_body);
+        let send = if let Some(group) = group {
+            action_button("conversation-send", group.button_label(), true)
+        } else {
+            let label = if state.timeline.thread_id.is_some() || state.reply_to.is_some() {
+                "Send reply"
+            } else {
+                "Send"
+            };
+            crate::document::browser::icon_button(
+                "conversation-send",
+                gpui_kit::assets::IconName::ArrowUp,
+                label,
+            )
+            .w(px(40.))
+            .rounded_md()
+        };
+        let send = send
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(if may_send {
+                theme().primary
+            } else {
+                theme().surface
+            }))
+            .text_color(rgb(if may_send {
+                theme().on_primary
+            } else {
+                theme().muted
+            }))
+            .disabled(
+                !may_send
+                    || disabled
+                    || state.unconfirmed
+                    || group.is_some_and(|group| !group.has_targets()),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .min_w_0()
+            .w_full()
+            .max_w(px(746.))
+            .mx_auto()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(theme().border))
+            .when(group.is_some(), |composer| {
+                composer.child(
+                    div()
+                        .id("conversation-composer-recipient")
+                        .debug_selector(|| "conversation-composer-recipient".into())
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(theme().muted))
+                        .child(format!("To · {title}")),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("conversation-draft")
+                            .debug_selector(|| "conversation-draft".into())
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(px(36.))
+                            .bg(rgb(theme().input))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(theme().border))
+                            .on_click(cx.listener(|gui, _, window, _| {
+                                gui.platform.request_keyboard(window);
+                            }))
+                            .child(crate::widgets::editing::text_area(
+                                &state.editor,
+                                self.platform.mobile,
+                            )),
+                    )
+                    .child(send),
+            )
     }
 }
 
@@ -720,71 +1060,71 @@ fn conversation_toolbar(
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
-    let timeline = &state.timeline;
-    let request = timeline.refresh();
+    let add_recipients = state.group.is_none() && state.timeline.thread_id.is_none();
+    let can_add_recipients = add_recipients && !disabled && !state.unconfirmed;
+    let view = cx.weak_entity();
     div()
         .flex()
         .gap_2()
+        .justify_between()
         .when(state.behind_thread.is_some(), |toolbar| {
             toolbar.child(
                 action_button("conversation-back-from-thread", "‹ All topics", false)
                     .bg(rgb(theme().bg))
                     .text_color(rgb(theme().link))
                     .disabled(disabled)
-                    .on_click(cx.listener(|gui, _, _, cx| {
-                        if let Some(state) = gui.conversation_state_mut() {
-                            if let Some(timeline) = state.behind_thread.take() {
-                                state.timeline = timeline;
-                                cx.notify();
-                            }
-                        }
+                    .on_click(cx.listener(|gui, _, window, cx| {
+                        gui.close_conversation_thread(window, cx);
                     })),
             )
         })
-        .when(
-            state.group.is_none() && state.timeline.thread_id.is_none(),
-            |toolbar| {
-                toolbar.child(
-                    action_button("conversation-group-message", "New group", false)
-                        .disabled(disabled || state.unconfirmed)
-                        .on_click(cx.listener(|gui, _, window, cx| {
-                            gui.start_group(group::Kind::New, window, cx);
-                        })),
-                )
-            },
-        )
         .child(
-            action_button("conversation-refresh", "Refresh", false)
-                .disabled(disabled)
-                .on_click(cx.listener(move |gui, _, window, cx| {
-                    gui.conversation_action(request.clone(), window, cx)
-                })),
-        )
-        .when_some(
-            timeline.cursors.iter().rev().nth(1).copied(),
-            |toolbar, previous| {
-                let request = timeline.page_request(previous, inbox::PageMove::Older);
-                toolbar.child(
-                    action_button("conversation-older", "Older", false)
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |gui, _, window, cx| {
-                            gui.conversation_action(request.clone(), window, cx)
-                        })),
+            Popover::new("conversation-actions")
+                .anchor(gpui::Anchor::TopRight)
+                .ml_auto()
+                .trigger(
+                    action_button("conversation-more", "", false)
+                        .accessibility_label("More conversation actions")
+                        .child(gpui_kit::assets::IconName::Ellipsis),
                 )
-            },
-        )
-        .when_some(
-            timeline.page.as_ref().and_then(|page| page.next_after_seq),
-            |toolbar, next| {
-                let request = timeline.page_request(Some(next), inbox::PageMove::Newer);
-                toolbar.child(
-                    action_button("conversation-newer", "Newer", false)
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |gui, _, window, cx| {
-                            gui.conversation_action(request.clone(), window, cx)
-                        })),
-                )
-            },
+                .content(move |_, _, popover_cx| {
+                    let refresh_view = view.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(theme().border))
+                        .bg(rgb(theme().panel))
+                        .child(
+                            action_button("conversation-refresh", "Refresh", false)
+                                .disabled(disabled)
+                                .on_click(popover_cx.listener(move |popover, _, window, cx| {
+                                    popover.dismiss(window, cx);
+                                    let _ = refresh_view.update(cx, |gui, cx| {
+                                        gui.refresh_conversation(window, cx);
+                                    });
+                                })),
+                        )
+                        .when(add_recipients, |menu| {
+                            menu.child(
+                                action_button(
+                                    "conversation-group-message",
+                                    "Add recipients…",
+                                    false,
+                                )
+                                .disabled(!can_add_recipients)
+                                .on_click(popover_cx.listener(move |popover, _, window, cx| {
+                                    popover.dismiss(window, cx);
+                                    let _ = view.update(cx, |gui, cx| {
+                                        gui.start_group(group::Kind::New, window, cx);
+                                    });
+                                })),
+                            )
+                        })
+                }),
         )
 }
 
@@ -931,7 +1271,10 @@ fn conversation_messages(
                     })
             }))
         });
-    crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content)
+    timeline.keep_scroll_position(
+        crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content),
+        cx,
+    )
 }
 
 fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {

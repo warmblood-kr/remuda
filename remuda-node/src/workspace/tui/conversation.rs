@@ -179,7 +179,7 @@ impl Conversation {
                 self.scroll = 0;
                 self.mode = Mode::Reading;
             }
-            Ok(Reply::Sent { queued }) => {
+            Ok(Reply::Sent { queued, .. }) => {
                 if matches!(request, Request::Send { text, .. } if self.draft.text() == text) {
                     self.draft.clear();
                 }

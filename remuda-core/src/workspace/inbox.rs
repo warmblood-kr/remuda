@@ -21,6 +21,20 @@ pub enum InboxOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         thread_id: Option<String>,
     },
+    History {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instance_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before_seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_seq: Option<u64>,
+    },
     Send {
         session: String,
         instance_id: String,
@@ -80,7 +94,7 @@ impl InboxOp {
     pub fn is_write(&self) -> bool {
         !matches!(
             self,
-            Self::List { .. } | Self::Archive { .. } | Self::Open { .. }
+            Self::List { .. } | Self::Archive { .. } | Self::History { .. } | Self::Open { .. }
         )
     }
 }
@@ -91,6 +105,7 @@ impl std::fmt::Debug for InboxOp {
         formatter.write_str(match self {
             Self::List { .. } => "InboxOp::List",
             Self::Archive { .. } => "InboxOp::Archive",
+            Self::History { .. } => "InboxOp::History",
             Self::Send { .. } => "InboxOp::Send",
             Self::Open { .. } => "InboxOp::Open",
             Self::Reply { .. } => "InboxOp::Reply",

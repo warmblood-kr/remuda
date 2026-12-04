@@ -13,7 +13,7 @@ enum Connection {
     Native,
     Ssh(SshWorkspace),
     Disconnected(String),
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::PairedConnection),
 }
 
@@ -56,7 +56,7 @@ impl WorkspaceTerminal {
         )
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(crate) fn paired(connection: remuda::cluster::operator::pairing::PairedConnection) -> Self {
         Self::new(
             Connection::Paired(connection),
@@ -73,7 +73,7 @@ impl WorkspaceTerminal {
             Connection::Native => "This device".into(),
             Connection::Ssh(connection) => connection.destination().into(),
             Connection::Disconnected(destination) => destination.as_str().into(),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Connection::Paired(connection) => connection
                 .primary_label()
                 .unwrap_or_else(|| "Cluster".into())
@@ -101,7 +101,7 @@ impl WorkspaceTerminal {
             Connection::Native => LiveSession::new(selection, compose),
             Connection::Ssh(connection) => LiveSession::ssh(connection.clone(), selection, compose),
             Connection::Disconnected(_) => Err(io::Error::other("Terminal route unavailable")),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Connection::Paired(connection) => {
                 let transport = selection
                     .peer
@@ -120,7 +120,7 @@ impl WorkspaceTerminal {
             Connection::Native => preview::Source::Worker,
             Connection::Ssh(connection) => preview::Source::Ssh(connection.clone()),
             Connection::Disconnected(_) => preview::Source::Unavailable,
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Connection::Paired(connection) => _selection
                 .peer
                 .as_deref()

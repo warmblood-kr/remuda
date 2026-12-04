@@ -36,7 +36,7 @@ pub(super) fn open() {
             },
             move |window, cx| {
                 window.set_window_title(TITLE);
-                crate::workspace::apply_theme(window);
+                crate::workspace::apply_theme(window, cx);
                 #[cfg(windows)]
                 crate::platform::windows::icon::install(window);
                 #[cfg(target_os = "macos")]

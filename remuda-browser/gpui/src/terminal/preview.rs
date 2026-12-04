@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub(crate) enum ViewportPolicy {
     #[default]
     ResizeSession,
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     Reflow,
 }
 
@@ -22,14 +22,14 @@ impl ViewportPolicy {
     pub(crate) fn session_resize(self, size: Option<Size>) -> Option<Size> {
         match self {
             Self::ResizeSession => size,
-            #[cfg(any(target_os = "ios", test))]
+            #[cfg(any(target_os = "ios", target_os = "android", test))]
             Self::Reflow => None,
         }
     }
 
     pub(crate) fn display(self, screen: &Screen, size: Option<Size>) -> Cow<'_, Screen> {
         match (self, size) {
-            #[cfg(any(target_os = "ios", test))]
+            #[cfg(any(target_os = "ios", target_os = "android", test))]
             (Self::Reflow, Some(size)) => Cow::Owned(screen.reflow(usize::from(size.cols()))),
             _ => Cow::Borrowed(screen),
         }
@@ -77,7 +77,7 @@ impl From<CaptureFailure> for Failure {
 pub(crate) enum Source {
     Worker,
     Ssh(crate::connection::ssh::SshWorkspace),
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::BoundPairedSession),
     Unavailable,
 }
@@ -92,7 +92,7 @@ impl Source {
         match self {
             Self::Worker => worker_preview(selection, resize, scroll),
             Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(transport) => {
                 let reply = transport
                     .capture(scroll)

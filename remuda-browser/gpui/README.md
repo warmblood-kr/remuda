@@ -308,7 +308,7 @@ commit `76cd7fa`, then run from this checkout:
 
 ```sh
 REMUDA_GUI_OLD_BINARY=/absolute/path/to/old/remuda-gui cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --test worker_abi_transition -- --ignored
-REMUDA_GUI_OLD_BINARY=/absolute/path/to/old/remuda-gui cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --bin remuda-gui terminal::input_worker::tests::actual_legacy_input_worker_receives_no_payload -- --ignored --exact
+REMUDA_GUI_OLD_BINARY=/absolute/path/to/old/remuda-gui cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib terminal::input_worker::tests::actual_legacy_input_worker_receives_no_payload -- --ignored --exact
 ```
 
 These exercise real subprocesses against isolated empty cluster state and a

@@ -1,0 +1,119 @@
+mod connection;
+mod document;
+mod platform;
+mod terminal;
+mod theme;
+mod widgets;
+mod workspace;
+
+#[cfg(target_os = "android")]
+pub use document::webview::{AndroidDocument, AndroidDocumentHost, AndroidDocumentSurface};
+
+/// Device-owned storage for saved cluster profiles and client credentials.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub trait PairingCredentials: Send + Sync + 'static {
+    fn read(&self, account: &str) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>>;
+    fn write(&self, account: &str, data: &[u8]) -> std::io::Result<()>;
+    fn remove(&self, account: &str) -> std::io::Result<()>;
+}
+
+/// Platform navigation events received by the shared mobile workspace.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub enum MobileEvent {
+    OpenUrl(String),
+    #[cfg(target_os = "android")]
+    Back,
+    #[cfg(target_os = "android")]
+    ViewportChanged,
+}
+
+/// Run the shared paired workspace on an Android host's GPUI application.
+#[cfg(target_os = "android")]
+pub fn run_android(
+    application: gpui::Application,
+    credentials: std::sync::Arc<dyn PairingCredentials>,
+    events: async_channel::Receiver<MobileEvent>,
+    documents: std::rc::Rc<dyn AndroidDocumentHost>,
+    viewport: fn(&gpui::Window) -> gpui::Bounds<gpui::Pixels>,
+) {
+    workspace::run_paired(
+        application,
+        credentials,
+        events,
+        platform::WorkspacePlatform::touch(viewport),
+        |cx| {
+            platform::mobile_font::register_terminal_font(cx);
+            cx.set_global(document::webview::Documents(documents));
+        },
+    );
+}
+
+/// Preserve an existing Android pairing when the shared workspace is opened.
+#[cfg(target_os = "android")]
+pub fn import_android_pairing(
+    credentials: &dyn PairingCredentials,
+    profile: remuda::net::paired_workspace::PairedProfile,
+    key: &[u8],
+) -> std::io::Result<()> {
+    workspace::import_paired_profile(credentials, profile, key)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn run() {
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--internal-font-check") {
+        gpui_kit::platform::headless().run(|app| {
+            let has_fonts = !app.text_system().all_font_names().is_empty();
+            if !has_fonts {
+                eprintln!("GPUI macOS text backend did not enumerate any fonts");
+            }
+            std::process::exit(i32::from(!has_fonts));
+        });
+        return;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if std::env::args().nth(1).as_deref() == Some("--browser-auto") {
+        use remuda_core::protocol::{Request, Response};
+        let local = remuda::connection::local::request_with_timeout(
+            &remuda::daemon::socket_path("default"),
+            &Request::Version,
+            std::time::Duration::from_secs(1),
+        );
+        if !matches!(local, Ok(Response::Value(_))) {
+            platform::tray::pick_browser();
+            return;
+        }
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--browser-picker")) {
+        platform::tray::pick_browser();
+        return;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--browser-invite")) {
+        platform::tray::invite_window();
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tray")) {
+        #[cfg(any(target_os = "macos", windows))]
+        std::process::exit(platform::tray::main());
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            eprintln!("The Remuda tray is available on macOS and Windows");
+            std::process::exit(2);
+        }
+    }
+    if std::env::args().nth(1).as_deref() == Some("--internal-build-id") {
+        use std::io::Write;
+        if std::env::args().len() != 2 {
+            std::process::exit(2);
+        }
+        let status = writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            remuda::distribution::BUILD_VERSION
+        );
+        std::process::exit(i32::from(status.is_err()));
+    }
+    workspace::run();
+}

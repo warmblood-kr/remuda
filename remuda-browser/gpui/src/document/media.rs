@@ -127,7 +127,7 @@ fn raster_format(bytes: &[u8]) -> Option<ImageFormat> {
     })
 }
 
-#[cfg(any(target_os = "macos", windows, target_os = "ios"))]
+#[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 pub(crate) fn unavailable_reader(path: &str, error: String) -> Document {
     let title = path.rsplit('/').next().unwrap_or(path).to_owned();
     Document {

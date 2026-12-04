@@ -22,12 +22,8 @@ impl Inbox for Fixture {
     fn request(&self, request: InboxOp) -> io::Result<Response> {
         self.requests.lock().unwrap().push(request.clone());
         let response = match request {
-            InboxOp::List {
-                after_seq: Some(10),
-                ..
-            } => json!({ "messages": [] }),
-            InboxOp::List { .. } | InboxOp::Archive { .. } => {
-                json!({ "messages": [self.message.clone()], "next_after_seq": 10 })
+            InboxOp::List { .. } | InboxOp::Archive { .. } | InboxOp::History { .. } => {
+                json!({ "messages": [self.message.clone()] })
             }
             InboxOp::Open { .. } => {
                 let mut message = self.message.clone();
@@ -102,6 +98,141 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
 }
 
 #[gpui::test]
+fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "latest-topic",
+                "thread_id": "latest-topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Latest topic",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "The saved context",
+                "is_read": true
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(740.)));
+    view.update_in(cx, |gui, window, cx| {
+        gui.select_conversation(true, window, cx)
+    });
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    assert!(cx.debug_bounds("conversation-refresh").is_none());
+    assert!(cx.debug_bounds("conversation-group-message").is_none());
+    click(cx, "conversation-more");
+    assert!(cx.debug_bounds("conversation-refresh").is_some());
+    assert!(cx.debug_bounds("conversation-group-message").is_some());
+    click(cx, "conversation-refresh");
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+
+    let topic_count = requests.lock().unwrap().len();
+    let topic_position = view.read_with(cx, |gui, _| state(gui).timeline.scroll.bounds().center());
+    let scroll = |cx: &mut VisualTestContext, position, source, touch_phase, delta| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
+            modifiers: Modifiers::none(),
+            touch_phase,
+            source,
+        });
+    };
+    scroll(
+        cx,
+        topic_position,
+        ScrollSource::Touch,
+        TouchPhase::Started,
+        -60.,
+    );
+    assert_eq!(requests.lock().unwrap().len(), topic_count);
+    scroll(
+        cx,
+        topic_position,
+        ScrollSource::Touch,
+        TouchPhase::Ended,
+        0.,
+    );
+    wait_for(&view, cx, |_| requests.lock().unwrap().len() > topic_count);
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+
+    click(cx, "topic-latest-topic");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("latest-topic")
+            && state(gui).timeline.page.is_some()
+    });
+    let position = cx
+        .debug_bounds("conversation-thread-timeline")
+        .unwrap()
+        .center();
+    let before = requests.lock().unwrap().len();
+    for source in [ScrollSource::Pointer, ScrollSource::Touch] {
+        scroll(cx, position, source, TouchPhase::Started, -75.);
+        scroll(cx, position, source, TouchPhase::Cancelled, 0.);
+        scroll(cx, position, source, TouchPhase::Ended, 0.);
+    }
+    assert_eq!(requests.lock().unwrap().len(), before);
+    scroll(cx, position, ScrollSource::Touch, TouchPhase::Started, -70.);
+    scroll(cx, position, ScrollSource::Touch, TouchPhase::Ended, 0.);
+    wait_for(&view, cx, |_| requests.lock().unwrap().len() > before);
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+
+    set_draft(&view, cx, "Keep this draft");
+    view.update_in(cx, |gui, window, cx| {
+        let state = gui.conversation_state_mut().unwrap();
+        state.notice = Some("Saved to inbox".into());
+        state.complete(
+            ResultPage {
+                selection: None,
+                thread: Some("latest-topic".into()),
+                result: ConversationReply::History(
+                    state.timeline.history.read(false),
+                    Err(inbox::Failure {
+                        message: "Timeline is temporarily unavailable".into(),
+                        uncertain: false,
+                    }),
+                ),
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    });
+    assert!(cx.debug_bounds("conversation-read-failure").is_some());
+    click(cx, "conversation-retry-read");
+    wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_none());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).notice.as_deref(), Some("Saved to inbox"));
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this draft"
+        );
+        assert_eq!(state(gui).timeline.page.as_ref().unwrap().messages.len(), 1);
+    });
+}
+
+#[gpui::test]
 fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (view, cx) = cx.add_window_view(|_, _| {
@@ -153,7 +284,7 @@ fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
     assert!(matches!(
         requests.lock().unwrap().as_slice(),
-        [InboxOp::Archive { .. }, InboxOp::Open { .. }, InboxOp::Archive { thread_id: Some(id), .. }] if id == "archived"
+        [InboxOp::History { .. }, InboxOp::Open { .. }, InboxOp::History { thread_id: Some(id), .. }, ..] if id == "archived"
     ));
 }
 
@@ -268,15 +399,8 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
     let target = view.read_with(cx, |gui, _| gui.selection.clone().unwrap());
     click(cx, "session-mode-conversation");
     wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
-    click(cx, "conversation-newer");
-    wait_for(&view, cx, |gui| {
-        state(gui).timeline.cursors.last() == Some(&Some(10))
-    });
-    assert!(cx.debug_bounds("topic-original").is_none());
-    click(cx, "conversation-older");
-    wait_for(&view, cx, |gui| {
-        state(gui).timeline.cursors.last() == Some(&None)
-    });
+    assert!(cx.debug_bounds("conversation-newer").is_none());
+    assert!(cx.debug_bounds("conversation-older").is_none());
     assert!(cx.debug_bounds("line-composer").is_none());
     click(cx, "topic-original");
     wait_for(&view, cx, |gui| {
@@ -472,6 +596,262 @@ fn advance_sidebar_motion(cx: &mut VisualTestContext, duration: Duration) {
     let executor = cx.update(|_, app| app.background_executor().clone());
     executor.advance_clock(duration);
     cx.update(|window, app| window.draw(app).clear(app));
+}
+
+#[gpui::test]
+fn mobile_document_and_session_modes_share_the_header_at_both_widths(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        let mut gui = LocalGui::with_platform(platform.inside_usable_viewport());
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            message: json!({
+                "message_id": "topic",
+                "thread_id": "topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Design plan",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "A test message",
+                "is_read": true,
+            }),
+        });
+        let session = Session {
+            name: "worker".into(),
+            instance_id: Some("instance".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        gui.catalog_state.sessions.replace(vec![session.clone()]);
+        gui.select_session(None, session);
+        let focus = cx.focus_handle();
+        gui.live_focus = Some(focus.clone());
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        gui
+    });
+    for width in [402., 1194.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        let center_y = cx.debug_bounds("session-drawer-toggle").unwrap().center().y;
+        for tab in [
+            "local-terminal-tab",
+            "local-conversation-tab",
+            "local-document-tab",
+        ] {
+            assert_eq!(cx.debug_bounds(tab).unwrap().center().y, center_y);
+        }
+        assert!(cx.debug_bounds("session-mode-conversation").is_none());
+        click(cx, "local-document-tab");
+        assert!(view.read_with(cx, |gui, app| {
+            gui.documents.as_ref().unwrap().read(app).showing_document()
+        }));
+        click(cx, "local-conversation-tab");
+        assert!(cx.debug_bounds("conversation-pane").is_some());
+        assert!(view.read_with(cx, |gui, app| {
+            !gui.documents.as_ref().unwrap().read(app).showing_document()
+        }));
+    }
+}
+
+#[gpui::test]
+fn direct_mobile_composer_keeps_send_inline_and_scrolls_after_two_rows(cx: &mut TestAppContext) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "topic",
+                "thread_id": "topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Design plan",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "A test message",
+                "is_read": true,
+            }),
+        });
+        gui
+    });
+    let draft = "첫 줄
+둘째 줄
+셋째 줄
+넷째 줄";
+    cx.simulate_resize(gpui::size(px(402.), px(800.)));
+    view.update_in(cx, |gui, window, cx| {
+        gui.select_conversation(true, window, cx)
+    });
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.pending && state(gui).timeline.page.is_some()
+    });
+    for width in [402., 1194.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        set_draft(&view, cx, "첫 줄");
+        let single = cx.debug_bounds("conversation-draft").unwrap();
+        set_draft(
+            &view,
+            cx,
+            "첫 줄
+둘째 줄",
+        );
+        let double = cx.debug_bounds("conversation-draft").unwrap();
+        assert!(double.size.height > single.size.height);
+
+        set_draft(&view, cx, draft);
+        let field = cx.debug_bounds("conversation-draft").unwrap();
+        let send = cx.debug_bounds("conversation-send").unwrap();
+        assert_eq!(field.size.height, double.size.height);
+        assert!(field.right() < send.left());
+        assert_eq!(field.bottom(), send.bottom());
+        assert!(cx.debug_bounds("conversation-composer-recipient").is_none());
+
+        view.update(cx, |gui, cx| {
+            state(gui)
+                .editor
+                .update(cx, |editor, cx| editor.set_scroll_y_f64(-100., cx));
+        });
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert!(
+            view.read_with(cx, |gui, app| state(gui).editor.read(app).scroll_y_f64()
+                < 0.)
+        );
+    }
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|command| matches!(command,
+            InboxOp::Send { session, instance_id, text, node: None, .. }
+            if session == "worker" && instance_id == "instance" && text == draft
+        )));
+}
+
+#[gpui::test]
+fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::default(),
+            message: json!({
+                "message_id": "topic",
+                "thread_id": "topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Re: Message from operator",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "A short message",
+                "is_read": true,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1250.), px(740.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.pending && state(gui).timeline.page.is_some()
+    });
+    click(cx, "topic-topic");
+    wait_for(&view, cx, |gui| {
+        let timeline = &state(gui).timeline;
+        !gui.conversation.pending
+            && timeline.thread_id.as_deref() == Some("topic")
+            && timeline.page.is_some()
+    });
+    view.update(cx, |gui, cx| {
+        let timeline = &mut gui.conversation_state_mut().unwrap().timeline;
+        timeline.next_refresh = Instant::now() + Duration::from_secs(30);
+        let page = timeline.page.as_mut().unwrap();
+        assert_eq!(presentation::topic(page, "topic"), None);
+        page.messages[0].subject = "Re: Release plan".into();
+        assert_eq!(
+            presentation::topic(page, "topic").as_deref(),
+            Some("Release plan")
+        );
+        let mut outgoing = page.messages[0].clone();
+        outgoing.message_id = "outgoing".into();
+        outgoing.from.kind = Some("operator".into());
+        page.messages.push(outgoing);
+        cx.notify();
+    });
+    for width in [1250., 402.] {
+        cx.simulate_resize(gpui::size(px(width), px(740.)));
+        let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
+        let incoming = cx.debug_bounds("conversation-message-topic").unwrap();
+        let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
+        let draft = cx.debug_bounds("conversation-draft").unwrap();
+        assert!(cx.debug_bounds("conversation-related-topics").is_none());
+        assert!(incoming.bottom() < outgoing.top());
+        assert!(outgoing.bottom() <= timeline.bottom());
+        assert!(timeline.bottom() - outgoing.bottom() <= px(16.));
+        assert!(timeline.bottom() <= draft.top());
+        assert!(outgoing.size.width <= px(520.));
+        if width > 1000. {
+            assert!(outgoing.right() > incoming.right());
+        }
+    }
+
+    view.update(cx, |gui, cx| {
+        let timeline = &mut gui.conversation_state_mut().unwrap().timeline;
+        let page = timeline.page.as_mut().unwrap();
+        page.messages[0].text = "An incoming line of the transcript. ".repeat(170);
+        timeline.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
+    let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
+    assert!(outgoing.bottom() <= timeline.bottom());
+    assert!(
+        view.read_with(cx, |gui, _| state(gui).timeline.scroll.max_offset().y
+            > px(0.))
+    );
+    view.update(cx, |gui, cx| {
+        state(gui)
+            .timeline
+            .scroll
+            .set_offset(gpui::Point::default());
+        cx.notify();
+    });
+    let first = cx.debug_bounds("conversation-message-topic").unwrap();
+    assert!(first.top() >= timeline.top());
+    assert!(first.top() - timeline.top() <= px(16.));
 }
 
 #[gpui::test]
@@ -693,6 +1073,9 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
                 "is_read": false,
             });
             let reply = match &request {
+                InboxOp::History { .. } => {
+                    return Ok(Response::Error("unknown operator mail request".into()))
+                }
                 InboxOp::List { .. } if sent => json!({ "messages": [message] }),
                 InboxOp::List { .. } => json!({ "messages": [] }),
                 InboxOp::Open { .. } => {
@@ -871,7 +1254,7 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     assert!(cx.debug_bounds("conversation-pane").is_some());
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Message sent")
+        state(gui).notice.as_deref() == Some("Saved to inbox")
     });
     let requests = requests.lock().unwrap();
     assert!(requests.iter().any(|command| matches!(command, InboxOp::List {
@@ -892,4 +1275,124 @@ fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector
         });
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[gpui::test]
+fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &mut TestAppContext) {
+    struct HistoryInbox(Arc<Mutex<Vec<InboxOp>>>);
+    impl Inbox for HistoryInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            let message = |id: &str, thread: &str, body: &str| {
+                json!({
+                    "message_id": id,
+                    "thread_id": thread,
+                    "from": {"alias": "agent", "kind": "session"},
+                    "subject": id,
+                    "created_at": "2026-12-04T12:00:00Z",
+                    "text": body,
+                    "is_read": true,
+                })
+            };
+            let response = match &request {
+                InboxOp::History {
+                    thread_id: None,
+                    before_seq: Some(20),
+                    ..
+                } => {
+                    json!({"messages":[message("earlier", "earlier", "Earlier topic")], "newest_seq":19})
+                }
+                InboxOp::History {
+                    thread_id: None,
+                    after_seq: None,
+                    ..
+                } => json!({"messages":[message("recent", "recent", "Recent topic")],
+                           "previous_before_seq":20, "newest_seq":20}),
+                InboxOp::History {
+                    thread_id: Some(thread),
+                    after_seq: None,
+                    ..
+                } => {
+                    json!({"messages":[message("recent", thread, "Recent topic")], "newest_seq":20})
+                }
+                InboxOp::History {
+                    thread_id: Some(thread),
+                    after_seq: Some(20),
+                    ..
+                } => {
+                    json!({"messages":[message("sent-in-thread", thread, "In this thread")], "newest_seq":21})
+                }
+                InboxOp::History { .. } => json!({"messages":[]}),
+                InboxOp::Reply { .. } => json!({"message_id":"sent-in-thread"}),
+                _ => return Ok(Response::Error("unexpected request".into())),
+            };
+            self.0.lock().unwrap().push(request);
+            Ok(Response::Value(response.to_string()))
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(HistoryInbox(requests.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(600.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .is_some_and(|page| page.messages.len() == 2)
+    });
+    view.read_with(cx, |gui, _| {
+        let messages = &state(gui).timeline.page.as_ref().unwrap().messages;
+        assert_eq!(messages[0].message_id, "earlier");
+        assert_eq!(messages[1].message_id, "recent");
+    });
+    assert!(cx.debug_bounds("conversation-older").is_none());
+    click(cx, "topic-recent");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("recent")
+            && state(gui).timeline.page.is_some()
+    });
+    set_draft(&view, cx, "In this thread");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.page.as_ref().is_some_and(|page| {
+            page.messages
+                .last()
+                .is_some_and(|message| message.message_id == "sent-in-thread")
+        })
+    });
+    assert!(requests.lock().unwrap().iter().any(|op| matches!(op,
+        InboxOp::Reply { message_id, text, .. } if message_id == "recent" && text == "In this thread")));
+    set_draft(&view, cx, "Keep this draft");
+    view.update_in(cx, |gui, window, cx| {
+        assert!(gui.close_conversation_thread(window, cx))
+    });
+    view.read_with(cx, |gui, app| {
+        assert!(state(gui).timeline.thread_id.is_none());
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this draft"
+        );
+    });
 }

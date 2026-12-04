@@ -4,6 +4,8 @@
 pub(crate) mod ios;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) mod mobile_font;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod tray;
 #[cfg(windows)]
@@ -62,18 +64,17 @@ impl WorkspacePlatform {
     pub(crate) fn current() -> Self {
         #[cfg(target_os = "ios")]
         let platform = Self::touch(crate::platform::ios::viewport::usable_bounds);
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(target_os = "android")]
+        let platform = Self::touch(window_bounds);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let platform = Self::desktop();
         platform
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn desktop() -> Self {
         Self {
-            viewport: |window| Bounds {
-                origin: gpui::Point::default(),
-                size: window.viewport_size(),
-            },
+            viewport: window_bounds,
             inset_workspace: false,
             mobile: false,
             composer: ComposerControls::Keyboard,
@@ -83,7 +84,7 @@ impl WorkspacePlatform {
         }
     }
 
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub(crate) fn touch(viewport: fn(&Window) -> Bounds<Pixels>) -> Self {
         Self {
             viewport,
@@ -96,24 +97,15 @@ impl WorkspacePlatform {
         }
     }
 
-    #[cfg(target_os = "ios")]
-    pub(crate) fn without_keyboard_inset(mut self) -> Self {
-        self.viewport = crate::platform::ios::viewport::safe_bounds;
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    pub(crate) fn inside_usable_viewport(mut self) -> Self {
+        // The pairing shell already positions its children inside the usable viewport.
+        self.inset_workspace = false;
         self
     }
 
     pub(crate) fn viewport(self, window: &Window) -> Bounds<Pixels> {
         (self.viewport)(window)
-    }
-
-    pub(crate) fn editor_keyboard_inset(self, window: &Window, visible: Bounds<Pixels>) -> Pixels {
-        #[cfg(target_os = "ios")]
-        if self.mobile {
-            let docked = crate::platform::ios::viewport::usable_bounds(window);
-            return (visible.bottom() - docked.bottom()).max(gpui::px(0.));
-        }
-        let _ = (self, window, visible);
-        gpui::px(0.)
     }
 
     pub(crate) fn defaults_to_conversation(self, window: &Window) -> bool {
@@ -125,5 +117,13 @@ impl WorkspacePlatform {
         if self.composer == ComposerControls::SendButton {
             window.request_virtual_keyboard();
         }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn window_bounds(window: &Window) -> Bounds<Pixels> {
+    Bounds {
+        origin: gpui::Point::default(),
+        size: window.viewport_size(),
     }
 }

@@ -3,7 +3,7 @@ use gpui::{AnyElement, Entity, IntoElement};
 use gpui_kit::base::input::{Input, InputState, Textarea, TextareaState};
 
 pub(crate) fn text_area(state: &Entity<TextareaState>, touch: bool) -> AnyElement {
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     if touch {
         use gpui::{rgb, Styled};
         return gpui_kit::component::input::Textarea::new(state)
@@ -16,7 +16,7 @@ pub(crate) fn text_area(state: &Entity<TextareaState>, touch: bool) -> AnyElemen
 }
 
 pub(crate) fn text_field(state: &Entity<InputState>, touch: bool) -> AnyElement {
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     if touch {
         use gpui::{rgb, Styled};
         return gpui_kit::component::input::Input::new(state)

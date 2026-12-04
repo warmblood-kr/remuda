@@ -2,7 +2,7 @@ use super::{action_button, document_links, group, inbox, Conversation, LocalGui}
 use crate::theme::theme;
 use gpui_kit::base::ScrollbarMode;
 
-use gpui::{div, prelude::*, px, rgb, Context, FontWeight, ScrollHandle};
+use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight};
 
 pub(super) fn time(message: &inbox::Message) -> &str {
     message
@@ -54,12 +54,43 @@ fn mine(message: &inbox::Message) -> bool {
     message.from.kind.as_deref() == Some("operator")
 }
 
+fn subject(message: &inbox::Message) -> Option<&str> {
+    let subject = message.subject.trim_start_matches("Re: ");
+    (!subject.is_empty() && subject != "Message from operator").then_some(subject)
+}
+
 pub(super) fn topic(page: &inbox::Page, id: &str) -> Option<String> {
     page.messages
         .iter()
         .find(|message| message.message_id == id)
-        .or_else(|| page.messages.first())
-        .map(|message| message.subject.trim_start_matches("Re: ").into())
+        .or_else(|| {
+            page.messages
+                .iter()
+                .find(|message| message.receipt_of.is_none())
+        })
+        .and_then(subject)
+        .map(str::to_owned)
+}
+
+fn remove_links(text: &str, links: &[String]) -> String {
+    links
+        .iter()
+        .fold(text.to_owned(), |text, uri| text.replace(uri, ""))
+}
+
+fn excerpt(message: &inbox::Message) -> String {
+    let links = remuda::document::links::in_message(&message.text);
+    let text = remove_links(&message.text, &links);
+    let snippet = text
+        .split_whitespace()
+        .take(20)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if snippet.is_empty() {
+        links.into_iter().next().unwrap_or_default()
+    } else {
+        snippet
+    }
 }
 
 pub(super) fn thread_messages(
@@ -71,10 +102,11 @@ pub(super) fn thread_messages(
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let timeline = &state.timeline;
-    let scroll: &ScrollHandle = &timeline.scroll;
+    let scroll = &timeline.scroll;
     let colors = theme();
     let list = div()
         .id("conversation-thread-timeline")
+        .debug_selector(|| "conversation-thread-timeline".into())
         .flex()
         .flex_col()
         .flex_1()
@@ -83,51 +115,26 @@ pub(super) fn thread_messages(
         .track_scroll(scroll)
         .when_some(timeline.page.as_ref(), |list, page| {
             let messages = &page.messages;
-            let date = messages
-                .first()
-                .and_then(|message| message.created_at.get(..10));
             list.child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
+                    .justify_end()
+                    .min_h(relative(1.))
                     .max_w(px(770.))
                     .w_full()
                     .mx_auto()
                     .px_3()
                     .pt_2()
-                    .gap_3()
                     .pb_3()
-                    .when_some(date, |body, date| {
-                        body.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .text_xs()
-                                .text_color(rgb(colors.muted))
-                                .child(div().h(px(1.)).flex_1().bg(rgb(colors.divider)))
-                                .child(date.to_owned())
-                                .child(div().h(px(1.)).flex_1().bg(rgb(colors.divider))),
-                        )
-                    })
+                    .gap_3()
                     .children(
                         messages
                             .iter()
                             .filter(|message| message.receipt_of.is_none())
                             .map(|message| {
                                 let outbound = mine(message);
-                                let who = author(message);
-                                let avatar = if outbound {
-                                    "Y".into()
-                                } else {
-                                    message
-                                        .from
-                                        .alias
-                                        .chars()
-                                        .take(1)
-                                        .collect::<String>()
-                                        .to_uppercase()
-                                };
                                 let quote = message
                                     .in_reply_to_id()
                                     .and_then(|parent| {
@@ -138,50 +145,36 @@ pub(super) fn thread_messages(
                                     });
                                 let linked_docs =
                                     remuda::document::links::in_message(&message.text);
-                                let body = linked_docs
-                                    .iter()
-                                    .fold(message.text.clone(), |text, uri| text.replace(uri, ""))
-                                    .trim()
-                                    .to_owned();
+                                let body = if has_reader {
+                                    remove_links(&message.text, &linked_docs).trim().to_owned()
+                                } else {
+                                    message.text.clone()
+                                };
                                 let received = messages.iter().find(|item| {
                                     item.receipt_of.as_deref() == Some(message.message_id.as_str())
                                 });
-                                let avatar = div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(34.))
-                                    .rounded_md()
-                                    .bg(rgb(if outbound {
-                                        colors.selected
-                                    } else {
-                                        colors.surface
-                                    }))
-                                    .text_color(rgb(colors.fg))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_sm()
-                                    .child(avatar);
                                 let open_id = message.message_id.clone();
                                 let reply_message = message.clone();
+                                let selector = format!("conversation-message-{open_id}");
                                 let block = div()
+                                    .id(selector.clone())
+                                    .debug_selector(move || selector.clone())
                                     .flex()
                                     .flex_col()
                                     .gap_1()
                                     .min_w_0()
-                                    .when(outbound, |block| block.max_w(px(520.)))
-                                    .when(!outbound, |block| block.flex_1())
+                                    .w_full()
+                                    .max_w(px(520.))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_wrap()
                                             .items_center()
                                             .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(who),
-                                            )
+                                            .text_xs()
+                                            .text_color(rgb(colors.muted))
+                                            .when(outbound, |byline| byline.justify_end())
+                                            .child(author(message))
                                             .child(meta_label(
                                                 &message.message_id,
                                                 message.created_at.clone(),
@@ -194,64 +187,45 @@ pub(super) fn thread_messages(
                                                 ))
                                             }),
                                     )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .min_w_0()
-                                            .p_3()
-                                            .rounded_lg()
-                                            .border_1()
-                                            .border_color(rgb(if outbound {
-                                                colors.handle
-                                            } else {
-                                                colors.border
-                                            }))
-                                            .bg(rgb(if outbound {
-                                                colors.selected
-                                            } else {
-                                                colors.panel
-                                            }))
-                                            .when_some(quote, |bubble, quote| {
-                                                bubble.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(colors.muted))
-                                                        .pl_2()
-                                                        .border_l_2()
-                                                        .border_color(rgb(colors.handle))
-                                                        .truncate()
-                                                        .child(quote),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .line_height(px(22.))
-                                                    .whitespace_normal()
-                                                    .child(body),
-                                            )
-                                            .when(
-                                                has_reader && !linked_docs.is_empty(),
-                                                |bubble| {
-                                                    bubble.child(document_links(&linked_docs, cx))
-                                                },
-                                            ),
-                                    )
-                                    .when_some(received, |block, receipt| {
-                                        block.child(meta_label(
-                                            &receipt.message_id,
-                                            format!("Read by {}", receipt.from.alias),
-                                            "✓✓",
-                                        ))
+                                    .when_some(quote, |block, quote| {
+                                        block.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(colors.muted))
+                                                .pl_2()
+                                                .border_l_2()
+                                                .border_color(rgb(colors.handle))
+                                                .truncate()
+                                                .child(quote),
+                                        )
+                                    })
+                                    .when(!body.is_empty(), |block| {
+                                        block.child(
+                                            div()
+                                                .text_sm()
+                                                .line_height(px(22.))
+                                                .whitespace_normal()
+                                                .when(outbound, |text| text.text_right())
+                                                .child(body),
+                                        )
+                                    })
+                                    .when(has_reader && !linked_docs.is_empty(), |block| {
+                                        block.child(document_links(&linked_docs, cx))
                                     })
                                     .child(
                                         div()
                                             .flex()
                                             .flex_wrap()
                                             .gap_2()
-                                            .items_start()
+                                            .items_center()
+                                            .when(outbound, |bar| bar.justify_end())
+                                            .when_some(received, |bar, receipt| {
+                                                bar.child(meta_label(
+                                                    &receipt.message_id,
+                                                    format!("Read by {}", receipt.from.alias),
+                                                    "✓✓",
+                                                ))
+                                            })
                                             .when(
                                                 can_reply
                                                     && message.can_reply()
@@ -323,22 +297,25 @@ pub(super) fn thread_messages(
                                                 cx,
                                             )),
                                     );
-                                let row = div().flex().gap_3().min_w_0().items_start();
-                                if outbound {
-                                    row.justify_end().child(block).child(avatar)
-                                } else {
-                                    row.child(avatar).child(block)
-                                }
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .min_w_0()
+                                    .when(outbound, |row| row.justify_end())
+                                    .child(block)
                             }),
                     ),
             )
         });
-    crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list)
+    state.timeline.keep_scroll_position(
+        crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list),
+        cx,
+    )
 }
 
 struct Topic<'a> {
     id: &'a str,
-    title: &'a str,
+    title: Option<&'a str>,
     latest: &'a inbox::Message,
     unread: usize,
     last_index: usize,
@@ -358,7 +335,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
             .find(|topic| topic.id == message.thread_id)
         {
             if message.message_id == message.thread_id {
-                topic.title = &message.subject;
+                topic.title = subject(message);
             }
             topic.latest = message;
             topic.unread += unread;
@@ -366,14 +343,14 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
         } else {
             topics.push(Topic {
                 id: &message.thread_id,
-                title: message.subject.trim_start_matches("Re: "),
+                title: subject(message),
                 latest: message,
                 unread,
                 last_index: index,
             });
         }
     }
-    topics.sort_by_key(|topic| std::cmp::Reverse(topic.last_index));
+    topics.sort_by_key(|topic| topic.last_index);
     topics
 }
 
@@ -413,12 +390,8 @@ pub(super) fn topic_list(
                     })
                     .children(topics.into_iter().map(|topic| {
                         let thread = topic.id.to_owned();
-                        let excerpt = remuda::document::links::in_message(&topic.latest.text)
-                            .iter()
-                            .fold(topic.latest.text.clone(), |text, uri| text.replace(uri, ""))
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ");
+                        let excerpt = excerpt(topic.latest);
+                        let headline = topic.title.map_or_else(|| excerpt.clone(), str::to_owned);
                         let selector = format!("topic-{thread}");
                         gpui_kit::base::Button::new(selector.clone())
                             .debug_selector(move || selector.clone())
@@ -452,7 +425,7 @@ pub(super) fn topic_list(
                                             .flex_1()
                                             .truncate()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(topic.title.to_owned()),
+                                            .child(headline),
                                     )
                                     .when(topic.unread > 0, |line| {
                                         line.child(unread_dot(
@@ -461,7 +434,11 @@ pub(super) fn topic_list(
                                         ))
                                     }),
                             )
-                            .child(div().w_full().min_w_0().truncate().text_sm().child(excerpt))
+                            .when(topic.title.is_some(), |card| {
+                                card.child(
+                                    div().w_full().min_w_0().truncate().text_sm().child(excerpt),
+                                )
+                            })
                             .child(
                                 div()
                                     .w_full()
@@ -482,55 +459,65 @@ pub(super) fn topic_list(
                     })),
             )
         });
-    crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list)
+    state.timeline.keep_scroll_position(
+        crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list),
+        cx,
+    )
 }
 
 pub(super) fn context_panel(
     state: &Conversation,
     disabled: bool,
     cx: &mut Context<LocalGui>,
-) -> impl IntoElement {
+) -> Option<impl IntoElement> {
     let colors = theme();
-    let selected = state.timeline.thread_id.clone();
+    let selected = state.timeline.thread_id.as_deref();
     let related = state
         .behind_thread
         .as_ref()
         .and_then(|timeline| timeline.page.as_ref())
         .map(topics)
         .unwrap_or_default();
-    div()
-        .w(px(224.))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .border_l_1()
-        .border_color(rgb(colors.border))
-        .bg(rgb(colors.panel))
-        .when(!related.is_empty(), |rail| {
-            rail.child(
+    if !related.iter().any(|topic| Some(topic.id) != selected) {
+        return None;
+    }
+    Some(
+        div()
+            .id("conversation-related-topics")
+            .debug_selector(|| "conversation-related-topics".into())
+            .w(px(224.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .border_l_1()
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.panel))
+            .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Topics"),
             )
-        })
-        .children(related.into_iter().map(|topic| {
-            let active = selected.as_deref() == Some(topic.id);
-            let id = topic.id.to_owned();
-            action_button(
-                format!("related-topic-{id}"),
-                topic.title.to_owned(),
-                active,
-            )
-            .w_full()
-            .justify_start()
-            .p_2()
-            .rounded_md()
-            .disabled(disabled || active)
-            .on_click(cx.listener(move |gui, _, window, cx| {
-                gui.open_conversation_thread(id.clone(), window, cx);
-            }))
-        }))
+            .children(related.into_iter().map(|topic| {
+                let active = selected == Some(topic.id);
+                let id = topic.id.to_owned();
+                action_button(
+                    format!("related-topic-{id}"),
+                    topic
+                        .title
+                        .map_or_else(|| excerpt(topic.latest), str::to_owned),
+                    active,
+                )
+                .w_full()
+                .justify_start()
+                .p_2()
+                .rounded_md()
+                .disabled(disabled || active)
+                .on_click(cx.listener(move |gui, _, window, cx| {
+                    gui.open_conversation_thread(id.clone(), window, cx);
+                }))
+            })),
+    )
 }

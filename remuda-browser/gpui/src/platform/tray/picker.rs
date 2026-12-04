@@ -17,7 +17,7 @@ pub(super) fn open() {
             },
             |window, cx| {
                 window.set_window_title("Open Remuda Browser");
-                crate::workspace::apply_theme(window);
+                crate::workspace::apply_theme(window, cx);
                 #[cfg(windows)]
                 crate::platform::windows::icon::install(window);
                 #[cfg(target_os = "macos")]
