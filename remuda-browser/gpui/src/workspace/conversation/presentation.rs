@@ -307,14 +307,10 @@ pub(super) fn thread_messages(
                     ),
             )
         });
-    state
-        .timeline
-        .keep_scroll_position(crate::widgets::scroll_area(
-            scroll,
-            ScrollbarMode::Scrolling,
-            colors,
-            list,
-        ))
+    state.timeline.keep_scroll_position(
+        crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list),
+        cx,
+    )
 }
 
 struct Topic<'a> {
@@ -463,14 +459,10 @@ pub(super) fn topic_list(
                     })),
             )
         });
-    state
-        .timeline
-        .keep_scroll_position(crate::widgets::scroll_area(
-            scroll,
-            ScrollbarMode::Scrolling,
-            colors,
-            list,
-        ))
+    state.timeline.keep_scroll_position(
+        crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list),
+        cx,
+    )
 }
 
 pub(super) fn context_panel(

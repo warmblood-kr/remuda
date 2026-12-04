@@ -1,7 +1,7 @@
 //! Newest-first entry and incremental reads for one conversation history.
 use super::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Recent,
     Older,
@@ -20,11 +20,13 @@ pub(super) enum Cursor {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Read {
     direction: Direction,
     query: Query,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Query {
     Seek {
         before: Option<u64>,

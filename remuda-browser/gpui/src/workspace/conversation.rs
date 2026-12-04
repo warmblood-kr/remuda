@@ -11,9 +11,9 @@ use super::{session_tree::action_button, LocalGui, Selection};
 use crate::theme::theme;
 use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, Pixels,
-    ScrollHandle, Window,
+    ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, Window,
 };
-use gpui_kit::base::{input::TextareaState, ScrollbarMode};
+use gpui_kit::base::{input::TextareaState, Popover, ScrollbarMode};
 use inbox::{Inbox, Message, NativeInbox, Page, Request};
 use std::{
     cell::Cell,
@@ -43,6 +43,7 @@ struct ResultPage {
     result: ConversationReply,
 }
 
+#[derive(Clone)]
 enum ConversationRequest {
     Mail(Request),
     History(history::Read),
@@ -50,7 +51,12 @@ enum ConversationRequest {
 
 enum ConversationReply {
     Mail(Request, Result<inbox::Reply, inbox::Failure>),
-    History(Result<history::Batch, inbox::Failure>),
+    History(history::Read, Result<history::Batch, inbox::Failure>),
+}
+
+struct ReadFailure {
+    message: String,
+    retry: ConversationRequest,
 }
 
 struct Conversation {
@@ -72,6 +78,8 @@ struct Timeline {
     next_older: Instant,
     opened: Option<Message>,
     opened_links: Vec<String>,
+    read_failure: Option<ReadFailure>,
+    latest_pull: Option<Pixels>,
     reveal_sent: Option<String>,
     next_refresh: Instant,
 }
@@ -121,10 +129,6 @@ impl WorkspaceConversation {
             .or_insert_with(|| Conversation::new(window, cx));
     }
 
-    fn request(&mut self, selection: Option<&Selection>, request: Request) {
-        self.dispatch(selection, ConversationRequest::Mail(request));
-    }
-
     fn dispatch(&mut self, selection: Option<&Selection>, request: ConversationRequest) {
         if self.pending {
             return;
@@ -155,6 +159,7 @@ impl WorkspaceConversation {
                     ConversationReply::Mail(request, result)
                 }
                 ConversationRequest::History(request) => ConversationReply::History(
+                    request,
                     request.execute(&*inbox, selection.as_ref(), thread.as_deref()),
                 ),
             };
@@ -242,16 +247,24 @@ impl Conversation {
                 }
                 (request, result)
             }
-            ConversationReply::History(result) => {
+            ConversationReply::History(request, result) => {
                 if same_timeline {
                     match result {
-                        Ok(batch) => self.timeline.accept(batch),
+                        Ok(batch) => {
+                            if self.timeline.read_failure.as_ref().is_some_and(|failure| {
+                                matches!(failure.retry, ConversationRequest::History(retry) if retry == request)
+                            }) {
+                                self.timeline.read_failure = None;
+                            }
+                            self.timeline.accept(batch);
+                        }
                         Err(error) => {
                             self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
                             self.timeline.next_older = self.timeline.next_refresh;
-                            if !self.unconfirmed {
-                                self.notice = Some(error.message);
-                            }
+                            self.timeline.read_failure = Some(ReadFailure {
+                                message: error.message,
+                                retry: ConversationRequest::History(request),
+                            });
                         }
                     }
                 }
@@ -261,6 +274,14 @@ impl Conversation {
         match result {
             Ok(inbox::Reply::Page(_)) => {}
             Ok(inbox::Reply::Opened(message)) => {
+                if self
+                    .timeline
+                    .read_failure
+                    .as_ref()
+                    .is_some_and(|failure| matches!(&failure.retry, ConversationRequest::Mail(_)))
+                {
+                    self.timeline.read_failure = None;
+                }
                 if let Some(row) = self.timeline.page.as_mut().and_then(|page| {
                     page.messages
                         .iter_mut()
@@ -291,11 +312,17 @@ impl Conversation {
                 self.timeline.reveal_sent = Some(message_id);
                 self.timeline.next_refresh = Instant::now();
             }
-            Err(error) => {
+            Err(error) if request.is_write() => {
                 if !self.unconfirmed {
                     self.notice = Some(error.message);
                 }
-                self.unconfirmed |= request.is_write() && error.uncertain;
+                self.unconfirmed |= error.uncertain;
+            }
+            Err(error) => {
+                self.timeline.read_failure = Some(ReadFailure {
+                    message: error.message,
+                    retry: ConversationRequest::Mail(request),
+                });
             }
         }
     }
@@ -312,6 +339,8 @@ impl Timeline {
             next_older: Instant::now(),
             opened: None,
             opened_links: Vec::new(),
+            read_failure: None,
+            latest_pull: None,
             reveal_sent: None,
             next_refresh: Instant::now(),
         }
@@ -328,6 +357,39 @@ impl Timeline {
             return Some(self.history.read(true));
         }
         (now >= self.next_refresh).then(|| self.history.read(false))
+    }
+
+    fn pull_for_latest(&mut self, event: &ScrollEvent, line_height: Pixels) -> bool {
+        if event.source != ScrollSource::Touch {
+            return false;
+        }
+        let upward = -event.delta.pixel_delta(line_height).y;
+        match event.touch_phase {
+            TouchPhase::Started => {
+                let distance_to_end =
+                    (self.scroll.max_offset().y + self.scroll.offset().y).max(px(0.));
+                self.latest_pull = (self.page.is_some()
+                    && self.scroll.bounds().contains(&event.position)
+                    && distance_to_end <= px(24.)
+                    && upward >= px(0.))
+                .then_some(upward - distance_to_end);
+                false
+            }
+            TouchPhase::Moved => {
+                if let Some(distance) = &mut self.latest_pull {
+                    *distance += upward;
+                }
+                false
+            }
+            TouchPhase::Ended => self
+                .latest_pull
+                .take()
+                .is_some_and(|distance| distance + upward >= px(56.)),
+            TouchPhase::Cancelled => {
+                self.latest_pull = None;
+                false
+            }
+        }
     }
 
     fn accept(&mut self, mut batch: history::Batch) {
@@ -379,15 +441,42 @@ impl Timeline {
         }
     }
 
-    fn keep_scroll_position(&self, content: impl IntoElement) -> impl IntoElement {
+    fn keep_scroll_position(
+        &self,
+        content: impl IntoElement,
+        cx: &Context<LocalGui>,
+    ) -> impl IntoElement {
         let extent = self.anchor_extent.clone();
         let scroll = self.scroll.clone();
+        let viewport_height = scroll.bounds().size.height;
+        let followed_end = scroll.max_offset().y + scroll.offset().y < px(24.);
+        let view = cx.weak_entity();
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .relative()
             .child(content)
+            .child(
+                gpui::canvas(
+                    |bounds, _, _| bounds,
+                    move |_, bounds, window, _| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase.capture()
+                                && event.source == ScrollSource::Touch
+                                && bounds.contains(&event.position)
+                            {
+                                let _ = view.update(cx, |gui, cx| {
+                                    gui.conversation_pull(event, window, cx);
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_children_prepainted(move |_, window, _| {
                 if let Some(previous) = extent.take() {
                     let delta = (scroll.max_offset().y - previous).max(px(0.));
@@ -396,6 +485,15 @@ impl Timeline {
                     let scroll = scroll.clone();
                     window.on_next_frame(move |window, _| {
                         scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                } else if followed_end
+                    && viewport_height > px(0.)
+                    && scroll.bounds().size.height != viewport_height
+                {
+                    let scroll = scroll.clone();
+                    window.on_next_frame(move |window, _| {
+                        scroll.scroll_to_bottom();
                         window.refresh();
                     });
                 }
@@ -508,33 +606,79 @@ impl LocalGui {
     }
 
     fn conversation_action(&mut self, request: Request, window: &Window, cx: &mut Context<Self>) {
-        if self.conversation.archive_visible {
-            if let Some(state) = self.conversation.archive.as_mut() {
+        if request.is_write() {
+            if let Some(state) = self
+                .conversation_state_mut()
+                .filter(|state| !state.unconfirmed)
+            {
                 state.notice = None;
             }
-            self.conversation.request(None, request);
-            cx.notify();
-            return;
         }
-        if let Some(selection) = self.selection.as_ref().filter(|selection| {
+        self.dispatch_conversation(ConversationRequest::Mail(request), window, cx);
+    }
+
+    fn dispatch_conversation(
+        &mut self,
+        request: ConversationRequest,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation.archive_visible {
+            self.conversation.dispatch(None, request);
+        } else if let Some(selection) = self.selection.as_ref().filter(|selection| {
             self.showing_conversation(window) && self.selection_current(selection)
         }) {
-            if let Some(state) = self.conversation.drafts.get_mut(selection) {
-                if !state.unconfirmed {
-                    state.notice = None;
-                }
-            }
-            self.conversation.request(Some(selection), request);
-            cx.notify();
+            self.conversation.dispatch(Some(selection), request);
         }
+        cx.notify();
     }
 
     fn refresh_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.conversation_state_mut() {
-            state.timeline.next_refresh = Instant::now();
+        if let Some(request) = self
+            .conversation_state_mut()
+            .map(|state| state.timeline.history.read(false))
+        {
+            self.dispatch_conversation(ConversationRequest::History(request), window, cx);
         }
-        self.tick_conversation(window, cx);
-        cx.notify();
+    }
+
+    fn retry_conversation_read(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(request) = self
+            .conversation_state_mut()
+            .and_then(|state| state.timeline.read_failure.as_ref())
+            .map(|failure| failure.retry.clone())
+        {
+            self.dispatch_conversation(request, window, cx);
+        }
+    }
+
+    fn conversation_pull(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::sidebar::SidebarPlacement;
+
+        if !self.platform.mobile {
+            return;
+        }
+        let placement =
+            SidebarPlacement::for_width(f32::from(self.platform.viewport(window).size.width));
+        let obscured = (placement != SidebarPlacement::Docked
+            && self.sidebar.visible(placement, true))
+            || gpui_kit::base::GlobalState::is_in_deferred_context(cx);
+        let refresh = self.conversation_state_mut().is_some_and(|state| {
+            if obscured {
+                state.timeline.latest_pull = None;
+                false
+            } else {
+                state.timeline.pull_for_latest(event, window.line_height())
+            }
+        });
+        if refresh {
+            self.refresh_conversation(window, cx);
+        }
     }
 
     fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -696,6 +840,32 @@ impl LocalGui {
                             ))
                         },
                     )
+                    .when_some(state.timeline.read_failure.as_ref(), |pane, failure| {
+                        pane.child(
+                            div()
+                                .id("conversation-read-failure")
+                                .debug_selector(|| "conversation-read-failure".into())
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(rgb(theme().muted))
+                                        .child(failure.message.clone()),
+                                )
+                                .child(
+                                    action_button("conversation-retry-read", "Retry", false)
+                                        .disabled(busy || !current)
+                                        .on_click(cx.listener(|gui, _, window, cx| {
+                                            gui.retry_conversation_read(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .when_some(state.group.as_ref(), |pane, composition| {
                         pane.child(self.group_fields(composition, busy || state.unconfirmed, cx))
                     })
@@ -890,9 +1060,13 @@ fn conversation_toolbar(
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let add_recipients = state.group.is_none() && state.timeline.thread_id.is_none();
+    let can_add_recipients = add_recipients && !disabled && !state.unconfirmed;
+    let view = cx.weak_entity();
     div()
         .flex()
         .gap_2()
+        .justify_between()
         .when(state.behind_thread.is_some(), |toolbar| {
             toolbar.child(
                 action_button("conversation-back-from-thread", "‹ All topics", false)
@@ -904,22 +1078,53 @@ fn conversation_toolbar(
                     })),
             )
         })
-        .when(
-            state.group.is_none() && state.timeline.thread_id.is_none(),
-            |toolbar| {
-                toolbar.child(
-                    action_button("conversation-group-message", "New group", false)
-                        .disabled(disabled || state.unconfirmed)
-                        .on_click(cx.listener(|gui, _, window, cx| {
-                            gui.start_group(group::Kind::New, window, cx);
-                        })),
-                )
-            },
-        )
         .child(
-            action_button("conversation-refresh", "Refresh", false)
-                .disabled(disabled)
-                .on_click(cx.listener(|gui, _, window, cx| gui.refresh_conversation(window, cx))),
+            Popover::new("conversation-actions")
+                .anchor(gpui::Anchor::TopRight)
+                .ml_auto()
+                .trigger(
+                    action_button("conversation-more", "", false)
+                        .accessibility_label("More conversation actions")
+                        .child(gpui_kit::assets::IconName::Ellipsis),
+                )
+                .content(move |_, _, popover_cx| {
+                    let refresh_view = view.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(theme().border))
+                        .bg(rgb(theme().panel))
+                        .child(
+                            action_button("conversation-refresh", "Refresh", false)
+                                .disabled(disabled)
+                                .on_click(popover_cx.listener(move |popover, _, window, cx| {
+                                    popover.dismiss(window, cx);
+                                    let _ = refresh_view.update(cx, |gui, cx| {
+                                        gui.refresh_conversation(window, cx);
+                                    });
+                                })),
+                        )
+                        .when(add_recipients, |menu| {
+                            menu.child(
+                                action_button(
+                                    "conversation-group-message",
+                                    "Add recipients…",
+                                    false,
+                                )
+                                .disabled(!can_add_recipients)
+                                .on_click(popover_cx.listener(move |popover, _, window, cx| {
+                                    popover.dismiss(window, cx);
+                                    let _ = view.update(cx, |gui, cx| {
+                                        gui.start_group(group::Kind::New, window, cx);
+                                    });
+                                })),
+                            )
+                        })
+                }),
         )
 }
 
@@ -1066,12 +1271,10 @@ fn conversation_messages(
                     })
             }))
         });
-    timeline.keep_scroll_position(crate::widgets::scroll_area(
-        &timeline.scroll,
-        ScrollbarMode::Scrolling,
-        theme(),
-        content,
-    ))
+    timeline.keep_scroll_position(
+        crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content),
+        cx,
+    )
 }
 
 fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {

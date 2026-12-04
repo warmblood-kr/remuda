@@ -98,6 +98,141 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
 }
 
 #[gpui::test]
+fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.platform = crate::platform::WorkspacePlatform::touch(|window| gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        });
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Arc::clone(&requests),
+            message: json!({
+                "message_id": "latest-topic",
+                "thread_id": "latest-topic",
+                "from": {"alias": "worker", "kind": "agent"},
+                "subject": "Latest topic",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "The saved context",
+                "is_read": true
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(740.)));
+    view.update_in(cx, |gui, window, cx| {
+        gui.select_conversation(true, window, cx)
+    });
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    assert!(cx.debug_bounds("conversation-refresh").is_none());
+    assert!(cx.debug_bounds("conversation-group-message").is_none());
+    click(cx, "conversation-more");
+    assert!(cx.debug_bounds("conversation-refresh").is_some());
+    assert!(cx.debug_bounds("conversation-group-message").is_some());
+    click(cx, "conversation-refresh");
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+
+    let topic_count = requests.lock().unwrap().len();
+    let topic_position = view.read_with(cx, |gui, _| state(gui).timeline.scroll.bounds().center());
+    let scroll = |cx: &mut VisualTestContext, position, source, touch_phase, delta| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
+            modifiers: Modifiers::none(),
+            touch_phase,
+            source,
+        });
+    };
+    scroll(
+        cx,
+        topic_position,
+        ScrollSource::Touch,
+        TouchPhase::Started,
+        -60.,
+    );
+    assert_eq!(requests.lock().unwrap().len(), topic_count);
+    scroll(
+        cx,
+        topic_position,
+        ScrollSource::Touch,
+        TouchPhase::Ended,
+        0.,
+    );
+    wait_for(&view, cx, |_| requests.lock().unwrap().len() > topic_count);
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+
+    click(cx, "topic-latest-topic");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("latest-topic")
+            && state(gui).timeline.page.is_some()
+    });
+    let position = cx
+        .debug_bounds("conversation-thread-timeline")
+        .unwrap()
+        .center();
+    let before = requests.lock().unwrap().len();
+    for source in [ScrollSource::Pointer, ScrollSource::Touch] {
+        scroll(cx, position, source, TouchPhase::Started, -75.);
+        scroll(cx, position, source, TouchPhase::Cancelled, 0.);
+        scroll(cx, position, source, TouchPhase::Ended, 0.);
+    }
+    assert_eq!(requests.lock().unwrap().len(), before);
+    scroll(cx, position, ScrollSource::Touch, TouchPhase::Started, -70.);
+    scroll(cx, position, ScrollSource::Touch, TouchPhase::Ended, 0.);
+    wait_for(&view, cx, |_| requests.lock().unwrap().len() > before);
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+
+    set_draft(&view, cx, "Keep this draft");
+    view.update_in(cx, |gui, window, cx| {
+        let state = gui.conversation_state_mut().unwrap();
+        state.notice = Some("Saved to inbox".into());
+        state.complete(
+            ResultPage {
+                selection: None,
+                thread: Some("latest-topic".into()),
+                result: ConversationReply::History(
+                    state.timeline.history.read(false),
+                    Err(inbox::Failure {
+                        message: "Timeline is temporarily unavailable".into(),
+                        uncertain: false,
+                    }),
+                ),
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    });
+    assert!(cx.debug_bounds("conversation-read-failure").is_some());
+    click(cx, "conversation-retry-read");
+    wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_none());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).notice.as_deref(), Some("Saved to inbox"));
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this draft"
+        );
+        assert_eq!(state(gui).timeline.page.as_ref().unwrap().messages.len(), 1);
+    });
+}
+
+#[gpui::test]
 fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (view, cx) = cx.add_window_view(|_, _| {
