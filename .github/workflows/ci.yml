@@ -357,6 +357,7 @@ jobs:
       - run: sh scripts/check-cold-install.sh
       - run: sh scripts/check-install-path-line.sh
       - run: sh scripts/check-install-pair.sh
+      - run: sh scripts/check-install-components.sh
       - run: sh scripts/check-install-gui.sh
 
   cold-room:
