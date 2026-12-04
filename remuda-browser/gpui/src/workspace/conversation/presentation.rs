@@ -333,7 +333,14 @@ pub(super) fn thread_messages(
                     ),
             )
         });
-    crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list)
+    state
+        .timeline
+        .keep_scroll_position(crate::widgets::scroll_area(
+            scroll,
+            ScrollbarMode::Scrolling,
+            colors,
+            list,
+        ))
 }
 
 struct Topic<'a> {
@@ -373,7 +380,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
             });
         }
     }
-    topics.sort_by_key(|topic| std::cmp::Reverse(topic.last_index));
+    topics.sort_by_key(|topic| topic.last_index);
     topics
 }
 
@@ -482,7 +489,14 @@ pub(super) fn topic_list(
                     })),
             )
         });
-    crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list)
+    state
+        .timeline
+        .keep_scroll_position(crate::widgets::scroll_area(
+            scroll,
+            ScrollbarMode::Scrolling,
+            colors,
+            list,
+        ))
 }
 
 pub(super) fn context_panel(

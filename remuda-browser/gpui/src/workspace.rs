@@ -1318,7 +1318,7 @@ fn default_window_bounds(cx: &App) -> Bounds<gpui::Pixels> {
 }
 
 /// Applies the saved theme choice and keeps `System` in step with the OS.
-pub(crate) fn apply_theme(window: &mut Window) {
+pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     if let Some(path) = crate::theme::preference_path() {
         crate::theme::set_preference(crate::theme::load(&path));
     }
@@ -1329,9 +1329,11 @@ pub(crate) fn apply_theme(window: &mut Window) {
         )
     };
     crate::theme::set_system_dark(os_dark(window));
+    crate::widgets::sync_input_palette(cx);
     window
-        .observe_window_appearance(move |window, _| {
+        .observe_window_appearance(move |window, cx| {
             crate::theme::set_system_dark(os_dark(window));
+            crate::widgets::sync_input_palette(cx);
             window.refresh();
         })
         .detach();
@@ -1393,7 +1395,7 @@ fn open_workspace(
                     windows_icon::install(window);
                     windows_input::install(window);
                 }
-                apply_theme(window);
+                apply_theme(window, cx);
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 let window = window.window_handle();

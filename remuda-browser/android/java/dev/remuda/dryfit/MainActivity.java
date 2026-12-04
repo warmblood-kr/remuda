@@ -1,6 +1,7 @@
 package dev.remuda.dryfit;
 
 import android.content.Intent;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,7 +29,7 @@ public final class MainActivity extends GpuiInputActivity {
         super.onCreate(state);
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((view, insets) -> {
-            reportSystemInsets(insets);
+            reportInsets(view, insets);
             return view.onApplyWindowInsets(insets);
         });
         decor.requestApplyInsets();
@@ -40,18 +41,32 @@ public final class MainActivity extends GpuiInputActivity {
         openLink(getIntent());
     }
 
-    private void reportSystemInsets(WindowInsets insets) {
+    private void reportInsets(View decor, WindowInsets insets) {
         float density = getResources().getDisplayMetrics().density;
         if (Build.VERSION.SDK_INT >= 30) {
             android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            // Use the full window's bottom as the origin for the inset. The rendering
+            // surface may already have resized, depending on the Android version.
+            float keyboardTop = imeBottom > bars.bottom
+                    ? (getWindowManager().getCurrentWindowMetrics().getBounds().height()
+                            - imeBottom) / density : -1;
             nativeInsets(bars.left / density, bars.top / density,
-                    bars.right / density, bars.bottom / density);
+                    bars.right / density, bars.bottom / density, keyboardTop);
         } else {
+            float keyboardTop = -1;
+            if (insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom()) {
+                Rect visible = new Rect();
+                decor.getWindowVisibleDisplayFrame(visible);
+                int[] origin = new int[2];
+                decor.getLocationOnScreen(origin);
+                keyboardTop = (visible.bottom - origin[1]) / density;
+            }
             nativeInsets(insets.getStableInsetLeft() / density,
                     insets.getStableInsetTop() / density,
                     insets.getStableInsetRight() / density,
-                    insets.getStableInsetBottom() / density);
+                    insets.getStableInsetBottom() / density, keyboardTop);
         }
     }
 
@@ -181,5 +196,6 @@ public final class MainActivity extends GpuiInputActivity {
     private static native void nativeOpenLink(String url);
     private static native void nativeBack();
     private static native void nativeSaveResult(boolean saved, String error);
-    private static native void nativeInsets(float left, float top, float right, float bottom);
+    private static native void nativeInsets(float left, float top, float right, float bottom,
+            float keyboardTop);
 }

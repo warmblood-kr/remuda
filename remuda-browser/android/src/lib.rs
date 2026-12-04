@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use zeroize::Zeroizing;
 
-static INSETS: Mutex<[f32; 4]> = Mutex::new([0.; 4]);
+static INSETS: Mutex<[f32; 5]> = Mutex::new([0., 0., 0., 0., -1.]);
 static EVENTS: OnceLock<(Sender<MobileEvent>, Receiver<MobileEvent>)> = OnceLock::new();
 
 fn events() -> &'static (Sender<MobileEvent>, Receiver<MobileEvent>) {
@@ -48,13 +48,21 @@ fn android_main(app: android_activity::AndroidApp) {
 }
 
 fn usable_bounds(window: &Window) -> Bounds<Pixels> {
-    let [left, top, right, bottom] = INSETS.lock().map(|value| *value).unwrap_or_default();
+    let [left, top, right, bottom, keyboard_top] = INSETS
+        .lock()
+        .map(|value| *value)
+        .unwrap_or([0., 0., 0., 0., -1.]);
     let viewport = window.viewport_size();
+    let visible_bottom = if keyboard_top >= 0. {
+        viewport.height.min(px(keyboard_top))
+    } else {
+        viewport.height - px(bottom)
+    };
     Bounds {
         origin: point(px(left), px(top)),
         size: size(
             (viewport.width - px(left + right)).max(px(0.)),
-            (viewport.height - px(top + bottom)).max(px(0.)),
+            (visible_bottom - px(top)).max(px(0.)),
         ),
     }
 }
@@ -91,8 +99,9 @@ pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeInsets(
     top: f32,
     right: f32,
     bottom: f32,
+    keyboard_top: f32,
 ) {
-    let next = [left, top, right, bottom];
+    let next = [left, top, right, bottom, keyboard_top];
     if let Ok(mut insets) = INSETS.lock() {
         if *insets != next {
             *insets = next;

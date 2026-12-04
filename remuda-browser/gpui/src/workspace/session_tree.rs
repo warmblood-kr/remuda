@@ -1377,10 +1377,10 @@ impl Render for LocalGui {
                 div()
                     .id("workspace-sidebar-overlay")
                     .absolute()
-                    .left(left)
-                    .right(right)
-                    .top(top)
-                    .bottom(bottom)
+                    .inset_0()
+                    .when(self.platform.inset_workspace, |drawer| {
+                        drawer.top(top).bottom(bottom).left(left).right(right)
+                    })
                     .occlude()
                     .child(sidebar_scrim)
                     .child(tree),
@@ -1549,6 +1549,7 @@ impl Render for LocalGui {
                                 browser::icon_button("tree-theme", IconName::SunMoon, crate::theme::preference().label())
                                     .on_click(|_, _, cx| {
                                         crate::theme::cycle();
+                                        crate::widgets::sync_input_palette(cx);
                                         cx.refresh_windows();
                                     }),
                             )

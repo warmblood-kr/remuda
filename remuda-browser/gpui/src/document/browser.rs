@@ -472,7 +472,7 @@ pub fn open(
                 app,
                 crate::platform::macos::lifecycle::WindowKind::Browser,
             );
-            crate::workspace::apply_theme(window);
+            crate::workspace::apply_theme(window, app);
             let focus = app.focus_handle();
             focus.focus(window, app);
             let handle = window.window_handle();

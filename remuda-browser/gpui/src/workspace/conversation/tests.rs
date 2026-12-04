@@ -22,12 +22,8 @@ impl Inbox for Fixture {
     fn request(&self, request: InboxOp) -> io::Result<Response> {
         self.requests.lock().unwrap().push(request.clone());
         let response = match request {
-            InboxOp::List {
-                after_seq: Some(10),
-                ..
-            } => json!({ "messages": [] }),
-            InboxOp::List { .. } | InboxOp::Archive { .. } => {
-                json!({ "messages": [self.message.clone()], "next_after_seq": 10 })
+            InboxOp::List { .. } | InboxOp::Archive { .. } | InboxOp::History { .. } => {
+                json!({ "messages": [self.message.clone()] })
             }
             InboxOp::Open { .. } => {
                 let mut message = self.message.clone();
@@ -153,7 +149,7 @@ fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
     assert!(matches!(
         requests.lock().unwrap().as_slice(),
-        [InboxOp::Archive { .. }, InboxOp::Open { .. }, InboxOp::Archive { thread_id: Some(id), .. }] if id == "archived"
+        [InboxOp::History { .. }, InboxOp::Open { .. }, InboxOp::History { thread_id: Some(id), .. }, ..] if id == "archived"
     ));
 }
 
@@ -268,15 +264,8 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
     let target = view.read_with(cx, |gui, _| gui.selection.clone().unwrap());
     click(cx, "session-mode-conversation");
     wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
-    click(cx, "conversation-newer");
-    wait_for(&view, cx, |gui| {
-        state(gui).timeline.cursors.last() == Some(&Some(10))
-    });
-    assert!(cx.debug_bounds("topic-original").is_none());
-    click(cx, "conversation-older");
-    wait_for(&view, cx, |gui| {
-        state(gui).timeline.cursors.last() == Some(&None)
-    });
+    assert!(cx.debug_bounds("conversation-newer").is_none());
+    assert!(cx.debug_bounds("conversation-older").is_none());
     assert!(cx.debug_bounds("line-composer").is_none());
     click(cx, "topic-original");
     wait_for(&view, cx, |gui| {
@@ -693,6 +682,9 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
                 "is_read": false,
             });
             let reply = match &request {
+                InboxOp::History { .. } => {
+                    return Ok(Response::Error("unknown operator mail request".into()))
+                }
                 InboxOp::List { .. } if sent => json!({ "messages": [message] }),
                 InboxOp::List { .. } => json!({ "messages": [] }),
                 InboxOp::Open { .. } => {
@@ -871,7 +863,7 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     assert!(cx.debug_bounds("conversation-pane").is_some());
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Message sent")
+        state(gui).notice.as_deref() == Some("Saved to inbox")
     });
     let requests = requests.lock().unwrap();
     assert!(requests.iter().any(|command| matches!(command, InboxOp::List {
@@ -892,4 +884,124 @@ fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector
         });
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[gpui::test]
+fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &mut TestAppContext) {
+    struct HistoryInbox(Arc<Mutex<Vec<InboxOp>>>);
+    impl Inbox for HistoryInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            let message = |id: &str, thread: &str, body: &str| {
+                json!({
+                    "message_id": id,
+                    "thread_id": thread,
+                    "from": {"alias": "agent", "kind": "session"},
+                    "subject": id,
+                    "created_at": "2026-12-04T12:00:00Z",
+                    "text": body,
+                    "is_read": true,
+                })
+            };
+            let response = match &request {
+                InboxOp::History {
+                    thread_id: None,
+                    before_seq: Some(20),
+                    ..
+                } => {
+                    json!({"messages":[message("earlier", "earlier", "Earlier topic")], "newest_seq":19})
+                }
+                InboxOp::History {
+                    thread_id: None,
+                    after_seq: None,
+                    ..
+                } => json!({"messages":[message("recent", "recent", "Recent topic")],
+                           "previous_before_seq":20, "newest_seq":20}),
+                InboxOp::History {
+                    thread_id: Some(thread),
+                    after_seq: None,
+                    ..
+                } => {
+                    json!({"messages":[message("recent", thread, "Recent topic")], "newest_seq":20})
+                }
+                InboxOp::History {
+                    thread_id: Some(thread),
+                    after_seq: Some(20),
+                    ..
+                } => {
+                    json!({"messages":[message("sent-in-thread", thread, "In this thread")], "newest_seq":21})
+                }
+                InboxOp::History { .. } => json!({"messages":[]}),
+                InboxOp::Reply { .. } => json!({"message_id":"sent-in-thread"}),
+                _ => return Ok(Response::Error("unexpected request".into())),
+            };
+            self.0.lock().unwrap().push(request);
+            Ok(Response::Value(response.to_string()))
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(HistoryInbox(requests.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(600.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .is_some_and(|page| page.messages.len() == 2)
+    });
+    view.read_with(cx, |gui, _| {
+        let messages = &state(gui).timeline.page.as_ref().unwrap().messages;
+        assert_eq!(messages[0].message_id, "earlier");
+        assert_eq!(messages[1].message_id, "recent");
+    });
+    assert!(cx.debug_bounds("conversation-older").is_none());
+    click(cx, "topic-recent");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("recent")
+            && state(gui).timeline.page.is_some()
+    });
+    set_draft(&view, cx, "In this thread");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.page.as_ref().is_some_and(|page| {
+            page.messages
+                .last()
+                .is_some_and(|message| message.message_id == "sent-in-thread")
+        })
+    });
+    assert!(requests.lock().unwrap().iter().any(|op| matches!(op,
+        InboxOp::Reply { message_id, text, .. } if message_id == "recent" && text == "In this thread")));
+    set_draft(&view, cx, "Keep this draft");
+    view.update_in(cx, |gui, window, cx| {
+        assert!(gui.close_conversation_thread(window, cx))
+    });
+    view.read_with(cx, |gui, app| {
+        assert!(state(gui).timeline.thread_id.is_none());
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this draft"
+        );
+    });
 }

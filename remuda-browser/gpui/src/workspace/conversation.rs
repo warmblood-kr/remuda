@@ -2,6 +2,7 @@
 
 pub(super) use remuda::workspace::inbox;
 mod group;
+mod history;
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -9,13 +10,15 @@ mod tests;
 use super::{session_tree::action_button, LocalGui, Selection};
 use crate::theme::theme;
 use gpui::{
-    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, ScrollHandle,
-    Window,
+    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, Pixels,
+    ScrollHandle, Window,
 };
 use gpui_kit::base::{input::TextareaState, ScrollbarMode};
 use inbox::{Inbox, Message, NativeInbox, Page, Request};
 use std::{
+    cell::Cell,
     collections::HashMap,
+    rc::Rc,
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc,
@@ -34,11 +37,21 @@ pub(super) struct WorkspaceConversation {
     pub(super) controls: Option<FocusHandle>,
 }
 
-type ResultPage = (
-    Option<Selection>,
-    Request,
-    Result<inbox::Reply, inbox::Failure>,
-);
+struct ResultPage {
+    selection: Option<Selection>,
+    thread: Option<String>,
+    result: ConversationReply,
+}
+
+enum ConversationRequest {
+    Mail(Request),
+    History(history::Read),
+}
+
+enum ConversationReply {
+    Mail(Request, Result<inbox::Reply, inbox::Failure>),
+    History(Result<history::Batch, inbox::Failure>),
+}
 
 struct Conversation {
     editor: Entity<TextareaState>,
@@ -54,9 +67,12 @@ struct Timeline {
     thread_id: Option<String>,
     scroll: ScrollHandle,
     page: Option<Page>,
-    cursors: Vec<Option<u64>>,
+    history: history::Cursor,
+    anchor_extent: Rc<Cell<Option<Pixels>>>,
+    next_older: Instant,
     opened: Option<Message>,
     opened_links: Vec<String>,
+    reveal_sent: Option<String>,
     next_refresh: Instant,
 }
 
@@ -106,6 +122,10 @@ impl WorkspaceConversation {
     }
 
     fn request(&mut self, selection: Option<&Selection>, request: Request) {
+        self.dispatch(selection, ConversationRequest::Mail(request));
+    }
+
+    fn dispatch(&mut self, selection: Option<&Selection>, request: ConversationRequest) {
         if self.pending {
             return;
         }
@@ -118,14 +138,31 @@ impl WorkspaceConversation {
         };
         let inbox = inbox.clone();
         self.pending = true;
+        let thread = match selection {
+            Some(selection) => self.drafts.get(selection),
+            None => self.archive.as_ref(),
+        }
+        .and_then(|conversation| conversation.timeline.thread_id.clone());
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
         std::thread::spawn(move || {
-            let result = match &selection {
-                Some(selection) => request.execute(&*inbox, selection),
-                None => request.execute_archive(&*inbox),
+            let result = match request {
+                ConversationRequest::Mail(request) => {
+                    let result = match &selection {
+                        Some(selection) => request.execute(&*inbox, selection),
+                        None => request.execute_archive(&*inbox),
+                    };
+                    ConversationReply::Mail(request, result)
+                }
+                ConversationRequest::History(request) => ConversationReply::History(
+                    request.execute(&*inbox, selection.as_ref(), thread.as_deref()),
+                ),
             };
-            let _ = reply.send((selection, request, result));
+            let _ = reply.send(ResultPage {
+                selection,
+                thread,
+                result,
+            });
         });
     }
 
@@ -136,23 +173,22 @@ impl WorkspaceConversation {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Ok((target, request, result)) = self.replies.1.try_recv() {
+        if let Ok(response) = self.replies.1.try_recv() {
             self.pending = false;
-            let state = match &target {
+            let state = match &response.selection {
                 Some(selection) => self.drafts.get_mut(selection),
                 None => self.archive.as_mut(),
             };
             if let Some(conversation) = state {
-                conversation.complete(request, result, window, cx);
+                conversation.complete(response, window, cx);
             }
         }
         if self.archive_visible && visible {
             let state = self
                 .archive
                 .get_or_insert_with(|| Conversation::new(window, cx));
-            if Instant::now() >= state.timeline.next_refresh {
-                let request = state.timeline.refresh();
-                self.request(None, request);
+            if let Some(request) = state.timeline.poll() {
+                self.dispatch(None, ConversationRequest::History(request));
             }
             return;
         }
@@ -161,8 +197,8 @@ impl WorkspaceConversation {
         };
         self.ensure(selection, window, cx);
         let state = &self.drafts[selection];
-        if Instant::now() >= state.timeline.next_refresh {
-            self.request(Some(selection), state.timeline.refresh());
+        if let Some(request) = state.timeline.poll() {
+            self.dispatch(Some(selection), ConversationRequest::History(request));
         }
     }
 }
@@ -186,18 +222,44 @@ impl Conversation {
         }
     }
 
-    fn complete(
-        &mut self,
-        request: Request,
-        result: Result<inbox::Reply, inbox::Failure>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
-        match result {
-            Ok(inbox::Reply::Page(page)) => {
-                self.timeline.replace_page(&request, page);
+    fn show_thread(&mut self, thread_id: String) -> bool {
+        if self.timeline.thread_id.as_ref() == Some(&thread_id) {
+            return false;
+        }
+        let previous = std::mem::replace(&mut self.timeline, Timeline::new(Some(thread_id)));
+        if self.behind_thread.is_none() {
+            self.behind_thread = Some(previous);
+        }
+        true
+    }
+
+    fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) {
+        let same_timeline = self.timeline.thread_id == response.thread;
+        let (request, result) = match response.result {
+            ConversationReply::Mail(request, result) => {
+                if !same_timeline && !request.is_write() {
+                    return;
+                }
+                (request, result)
             }
+            ConversationReply::History(result) => {
+                if same_timeline {
+                    match result {
+                        Ok(batch) => self.timeline.accept(batch),
+                        Err(error) => {
+                            self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
+                            self.timeline.next_older = self.timeline.next_refresh;
+                            if !self.unconfirmed {
+                                self.notice = Some(error.message);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        match result {
+            Ok(inbox::Reply::Page(_)) => {}
             Ok(inbox::Reply::Opened(message)) => {
                 if let Some(row) = self.timeline.page.as_mut().and_then(|page| {
                     page.messages
@@ -209,7 +271,7 @@ impl Conversation {
                 self.timeline.opened_links = remuda::document::links::in_message(&message.text);
                 self.timeline.opened = Some(*message);
             }
-            Ok(inbox::Reply::Sent { queued }) => {
+            Ok(inbox::Reply::Sent { message_id, queued }) => {
                 if let Some(text) = request.sent_text() {
                     self.editor.update(cx, |editor, cx| {
                         if editor.value().as_ref() == text
@@ -224,8 +286,9 @@ impl Conversation {
                 self.notice = Some(if queued {
                     "Message queued for delivery".into()
                 } else {
-                    "Message sent".into()
+                    "Saved to inbox".into()
                 });
+                self.timeline.reveal_sent = Some(message_id);
                 self.timeline.next_refresh = Instant::now();
             }
             Err(error) => {
@@ -244,42 +307,99 @@ impl Timeline {
             thread_id,
             scroll: ScrollHandle::new(),
             page: None,
-            cursors: vec![None],
+            history: history::Cursor::Unloaded,
+            anchor_extent: Rc::new(Cell::new(None)),
+            next_older: Instant::now(),
             opened: None,
             opened_links: Vec::new(),
+            reveal_sent: None,
             next_refresh: Instant::now(),
         }
     }
 
-    fn page_request(&self, cursor: Option<u64>, movement: inbox::PageMove) -> Request {
-        match &self.thread_id {
-            Some(thread_id) => Request::Thread {
-                thread_id: thread_id.clone(),
-                after_seq: cursor,
-                movement,
-            },
-            None => Request::Page(cursor, movement),
+    fn poll(&self) -> Option<history::Read> {
+        let now = Instant::now();
+        let near_top = self.history.has_older()
+            && self.scroll.bounds().size.height > px(0.)
+            && self.scroll.offset().y > -px(24.)
+            && now >= self.next_older;
+        // Locate a just-sent message before fetching older history.
+        if near_top && self.reveal_sent.is_none() {
+            return Some(self.history.read(true));
+        }
+        (now >= self.next_refresh).then(|| self.history.read(false))
+    }
+
+    fn accept(&mut self, mut batch: history::Batch) {
+        use history::Direction;
+        let now = Instant::now();
+        self.next_older = now + Duration::from_millis(120);
+        let follow = self.scroll.max_offset().y + self.scroll.offset().y < px(24.);
+        self.next_refresh = if self.history.accept(&mut batch) {
+            now
+        } else {
+            now + Duration::from_secs(4)
+        };
+        let page = self.page.get_or_insert_with(|| Page {
+            messages: Vec::new(),
+            next_after_seq: None,
+            previous_before_seq: None,
+            newest_seq: None,
+        });
+        let known = page
+            .messages
+            .iter()
+            .map(|message| message.message_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        batch
+            .messages
+            .retain(|message| !known.contains(message.message_id.as_str()));
+        drop(known);
+        let added = !batch.messages.is_empty();
+        match batch.direction {
+            Direction::Older if added => {
+                self.anchor_extent.set(Some(self.scroll.max_offset().y));
+                page.messages.splice(..0, batch.messages);
+            }
+            _ => page.messages.extend(batch.messages),
+        }
+        let sent_visible = self.reveal_sent.as_ref().is_some_and(|id| {
+            page.messages
+                .iter()
+                .any(|message| &message.message_id == id)
+        });
+        if sent_visible {
+            self.reveal_sent = None;
+        }
+        if sent_visible
+            || matches!(batch.direction, Direction::Recent)
+            || (added && follow && matches!(batch.direction, Direction::Newer))
+        {
+            self.scroll.scroll_to_bottom();
         }
     }
 
-    fn refresh(&self) -> Request {
-        self.page_request(*self.cursors.last().unwrap(), inbox::PageMove::Current)
-    }
-
-    fn replace_page(&mut self, request: &Request, page: Page) {
-        if let Some((cursor, movement)) = request.page_movement() {
-            match movement {
-                inbox::PageMove::Current => {}
-                inbox::PageMove::Newer => self.cursors.push(cursor),
-                inbox::PageMove::Older => {
-                    self.cursors.pop();
+    fn keep_scroll_position(&self, content: impl IntoElement) -> impl IntoElement {
+        let extent = self.anchor_extent.clone();
+        let scroll = self.scroll.clone();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(content)
+            .on_children_prepainted(move |_, window, _| {
+                if let Some(previous) = extent.take() {
+                    let delta = (scroll.max_offset().y - previous).max(px(0.));
+                    let mut offset = scroll.offset();
+                    offset.y -= delta;
+                    let scroll = scroll.clone();
+                    window.on_next_frame(move |window, _| {
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
                 }
-            }
-            if movement != inbox::PageMove::Current {
-                self.scroll.set_offset(gpui::Point::default());
-            }
-        }
-        self.page = Some(page);
+            })
     }
 }
 
@@ -290,16 +410,31 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = self.conversation_state_mut() {
-            if state.timeline.thread_id.as_deref() == Some(thread_id.as_str()) {
-                return;
-            }
-            let previous = std::mem::replace(&mut state.timeline, Timeline::new(Some(thread_id)));
-            if state.behind_thread.is_none() {
-                state.behind_thread = Some(previous);
-            }
+        if self
+            .conversation_state_mut()
+            .is_some_and(|state| state.show_thread(thread_id))
+        {
             self.tick_conversation(window, cx);
         }
+    }
+
+    pub(super) fn close_conversation_thread(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.conversation_state_mut() else {
+            return false;
+        };
+        let Some(mut timeline) = state.behind_thread.take() else {
+            return false;
+        };
+        timeline.next_refresh = Instant::now();
+        state.timeline = timeline;
+        state.reply_to = None;
+        window.dismiss_virtual_keyboard();
+        cx.notify();
+        true
     }
 
     fn conversation_state_mut(&mut self) -> Option<&mut Conversation> {
@@ -394,6 +529,14 @@ impl LocalGui {
         }
     }
 
+    fn refresh_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.conversation_state_mut() {
+            state.timeline.next_refresh = Instant::now();
+        }
+        self.tick_conversation(window, cx);
+        cx.notify();
+    }
+
     fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.conversation_state_mut() else {
             return;
@@ -416,7 +559,8 @@ impl LocalGui {
                 reply_to: state
                     .reply_to
                     .as_ref()
-                    .map(|message| message.message_id.clone()),
+                    .map(|message| message.message_id.clone())
+                    .or_else(|| state.timeline.thread_id.clone()),
             })
         } else {
             None
@@ -511,6 +655,7 @@ impl LocalGui {
             })
             .when_some(state, |pane, state| {
                 let in_thread = state.timeline.thread_id.is_some();
+                let replying = in_thread || state.reply_to.is_some();
                 let may_send = !state.editor.read(cx).value().trim().is_empty()
                     || state
                         .group
@@ -524,6 +669,14 @@ impl LocalGui {
                     .min_h_0()
                     .gap_2()
                     .child(conversation_toolbar(state, busy || !current, cx))
+                    .when(state.timeline.page.is_none() && busy, |pane| {
+                        pane.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme().muted))
+                                .child("Loading conversation…"),
+                        )
+                    })
                     .when(in_thread, |pane| {
                         pane.child(presentation::thread_messages(
                             state,
@@ -659,11 +812,7 @@ impl LocalGui {
                                             action_button(
                                                 "conversation-send",
                                                 state.group.as_ref().map_or(
-                                                    if state.reply_to.is_some() {
-                                                        "Send reply"
-                                                    } else {
-                                                        "Send"
-                                                    },
+                                                    if replying { "Send reply" } else { "Send" },
                                                     group::Composition::button_label,
                                                 ),
                                                 true,
@@ -720,8 +869,6 @@ fn conversation_toolbar(
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
-    let timeline = &state.timeline;
-    let request = timeline.refresh();
     div()
         .flex()
         .gap_2()
@@ -731,13 +878,8 @@ fn conversation_toolbar(
                     .bg(rgb(theme().bg))
                     .text_color(rgb(theme().link))
                     .disabled(disabled)
-                    .on_click(cx.listener(|gui, _, _, cx| {
-                        if let Some(state) = gui.conversation_state_mut() {
-                            if let Some(timeline) = state.behind_thread.take() {
-                                state.timeline = timeline;
-                                cx.notify();
-                            }
-                        }
+                    .on_click(cx.listener(|gui, _, window, cx| {
+                        gui.close_conversation_thread(window, cx);
                     })),
             )
         })
@@ -756,35 +898,7 @@ fn conversation_toolbar(
         .child(
             action_button("conversation-refresh", "Refresh", false)
                 .disabled(disabled)
-                .on_click(cx.listener(move |gui, _, window, cx| {
-                    gui.conversation_action(request.clone(), window, cx)
-                })),
-        )
-        .when_some(
-            timeline.cursors.iter().rev().nth(1).copied(),
-            |toolbar, previous| {
-                let request = timeline.page_request(previous, inbox::PageMove::Older);
-                toolbar.child(
-                    action_button("conversation-older", "Older", false)
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |gui, _, window, cx| {
-                            gui.conversation_action(request.clone(), window, cx)
-                        })),
-                )
-            },
-        )
-        .when_some(
-            timeline.page.as_ref().and_then(|page| page.next_after_seq),
-            |toolbar, next| {
-                let request = timeline.page_request(Some(next), inbox::PageMove::Newer);
-                toolbar.child(
-                    action_button("conversation-newer", "Newer", false)
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |gui, _, window, cx| {
-                            gui.conversation_action(request.clone(), window, cx)
-                        })),
-                )
-            },
+                .on_click(cx.listener(|gui, _, window, cx| gui.refresh_conversation(window, cx))),
         )
 }
 
@@ -931,7 +1045,12 @@ fn conversation_messages(
                     })
             }))
         });
-    crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content)
+    timeline.keep_scroll_position(crate::widgets::scroll_area(
+        &timeline.scroll,
+        ScrollbarMode::Scrolling,
+        theme(),
+        content,
+    ))
 }
 
 fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {

@@ -10,6 +10,22 @@ pub(crate) fn init_kit(cx: &mut App) {
     if !cx.has_global::<KitInitialized>() {
         gpui_kit::init(cx);
         cx.set_global(KitInitialized);
+        sync_input_palette(cx);
+    }
+}
+
+pub(crate) fn sync_input_palette(cx: &mut App) {
+    if cx.has_global::<KitInitialized>() {
+        let foreground = rgb(theme().fg).into();
+        #[cfg(any(target_os = "ios", target_os = "android", test))]
+        gpui_kit::component::Theme::update(cx, |palette| {
+            palette.colors.caret = foreground;
+        });
+        // Unstyled Kit inputs resolve their caret from the Base foreground.
+        gpui_kit::base::Theme::global_mut(cx)
+            .tokens
+            .colors
+            .foreground = foreground;
     }
 }
 

@@ -162,7 +162,7 @@ pub(super) fn open(
             ..Default::default()
         },
         move |window, cx| {
-            super::apply_theme(window);
+            super::apply_theme(window, cx);
             cx.new(|cx| {
                 cx.spawn_in(window, async move |view, cx| {
                     while let Ok(event) = events.recv().await {
@@ -226,14 +226,19 @@ impl Pairing {
                 }
                 if let Some(workspace) = &self.workspace {
                     workspace.update(cx, |workspace, cx| {
-                        if !workspace.close_sidebar_overlay(_window, cx) {
-                            if let Some(documents) = &workspace.documents {
-                                if documents.read(cx).showing_document() {
-                                    documents.update(cx, |docs, cx| docs.select_terminal(cx));
-                                }
+                        if workspace.close_sidebar_overlay(_window, cx) {
+                            return;
+                        }
+                        if let Some(documents) = &workspace.documents {
+                            if documents.read(cx).showing_document() {
+                                documents.update(cx, |docs, cx| docs.select_terminal(cx));
+                                cx.notify();
+                                return;
                             }
                         }
-                        cx.notify();
+                        if workspace.showing_conversation(_window) {
+                            workspace.close_conversation_thread(_window, cx);
+                        }
                     });
                     return;
                 }
