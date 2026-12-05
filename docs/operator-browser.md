@@ -20,13 +20,14 @@ Legacy client invitations keep their existing permissions. Use an operator invit
 For the macOS and Windows workspace over local or SSH connections, see the
 [desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md).
 
-## Pilot node-owned operator conversations
+## Node-owned operator conversations
 
 In this example, iPad and Android use Owner pairings issued by M2, the
 counterpart session runs on M1, and the same operator uses **Open Remuda** on
-the admitted home node. With the pilot enabled, new direct conversations with
-that session start on M1. Existing conversations stay at their original inbox
-and can be opened or continued there. Group mail keeps its existing route.
+the admitted home node. Once the mailbox routes below are in place, new direct
+conversations with that session start on M1 by default. Existing conversations
+stay at their original inbox and can be opened or continued there. Group mail
+keeps its existing route.
 
 Upgrade Node on each participating machine before adding the new grant keys.
 Use an updated Browser to see both storage locations. M1 and M2 need Butler
@@ -45,18 +46,17 @@ can stay in the same file.
 
 | Order | Node | Settings |
 | --- | --- | --- |
-| 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each pilot device. Set `native_owners[HOME_FINGERPRINT]` to the same M1 mailbox ID. |
+| 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each paired device that should have access. Set `native_owners[HOME_FINGERPRINT]` to the same M1 mailbox ID. |
 | 2 | M2 | Set `native_owners[HOME_FINGERPRINT]` to the existing M2 mailbox ID. |
 | 3 | M2 | Add `M1_FINGERPRINT` to `destinations[DEVICE]` for each of the two already paired devices. |
 | 4 | Home | Include M1 and M2 in `native_destinations` and set `native_legacy_home` to `M2_FINGERPRINT`. |
 
-With `prefer_node_inbox` omitted or `false` on M2 and home, select an M1
-session with known M2 history in the Conversation view on both clients.
-Check that the earlier thread appears and that neither client reports an
-unavailable source. The M1 source may be empty before the first message.
-Then set the top-level
-`"prefer_node_inbox": true` on M2 and home to enable new direct conversations
-at the selected session node for the pilot.
+The default applies when `prefer_node_inbox` is omitted on M2 and home.
+An existing explicit `false` continues to opt out. Select an M1 session with
+known M2 history on both clients and check that the earlier thread appears and
+that neither client reports an unavailable source. The M1 source may be empty
+before the first message. Sessions without an authorized destination route
+continue to use the existing inbox.
 
 For acceptance, start a new conversation with an M1 session from the iPad via
 M2. Open that same thread in Open Remuda on home after the session replies,
