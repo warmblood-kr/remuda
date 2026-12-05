@@ -1340,7 +1340,6 @@ impl Browser {
                     cx.notify();
                 }))
             }))
-            .when(drive.pending, |d| d.child(div().p_2().child("Loading…")))
             .when(
                 !drive.pending && drive.error.is_none() && rows.is_empty(),
                 |d| d.child(div().p_2().child("No documents")),
@@ -1391,6 +1390,49 @@ impl Browser {
                 entries,
             ))
             .into_any_element()
+    }
+
+    pub(crate) fn drive_status(
+        &self,
+        window: &Window,
+        platform: crate::platform::WorkspacePlatform,
+    ) -> Option<AnyElement> {
+        let drive = self.drive.as_ref().filter(|drive| drive.pending)?;
+        let label = match drive.last_action.as_ref()? {
+            DriveAction::List(_) | DriveAction::More(..) => "Loading folder…",
+            DriveAction::Open { .. } | DriveAction::OpenFile(..) => "Opening document…",
+            DriveAction::Refresh(_) => "Refreshing Drive…",
+        };
+        let (right, bottom) = if platform.inset_workspace {
+            let viewport = platform.viewport(window);
+            let size = window.viewport_size();
+            (
+                size.width - viewport.right(),
+                size.height - viewport.bottom(),
+            )
+        } else {
+            (px(0.), px(0.))
+        };
+        Some(
+            gpui::deferred(
+                div()
+                    .id("drive-status")
+                    .debug_selector(|| "drive-status".into())
+                    .absolute()
+                    .right(right + px(12.))
+                    .bottom(bottom + px(52.))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(theme().border))
+                    .bg(rgb(theme().surface))
+                    .text_color(rgb(theme().fg))
+                    .text_xs()
+                    .child(label),
+            )
+            .into_any_element(),
+        )
     }
 
     pub(crate) fn terminal_link_handler(
@@ -2909,6 +2951,7 @@ impl Render for Browser {
         div()
             .flex()
             .size_full()
+            .relative()
             .when(self.platform.inset_workspace, |root| {
                 let visible = self.platform.viewport(window);
                 let top = visible.origin.y;
@@ -2940,6 +2983,9 @@ impl Render for Browser {
             })
             .child(self.sidebar(cx))
             .child(content)
+            .when_some(self.drive_status(window, self.platform), |root, status| {
+                root.child(status)
+            })
     }
 }
 
@@ -3197,6 +3243,9 @@ mod tests {
         assert!(view.read_with(cx, |browser, _| browser.show_drive));
         let (listing_id, listing) = drive_commands.try_recv().unwrap();
         assert!(matches!(listing, DriveAction::List(None)));
+        let status = cx.debug_bounds("drive-status").unwrap();
+        assert!(status.left() > px(SIDEBAR_WIDTH));
+        assert!(status.bottom() > px(500.));
         send_drive_result
             .send((
                 listing_id,
@@ -3212,6 +3261,7 @@ mod tests {
             ))
             .unwrap();
         view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+        assert!(cx.debug_bounds("drive-status").is_none());
         let sessions = cx.debug_bounds("sessions-mode").unwrap();
         cx.simulate_click(sessions.center(), gpui::Modifiers::none());
         assert!(view.read_with(cx, |browser, _| !browser.show_drive));
