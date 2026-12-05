@@ -13,12 +13,35 @@ use std::{
 };
 
 pub use remuda_core::workspace::catalog::Selection;
-pub use remuda_core::workspace::inbox::{GroupRecipient, RecipientRole};
+pub use remuda_core::workspace::inbox::{GroupRecipient, InboxRoutes, RecipientRole};
 
 pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
     /// Send an already scoped operation. Mailbox-wide queries have no live selection.
     fn request(&self, command: InboxOp) -> io::Result<Response>;
+
+    /// Provisioned destinations. A successful scoped read establishes whether
+    /// the destination currently accepts the operator and has a loaded inbox.
+    fn routes(&self) -> io::Result<InboxRoutes> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scoped inbox unavailable",
+        ))
+    }
+
+    /// Submit one operation to its stable mailbox destination. Write retries
+    /// reuse the original destination, command and request ID.
+    fn request_at(
+        &self,
+        _target: &str,
+        _command: InboxOp,
+        _request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scoped inbox unavailable",
+        ))
+    }
 
     fn remote_node<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
         selection.peer.as_deref()
@@ -31,6 +54,10 @@ impl NativeInbox {
     pub fn new(path: &Path) -> Self {
         Self(path.into())
     }
+
+    fn local_request(&self, request: &DaemonRequest) -> io::Result<Response> {
+        connection::local::request_with_timeout(&self.0, request, Duration::from_secs(8))
+    }
 }
 
 impl Inbox for NativeInbox {
@@ -39,11 +66,24 @@ impl Inbox for NativeInbox {
     }
 
     fn request(&self, command: InboxOp) -> io::Result<Response> {
-        connection::local::request_with_timeout(
-            &self.0,
-            &DaemonRequest::LocalOperatorInbox(command),
-            Duration::from_secs(8),
-        )
+        self.local_request(&DaemonRequest::LocalOperatorInbox(command))
+    }
+
+    fn routes(&self) -> io::Result<InboxRoutes> {
+        decode_routes(self.local_request(&DaemonRequest::LocalOperatorInboxRoutes)?)
+    }
+
+    fn request_at(
+        &self,
+        target: &str,
+        command: InboxOp,
+        request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        self.local_request(&DaemonRequest::LocalOperatorInboxAt {
+            destination: target.to_owned(),
+            operation: command,
+            request_id: request_id.map(str::to_owned),
+        })
     }
 }
 
@@ -100,6 +140,40 @@ impl Inbox for PairedInbox {
         };
         self.0
             .inbox_request(self.0.inbox_home(), &command, request_id.as_deref())
+    }
+
+    fn routes(&self) -> io::Result<InboxRoutes> {
+        decode_routes(self.0.inbox_routes()?)
+    }
+
+    fn request_at(
+        &self,
+        target: &str,
+        command: InboxOp,
+        request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        self.0.inbox_request(target, &command, request_id)
+    }
+}
+
+fn decode_routes(response: Response) -> io::Result<InboxRoutes> {
+    match response {
+        Response::Value(routes) => serde_json::from_str(&routes).map_err(io::Error::other),
+        Response::RateLimited => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "inbox gateway is busy",
+        )),
+        Response::Error(reason)
+            if reason.contains("access denied")
+                || reason.contains("requires the local operator") =>
+        {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
+        }
+        Response::Error(reason) => Err(io::Error::other(reason)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scoped inbox unavailable",
+        )),
     }
 }
 

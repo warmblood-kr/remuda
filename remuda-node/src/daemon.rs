@@ -2655,6 +2655,43 @@ fn handle_request(
             };
             reply(&stream, &response)
         }
+        Request::LocalOperatorInboxAt {
+            destination,
+            operation,
+            request_id,
+        } => {
+            use crate::cluster::{membership::nodes, operator::inbox};
+            let caller = caller_context(&stream, registry, accepted);
+            let operation = || -> std::io::Result<Response> {
+                if !matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+                    return Ok(Response::error(
+                        "workspace inbox requires the local operator",
+                    ));
+                }
+                if nodes::load()?.is_some_and(|(local, _)| local.node_fp == destination) {
+                    let mailbox = inbox::configured_owner_mailbox()?;
+                    return Ok(image
+                        .paired_inbox(operation, mailbox, request_id.as_deref())
+                        .map_or_else(Response::error, Response::Value));
+                }
+                inbox::route_native(&destination, operation, request_id.as_deref())
+            };
+            let response = operation().unwrap_or_else(|error| Response::error(error.to_string()));
+            reply(&stream, &response)
+        }
+        Request::LocalOperatorInboxRoutes => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = if matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+                crate::cluster::operator::inbox::native_routes()
+                    .and_then(|routes| {
+                        serde_json::to_string(&routes).map_err(std::io::Error::other)
+                    })
+                    .map_or_else(|error| Response::error(error.to_string()), Response::Value)
+            } else {
+                Response::error("workspace inbox requires the local operator")
+            };
+            reply(&stream, &response)
+        }
         Request::LocalButlerMail { source, envelope } => {
             let response = crate::script::cluster::receive_butler_mail(image, &source, &envelope);
             reply(&stream, &response)

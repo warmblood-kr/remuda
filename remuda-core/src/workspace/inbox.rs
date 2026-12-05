@@ -2,6 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Authorized routing choices, independent of current reachability.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxRoutes {
+    pub local_home: Option<String>,
+    pub legacy_home: Option<String>,
+    pub destinations: Vec<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InboxOp {

@@ -334,6 +334,30 @@ pub(in crate::cluster) fn operator_inbox_request(
     .map(|(reply, _)| reply)
 }
 
+pub(in crate::cluster) fn operator_inbox_routes(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    use crate::cluster::operator::inbox::{PairedReply, CLIENT_ROUTES};
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        let reply = workspace_exchange(address, key, initiator_private, now, CLIENT_ROUTES)?;
+        match serde_json::from_slice(&reply).map_err(io::Error::other)? {
+            PairedReply::Outcome(response) => Ok(response),
+            PairedReply::HomeConnectionLost => Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "lost the connection to the mailbox gateway",
+            )),
+        }
+    })
+    .map(|(reply, _)| reply)
+}
+
 pub(in crate::cluster) const CLIENT_WORKSPACE_DOCUMENT: &[u8] =
     b"remuda-operator-workspace-document-v1\n";
 

@@ -777,6 +777,8 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::Shutdown { .. } => Err(refusal("Shutdown")),
         Request::Eval { .. } => Err(refusal("Eval")),
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
+        Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
+        Request::LocalOperatorInboxRoutes => Err(refusal("LocalOperatorInboxRoutes")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),
         Request::SecretAnswer { .. } => Err(refusal("SecretAnswer")),

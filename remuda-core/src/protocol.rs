@@ -208,6 +208,14 @@ pub enum Request {
     },
     /// Local human operator inbox. The daemon derives the caller from IPC.
     LocalOperatorInbox(crate::workspace::inbox::InboxOp),
+    /// Explicit mailbox destination for a local human operator.
+    LocalOperatorInboxAt {
+        destination: String,
+        operation: crate::workspace::inbox::InboxOp,
+        request_id: Option<String>,
+    },
+    /// Discover the local operator's provisioned destinations.
+    LocalOperatorInboxRoutes,
     WorkspaceDocument(WorkspaceDocumentOp),
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {

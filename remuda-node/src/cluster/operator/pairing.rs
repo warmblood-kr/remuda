@@ -190,6 +190,18 @@ impl PairedConnection {
         &self.0.profile.issuer
     }
 
+    pub(crate) fn inbox_routes(&self) -> io::Result<Response> {
+        self.exchange(|exchange| {
+            join::operator_inbox_routes(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
     /// Create one opaque ID per logical Inbox submission. Reuse it after an
     /// uncertain outcome and keep the original request fields.
     pub fn new_inbox_request_id() -> io::Result<String> {

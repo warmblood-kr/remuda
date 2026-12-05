@@ -7,7 +7,10 @@ use crate::cluster::{
     storage,
     transport::frame::MAX_REQUEST_PAYLOAD,
 };
-use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
+use remuda_core::{
+    protocol::Response,
+    workspace::inbox::{InboxOp, InboxRoutes},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -18,6 +21,7 @@ use std::{
 };
 
 pub(in crate::cluster) const CLIENT: &[u8] = b"remuda-operator-inbox-v1\n";
+pub(in crate::cluster) const CLIENT_ROUTES: &[u8] = b"remuda-operator-inbox-routes-v1\n";
 pub(in crate::cluster) const RELAY: &[u8] = b"remuda-operator-inbox-relay-v1\n";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAILBOX_FILE: &str = "browser-owner-mailbox";
@@ -61,13 +65,37 @@ struct RelayRequest<'a> {
     request: InboxRequest<'a>,
 }
 
+// The paired payload keeps its v1 shape. A native owner is identified only
+// by the authenticated peer key and a separate receiver-local grant.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NativeRelayRequest<'a> {
+    #[serde(borrow)]
+    request: InboxRequest<'a>,
+}
+
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Relay<'a> {
+    Paired(#[serde(borrow)] RelayRequest<'a>),
+    Native(#[serde(borrow)] NativeRelayRequest<'a>),
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grants {
     #[serde(default)]
     routes: HashMap<String, String>,
     #[serde(default)]
     mailboxes: HashMap<String, MailboxGrant>,
+    #[serde(default)]
+    destinations: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    native_destinations: Vec<String>,
+    #[serde(default)]
+    native_legacy_home: Option<String>,
+    #[serde(default)]
+    native_owners: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -91,10 +119,23 @@ impl Grants {
         }
         serde_json::from_slice(&bytes).map_err(io::Error::other)
     }
+
+    fn load_or_empty() -> io::Result<Self> {
+        match Self::load() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            result => result,
+        }
+    }
 }
 
-fn route_allowed(device: &str, home: &str) -> bool {
-    Grants::load().is_ok_and(|grants| grants.routes.get(device).is_some_and(|route| route == home))
+fn route_allowed(device: &str, home: &str, is_owner: bool) -> bool {
+    Grants::load().is_ok_and(|grants| {
+        (!is_owner && grants.routes.get(device).is_some_and(|route| route == home))
+            || grants
+                .destinations
+                .get(device)
+                .is_some_and(|destinations| destinations.iter().any(|node| node == home))
+    })
 }
 
 fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
@@ -106,6 +147,81 @@ fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
         return Err(denied());
     }
     Ok(grant.mailbox_id.clone())
+}
+
+fn native_mailbox(gateway: &str) -> io::Result<String> {
+    let grants = Grants::load().map_err(|_| denied())?;
+    grants
+        .native_owners
+        .get(gateway)
+        .filter(|id| valid_mailbox_id(id))
+        .cloned()
+        .ok_or_else(denied)
+}
+
+fn list_routes(
+    local_home: Option<String>,
+    legacy_home: Option<String>,
+    mut destinations: Vec<String>,
+) -> InboxRoutes {
+    if let Some(local) = &local_home {
+        destinations.push(local.clone());
+    }
+    destinations.sort_unstable();
+    destinations.dedup();
+    InboxRoutes {
+        local_home,
+        legacy_home,
+        destinations,
+    }
+}
+
+pub(in crate::cluster) fn paired_routes(
+    device_key: &[u8],
+    is_owner: bool,
+) -> io::Result<InboxRoutes> {
+    let grants = Grants::load_or_empty()?;
+    let device = fingerprint(device_key);
+    let mut destinations = grants
+        .destinations
+        .get(&device)
+        .cloned()
+        .unwrap_or_default();
+    let local_home = if is_owner {
+        Some(membership::nodes::load()?.ok_or_else(denied)?.0.node_fp)
+    } else {
+        None
+    };
+    let legacy_home = local_home
+        .clone()
+        .or_else(|| grants.routes.get(&device).cloned());
+    if let Some(legacy) = &legacy_home {
+        destinations.push(legacy.clone());
+    }
+    Ok(list_routes(local_home, legacy_home, destinations))
+}
+
+pub(crate) fn native_routes() -> io::Result<InboxRoutes> {
+    let local_home = membership::nodes::load()?.map(|(local, _)| local.node_fp);
+    let grants = Grants::load_or_empty()?;
+    let legacy_home = grants
+        .native_legacy_home
+        .filter(|home| grants.native_destinations.contains(home))
+        .or_else(|| local_home.clone());
+    Ok(list_routes(
+        local_home,
+        legacy_home,
+        grants.native_destinations,
+    ))
+}
+
+pub(crate) fn configured_owner_mailbox() -> io::Result<String> {
+    match std::env::var("REMUDA_BUTLER_OPERATOR_MAILBOX_ID") {
+        Ok(id) if valid_mailbox_id(&id) => Ok(id),
+        Ok(_) => Err(io::Error::other("invalid configured operator mailbox ID")),
+        Err(std::env::VarError::NotPresent) => owner_mailbox_id()?.ok_or_else(denied),
+        Err(error) => Err(io::Error::other(error)),
+    }
 }
 
 type Dispatch = dyn Fn(InboxOp, String, Option<&str>) -> Result<String, String> + Send + Sync;
@@ -128,42 +244,36 @@ impl Home {
         gateway_key: &[u8],
         payload: &[u8],
     ) -> Result<Response, io::Error> {
-        let forwarded: RelayRequest<'_> = serde_json::from_slice(payload)?;
+        let forwarded: Relay<'_> = serde_json::from_slice(payload)?;
+        let (request, device) = match forwarded {
+            Relay::Paired(relay) => (relay.request, Some(relay.device)),
+            Relay::Native(relay) => (relay.request, None),
+        };
         let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
-        if forwarded.request.home != local.node_fp {
+        if request.home != local.node_fp {
             return Err(denied());
         }
         let gateway = fingerprint(gateway_key);
-        let mailbox = granted_mailbox(forwarded.device, &gateway)?;
+        let grant = || match device {
+            Some(device) => granted_mailbox(device, &gateway),
+            None => native_mailbox(&gateway),
+        };
+        let mailbox = grant()?;
         let dispatch = self
             .0
             .as_ref()
             .ok_or_else(|| io::Error::other("workspace inbox is unavailable"))?;
-        let reply = dispatch(
-            forwarded.request.operation,
-            mailbox.clone(),
-            forwarded.request.request_id,
-        )
-        .map(Response::Value)
-        .map_err(io::Error::other)?;
-        if granted_mailbox(forwarded.device, &gateway)? != mailbox {
+        let reply = dispatch(request.operation, mailbox.clone(), request.request_id)
+            .map(Response::Value)
+            .map_err(io::Error::other)?;
+        if grant()? != mailbox {
             return Err(denied());
         }
         Ok(reply)
     }
 
-    pub(in crate::cluster) fn reply_to_owner(&self, payload: &[u8]) -> io::Result<PairedReply> {
-        let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
-        let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
-        if request.home != local.node_fp {
-            return Err(denied());
-        }
-        let mailbox = match std::env::var("REMUDA_BUTLER_OPERATOR_MAILBOX_ID") {
-            Ok(id) if valid_mailbox_id(&id) => id,
-            Ok(_) => return Err(io::Error::other("invalid configured operator mailbox ID")),
-            Err(std::env::VarError::NotPresent) => owner_mailbox_id()?.ok_or_else(denied)?,
-            Err(error) => return Err(io::Error::other(error)),
-        };
+    fn reply_to_owner(&self, request: InboxRequest<'_>) -> io::Result<PairedReply> {
+        let mailbox = configured_owner_mailbox()?;
         let dispatch = self
             .0
             .as_ref()
@@ -235,55 +345,113 @@ fn valid_mailbox_id(id: &str) -> bool {
 pub(in crate::cluster) fn route(
     device_key: &[u8],
     payload: &[u8],
+    owner: Option<&Home>,
     local_relay: impl FnOnce(&[u8], &[u8]) -> io::Result<Vec<u8>>,
 ) -> io::Result<PairedReply> {
     let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
-    let device = fingerprint(device_key);
-    if !route_allowed(&device, request.home) {
-        return Err(denied());
-    }
     let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
-    let home = request.home;
-    let mut forwarded = RELAY.to_vec();
-    serde_json::to_writer(
-        &mut forwarded,
-        &RelayRequest {
-            device: &device,
-            request,
-        },
-    )?;
-    let bytes = if home == local.node_fp {
-        local_relay(&forwarded, &local.static_pubkey)?
-    } else {
-        let peer = membership::addressing::resolve_target(home, None)?;
-        let private = identity::load_static_private_key()?;
-        match ClusterClient::system()
-            .with_request_timeout(TIMEOUT)
-            .request_payload(
-                peer.address,
-                &peer.pinned_static_key,
-                &private,
-                &forwarded,
-                false,
-            ) {
-            Ok(reply) => reply,
-            Err(
-                ClientError::Unreachable
-                | ClientError::PeerNotListening
-                | ClientError::PeerClosedConnection
-                | ClientError::Timeout,
-            ) => {
-                return Ok(PairedReply::HomeConnectionLost);
-            }
-            Err(error) => return Err(io::Error::other(error)),
-        }
-    };
-    if !route_allowed(&device, home) {
+    if let Some(owner) = owner.filter(|_| request.home == local.node_fp) {
+        return owner.reply_to_owner(request);
+    }
+    let device = fingerprint(device_key);
+    let is_owner = owner.is_some();
+    if !route_allowed(&device, request.home, is_owner) {
         return Err(denied());
     }
-    serde_json::from_slice(&bytes)
-        .map(PairedReply::Outcome)
-        .map_err(io::Error::other)
+    let home = request.home;
+    let forwarded = encode_relay(&RelayRequest {
+        device: &device,
+        request,
+    })?;
+    let reply = if home == local.node_fp {
+        let bytes = local_relay(&forwarded, &local.static_pubkey)?;
+        serde_json::from_slice(&bytes).map(PairedReply::Outcome)?
+    } else {
+        relay_to_peer(home, &forwarded, false)?
+    };
+    if !route_allowed(&device, home, is_owner) {
+        return Err(denied());
+    }
+    Ok(reply)
+}
+
+/// Only the daemon's local-operator IPC path can submit this relay.
+pub(crate) fn route_native(
+    home: &str,
+    operation: InboxOp,
+    request_id: Option<&str>,
+) -> io::Result<Response> {
+    let allowed = || {
+        Grants::load()
+            .is_ok_and(|grants| grants.native_destinations.iter().any(|node| node == home))
+    };
+    if !allowed() {
+        return Err(denied());
+    }
+    let write = operation.is_write();
+    let forwarded = encode_relay(&NativeRelayRequest {
+        request: InboxRequest {
+            home,
+            operation,
+            request_id,
+        },
+    })?;
+    let reply = relay_to_peer(home, &forwarded, write)?;
+    if !allowed() {
+        return Err(denied());
+    }
+    match reply {
+        PairedReply::Outcome(response) => Ok(response),
+        PairedReply::HomeConnectionLost if write => Ok(Response::Uncertain),
+        PairedReply::HomeConnectionLost => Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "lost the connection to the configured mailbox home",
+        )),
+    }
+}
+
+fn encode_relay(request: &impl Serialize) -> io::Result<Vec<u8>> {
+    let mut forwarded = RELAY.to_vec();
+    serde_json::to_writer(&mut forwarded, request)?;
+    if forwarded.len() > MAX_REQUEST_PAYLOAD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "operator inbox relay exceeds the cluster wire limit",
+        ));
+    }
+    Ok(forwarded)
+}
+
+fn relay_to_peer(
+    home: &str,
+    forwarded: &[u8],
+    uncertain_on_bad_ack: bool,
+) -> io::Result<PairedReply> {
+    let peer = membership::addressing::resolve_target(home, None)?;
+    let private = identity::load_static_private_key()?;
+    match ClusterClient::system()
+        .with_request_timeout(TIMEOUT)
+        .request_payload(
+            peer.address,
+            &peer.pinned_static_key,
+            &private,
+            forwarded,
+            false,
+        ) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(response) => Ok(PairedReply::Outcome(response)),
+            Err(_) if uncertain_on_bad_ack => Ok(PairedReply::Outcome(Response::Uncertain)),
+            Err(error) => Err(io::Error::other(error)),
+        },
+        Err(
+            ClientError::Unreachable
+            | ClientError::PeerNotListening
+            | ClientError::PeerClosedConnection
+            | ClientError::Timeout,
+        ) => Ok(PairedReply::HomeConnectionLost),
+        Err(_) if uncertain_on_bad_ack => Ok(PairedReply::Outcome(Response::Uncertain)),
+        Err(error) => Err(io::Error::other(error)),
+    }
 }
 
 fn denied() -> io::Error {
