@@ -90,10 +90,7 @@ impl WorkspaceTerminal {
     }
 
     pub(crate) fn device_clipboard(&self, tree_peer: Option<&str>) -> bool {
-        !matches!(
-            &self.connection,
-            Connection::Ssh(_) | Connection::Disconnected(_)
-        ) && tree_peer.is_none()
+        matches!(&self.connection, Connection::Native) && tree_peer.is_none()
     }
 
     pub(crate) fn input(&self, selection: &Selection, compose: bool) -> io::Result<LiveSession> {
