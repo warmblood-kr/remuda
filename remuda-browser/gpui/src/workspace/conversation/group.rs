@@ -9,8 +9,8 @@ use inbox::{GroupRecipient, RecipientRole};
 
 pub(super) enum Kind {
     New,
-    ReplyAll(String),
-    Forward(String),
+    ReplyAll(String, Option<inbox::InboxSource>),
+    Forward(String, Option<inbox::InboxSource>),
 }
 
 pub(super) struct Composition {
@@ -21,11 +21,11 @@ pub(super) struct Composition {
 
 impl Composition {
     pub(super) fn allows_empty_body(&self) -> bool {
-        matches!(self.kind, Kind::Forward(_))
+        matches!(self.kind, Kind::Forward(..))
     }
 
     pub(super) fn has_targets(&self) -> bool {
-        matches!(self.kind, Kind::ReplyAll(_))
+        matches!(self.kind, Kind::ReplyAll(..))
             || self
                 .recipients
                 .iter()
@@ -35,8 +35,15 @@ impl Composition {
     pub(super) fn button_label(&self) -> &'static str {
         match self.kind {
             Kind::New => "Send group",
-            Kind::ReplyAll(_) => "Reply all",
-            Kind::Forward(_) => "Forward",
+            Kind::ReplyAll(..) => "Reply all",
+            Kind::Forward(..) => "Forward",
+        }
+    }
+
+    pub(super) fn source(&self) -> Option<&inbox::InboxSource> {
+        match &self.kind {
+            Kind::New => None,
+            Kind::ReplyAll(_, source) | Kind::Forward(_, source) => source.as_ref(),
         }
     }
 
@@ -54,11 +61,11 @@ impl Composition {
                 }),
                 text: body?,
             },
-            Kind::ReplyAll(message_id) => InboxOp::ReplyAll {
+            Kind::ReplyAll(message_id, _) => InboxOp::ReplyAll {
                 message_id: message_id.clone(),
                 text: body?,
             },
-            Kind::Forward(message_id) => InboxOp::Forward {
+            Kind::Forward(message_id, _) => InboxOp::Forward {
                 message_id: message_id.clone(),
                 recipients: self.recipients.clone(),
                 text: body,
@@ -210,7 +217,7 @@ impl LocalGui {
                         )),
                 )
             })
-            .when(!matches!(composition.kind, Kind::ReplyAll(_)), |pane| {
+            .when(!matches!(composition.kind, Kind::ReplyAll(..)), |pane| {
                 pane.child(
                     div()
                         .id("conversation-recipients")
@@ -266,6 +273,8 @@ pub(super) fn message_actions(
 ) -> impl IntoElement {
     let forward = message.message_id.clone();
     let parent = forward.clone();
+    let forward_source = message.source.clone();
+    let parent_source = forward_source.clone();
     div()
         .flex()
         .flex_col()
@@ -325,7 +334,11 @@ pub(super) fn message_actions(
                         action_button("conversation-forward", "Forward", false)
                             .disabled(disabled)
                             .on_click(cx.listener(move |gui, _, window, cx| {
-                                gui.start_group(Kind::Forward(forward.clone()), window, cx);
+                                gui.start_group(
+                                    Kind::Forward(forward.clone(), forward_source.clone()),
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
                     .when(
@@ -335,7 +348,11 @@ pub(super) fn message_actions(
                                 action_button("conversation-reply-all", "Reply all", false)
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |gui, _, window, cx| {
-                                        gui.start_group(Kind::ReplyAll(parent.clone()), window, cx);
+                                        gui.start_group(
+                                            Kind::ReplyAll(parent.clone(), parent_source.clone()),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         },

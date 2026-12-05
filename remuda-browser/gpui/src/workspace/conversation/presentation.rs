@@ -154,6 +154,7 @@ pub(super) fn thread_messages(
                                     item.receipt_of.as_deref() == Some(message.message_id.as_str())
                                 });
                                 let open_id = message.message_id.clone();
+                                let source = message.source.clone();
                                 let reply_message = message.clone();
                                 let selector = format!("conversation-message-{open_id}");
                                 let block = div()
@@ -280,10 +281,11 @@ pub(super) fn thread_messages(
                                                     .disabled(disabled)
                                                     .on_click(cx.listener(
                                                         move |gui, _, window, cx| {
-                                                            gui.conversation_action(
+                                                            gui.conversation_action_at(
                                                                 inbox::Request::Open(
                                                                     open_id.clone(),
                                                                 ),
+                                                                source.clone(),
                                                                 window,
                                                                 cx,
                                                             );
@@ -332,7 +334,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
         let unread = usize::from(!mine(message) && !message.is_read);
         if let Some(topic) = topics
             .iter_mut()
-            .find(|topic| topic.id == message.thread_id)
+            .find(|topic| topic.latest.same_thread(message))
         {
             if message.message_id == message.thread_id {
                 topic.title = subject(message);
@@ -381,19 +383,27 @@ pub(super) fn topic_list(
                     .mx_auto()
                     .px_2()
                     .pt_3()
-                    .when(topics.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .text_color(rgb(colors.muted))
-                                .child("No conversations yet"),
-                        )
-                    })
+                    .when(
+                        topics.is_empty() && state.timeline.read_failure.is_none(),
+                        |list| {
+                            list.child(
+                                div()
+                                    .text_color(rgb(colors.muted))
+                                    .child("No conversations yet"),
+                            )
+                        },
+                    )
                     .children(topics.into_iter().map(|topic| {
                         let thread = topic.id.to_owned();
+                        let source = topic.latest.source.clone();
                         let excerpt = excerpt(topic.latest);
                         let headline = topic.title.map_or_else(|| excerpt.clone(), str::to_owned);
                         let selector = format!("topic-{thread}");
-                        gpui_kit::base::Button::new(selector.clone())
+                        let element = source.as_ref().map_or_else(
+                            || selector.clone(),
+                            |source| format!("{selector}-{}", source.destination()),
+                        );
+                        gpui_kit::base::Button::new(element)
                             .debug_selector(move || selector.clone())
                             .w_full()
                             .flex()
@@ -410,7 +420,12 @@ pub(super) fn topic_list(
                             .hover(|button| button.bg(rgb(colors.hover)))
                             .focus_visible(|button| button.border_color(rgb(colors.accent)))
                             .on_click(cx.listener(move |gui, _, window, cx| {
-                                gui.open_conversation_thread(thread.clone(), window, cx);
+                                gui.open_conversation_thread(
+                                    thread.clone(),
+                                    source.clone(),
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(
                                 div()
@@ -471,14 +486,17 @@ pub(super) fn context_panel(
     cx: &mut Context<LocalGui>,
 ) -> Option<impl IntoElement> {
     let colors = theme();
-    let selected = state.timeline.thread_id.as_deref();
     let related = state
         .behind_thread
         .as_ref()
         .and_then(|timeline| timeline.page.as_ref())
         .map(topics)
         .unwrap_or_default();
-    if !related.iter().any(|topic| Some(topic.id) != selected) {
+    if !related.iter().any(|topic| {
+        !state
+            .timeline
+            .is_thread(topic.id, topic.latest.source.as_ref())
+    }) {
         return None;
     }
     Some(
@@ -501,10 +519,15 @@ pub(super) fn context_panel(
                     .child("Topics"),
             )
             .children(related.into_iter().map(|topic| {
-                let active = selected == Some(topic.id);
+                let source = topic.latest.source.clone();
+                let active = state.timeline.is_thread(topic.id, source.as_ref());
                 let id = topic.id.to_owned();
+                let element = source.as_ref().map_or_else(
+                    || format!("related-topic-{id}"),
+                    |source| format!("related-topic-{id}-{}", source.destination()),
+                );
                 action_button(
-                    format!("related-topic-{id}"),
+                    element,
                     topic
                         .title
                         .map_or_else(|| excerpt(topic.latest), str::to_owned),
@@ -516,7 +539,7 @@ pub(super) fn context_panel(
                 .rounded_md()
                 .disabled(disabled || active)
                 .on_click(cx.listener(move |gui, _, window, cx| {
-                    gui.open_conversation_thread(id.clone(), window, cx);
+                    gui.open_conversation_thread(id.clone(), source.clone(), window, cx);
                 }))
             })),
     )

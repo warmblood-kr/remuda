@@ -42,10 +42,12 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 116 + 2 * cfg!(target_os = "macos") as usize] = [
+pub const BINDINGS: [&str; 116 + 3 * cfg!(target_os = "macos") as usize] = [
     "_advice_reattach",
     "_call",
     "_caller_live",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_body_bytes",
     #[cfg(target_os = "macos")]
     "_codex_inline_helper",
     #[cfg(target_os = "macos")]
@@ -168,6 +170,12 @@ pub const BINDINGS: [&str; 116 + 2 * cfg!(target_os = "macos") as usize] = [
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(target_os = "macos")]
+    (
+        "_codex_inline_body_bytes",
+        "Maximum UTF-8 body or preview bytes accepted by the native Codex conversation helper.",
+        "_codex_inline_body_bytes -> integer | nil",
+    ),
     #[cfg(target_os = "macos")]
     (
         "_codex_inline_helper",
@@ -1264,6 +1272,10 @@ fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
     {
         table.set("_codex_inline_helper", path)?;
         table.set("_codex_inline_version", 1)?;
+        table.set(
+            "_codex_inline_body_bytes",
+            remuda_core::workspace::inbox::INLINE_BODY_BYTES,
+        )?;
     }
     Ok(())
 }

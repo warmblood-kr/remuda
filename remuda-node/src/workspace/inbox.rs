@@ -13,15 +13,42 @@ use std::{
 };
 
 pub use remuda_core::workspace::catalog::Selection;
-pub use remuda_core::workspace::inbox::{GroupRecipient, RecipientRole};
+pub use remuda_core::workspace::inbox::{GroupRecipient, InboxRoutes, RecipientRole};
 
 pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
     /// Send an already scoped operation. Mailbox-wide queries have no live selection.
     fn request(&self, command: InboxOp) -> io::Result<Response>;
 
+    /// Provisioned destinations. A successful scoped read establishes whether
+    /// the destination currently accepts the operator and has a loaded inbox.
+    fn routes(&self) -> io::Result<InboxRoutes> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scoped inbox unavailable",
+        ))
+    }
+
+    /// Submit one operation to its stable mailbox destination. Write retries
+    /// reuse the original destination, command and request ID.
+    fn request_at(
+        &self,
+        _target: &str,
+        _command: InboxOp,
+        _request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scoped inbox unavailable",
+        ))
+    }
+
     fn remote_node<'a>(&self, selection: &'a Selection) -> Option<&'a str> {
         selection.peer.as_deref()
+    }
+
+    fn default_mailbox<'a>(&'a self, routes: &'a InboxRoutes) -> Option<&'a str> {
+        routes.local_home.as_deref()
     }
 }
 
@@ -31,6 +58,10 @@ impl NativeInbox {
     pub fn new(path: &Path) -> Self {
         Self(path.into())
     }
+
+    fn local_request(&self, request: &DaemonRequest) -> io::Result<Response> {
+        connection::local::request_with_timeout(&self.0, request, Duration::from_secs(8))
+    }
 }
 
 impl Inbox for NativeInbox {
@@ -39,11 +70,24 @@ impl Inbox for NativeInbox {
     }
 
     fn request(&self, command: InboxOp) -> io::Result<Response> {
-        connection::local::request_with_timeout(
-            &self.0,
-            &DaemonRequest::LocalOperatorInbox(command),
-            Duration::from_secs(8),
-        )
+        self.local_request(&DaemonRequest::LocalOperatorInbox(command))
+    }
+
+    fn routes(&self) -> io::Result<InboxRoutes> {
+        decode_routes(self.local_request(&DaemonRequest::LocalOperatorInboxRoutes)?)
+    }
+
+    fn request_at(
+        &self,
+        target: &str,
+        command: InboxOp,
+        request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        self.local_request(&DaemonRequest::LocalOperatorInboxAt {
+            destination: target.to_owned(),
+            operation: command,
+            request_id: request_id.map(str::to_owned),
+        })
     }
 }
 
@@ -92,6 +136,10 @@ impl Inbox for PairedInbox {
             .filter(|node| *node != self.0.inbox_home())
     }
 
+    fn default_mailbox<'a>(&'a self, _: &'a InboxRoutes) -> Option<&'a str> {
+        Some(self.0.inbox_home())
+    }
+
     fn request(&self, command: InboxOp) -> io::Result<Response> {
         let request_id = if command.is_write() {
             Some(PairedConnection::new_inbox_request_id()?)
@@ -100,6 +148,71 @@ impl Inbox for PairedInbox {
         };
         self.0
             .inbox_request(self.0.inbox_home(), &command, request_id.as_deref())
+    }
+
+    fn routes(&self) -> io::Result<InboxRoutes> {
+        match self.0.inbox_routes() {
+            Ok(response) => decode_routes(response),
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    && matches!(
+                        self.request(InboxOp::Archive {
+                            after_seq: None,
+                            member_id: None,
+                            thread_id: None,
+                        }),
+                        Ok(Response::Value(_))
+                    ) =>
+            {
+                // Older paired listeners reject the unknown control message
+                // before replying. Require a working authenticated legacy inbox.
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "scoped inbox unavailable",
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn request_at(
+        &self,
+        target: &str,
+        command: InboxOp,
+        request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        self.0.inbox_request(target, &command, request_id)
+    }
+}
+
+fn decode_routes(response: Response) -> io::Result<InboxRoutes> {
+    match response {
+        Response::Value(routes) => serde_json::from_str(&routes).map_err(io::Error::other),
+        Response::RateLimited => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "inbox gateway is busy",
+        )),
+        Response::Error(reason)
+            if reason.contains(
+                "could not read the request: unknown variant `LocalOperatorInboxRoutes`",
+            ) =>
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "scoped inbox unavailable",
+            ))
+        }
+        Response::Error(reason)
+            if reason.contains("access denied")
+                || reason.contains("requires the local operator") =>
+        {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, reason))
+        }
+        Response::Error(reason) => Err(io::Error::other(reason)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scoped inbox unavailable",
+        )),
     }
 }
 
@@ -156,6 +269,9 @@ pub struct Message {
     pub forward_of: Option<String>,
     #[serde(default)]
     pub recipients: Vec<Recipient>,
+    // Provenance comes from the authenticated dispatch, never a wire field.
+    #[serde(skip)]
+    pub source: Option<InboxSource>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -174,6 +290,18 @@ pub struct Sender {
 }
 
 impl Message {
+    pub fn same_thread(&self, other: &Self) -> bool {
+        self.storage_node() == other.storage_node() && self.thread_id == other.thread_id
+    }
+
+    pub fn same_message(&self, other: &Self) -> bool {
+        self.storage_node() == other.storage_node() && self.message_id == other.message_id
+    }
+
+    pub fn storage_node(&self) -> Option<&str> {
+        self.source.as_ref().map(InboxSource::destination)
+    }
+
     pub fn in_reply_to_id(&self) -> Option<&str> {
         self.in_reply_to.as_deref()
     }
@@ -191,6 +319,82 @@ pub enum Reply {
     Page(Page),
     Opened(Box<Message>),
     Sent { message_id: String, queued: bool },
+}
+
+/// A single authorized Inbox endpoint and its view of the selected counterpart.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InboxSource {
+    destination: String,
+    remote_node: Option<String>,
+    default_home: Option<String>,
+}
+
+impl InboxSource {
+    pub fn destination(&self) -> &str {
+        &self.destination
+    }
+}
+
+pub struct ConversationSources {
+    pub preferred: Option<InboxSource>,
+    pub all: Vec<InboxSource>,
+}
+
+impl ConversationSources {
+    pub fn discover(inbox: &dyn Inbox, selection: &Selection) -> io::Result<Option<Self>> {
+        let routes = inbox.routes()?;
+        let Some(counterpart) = selection.peer.as_ref().or(routes.local_home.as_ref()) else {
+            return Ok(None);
+        };
+        let Some(legacy) = routes.legacy_home.as_ref() else {
+            return Ok(None);
+        };
+        let current = routes.destinations.contains(counterpart);
+        // Ordinary local/paired usage can keep using its existing Inbox port.
+        let default_home = inbox.default_mailbox(&routes);
+        if default_home == Some(legacy.as_str()) && (legacy == counterpart || !current) {
+            return Ok(None);
+        }
+        let source = |destination: &String| InboxSource {
+            destination: destination.clone(),
+            remote_node: (destination != counterpart).then(|| counterpart.clone()),
+            default_home: default_home.map(str::to_owned),
+        };
+        let current = current.then(|| source(counterpart));
+        let mut all = vec![source(legacy)];
+        if let Some(current) = current.as_ref().filter(|source| **source != all[0]) {
+            all.push(current.clone());
+        }
+        let preferred = current.filter(|_| routes.prefer_node_inbox);
+        Ok(Some(Self { preferred, all }))
+    }
+
+    pub fn new_thread_source(&self) -> Option<&InboxSource> {
+        self.preferred.as_ref().or_else(|| self.all.first())
+    }
+}
+
+#[derive(Clone)]
+pub struct ScopedRequest {
+    request: Request,
+    source: InboxSource,
+    operation: InboxOp,
+    request_id: Option<String>,
+}
+
+impl ScopedRequest {
+    pub fn execute(&self, inbox: &dyn Inbox) -> Result<Reply, Failure> {
+        self.request.execute_at(
+            inbox,
+            &self.source,
+            self.operation.clone(),
+            self.request_id.as_deref(),
+        )
+    }
+
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
 }
 
 pub struct Failure {
@@ -230,6 +434,32 @@ impl Failure {
 }
 
 impl Request {
+    pub fn starts_thread(&self) -> bool {
+        matches!(self, Self::Send { reply_to: None, .. })
+    }
+
+    /// Recheck the ingress preference before the first write. A retry uses
+    /// the resulting frozen ScopedRequest even if the preference changes.
+    pub fn prepare_new_thread(
+        self,
+        inbox: &dyn Inbox,
+        selection: &Selection,
+        observed: &InboxSource,
+    ) -> Result<ScopedRequest, Failure> {
+        let unavailable = || Failure {
+            message: "Inbox routing unavailable. Draft kept.".into(),
+            uncertain: false,
+        };
+        let sources = ConversationSources::discover(inbox, selection)
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let source = sources.new_thread_source().ok_or_else(unavailable)?;
+        if source.destination() != observed.destination() {
+            Request::Page(None, PageMove::Current).read_at(inbox, source, Some(selection))?;
+        }
+        self.scoped(source.clone(), Some(selection))
+    }
+
     pub fn page_movement(&self) -> Option<(Option<u64>, PageMove)> {
         match self {
             Self::Page(cursor, movement)
@@ -262,10 +492,18 @@ impl Request {
     }
 
     pub fn execute(&self, inbox: &dyn Inbox, selection: &Selection) -> Result<Reply, Failure> {
+        let node = inbox.remote_node(selection).map(str::to_owned);
+        self.execute_command(inbox, self.selected_operation(selection, node)?)
+    }
+
+    fn selected_operation(
+        &self,
+        selection: &Selection,
+        node: Option<String>,
+    ) -> Result<InboxOp, Failure> {
         let session = &selection.name;
         let instance = &selection.instance;
-        let node = inbox.remote_node(selection).map(str::to_owned);
-        let command = match self {
+        Ok(match self {
             Self::Page(after_seq, _) => InboxOp::List {
                 session: session.clone(),
                 instance_id: instance.clone(),
@@ -298,7 +536,7 @@ impl Request {
                 text: text.clone(),
             },
             Self::Group(command) => command.clone(),
-            Self::Thread { .. } => return self.execute_archive(inbox),
+            Self::Thread { .. } => return self.archive_operation(),
             Self::History {
                 thread_id,
                 before_seq,
@@ -311,12 +549,15 @@ impl Request {
                 before_seq: *before_seq,
                 after_seq: *after_seq,
             },
-        };
-        self.execute_command(inbox, command)
+        })
     }
 
     pub fn execute_archive(&self, inbox: &dyn Inbox) -> Result<Reply, Failure> {
-        let command = match self {
+        self.execute_command(inbox, self.archive_operation()?)
+    }
+
+    fn archive_operation(&self) -> Result<InboxOp, Failure> {
+        Ok(match self {
             Self::Page(after_seq, _) => InboxOp::Archive {
                 after_seq: *after_seq,
                 member_id: None,
@@ -353,12 +594,98 @@ impl Request {
                     uncertain: false,
                 })
             }
+        })
+    }
+
+    pub fn scoped(
+        self,
+        source: InboxSource,
+        selection: Option<&Selection>,
+    ) -> Result<ScopedRequest, Failure> {
+        let operation = self.operation_at(&source, selection)?;
+        let request_id = if operation.is_write() {
+            Some(
+                PairedConnection::new_inbox_request_id().map_err(|error| Failure {
+                    message: error.to_string(),
+                    uncertain: false,
+                })?,
+            )
+        } else {
+            None
         };
-        self.execute_command(inbox, command)
+        Ok(ScopedRequest {
+            request: self,
+            source,
+            operation,
+            request_id,
+        })
+    }
+
+    pub fn read_at(
+        &self,
+        inbox: &dyn Inbox,
+        source: &InboxSource,
+        selection: Option<&Selection>,
+    ) -> Result<Reply, Failure> {
+        if self.is_write() {
+            return Err(Failure {
+                message: "Inbox writes need a pinned submission.".into(),
+                uncertain: false,
+            });
+        }
+        self.execute_at(inbox, source, self.operation_at(source, selection)?, None)
+    }
+
+    fn operation_at(
+        &self,
+        source: &InboxSource,
+        selection: Option<&Selection>,
+    ) -> Result<InboxOp, Failure> {
+        let mut operation = match selection {
+            Some(selection) => self.selected_operation(selection, source.remote_node.clone()),
+            None => self.archive_operation(),
+        }?;
+        // The group composer expresses addresses relative to the default
+        // mailbox. Forward reads the original message at its pinned source.
+        if let InboxOp::Forward { recipients, .. } = &mut operation {
+            for recipient in recipients {
+                let absolute = recipient
+                    .node
+                    .take()
+                    .or_else(|| source.default_home.clone());
+                recipient.node = absolute.filter(|node| node != &source.destination);
+            }
+        }
+        Ok(operation)
     }
 
     fn execute_command(&self, inbox: &dyn Inbox, command: InboxOp) -> Result<Reply, Failure> {
-        match inbox.request(command) {
+        self.decode_response(inbox.request(command))
+    }
+
+    fn execute_at(
+        &self,
+        inbox: &dyn Inbox,
+        source: &InboxSource,
+        command: InboxOp,
+        request_id: Option<&str>,
+    ) -> Result<Reply, Failure> {
+        let mut reply =
+            self.decode_response(inbox.request_at(&source.destination, command, request_id))?;
+        match &mut reply {
+            Reply::Page(page) => {
+                for message in &mut page.messages {
+                    message.source = Some(source.clone());
+                }
+            }
+            Reply::Opened(message) => message.source = Some(source.clone()),
+            Reply::Sent { .. } => {}
+        }
+        Ok(reply)
+    }
+
+    fn decode_response(&self, response: io::Result<Response>) -> Result<Reply, Failure> {
+        match response {
             Ok(Response::Value(json)) => self.decode(&json).ok_or_else(|| Failure::unknown(self)),
             Ok(Response::Error(message)) => Err(Failure {
                 message,
@@ -410,6 +737,190 @@ impl Request {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    struct RoutedFixture(InboxRoutes);
+
+    impl Inbox for RoutedFixture {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("scoped test used the default mailbox")
+        }
+
+        fn routes(&self) -> io::Result<InboxRoutes> {
+            Ok(self.0.clone())
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            operation: InboxOp,
+            _: Option<&str>,
+        ) -> io::Result<Response> {
+            assert!(matches!(target, "m1" | "m2"));
+            let InboxOp::List { node, .. } = operation else {
+                panic!("wrong inbox operation");
+            };
+            assert_eq!(node.as_deref(), (target == "m2").then_some("m1"));
+            Ok(Response::Value(
+                serde_json::json!({
+                    "messages": [{
+                        "source": {"destination": "m2", "remote_node": null},
+                        "message_id": "message",
+                        "thread_id": "thread",
+                        "from": {"alias": "agent", "host": "m2"},
+                        "subject": "Topic",
+                        "created_at": "2026-12-05T00:00:00Z",
+                        "text": "Body",
+                        "is_read": false,
+                    }]
+                })
+                .to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn scoped_inbox_uses_authenticated_provenance_and_rebases_forward_addresses() {
+        let selection = Selection {
+            name: "agent".into(),
+            instance: "instance".into(),
+            peer: Some("m1".into()),
+        };
+        let fixture = RoutedFixture(InboxRoutes {
+            local_home: Some("home".into()),
+            legacy_home: Some("m2".into()),
+            destinations: vec!["home".into(), "m2".into(), "m1".into()],
+            prefer_node_inbox: true,
+        });
+        let sources = ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sources
+                .all
+                .iter()
+                .map(InboxSource::destination)
+                .collect::<Vec<_>>(),
+            ["m2", "m1"],
+        );
+        let source = sources.preferred.unwrap();
+        let Ok(Reply::Page(page)) =
+            Request::Page(None, PageMove::Current).read_at(&fixture, &source, Some(&selection))
+        else {
+            panic!("scoped list failed");
+        };
+        assert_eq!(page.messages[0].storage_node(), Some("m1"));
+        let mut same_row = page.messages[0].clone();
+        same_row.source.as_mut().unwrap().remote_node = Some("other context".into());
+        assert!(same_row.same_message(&page.messages[0]));
+        assert!(same_row.same_thread(&page.messages[0]));
+        let recipient = |node: Option<&str>| GroupRecipient {
+            session: "agent".into(),
+            instance_id: "instance".into(),
+            node: node.map(str::to_owned),
+            role: RecipientRole::To,
+        };
+        let request = Request::Group(InboxOp::Forward {
+            message_id: "message".into(),
+            recipients: vec![
+                recipient(Some("m1")),
+                recipient(None),
+                recipient(Some("m2")),
+            ],
+            text: None,
+        });
+        let Ok(submission) = request.scoped(source, None) else {
+            panic!("scoped forward could not be prepared");
+        };
+        let InboxOp::Forward { recipients, .. } = submission.operation else {
+            panic!("scoped forward changed its operation");
+        };
+        let addresses: Vec<_> = recipients
+            .iter()
+            .map(|entry| entry.node.as_deref())
+            .collect();
+        assert_eq!(addresses, [None, Some("home"), Some("m2")]);
+        assert!(submission.request_id.is_some());
+    }
+
+    #[test]
+    fn scope_discovery_keeps_the_existing_port_when_the_target_is_not_provisioned() {
+        let selection = Selection {
+            name: "agent".into(),
+            instance: "instance".into(),
+            peer: Some("m1".into()),
+        };
+        let mut fixture = RoutedFixture(InboxRoutes {
+            local_home: Some("home".into()),
+            legacy_home: Some("home".into()),
+            destinations: vec!["home".into()],
+            prefer_node_inbox: true,
+        });
+        assert!(ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .is_none());
+        fixture.0.legacy_home = Some("m2".into());
+        fixture.0.destinations.push("m2".into());
+        let sources = ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .unwrap();
+        assert!(sources.preferred.is_none());
+        assert_eq!(sources.all[0].destination(), "m2");
+    }
+
+    #[test]
+    fn new_thread_rollback_keeps_both_stores_and_refreshes_the_default_before_sending() {
+        let selection = Selection {
+            name: "agent".into(),
+            instance: "instance".into(),
+            peer: Some("m1".into()),
+        };
+        let mut fixture = RoutedFixture(InboxRoutes {
+            local_home: Some("home".into()),
+            legacy_home: Some("m2".into()),
+            destinations: vec!["m2".into(), "m1".into()],
+            prefer_node_inbox: true,
+        });
+        let before = ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .unwrap();
+        let observed = before.new_thread_source().unwrap();
+        assert_eq!(observed.destination(), "m1");
+        fixture.0.prefer_node_inbox = false;
+        let rolled_back = ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.all, rolled_back.all);
+        assert_eq!(rolled_back.new_thread_source().unwrap().destination(), "m2");
+
+        let request = Request::Send {
+            text: "new default".into(),
+            reply_to: None,
+            subject: None,
+        };
+        let prepared = request
+            .prepare_new_thread(&fixture, &selection, observed)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(prepared.source.destination(), "m2");
+        assert!(prepared.request_id.is_some());
+        assert!(matches!(
+            prepared.operation,
+            InboxOp::Send { node: Some(node), .. } if node == "m1"
+        ));
+    }
+
+    #[test]
+    fn an_older_daemon_and_a_permission_denial_have_distinct_route_outcomes() {
+        let legacy = decode_routes(Response::error(
+            "the daemon: it could not read the request: unknown variant `LocalOperatorInboxRoutes`",
+        ));
+        let denied = decode_routes(Response::error("operator inbox access denied"));
+        assert_eq!(legacy.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
 
     #[test]
     fn history_preserves_scope_and_decodes_both_cursors() {

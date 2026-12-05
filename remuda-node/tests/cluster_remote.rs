@@ -3552,10 +3552,6 @@ impl PairedInboxFixture {
     }
 
     fn start_with_issuer(home: Node, primary: Node) -> Self {
-        use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
-        use remuda::cluster::operator::pairing::PairedProfile;
-        use remuda_core::WallClock;
-
         let standby = Node::start("inbox-standby");
         admit_nodes(&[&primary, &standby, &home]);
         let primary_listener = Listener::start(&primary);
@@ -3565,6 +3561,28 @@ impl PairedInboxFixture {
         point_client_at(&primary, &home, &home_listener);
         point_client_at(&standby, &home, &home_listener);
         write_private_cluster_file(&standby, "operator-grant-writer", &primary.public);
+        let (profile, device) = Self::enroll_device(&primary, &standby, primary_listener.address);
+        Self {
+            primary,
+            standby,
+            home,
+            profile,
+            device,
+        }
+    }
+
+    fn enroll_device(
+        primary: &Node,
+        standby: &Node,
+        address: SocketAddr,
+    ) -> (
+        remuda::cluster::operator::pairing::PairedProfile,
+        snow::Keypair,
+    ) {
+        use remuda::cluster::membership::{invitation::OperatorJoinLine, join};
+        use remuda::cluster::operator::pairing::PairedProfile;
+        use remuda_core::WallClock;
+
         let invited = primary
             .command()
             .args([
@@ -3573,7 +3591,7 @@ impl PairedInboxFixture {
                 "--standby",
                 &standby.fingerprint(),
                 "--addr",
-                &primary_listener.address.to_string(),
+                &address.to_string(),
                 "--terminal",
                 "--documents",
             ])
@@ -3594,19 +3612,13 @@ impl PairedInboxFixture {
         .unwrap();
         assert!(lease.terminal_input && lease.documents);
         let profile = PairedProfile {
-            address: primary_listener.address,
+            address,
             issuer: primary.fingerprint(),
             issuer_key: primary.public.as_slice().try_into().unwrap(),
-            standby: Some(lease.clone()),
+            standby: Some(lease),
             standby_fingerprint: Some(standby.fingerprint()),
         };
-        Self {
-            primary,
-            standby,
-            home,
-            profile,
-            device,
-        }
+        (profile, device)
     }
 
     fn allow_routes(&self) {
@@ -3644,6 +3656,651 @@ impl PairedInboxFixture {
             standby: self.profile.standby.clone(),
             standby_fingerprint: self.profile.standby_fingerprint.clone(),
         }
+    }
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // A single operator thread is shared by all three callers.
+fn explicit_relay_home_shares_a_butler_thread_with_local_operator() {
+    use remuda::cluster::operator::pairing::PairedConnection;
+    use remuda::workspace::inbox::{Inbox, NativeInbox};
+    use remuda_core::workspace::inbox::InboxOp;
+    use serde_json::{json, Value};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = Node::start_with_env(
+        "session-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    let primary = Node::start_with_env(
+        "inbox-gateway",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
+        )],
+    );
+    let fixture = PairedInboxFixture::start_with_issuer(home, primary);
+    let boot = |node: &Node, script: &str| {
+        install_butler_mod(node, &repo);
+        let script = serde_json::to_string(script).unwrap();
+        eval_node(
+            node,
+            &format!(
+                "remuda._butler_argv={{'sh','-c',{script}}}; remuda._butler_skip_relay=true; remuda.exec('butler')"
+            ),
+        );
+    };
+    boot(&fixture.primary, "sleep 60");
+    let reply_path = fixture.home.root.join("node-owned-reply");
+    boot(
+        &fixture.home,
+        &format!(
+            r#"while IFS= read -r line; do
+                case "$line" in
+                    'reply '*) '{}' -s '{}' butler reply "${{line#reply }}" 'M1 reply' > '{}' 2>&1 ;;
+                esac
+            done"#,
+            fixture.home.binary.display(),
+            fixture.home.name,
+            reply_path.display(),
+        ),
+    );
+    let local_socket = remuda::daemon::socket_path_in(&fixture.home.runtime, &fixture.home.name);
+    let local = NativeInbox::new(&local_socket);
+    let gateway = NativeInbox::new(&remuda::daemon::socket_path_in(
+        &fixture.primary.runtime,
+        &fixture.primary.name,
+    ));
+    let instance_id = local_rows(&local_socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let decode = |reply| {
+        let Response::Value(value) = reply else {
+            panic!("unexpected inbox response: {reply:?}");
+        };
+        serde_json::from_str::<Value>(&value).unwrap()
+    };
+    let archive = InboxOp::Archive {
+        after_seq: None,
+        member_id: None,
+        thread_id: None,
+    };
+    let gateway_before = decode(gateway.request(archive.clone()).unwrap());
+    let list = InboxOp::List {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance_id.clone(),
+        after_seq: None,
+    };
+    let home = fixture.home.fingerprint();
+    let primary = fixture.primary.fingerprint();
+    let phone = fixture.client(fixture.profile.address);
+    let (tablet_profile, tablet_key) = PairedInboxFixture::enroll_device(
+        &fixture.primary,
+        &fixture.standby,
+        fixture.profile.address,
+    );
+    let phone_id = encoding::fingerprint(&fixture.device.public);
+    let tablet_id = encoding::fingerprint(&tablet_key.public);
+    let tablet = PairedConnection::new(
+        tablet_profile,
+        Arc::new(SystemWallClock::new()),
+        move || Ok(Zeroizing::new(tablet_key.private.clone())),
+    );
+    assert_eq!(phone.inbox_home(), primary);
+    let routes = json!({"routes": {(&phone_id): &home, (&tablet_id): &home}});
+    write_private_cluster_file(
+        &fixture.primary,
+        "operator-inbox.json",
+        &serde_json::to_vec(&routes).unwrap(),
+    );
+    let deny = |client: &PairedConnection| {
+        assert!(matches!(
+            client.inbox_request(&home, &list, None).unwrap(),
+            Response::Error(reason) if reason.contains("operator inbox access denied")
+        ));
+    };
+    fixture.allow_gateways(vec![fixture.standby.fingerprint()]);
+    deny(&phone);
+    fixture.allow_gateways(vec![primary.clone()]);
+    deny(&tablet);
+    let mailbox = json!({"mailbox_id": INBOX_TEST_OWNER, "gateways": [&primary]});
+    let grants = json!({"mailboxes": {(&phone_id): &mailbox, (&tablet_id): &mailbox}});
+    write_private_cluster_file(
+        &fixture.home,
+        "operator-inbox.json",
+        &serde_json::to_vec(&grants).unwrap(),
+    );
+
+    let first = InboxOp::Send {
+        node: None,
+        session: "butler".into(),
+        instance_id,
+        text: "original at M1".into(),
+        subject: None,
+    };
+    let posted = || {
+        phone
+            .inbox_request(&home, &first, Some("node-owned-inbox-send"))
+            .unwrap()
+    };
+    let sent = decode(posted());
+    assert_eq!(decode(posted()), sent);
+    let original_id = sent["message_id"].as_str().unwrap();
+    assert_eq!(
+        remuda::connection::local::request(
+            &local_socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("reply {original_id}")
+            },
+        )
+        .unwrap(),
+        Response::Ok,
+    );
+    wait_for(
+        "M1 registered session replied",
+        Duration::from_secs(15),
+        || fs::read_to_string(&reply_path).is_ok_and(|reply| !reply.trim().is_empty()),
+    );
+    let reply = fs::read_to_string(reply_path).unwrap();
+    assert!(reply.starts_with("queued "), "{reply}");
+    let reply_id = reply.split_whitespace().nth(1).unwrap();
+    let tablet_list = || decode(tablet.inbox_request(&home, &list, None).unwrap());
+    let before = tablet_list();
+    assert_eq!(before, decode(local.request(list.clone()).unwrap()));
+    let rows = before["messages"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["message_id"] == original_id)
+            .count(),
+        1
+    );
+    let received = rows
+        .iter()
+        .find(|row| row["message_id"] == reply_id)
+        .unwrap();
+    assert_eq!(received["thread_id"], original_id);
+    assert_eq!(received["in_reply_to"], original_id);
+    assert_eq!(received["text"], "M1 reply");
+    assert_eq!(received["is_read"], false);
+    let open = InboxOp::Open {
+        message_id: reply_id.into(),
+    };
+    assert_eq!(decode(local.request(open).unwrap())["is_read"], true);
+    let after = tablet_list();
+    assert_eq!(
+        after,
+        decode(phone.inbox_request(&home, &list, None).unwrap())
+    );
+    let rows = after["messages"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|row| row["message_id"] == reply_id)
+            .unwrap()["is_read"],
+        true
+    );
+    assert_eq!(decode(gateway.request(archive).unwrap()), gateway_before);
+}
+
+fn assert_inbox_access_denied(
+    client: &dyn remuda::workspace::inbox::Inbox,
+    destination: &str,
+    list: &remuda_core::workspace::inbox::InboxOp,
+) {
+    let response = client.request_at(destination, list.clone(), None).unwrap();
+    assert!(
+        matches!(&response, Response::Error(error) if error.contains("access denied")),
+        "unexpected inbox response: {response:?}"
+    );
+}
+
+fn read_scoped_conversation(
+    client: &dyn remuda::workspace::inbox::Inbox,
+    selection: &remuda::workspace::inbox::Selection,
+) -> (
+    remuda::workspace::inbox::ConversationSources,
+    Vec<remuda::workspace::inbox::Message>,
+) {
+    use remuda::workspace::inbox::{ConversationSources, PageMove, Reply, Request as Mail};
+
+    let sources = ConversationSources::discover(client, selection)
+        .unwrap()
+        .unwrap();
+    let mut messages = Vec::new();
+    for source in &sources.all {
+        let Reply::Page(page) = Mail::Page(None, PageMove::Current)
+            .read_at(client, source, Some(selection))
+            .unwrap_or_else(|error| panic!("{}", error.message))
+        else {
+            panic!("expected a conversation page");
+        };
+        messages.extend(page.messages);
+    }
+    (sources, messages)
+}
+
+fn assert_scoped_conversation_history(
+    messages: &[remuda::workspace::inbox::Message],
+    legacy: (&str, &str),
+    read_reply: (&str, &str),
+) {
+    assert!(messages
+        .iter()
+        .any(|row| row.message_id == legacy.0 && row.storage_node() == Some(legacy.1)));
+    assert!(messages.iter().any(|row| {
+        row.message_id == read_reply.0 && row.storage_node() == Some(read_reply.1) && row.is_read
+    }));
+}
+
+fn assert_scoped_conversation_rollback(
+    desktop: &dyn remuda::workspace::inbox::Inbox,
+    tablet: &dyn remuda::workspace::inbox::Inbox,
+    selection: &remuda::workspace::inbox::Selection,
+    preferred: &remuda::workspace::inbox::InboxSource,
+    gateway: &str,
+    original: &str,
+) {
+    use remuda::workspace::inbox::{Reply, Request as Mail};
+
+    let home = selection.peer.as_deref().unwrap();
+    assert_eq!(preferred.destination(), home);
+    let Reply::Sent {
+        message_id: after_rollback,
+        ..
+    } = (Mail::Send {
+        text: "new thread after rollback".into(),
+        reply_to: None,
+        subject: None,
+    })
+    .prepare_new_thread(desktop, selection, preferred)
+    .unwrap_or_else(|error| panic!("{}", error.message))
+    .execute(desktop)
+    .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("legacy inbox should remain writable after rollback");
+    };
+    let (rolled_back, messages) = read_scoped_conversation(tablet, selection);
+    assert_eq!(
+        rolled_back.new_thread_source().unwrap().destination(),
+        gateway
+    );
+    assert!(messages
+        .iter()
+        .any(|row| row.message_id == after_rollback && row.storage_node() == Some(gateway)));
+    assert!(messages
+        .iter()
+        .any(|row| row.thread_id == original && row.storage_node() == Some(home)));
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // One thread crosses the paired and native admission surfaces.
+fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
+    use remuda::workspace::inbox::{
+        ConversationSources, Inbox, NativeInbox, PairedInbox, Reply, Request as Mail, Selection,
+    };
+    use remuda_core::workspace::inbox::InboxOp;
+    use serde_json::{json, Value};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let session_node = Node::start_with_env(
+        "scoped-session-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    let gateway = Node::start("scoped-gateway");
+    let desktop = Node::start("scoped-desktop");
+    admit_nodes(&[&session_node, &gateway, &desktop]);
+    let session_listener = Listener::start(&session_node);
+    let gateway_listener = Listener::start(&gateway);
+    point_client_at(&gateway, &session_node, &session_listener);
+    point_client_at(&desktop, &session_node, &session_listener);
+    point_client_at(&desktop, &gateway, &gateway_listener);
+    let (phone, phone_key) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let (tablet, tablet_key) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let (unlinked, _) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let (phone, tablet, unlinked) = (
+        PairedInbox(phone),
+        PairedInbox(tablet),
+        PairedInbox(unlinked),
+    );
+
+    let boot = |node: &Node, script: &str| {
+        install_butler_mod(node, &repo);
+        let script = serde_json::to_string(script).unwrap();
+        eval_node(node, &format!("remuda._butler_argv={{'sh','-c',{script}}}; remuda._butler_skip_relay=true; remuda.exec('butler')"));
+    };
+    boot(&gateway, "sleep 60");
+    let reply_path = session_node.root.join("scoped-reply");
+    boot(
+        &session_node,
+        &format!(
+            r#"while IFS= read -r line; do
+            case "$line" in
+                'reply '*) '{}' -s '{}' butler reply "${{line#reply }}" 'session reply' > '{}' 2>&1 ;;
+            esac
+        done"#,
+            session_node.binary.display(),
+            session_node.name,
+            reply_path.display()
+        ),
+    );
+    let session_socket = remuda::daemon::socket_path_in(&session_node.runtime, &session_node.name);
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(
+        &desktop.runtime,
+        &desktop.name,
+    ));
+    let instance_id = local_rows(&session_socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let gateway_id = gateway.fingerprint();
+    let home = session_node.fingerprint();
+    let desktop_id = desktop.fingerprint();
+    let phone_id = encoding::fingerprint(&phone_key);
+    let tablet_id = encoding::fingerprint(&tablet_key);
+    let write_config = |node, value| {
+        write_private_cluster_file(
+            node,
+            "operator-inbox.json",
+            &serde_json::to_vec(&value).unwrap(),
+        )
+    };
+    write_config(
+        &gateway,
+        json!({"destinations": {(&phone_id): [&home], (&tablet_id): [&home]}}),
+    );
+    write_config(
+        &desktop,
+        json!({"native_destinations": [&home, &gateway_id], "native_legacy_home": &gateway_id}),
+    );
+    let mailbox = json!({"mailbox_id": INBOX_TEST_OWNER, "gateways": [&gateway_id]});
+    let grant = |native_owners| {
+        json!({
+            "mailboxes": {(&phone_id): &mailbox, (&tablet_id): &mailbox},
+            "native_owners": native_owners,
+        })
+    };
+    write_config(&session_node, grant(json!({})));
+    let phone_routes = phone.routes().unwrap();
+    assert_eq!(
+        phone_routes.legacy_home.as_deref(),
+        Some(gateway_id.as_str())
+    );
+    assert!(phone_routes.destinations.contains(&home));
+    assert!(phone_routes.prefer_node_inbox);
+    assert!(!unlinked.routes().unwrap().destinations.contains(&home));
+    let native_routes = native.routes().unwrap();
+    assert_eq!(
+        native_routes.local_home.as_deref(),
+        Some(desktop_id.as_str())
+    );
+    assert_eq!(
+        native_routes.legacy_home.as_deref(),
+        Some(gateway_id.as_str())
+    );
+    assert!(native_routes.destinations.contains(&home));
+    assert!(native_routes.prefer_node_inbox);
+
+    let decode = |response| {
+        let Response::Value(value) = response else {
+            panic!("unexpected response: {response:?}")
+        };
+        serde_json::from_str::<Value>(&value).unwrap()
+    };
+    let list = InboxOp::List {
+        node: None,
+        session: "butler".into(),
+        instance_id: instance_id.clone(),
+        after_seq: None,
+    };
+    assert_inbox_access_denied(&native, &home, &list);
+    assert_inbox_access_denied(&unlinked, &home, &list);
+    write_config(
+        &session_node,
+        grant(json!({(&desktop_id): INBOX_TEST_OWNER})),
+    );
+    let gateway_mailbox = eval_node(&gateway, "return remuda.cluster.owner_mailbox_id()");
+    let mut gateway_links = json!({
+        "destinations": {(&phone_id): [&home], (&tablet_id): [&home]},
+        "native_owners": {(&desktop_id): &gateway_mailbox},
+    });
+    let mut desktop_links = json!({
+        "native_destinations": [&home, &gateway_id],
+        "native_legacy_home": &gateway_id,
+    });
+    write_config(&gateway, gateway_links.clone());
+    write_config(&desktop, desktop_links.clone());
+    let archive = InboxOp::Archive {
+        after_seq: None,
+        member_id: None,
+        thread_id: None,
+    };
+    let legacy = decode(
+        phone
+            .request(InboxOp::Send {
+                node: Some(home.clone()),
+                session: "butler".into(),
+                instance_id: instance_id.clone(),
+                text: "existing thread on the gateway".into(),
+                subject: None,
+            })
+            .unwrap(),
+    );
+    let legacy_id = legacy["message_id"].as_str().unwrap();
+    wait_for(
+        "gateway legacy thread delivered",
+        Duration::from_secs(15),
+        || {
+            eval_node(
+                &gateway,
+                &format!("return remuda._butler_peer_outbox.status('{legacy_id}')"),
+            ) == "accepted"
+        },
+    );
+    let old_gateway_archive = decode(phone.request(archive.clone()).unwrap());
+    assert_eq!(
+        decode(
+            native
+                .request_at(&gateway_id, archive.clone(), None)
+                .unwrap()
+        ),
+        old_gateway_archive
+    );
+    assert_eq!(
+        decode(native.request_at(&home, list.clone(), None).unwrap()),
+        decode(phone.request_at(&home, list.clone(), None).unwrap())
+    );
+
+    let selection = Selection {
+        peer: Some(home.clone()),
+        name: "butler".into(),
+        instance: instance_id.clone(),
+    };
+    let sources = ConversationSources::discover(&phone, &selection)
+        .unwrap()
+        .unwrap();
+    let preferred = sources.new_thread_source().unwrap();
+    assert_eq!(preferred.destination(), home);
+    let mail = Mail::Send {
+        text: "from paired owner".into(),
+        reply_to: None,
+        subject: None,
+    };
+    let Reply::Sent {
+        message_id: original,
+        queued: false,
+    } = mail
+        .prepare_new_thread(&phone, &selection, preferred)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+        .execute(&phone)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("new thread must be committed to the session inbox");
+    };
+    assert_eq!(
+        remuda::connection::local::request(
+            &session_socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("reply {original}")
+            }
+        )
+        .unwrap(),
+        Response::Ok
+    );
+    wait_for("scoped session replied", Duration::from_secs(15), || {
+        fs::read_to_string(&reply_path).is_ok_and(|reply| !reply.trim().is_empty())
+    });
+    let reply_line = fs::read_to_string(reply_path).unwrap();
+    assert!(reply_line.starts_with("queued "), "{reply_line}");
+    let reply_id = reply_line.split_whitespace().nth(1).unwrap();
+    let open = InboxOp::Open {
+        message_id: reply_id.into(),
+    };
+    assert_eq!(
+        decode(native.request_at(&home, open, None).unwrap())["is_read"],
+        true
+    );
+
+    let follow_up = InboxOp::Reply {
+        node: None,
+        session: "butler".into(),
+        instance_id,
+        message_id: reply_id.into(),
+        text: "from native desktop".into(),
+    };
+    let (proxy, lost) = drop_next_gateway_response(session_listener.address);
+    point_client_at(&desktop, &session_node, &Listener { address: proxy });
+    let send_again = || {
+        native
+            .request_at(&home, follow_up.clone(), Some("scoped-desktop-follow-up"))
+            .unwrap()
+    };
+    assert_eq!(send_again(), Response::Uncertain);
+    lost.join().unwrap();
+    point_client_at(&desktop, &session_node, &session_listener);
+    let replay = decode(send_again());
+    assert_eq!(
+        replay,
+        decode(
+            phone
+                .request_at(&home, follow_up, Some("scoped-desktop-follow-up"))
+                .unwrap()
+        )
+    );
+
+    let history = decode(tablet.request_at(&home, list.clone(), None).unwrap());
+    assert_eq!(
+        history,
+        decode(native.request_at(&home, list, None).unwrap())
+    );
+    let rows = history["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows
+        .iter()
+        .any(|row| row["message_id"] == reply_id && row["is_read"] == true));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["message_id"] == replay["message_id"] && row["thread_id"] == original)
+            .count(),
+        1
+    );
+    assert_eq!(
+        decode(phone.request(archive.clone()).unwrap()),
+        old_gateway_archive
+    );
+
+    let read_stores = |client: &dyn Inbox| read_scoped_conversation(client, &selection);
+    let (desktop_sources, desktop_messages) = read_stores(&native);
+    let (_, mobile_messages) = read_stores(&tablet);
+    for messages in [&desktop_messages, &mobile_messages] {
+        assert_scoped_conversation_history(messages, (legacy_id, &gateway_id), (reply_id, &home));
+    }
+    let legacy_source = desktop_messages
+        .iter()
+        .find(|row| row.message_id == legacy_id)
+        .and_then(|row| row.source.clone())
+        .unwrap();
+    let legacy_follow_up = Mail::Send {
+        text: "desktop continues legacy".into(),
+        reply_to: Some(legacy_id.into()),
+        subject: None,
+    };
+    let Reply::Sent {
+        message_id: legacy_reply,
+        ..
+    } = legacy_follow_up
+        .scoped(legacy_source, Some(&selection))
+        .unwrap_or_else(|error| panic!("{}", error.message))
+        .execute(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("legacy reply should be stored in the legacy inbox");
+    };
+    assert!(read_stores(&phone).1.iter().any(|row| {
+        row.message_id == legacy_reply
+            && row.thread_id == legacy_id
+            && row.storage_node() == Some(gateway_id.as_str())
+    }));
+
+    gateway_links["prefer_node_inbox"] = json!(false);
+    desktop_links["prefer_node_inbox"] = json!(false);
+    write_config(&gateway, gateway_links);
+    write_config(&desktop, desktop_links);
+    assert_scoped_conversation_rollback(
+        &native,
+        &tablet,
+        &selection,
+        desktop_sources.new_thread_source().unwrap(),
+        &gateway_id,
+        &original,
+    );
+}
+
+#[test]
+#[ignore = "requires REMUDA_LEGACY_INBOX_BIN and REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn scoped_inbox_client_still_uses_an_authorized_downlevel_mailbox() {
+    use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let previous = std::env::var_os("REMUDA_LEGACY_INBOX_BIN").unwrap();
+    let mod_source = std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap();
+    let node = Node::start_with_binary("previous-inbox", previous.into());
+    let listener = Listener::start(&node);
+    let (paired, _) = redeem_browser_invite(&node, listener.address, "--owner");
+    install_butler_mod(&node, &PathBuf::from(mod_source));
+    eval_node(&node, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(&node.runtime, &node.name));
+    let paired = PairedInbox(paired);
+    let archive = InboxOp::Archive {
+        after_seq: None,
+        member_id: None,
+        thread_id: None,
+    };
+    for (entry, inbox) in [("native", &native as &dyn Inbox), ("paired", &paired)] {
+        let failure = inbox.routes().unwrap_err();
+        assert_eq!(
+            failure.kind(),
+            std::io::ErrorKind::Unsupported,
+            "{entry} route discovery: {failure}"
+        );
+        assert!(matches!(
+            inbox.request(archive.clone()).unwrap(),
+            Response::Value(_)
+        ));
     }
 }
 
