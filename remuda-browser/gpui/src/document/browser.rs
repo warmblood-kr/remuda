@@ -587,6 +587,7 @@ impl DocumentTab {
 }
 
 pub(crate) struct Browser {
+    _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
     platform: crate::platform::WorkspacePlatform,
     destination: String,
@@ -668,28 +669,23 @@ pub fn open(
             app.new(|cx: &mut Context<Browser>| {
                 cx.observe_window_activation(window, |_, _, cx| cx.notify())
                     .detach();
-                cx.spawn(async move |view, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-                    if handle
-                        .update(cx, |_, window, cx| {
-                            view.update(cx, |browser, cx| browser.tick(window, cx))
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                })
-                .detach();
-                Browser::new(
+                let mut browser = Browser::new(
                     destination,
                     DocumentAccess::new(DeliveryConnection::Unsupported, client),
                     terminal,
                     screen,
                     focus,
                     cx,
-                )
+                );
+                browser._refresh_task = Some(crate::workspace::refresh_window(
+                    handle,
+                    cx,
+                    Duration::from_millis(100),
+                    |browser, window, cx| {
+                        browser.tick(window, cx);
+                    },
+                ));
+                browser
             })
         },
     )
@@ -718,6 +714,7 @@ impl Browser {
         let native_source = source.filter(|_| native_document::enabled());
         let platform = crate::platform::WorkspacePlatform::current();
         Self {
+            _refresh_task: None,
             embedded: access.embedded(),
             access,
             platform,
@@ -3359,6 +3356,7 @@ mod tests {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             Browser {
+                _refresh_task: None,
                 access: DocumentAccess::new(DeliveryConnection::Unsupported, None),
                 platform: crate::platform::WorkspacePlatform::current(),
                 destination: "pilot".into(),
