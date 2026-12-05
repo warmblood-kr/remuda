@@ -4423,6 +4423,34 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
         .messages
         .iter()
         .any(|row| row.message_id == message_id));
+    let follow_up = Mail::Send {
+        text: "Continue from the native desktop".into(),
+        reply_to: Some(message_id.to_owned()),
+        subject: None,
+    }
+    .scoped(source.clone(), Some(&selection))
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let Reply::Sent {
+        message_id: follow_up_id,
+        ..
+    } = follow_up
+        .execute(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("desktop could not continue the same conversation");
+    };
+    let tablet_history = tablet
+        .request(InboxOp::List {
+            session: selection.name.clone(),
+            instance_id: selection.instance.clone(),
+            node: None,
+            after_seq: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(tablet_history, Response::Value(contents) if contents.contains(&follow_up_id))
+    );
+
     assert!(!desktop
         .state
         .join("remuda/cluster/operator-inbox.json")
