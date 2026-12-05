@@ -762,7 +762,7 @@ fn resolve_listener_bind(
 
 struct DaemonListenerControl {
     task: Mutex<ListenerTask>,
-    workspace_documents: Mutex<crate::document::delivery::Delivery>,
+    workspace_documents: crate::document::delivery::WorkspaceDelivery,
 }
 
 impl DaemonListenerControl {
@@ -789,7 +789,7 @@ impl DaemonListenerControl {
         );
         Self {
             task: Mutex::new(task),
-            workspace_documents: Mutex::default(),
+            workspace_documents: Default::default(),
         }
     }
 
@@ -2886,11 +2886,7 @@ fn publish_browser_document(
         uri: uri.clone(),
         origin: Some(origin.clone()),
     };
-    let outcome = listener
-        .workspace_documents
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .publish_workspace(request, std::time::Instant::now());
+    let outcome = listener.workspace_documents.publish(request);
     Response::BrowserDocumentPublished { origin, outcome }
 }
 

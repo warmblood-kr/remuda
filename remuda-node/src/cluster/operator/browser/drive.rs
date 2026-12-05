@@ -1,26 +1,21 @@
 //! Permission-scoped VFS reads for the Browser transport.
 
 use super::{Client, Operation, Reply};
-use crate::drive::chunk::{read_regular_chunk, DriveChunk, DriveReadError, CHUNK_BYTES};
+use crate::drive::chunk::{
+    read_regular_chunk, DriveChunk, DriveReadError, CHUNK_BYTES, DOCUMENT_READ_TIMEOUT,
+};
 use crate::drive::listing::{DriveEntry, DriveListing};
 use crate::drive::{
     replication,
-    store::{self as vfs, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
+    store::{self as vfs, VfsError, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use remuda_core::drive::{validate_path, validate_sha256, VfsUri};
 use serde::Deserialize;
-use std::{
-    fs::File,
-    io,
-    path::PathBuf,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::{fs::File, io, path::PathBuf, sync::Mutex, time::Instant};
 
 // Reserve room for the reply tag, directory URI and continuation cursor.
 const LIST_ENTRY_BYTES: usize = 48 * 1024;
-const READ_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -363,7 +358,7 @@ fn read_store_chunk(
         match store.verify_blob(&entry.sha256) {
             Ok(()) => {}
             Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-                replication::fetch_blob(store, &entry).map_err(|_| DriveReadError::Unavailable)?;
+                replication::fetch_document_blob(store, &entry).map_err(blob_read_error)?;
             }
             Err(_) => return Err(DriveReadError::Unavailable),
         }
@@ -405,6 +400,14 @@ pub fn list_local_drive(
     .list_index(&index, Some(&directory), after)
 }
 
+fn blob_read_error(error: VfsError) -> DriveReadError {
+    if error.kind == VfsErrorKind::TimedOut {
+        DriveReadError::TimedOut
+    } else {
+        DriveReadError::Unavailable
+    }
+}
+
 pub fn read_local_drive(uri: &str) -> Result<Vec<u8>, DriveReadError> {
     let path = local_path(uri).ok_or(DriveReadError::Denied)?;
     let store = VfsStore::open_default().map_err(|_| DriveReadError::Unavailable)?;
@@ -415,7 +418,7 @@ pub fn read_local_drive(uri: &str) -> Result<Vec<u8>, DriveReadError> {
     let bytes = match store.read_blob(&entry.sha256) {
         Ok(bytes) => bytes,
         Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-            replication::fetch_blob(&store, entry).map_err(|_| DriveReadError::Unavailable)?
+            replication::fetch_document_blob(&store, entry).map_err(blob_read_error)?
         }
         Err(_) => return Err(DriveReadError::Unavailable),
     };
@@ -458,7 +461,7 @@ pub(in crate::cluster) fn read_file_using_limit(
     max_bytes: u64,
     mut send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = Instant::now() + DOCUMENT_READ_TIMEOUT;
     let mut state = Transfer::default();
     loop {
         if Instant::now() >= deadline {
@@ -505,7 +508,7 @@ pub(super) fn transfer_source(
     max_bytes: u64,
     mut fetch: impl FnMut(u64, Option<&str>) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = Instant::now() + DOCUMENT_READ_TIMEOUT;
     let mut state = Transfer::default();
     while Instant::now() < deadline {
         let response = fetch(

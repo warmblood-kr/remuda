@@ -1,12 +1,11 @@
 //! IPC compatibility for workspace document requests and replies.
 
-use super::{valid_id, Delivery, DocumentRequest, Outcome, Receipt};
+use super::{valid_id, DocumentRequest, Outcome, Receipt, WorkspaceDelivery};
 use crate::drive::{chunk::DriveChunk, listing::DriveListing};
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +66,7 @@ fn operator_subscriber_id(key: &[u8; 32], window: &str) -> Option<String> {
 }
 
 pub(crate) fn respond_local(
-    delivery: &Mutex<Delivery>,
+    delivery: &WorkspaceDelivery,
     operation: WorkspaceDocumentOp,
 ) -> Response {
     if matches!(&operation,
@@ -79,8 +78,9 @@ pub(crate) fn respond_local(
     respond(delivery, operation)
 }
 
-pub(crate) fn respond_operator(
-    delivery: &Mutex<Delivery>,
+/// Handle a document operation from a connection authorized for this operator.
+pub fn respond_operator(
+    delivery: &WorkspaceDelivery,
     operator_key: &[u8; 32],
     mut operation: WorkspaceDocumentOp,
 ) -> Response {
@@ -99,12 +99,29 @@ pub(crate) fn respond_operator(
     }
 }
 
-fn respond(delivery: &Mutex<Delivery>, operation: WorkspaceDocumentOp) -> Response {
+/// Wait for a document event for a window on a connection whose operator key
+/// has already been authenticated and authorized to receive workspace documents.
+/// `after` suppresses an event sent on this connection while it awaits a receipt.
+pub fn wait_operator(
+    delivery: &WorkspaceDelivery,
+    operator_key: &[u8; 32],
+    window: &str,
+    after: Option<&DocumentRequest>,
+    wait: Duration,
+) -> Reply {
+    let Some(instance) = operator_subscriber_id(operator_key, window) else {
+        return Reply::Invalid;
+    };
+    match delivery.wait_for_event(&instance, after, wait) {
+        Ok(event) => Reply::Event(event),
+        Err(outcome) => Reply::Outcome(outcome),
+    }
+}
+
+fn respond(delivery: &WorkspaceDelivery, operation: WorkspaceDocumentOp) -> Response {
     let answer = match operation {
         WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
-            let mut delivery = delivery
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut delivery = delivery.lock();
             match delivery.poll(&instance, std::time::Instant::now()) {
                 Ok(event) => Reply::Event(event),
                 Err(outcome) => Reply::Outcome(outcome),
@@ -115,9 +132,7 @@ fn respond(delivery: &Mutex<Delivery>, operation: WorkspaceDocumentOp) -> Respon
             request,
             outcome,
         } if valid_id(&instance) => {
-            let mut delivery = delivery
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut delivery = delivery.lock();
             if delivery.finish(&instance, &request, outcome, std::time::Instant::now()) {
                 Reply::Accepted
             } else {
@@ -204,6 +219,70 @@ mod tests {
     }
 
     #[test]
+    fn waiting_and_polling_windows_share_publications_and_receipts() {
+        let delivery = WorkspaceDelivery::default();
+        let request = DocumentRequest {
+            id: "open-1".into(),
+            uri: "remuda:///shared/test.md".into(),
+            origin: None,
+        };
+        let poll = || WorkspaceDocumentOp::Poll {
+            instance: "local-window".into(),
+        };
+        let finish = || WorkspaceDocumentOp::Finish {
+            instance: "window-1".into(),
+            request: request.clone(),
+            outcome: Outcome::Displayed,
+        };
+        let operator = [1; 32];
+        let local_poll = || decode_reply(respond_local(&delivery, poll())).unwrap();
+        assert!(matches!(local_poll(), Reply::Event(None)));
+        assert!(matches!(
+            wait_operator(&delivery, &operator, "window-1", None, Duration::ZERO),
+            Reply::Event(None)
+        ));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                wait_operator(
+                    &delivery,
+                    &operator,
+                    "window-1",
+                    None,
+                    Duration::from_secs(2),
+                )
+            });
+            assert_eq!(delivery.publish(request.clone()), Outcome::Pending);
+            assert!(matches!(local_poll(), Reply::Event(Some(got)) if got == request));
+            assert!(matches!(waiting.join().unwrap(), Reply::Event(Some(got)) if got == request));
+        });
+
+        // A connected stream suppresses its pending delivery. A reconnect
+        // with the same window can recover it until presentation is confirmed.
+        assert!(matches!(
+            wait_operator(
+                &delivery,
+                &operator,
+                "window-1",
+                Some(&request),
+                Duration::ZERO
+            ),
+            Reply::Event(None)
+        ));
+        assert!(matches!(
+            wait_operator(&delivery, &operator, "window-1", None, Duration::ZERO),
+            Reply::Event(Some(got)) if got == request
+        ));
+        let receipt = |key| decode_reply(respond_operator(&delivery, &key, finish())).unwrap();
+        assert!(matches!(receipt([2; 32]), Reply::Denied));
+        assert!(matches!(receipt(operator), Reply::Accepted));
+        assert!(matches!(
+            wait_operator(&delivery, &operator, "window-1", None, Duration::ZERO),
+            Reply::Event(None)
+        ));
+        assert!(matches!(local_poll(), Reply::Event(Some(got)) if got == request));
+    }
+
+    #[test]
     fn workspace_operator_subscribers_are_stable_and_device_scoped() {
         let id = super::operator_subscriber_id(&[1; 32], "window-1").unwrap();
         assert_eq!(
@@ -223,7 +302,7 @@ mod tests {
         assert!(super::operator_subscriber_id(&[1; 32], "path/window").is_none());
         assert!(super::operator_subscriber_id(&[1; 32], &"x".repeat(55)).is_none());
 
-        let delivery = Mutex::new(Delivery::default());
+        let delivery = WorkspaceDelivery::default();
         let request = DocumentRequest {
             id: "open-1".into(),
             uri: "remuda:///shared/test.md".into(),
@@ -243,13 +322,7 @@ mod tests {
         let local = |operation| decode_reply(respond_local(&delivery, operation)).unwrap();
         assert!(matches!(local(poll(&id)), Reply::Denied));
         assert!(matches!(operator(1, poll("window-1")), Reply::Event(None)));
-        assert_eq!(
-            delivery
-                .lock()
-                .unwrap()
-                .publish_workspace(request.clone(), std::time::Instant::now()),
-            Outcome::Pending
-        );
+        assert_eq!(delivery.publish(request.clone()), Outcome::Pending);
         assert!(matches!(operator(1, poll("window-1")), Reply::Event(Some(got)) if got == request));
         assert!(matches!(local(finish(&id)), Reply::Denied));
         assert!(matches!(operator(2, finish("window-1")), Reply::Denied));
