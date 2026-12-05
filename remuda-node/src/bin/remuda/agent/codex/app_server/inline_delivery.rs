@@ -4,10 +4,11 @@ use super::{
     emit_fields, emit_status, platform_supported, request_binding, validate_request_identity,
 };
 use super::{Manifest, Pin, Request};
+use remuda_core::workspace::inbox::INLINE_BODY_BYTES;
 use serde_json::json;
 use std::process::ExitCode;
 
-const FULL_BODY_LIMIT: usize = 512;
+const LEGACY_PREVIEW_BYTES: usize = 512;
 const FOOTER_PREFIX: &str = "\n\nmessage from user at ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,14 +66,17 @@ fn validate_inline_request(request: &Request) -> Result<(), &'static str> {
     {
         return Err("invalid_request");
     }
-    if reply_id == message_id && body.len() <= FULL_BODY_LIMIT {
+    if reply_id == message_id && body.len() <= INLINE_BODY_BYTES {
         return Ok(());
     }
     let preview_footer = format!("{message_id}\nFull message: remuda butler inbox {message_id}");
     let preview_body = body.strip_suffix('…').map(str::len);
     if reply_id == preview_footer
-        && preview_body
-            .is_some_and(|length| (FULL_BODY_LIMIT - 3..=FULL_BODY_LIMIT).contains(&length))
+        && preview_body.is_some_and(|length| {
+            [INLINE_BODY_BYTES, LEGACY_PREVIEW_BYTES]
+                .iter()
+                .any(|&limit| (limit - 3..=limit).contains(&length))
+        })
     {
         return Ok(());
     }
@@ -286,11 +290,18 @@ mod tests {
     #[test]
     fn inline_validates_the_utf8_preview_bound_and_preserves_the_same_mail_id() {
         let footer = "\n\nmessage from user at 2026-12-04T15:21:00Z · reply to 01ABC";
-        let short = "한".repeat(170); // 510 bytes; the next code point would straddle byte 512.
+        let short = "한".repeat(682); // 2046 bytes; the next code point crosses the limit.
+        let exact = format!("{short}ab");
+        assert!(validate_inline_request(&request(format!("{exact}{footer}"))).is_ok());
         let long = format!("{short}한");
         assert!(validate_inline_request(&request(format!("{long}{footer}"))).is_err());
         let preview = format!("{short}…{footer}\nFull message: remuda butler inbox 01ABC");
         assert!(validate_inline_request(&request(preview.clone())).is_ok());
+        let legacy = format!(
+            "{}…{footer}\nFull message: remuda butler inbox 01ABC",
+            "한".repeat(170)
+        );
+        assert!(validate_inline_request(&request(legacy)).is_ok());
         assert!(
             validate_inline_request(&request(preview.replace("inbox 01ABC", "inbox 02ABC")))
                 .is_err()

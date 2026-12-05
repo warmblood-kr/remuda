@@ -423,7 +423,8 @@ fn token(value: &str) -> bool {
 
 pub(crate) fn validate_request(request: &Request) -> Result<(), &'static str> {
     validate_request_identity(request)?;
-    if request.text.contains(['\r', '\n'])
+    if request.text.len() > 1024
+        || request.text.contains(['\r', '\n'])
         || request.text != crate::agent::notice::canonical_notice(&request.message_ids)
     {
         return Err("invalid_request");
@@ -444,7 +445,6 @@ fn validate_request_identity(request: &Request) -> Result<(), &'static str> {
             .request_id
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        || request.text.len() > 1024
         || request.message_ids.is_empty()
         || request.message_ids.iter().any(|id| !token(id))
     {
