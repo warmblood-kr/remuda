@@ -98,6 +98,103 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
 }
 
 #[gpui::test]
+fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAppContext) {
+    struct AttachmentInbox(Fixture);
+    impl Inbox for AttachmentInbox {
+        fn supports(&self, selection: &Selection) -> bool {
+            self.0.supports(selection)
+        }
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            self.0.request(request)
+        }
+        fn supports_attachments(&self) -> bool {
+            true
+        }
+        fn store_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+            if name == "clipboard-image.png" {
+                assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfixture");
+                Ok("remuda:///conversation-attachments/hash/clipboard-image.png".into())
+            } else {
+                assert_eq!(bytes, b"file contents");
+                Ok("remuda:///conversation-attachments/hash/notes.txt".into())
+            }
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(AttachmentInbox(Fixture {
+            requests: requests.clone(),
+            message: json!({
+                "message_id": "topic", "thread_id": "topic", "from": {"alias":"worker"},
+                "created_at": "2026-12-04T12:00:00Z", "subject": "Topic", "text": "History",
+                "is_read": true
+            }),
+        }));
+        gui.select_conversation(true, window, cx);
+        gui
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.checked_routes && !gui.conversation.pending
+    });
+    set_draft(&view, cx, "Here is the screenshot");
+    view.update_in(cx, |gui, window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            b"\x89PNG\r\n\x1a\nfixture".to_vec(),
+        )));
+        state(gui)
+            .editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+        window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).attachments.len() == 1 && !gui.conversation.pending
+    });
+    #[cfg(any(windows, target_os = "macos"))]
+    let selected_file = {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.txt");
+        std::fs::write(&path, b"file contents").unwrap();
+        click(cx, "conversation-attach");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories);
+            Some(vec![path])
+        });
+        wait_for(&view, cx, |gui| {
+            state(gui).attachments.len() == 2 && !gui.conversation.pending
+        });
+        "\n\n[notes.txt](<remuda:///conversation-attachments/hash/notes.txt>)"
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let selected_file = "";
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).attachments.is_empty() && !gui.conversation.pending
+    });
+    assert!(requests.lock().unwrap().iter().any(|request| matches!(
+        request,
+        InboxOp::Send { text, .. }
+            if text == &format!("Here is the screenshot\n\n![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>){selected_file}")
+    )));
+}
+
+#[gpui::test]
 fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback(
     cx: &mut TestAppContext,
 ) {
@@ -1775,4 +1872,49 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             "Keep this draft"
         );
     });
+}
+
+#[gpui::test]
+fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
+    let message = json!({
+        "message_id": "rich-message",
+        "thread_id": "rich-message",
+        "from": {"alias": "agent", "kind": "session"},
+        "subject": "Rich message",
+        "created_at": "2026-12-04T12:00:00Z",
+        "text": "**Ready**\n\n| Result | Count |\n| --- | ---: |\n| Pass | 4 |\n\n[Design](remuda:///plan.md)",
+        "is_read": true,
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Default::default(),
+            message,
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_conversation_thread("rich-message".into(), None, window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("rich-message")
+            && state(gui).timeline.page.is_some()
+    });
+    assert!(cx.debug_bounds("conversation-markdown-body").is_some());
 }

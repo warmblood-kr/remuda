@@ -21,7 +21,7 @@ use std::{
 };
 
 mod native_grant;
-pub(crate) use native_grant::set_native_owner;
+pub(crate) use native_grant::{set_native_access, set_native_owner};
 
 pub(in crate::cluster) const CLIENT: &[u8] = b"remuda-operator-inbox-v1\n";
 pub(in crate::cluster) const CLIENT_ROUTES: &[u8] = b"remuda-operator-inbox-routes-v1\n";
@@ -73,8 +73,8 @@ struct RelayRequest<'a> {
     request: InboxRequest<'a>,
 }
 
-// The paired payload keeps its v1 shape. A native owner is identified only
-// by the authenticated peer key and a separate receiver-local grant.
+// The paired payload keeps its v1 shape. The listener authenticates
+// a native caller as a current cluster member.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NativeRelayRequest<'a> {
@@ -104,6 +104,9 @@ struct Grants {
     native_legacy_home: Option<String>,
     #[serde(default)]
     native_owners: HashMap<String, String>,
+    #[serde(default)]
+    native_denied: Vec<String>,
+    native_member_access: Option<bool>,
     prefer_node_inbox: Option<bool>,
 }
 
@@ -164,13 +167,21 @@ fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
 }
 
 fn native_mailbox(gateway: &str) -> io::Result<String> {
-    let grants = Grants::load().map_err(|_| denied())?;
-    grants
-        .native_owners
-        .get(gateway)
-        .filter(|id| valid_mailbox_id(id))
-        .cloned()
-        .ok_or_else(denied)
+    let grants = Grants::load_or_empty().map_err(|_| denied())?;
+    if grants.native_member_access == Some(false)
+        || grants.native_denied.iter().any(|peer| peer == gateway)
+    {
+        return Err(denied());
+    }
+    if let Some(mailbox) = grants.native_owners.get(gateway) {
+        return valid_mailbox_id(mailbox)
+            .then(|| mailbox.clone())
+            .ok_or_else(denied);
+    }
+    configured_or_provisioned_owner(|| {
+        let directory = storage::cluster_state_dir()?.join("cluster");
+        provision_owner_mailbox(&directory)
+    })
 }
 
 fn list_routes(
@@ -305,13 +316,27 @@ fn discover_native(home: &str) -> io::Result<()> {
     }
 }
 
-pub(crate) fn configured_owner_mailbox() -> io::Result<String> {
+fn owner_mailbox() -> io::Result<Option<String>> {
     match std::env::var("REMUDA_BUTLER_OPERATOR_MAILBOX_ID") {
-        Ok(id) if valid_mailbox_id(&id) => Ok(id),
+        Ok(id) if valid_mailbox_id(&id) => Ok(Some(id)),
         Ok(_) => Err(io::Error::other("invalid configured operator mailbox ID")),
-        Err(std::env::VarError::NotPresent) => owner_mailbox_id()?.ok_or_else(denied),
+        Err(std::env::VarError::NotPresent) => owner_mailbox_id(),
         Err(error) => Err(io::Error::other(error)),
     }
+}
+
+pub(crate) fn configured_owner_mailbox() -> io::Result<String> {
+    owner_mailbox()?.ok_or_else(denied)
+}
+
+fn configured_or_provisioned_owner(
+    provision: impl FnOnce() -> io::Result<()>,
+) -> io::Result<String> {
+    if let Some(id) = owner_mailbox()? {
+        return Ok(id);
+    }
+    provision()?;
+    configured_owner_mailbox()
 }
 
 type Dispatch = dyn Fn(InboxOp, String, Option<&str>) -> Result<String, String> + Send + Sync;
@@ -335,10 +360,11 @@ impl Home {
         payload: &[u8],
     ) -> Result<Response, io::Error> {
         if payload == DISCOVER_NATIVE {
-            native_mailbox(&fingerprint(gateway_key))?;
-            return self.0.as_ref().map(|_| Response::Ok).ok_or_else(|| {
+            self.0.as_ref().ok_or_else(|| {
                 io::Error::other("The selected node's operator inbox is unavailable.")
-            });
+            })?;
+            native_mailbox(&fingerprint(gateway_key))?;
+            return Ok(Response::Ok);
         }
         let forwarded: Relay<'_> = serde_json::from_slice(payload)?;
         let (request, device) = match forwarded {
@@ -397,6 +423,10 @@ pub(crate) fn owner_mailbox_id() -> io::Result<Option<String>> {
 
 pub(in crate::cluster) fn provision_owner_mailbox(directory: &Path) -> io::Result<()> {
     let _lock = storage::StateLock::acquire(directory)?;
+    provision_owner_mailbox_locked(directory)
+}
+
+fn provision_owner_mailbox_locked(directory: &Path) -> io::Result<()> {
     let path = directory.join(MAILBOX_FILE);
     match read_mailbox_id(&path) {
         Ok(_) => return Ok(()),

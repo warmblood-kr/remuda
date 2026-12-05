@@ -559,18 +559,9 @@ impl LocalGui {
             cx.notify();
             return;
         }
-        if self.live.is_none() && self.line_input.is_some() {
-            let Some(selection) = self.selection.as_ref() else {
-                return;
-            };
-            match self.terminal.input(selection, true) {
-                Ok(live) => self.live = Some(live),
-                Err(_) => {
-                    self.live_notice = Some("Could not reconnect · draft retained");
-                    cx.notify();
-                    return;
-                }
-            }
+        if self.line_input.is_some() && !self.connect_composer_transport() {
+            cx.notify();
+            return;
         }
         if self.line_submission.is_pending() {
             self.live_notice = Some("Previous line pending · draft retained");
@@ -581,6 +572,11 @@ impl LocalGui {
             return;
         };
         if editor.composing(window, cx) {
+            return;
+        }
+        if let Err(reason) = editor.insert_uploaded_image(window, cx) {
+            self.live_notice = Some(reason);
+            cx.notify();
             return;
         }
         self.live_notice = Some(match editor.bytes(cx) {
@@ -598,6 +594,25 @@ impl LocalGui {
         cx.notify();
     }
 
+    fn connect_composer_transport(&mut self) -> bool {
+        if self.live.is_some() {
+            return true;
+        }
+        let Some(selection) = self.selection.as_ref() else {
+            return false;
+        };
+        match self.terminal.input(selection, true) {
+            Ok(live) => {
+                self.live = Some(live);
+                true
+            }
+            Err(_) => {
+                self.live_notice = Some("Could not reconnect · draft retained");
+                false
+            }
+        }
+    }
+
     fn paste_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.line_input else {
             return;
@@ -605,18 +620,79 @@ impl LocalGui {
         if editor.composing(window, cx) {
             return;
         }
-        if let Some(clipboard) = cx
-            .read_from_clipboard()
-            .or_else(clipboard_image::read_fallback)
-        {
-            if let Some(image) = clipboard_image::first_image(&clipboard) {
-                self.paste_terminal_image(image);
-            } else if let Some(text) = clipboard.text() {
-                editor.insert(&text.replace("\r\n", "\n").replace('\r', "\n"), window, cx);
+        let clipboard = cx.read_from_clipboard();
+        if let Some(image) = clipboard_image::preferred_image(clipboard.as_ref()) {
+            if self.input_current() {
+                if !self.terminal.device_clipboard(
+                    self.selection
+                        .as_ref()
+                        .and_then(|selection| self.catalog_state.tree_peer(selection)),
+                ) {
+                    self.upload_terminal_clipboard_image(image, window, cx);
+                } else if self.connect_composer_transport() {
+                    self.paste_terminal_image(&image);
+                }
             }
+        } else if let Some(text) = clipboard.and_then(|item| item.text()) {
+            editor.insert(&text.replace("\r\n", "\n").replace('\r', "\n"), window, cx);
         }
         self.mark_terminal_input(cx);
         cx.notify();
+    }
+
+    fn upload_terminal_clipboard_image(
+        &mut self,
+        image: gpui::Image,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.terminal.publishes_drive_attachments() {
+            self.live_notice = Some("This connection cannot upload Drive attachments");
+            return;
+        }
+        let (Some(selection), Some(editor)) = (self.selection.clone(), &mut self.line_input) else {
+            return;
+        };
+        if !editor.start_image_upload() {
+            self.live_notice = Some("An image is still being attached · draft retained");
+            return;
+        }
+        self.live_notice = Some("Uploading image to Drive…");
+        let editor_id = editor.state.entity_id();
+        let upload = cx.background_executor().spawn(async move {
+            let (name, bytes) = clipboard_image::image_attachment(&image)?;
+            remuda::drive::attachment::store(name, &bytes)
+                .map_err(|_| "Could not upload image · draft retained")
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = upload.await;
+            let _ = view.update_in(cx, |gui, window, cx| {
+                let Some(editor) = gui.line_input.as_mut().filter(|editor| {
+                    editor.state.entity_id() == editor_id
+                        && gui.selection.as_ref() == Some(&selection)
+                }) else {
+                    return;
+                };
+                gui.live_notice = Some(match result {
+                    Ok(uri) => {
+                        editor.complete_image_upload(Some(uri));
+                        match editor.insert_uploaded_image(window, cx) {
+                            Ok(true) => "Image link added to the draft",
+                            Ok(false) => {
+                                "Image ready · link will be added when text composition ends"
+                            }
+                            Err(reason) => reason,
+                        }
+                    }
+                    Err(reason) => {
+                        editor.complete_image_upload(None);
+                        reason
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn paste_terminal_image(&mut self, image: &gpui::Image) {
@@ -679,14 +755,11 @@ impl LocalGui {
             let paste = key.key == "v"
                 && (modifiers.platform
                     || (modifiers.control && (modifiers.shift || cfg!(windows))));
-            let clipboard = paste
-                .then(|| {
-                    cx.read_from_clipboard()
-                        .or_else(clipboard_image::read_fallback)
-                })
+            let image = paste
+                .then(|| clipboard_image::preferred_image(cx.read_from_clipboard().as_ref()))
                 .flatten();
-            if let Some(image) = clipboard.as_ref().and_then(clipboard_image::first_image) {
-                self.paste_terminal_image(image);
+            if let Some(image) = image {
+                self.paste_terminal_image(&image);
             } else if let Some(bytes) = live_session::key_bytes(key) {
                 self.live_notice = Some(match self.live.as_ref().unwrap().submit(&bytes) {
                     live_session::Submit::Queued => "Input pending",
@@ -822,6 +895,12 @@ impl LocalGui {
         {
             // Closing a shared document can return focus to the terminal pane.
             self.focus_terminal_input(window, cx);
+        }
+        if let Some(editor) = &mut self.line_input {
+            if matches!(editor.insert_uploaded_image(window, cx), Ok(true)) {
+                self.live_notice = Some("Image link added to the draft");
+                cx.notify();
+            }
         }
         if let Some(event) = self.live.as_ref().and_then(live_session::LiveSession::poll) {
             self.apply_live_event(event, window, cx);
@@ -2504,6 +2583,78 @@ mod tests {
         );
         cx.simulate_keystrokes("escape");
         assert!(cx.read(|app| view.read(app).line_input.is_none()));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn terminal_composer_paste_sends_an_image_and_keeps_the_text_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("received.png");
+        let script = format!(
+            r#"printf 'remuda-input-v1\n'
+set -- $(dd bs=1 count=4 2>/dev/null | od -An -t u1)
+[ "$#" = 4 ] && [ "$1" = 128 ] || exit 1
+path=$(dd bs=1 count="$(($2 * 65536 + $3 * 256 + $4))" 2>/dev/null)
+cat "$path" > '{}'
+printf '\001'"#,
+            output.display(),
+        );
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            gui.catalog_state.sessions.replace(vec![row("agent")]);
+            pause_preview_worker(&mut gui);
+            gui.select_session(None, gui.catalog_state.sessions[0].clone());
+            gui.live = Some(live_session::LiveSession::scripted(&script));
+            let editor = line_input::LineInput::with_history(
+                Default::default(),
+                gui.platform.composer,
+                window,
+                cx,
+            );
+            editor.insert("keep this draft", window, cx);
+            gui.line_input = Some(editor);
+            gui.focus_terminal_input(window, cx);
+            gui
+        });
+        assert!(cx.debug_bounds("line-composer").is_some());
+        view.update_in(cx, |gui, window, cx| {
+            assert!(gui.input_current());
+            gui.focus_terminal_input(window, cx);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                png.to_vec(),
+            )));
+        });
+        cx.simulate_keystrokes("ctrl-shift-v");
+        assert_eq!(
+            view.read_with(cx, |gui, _| gui.live_notice),
+            Some("Pasting image into the terminal…")
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !output.exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        view.update_in(cx, |gui, window, cx| {
+            let live = gui.live.as_ref().unwrap();
+            let ack = loop {
+                if let Some(event) = live.poll() {
+                    break event;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(ack, live_session::Event::Applied);
+            gui.apply_live_event(ack, window, cx);
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                b"keep this draft\r"
+            );
+        });
+        assert_eq!(std::fs::read(output).unwrap(), png);
     }
 
     #[gpui::test]

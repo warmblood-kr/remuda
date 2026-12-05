@@ -4,16 +4,35 @@ use std::io::{Cursor, Write};
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
 
-pub(crate) fn first_image(item: &ClipboardItem) -> Option<&Image> {
+fn first_image(item: &ClipboardItem) -> Option<&Image> {
     item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::Image(image) => Some(image),
         ClipboardEntry::String(_) | ClipboardEntry::ExternalPaths(_) => None,
     })
 }
 
+fn preferred_image_with(
+    item: Option<&ClipboardItem>,
+    fallback: impl FnOnce() -> Option<ClipboardItem>,
+) -> Option<Image> {
+    item.and_then(first_image).cloned().or_else(|| {
+        fallback()?
+            .entries
+            .into_iter()
+            .find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image),
+                ClipboardEntry::String(_) | ClipboardEntry::ExternalPaths(_) => None,
+            })
+    })
+}
+
+pub(crate) fn preferred_image(item: Option<&ClipboardItem>) -> Option<Image> {
+    preferred_image_with(item, read_fallback)
+}
+
 /// GPUI recognizes Windows PNG and JPEG clipboard formats. Windows may
 /// also offer the same screenshot only as a system bitmap.
-pub(crate) fn read_fallback() -> Option<ClipboardItem> {
+fn read_fallback() -> Option<ClipboardItem> {
     #[cfg(windows)]
     {
         let bytes = clipboard_win::get_clipboard(clipboard_win::formats::Bitmap).ok()?;
@@ -55,36 +74,43 @@ impl ClipboardImages {
     }
 }
 
-fn private_image(
-    image: &Image,
-    disk_remaining: usize,
-) -> Result<(tempfile::NamedTempFile, usize), &'static str> {
+pub(crate) fn image_attachment(image: &Image) -> Result<(&'static str, Vec<u8>), &'static str> {
     if image.bytes.len() > MAX_DECODE_BYTES {
         return Err("Clipboard image exceeds 64 MiB before conversion");
     }
-    let converted;
-    let (suffix, bytes) = match (image.format, image::guess_format(&image.bytes)) {
-        (ImageFormat::Png, Ok(image::ImageFormat::Png)) => (".png", image.bytes.as_slice()),
-        (ImageFormat::Jpeg, Ok(image::ImageFormat::Jpeg)) => (".jpg", image.bytes.as_slice()),
+    let (name, bytes) = match (image.format, image::guess_format(&image.bytes)) {
+        (ImageFormat::Png, Ok(image::ImageFormat::Png)) => {
+            ("clipboard-image.png", image.bytes.clone())
+        }
+        (ImageFormat::Jpeg, Ok(image::ImageFormat::Jpeg)) => {
+            ("clipboard-image.jpg", image.bytes.clone())
+        }
         (ImageFormat::Bmp, Ok(image::ImageFormat::Bmp))
         | (ImageFormat::Tiff, Ok(image::ImageFormat::Tiff)) => {
-            converted = encode_png(&image.bytes)?;
-            (".png", converted.as_slice())
+            ("clipboard-image.png", encode_png(&image.bytes)?)
         }
         _ => return Err("Clipboard image format is unsupported"),
     };
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("Clipboard image exceeds 16 MiB");
     }
+    Ok((name, bytes))
+}
+
+fn private_image(
+    image: &Image,
+    disk_remaining: usize,
+) -> Result<(tempfile::NamedTempFile, usize), &'static str> {
+    let (name, bytes) = image_attachment(image)?;
     if bytes.len() > disk_remaining {
         return Err("Clipboard image storage full · reopen the window to clear it");
     }
     let mut file = tempfile::Builder::new()
         .prefix("remuda-image-")
-        .suffix(suffix)
+        .suffix(name.strip_prefix("clipboard-image").unwrap())
         .tempfile()
         .map_err(|_| "Could not create a private clipboard image file")?;
-    file.write_all(bytes)
+    file.write_all(&bytes)
         .map_err(|_| "Could not write the clipboard image")?;
     Ok((file, bytes.len()))
 }
@@ -111,6 +137,17 @@ fn encode_png(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_bitmap_is_used_even_when_the_platform_returns_text() {
+        let text = ClipboardItem::new_string("copied text representation".into());
+        let image = Image::from_bytes(ImageFormat::Bmp, vec![1, 2, 3]);
+        let offered_bitmap = || Some(ClipboardItem::new_image(&image));
+        assert_eq!(
+            preferred_image_with(Some(&text), offered_bitmap),
+            Some(image)
+        );
+    }
 
     #[test]
     fn clipboard_image_keeps_the_payload_in_a_private_temporary_file() {

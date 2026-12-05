@@ -1343,10 +1343,7 @@ enum ClusterCommand {
         yes: bool,
     },
     RevokeOperator(String),
-    InboxGrant {
-        node: String,
-        allow: bool,
-    },
+    Inbox(ClusterInboxCommand),
     Invite {
         client: bool,
         owner: bool,
@@ -1402,6 +1399,12 @@ enum CallAction {
     Support,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ClusterInboxCommand {
+    Peer { node: String, allow: bool },
+    Access(bool),
+}
+
 fn cluster_cli_spec() -> remuda::cli_parse::Spec {
     use remuda::cli_parse::{ArgSpec, OptionSpec, RepeatPolicy, Spec, VerbSpec};
     let option = |long: &str, value: Option<&str>, help: &str, required: bool| OptionSpec {
@@ -1443,9 +1446,9 @@ fn cluster_cli_spec() -> remuda::cli_parse::Spec {
             verb("revoke-operator", "Revoke an enrolled operator device, including any standby access",
                 vec![arg("CLIENT_PUBLIC_KEY", "Base64 device public key", true, false)], vec![],
                 "remuda cluster revoke-operator CLIENT_PUBLIC_KEY"),
-            verb("inbox", "Grant or revoke a peer's access to this node's operator inbox",
-                vec![arg("ACTION", "grant or revoke", false, true), arg("NODE", "Peer id, alias or fingerprint", false, true)], vec![],
-                "remuda cluster inbox (grant|revoke) NODE"),
+            verb("inbox", "Manage cluster peer access to this node's operator inbox",
+                vec![arg("ACTION", "on, off, grant or revoke", false, true), arg("NODE", "Peer id, alias or fingerprint for grant or revoke", false, false)], vec![],
+                "remuda cluster inbox (on|off) | (grant|revoke) NODE"),
             verb("invite", "Create an invitation for another node. Example: remuda cluster invite",
                 vec![], vec![option("bind", Some("IP[:PORT]"), &port, false), option("addr", Some("IP[:PORT]"), "Advertised address for the invitee", false), option("client", None, "Pair a client with terminal input permission and no node membership", false), option("owner", None, "Pair an owner device for read/write Terminal and Conversation access", false), option("standby", Some("NODE"), "Pair a read-only operator with a standby gateway", false), option("terminal", None, "Allow operator terminal input through the issuer and standby", false), option("documents", None, "Allow operator reads of shared Drive and session workdir files", false)],
                 "remuda cluster invite [--client | --owner | --standby NODE [--terminal] [--documents]] [--bind IP[:PORT]] [--addr IP[:PORT]]"),
@@ -1614,19 +1617,21 @@ fn parse_cluster_values(
                 .ok_or("missing device public key")?
                 .to_owned(),
         )),
-        "inbox" => {
-            let allow = match cluster_value(values, "ACTION") {
-                Some("grant") => true,
-                Some("revoke") => false,
-                _ => return Err("expected grant or revoke".into()),
-            };
-            Ok(ClusterCommand::InboxGrant {
-                node: cluster_value(values, "NODE")
-                    .ok_or("missing peer node")?
-                    .into(),
-                allow,
-            })
-        }
+        "inbox" => match (
+            cluster_value(values, "ACTION"),
+            cluster_value(values, "NODE"),
+        ) {
+            (Some(action @ ("on" | "off")), None) => Ok(ClusterCommand::Inbox(
+                ClusterInboxCommand::Access(action == "on"),
+            )),
+            (Some(action @ ("grant" | "revoke")), Some(node)) => {
+                Ok(ClusterCommand::Inbox(ClusterInboxCommand::Peer {
+                    node: node.into(),
+                    allow: action == "grant",
+                }))
+            }
+            _ => Err("expected on, off, grant NODE or revoke NODE".into()),
+        },
         "invite" => parse_cluster_invite(values),
         "join" => parse_cluster_join(values),
         "nodes" => Ok(ClusterCommand::Nodes),
@@ -1798,8 +1803,8 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Init { no_listen } => cluster_init(server, path, no_listen),
         ClusterCommand::InitNewIdentity { yes } => cluster_init_new_identity(yes),
         ClusterCommand::RevokeOperator(key) => cluster_revoke_operator(&key),
-        ClusterCommand::InboxGrant { node, allow } => {
-            with_existing_daemon(server, path, |path| cluster_inbox_grant(path, &node, allow))
+        ClusterCommand::Inbox(command) => {
+            with_existing_daemon(server, path, |path| cluster_inbox_update(path, &command))
         }
         ClusterCommand::Invite {
             client,
@@ -1882,17 +1887,29 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     }
 }
 
-fn cluster_inbox_grant(path: &Path, node: &str, allow: bool) -> ExitCode {
-    let request = Request::LocalOperatorInboxGrant {
-        node: node.into(),
-        allow,
+fn cluster_inbox_update(path: &Path, command: &ClusterInboxCommand) -> ExitCode {
+    let (request, message) = match command {
+        ClusterInboxCommand::Access(enabled) => {
+            let status = if *enabled { "enabled" } else { "disabled" };
+            (
+                Request::LocalOperatorInboxAccess { enabled: *enabled },
+                format!("Cluster peer operator inbox access {status}."),
+            )
+        }
+        ClusterInboxCommand::Peer { node, allow } => {
+            let status = if *allow { "granted" } else { "revoked" };
+            (
+                Request::LocalOperatorInboxGrant {
+                    node: node.clone(),
+                    allow: *allow,
+                },
+                format!("Operator inbox access {status} for {node}."),
+            )
+        }
     };
     match remuda::connection::local::request(path, &request) {
         Ok(Response::Ok) => {
-            println!(
-                "Operator inbox access {} for {node}.",
-                if allow { "granted" } else { "revoked" }
-            );
+            println!("{message}");
             ExitCode::SUCCESS
         }
         Ok(Response::Error(error)) => fail(format!("cluster inbox: {error}")),

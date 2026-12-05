@@ -133,6 +133,25 @@ pub fn validate_path(path: &str) -> Result<(), VfsError> {
     Ok(())
 }
 
+pub const ATTACHMENT_DIRECTORY: &str = "conversation-attachments";
+
+pub fn validate_attachment_identity(path: &str, hash: &str) -> Result<(), VfsError> {
+    let Some(rest) = path
+        .strip_prefix(ATTACHMENT_DIRECTORY)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return Ok(());
+    };
+    let (digest, _) = rest
+        .split_once('/')
+        .ok_or_else(|| error("attachment path has no file name"))?;
+    validate_sha256(digest)?;
+    if digest != hash {
+        return Err(error("attachment path digest does not match its content"));
+    }
+    Ok(())
+}
+
 /// Validate a lower-case hex sha256 digest. It is used as a file name, so
 /// nothing else is accepted.
 pub fn validate_sha256(hash: &str) -> Result<(), VfsError> {
@@ -220,6 +239,7 @@ impl VfsEntry {
             }
         } else {
             validate_sha256(&self.sha256)?;
+            validate_attachment_identity(&self.path, &self.sha256)?;
         }
         if self.writer.is_empty() || self.writer.len() > 128 {
             return Err(error("entry writer must be 1-128 bytes"));

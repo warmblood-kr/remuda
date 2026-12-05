@@ -409,12 +409,19 @@ fn blob_read_error(error: VfsError) -> DriveReadError {
 }
 
 pub fn read_local_drive(uri: &str) -> Result<Vec<u8>, DriveReadError> {
+    read_local_drive_bounded(uri, MAX_BLOB_BYTES)
+}
+
+pub fn read_local_drive_bounded(uri: &str, max_bytes: u64) -> Result<Vec<u8>, DriveReadError> {
     let path = local_path(uri).ok_or(DriveReadError::Denied)?;
     let store = VfsStore::open_default().map_err(|_| DriveReadError::Unavailable)?;
     let index = store
         .load_index()
         .map_err(|_| DriveReadError::Unavailable)?;
     let entry = index.live(&path).ok_or(DriveReadError::Unavailable)?;
+    if entry.size > max_bytes {
+        return Err(DriveReadError::TooLarge);
+    }
     let bytes = match store.read_blob(&entry.sha256) {
         Ok(bytes) => bytes,
         Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
@@ -446,6 +453,10 @@ impl Client {
     /// Load one authorized pinned document off the GUI thread.
     pub fn read_file(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
         read_file_using(uri, |operation| self.send(operation))
+    }
+
+    pub fn read_file_bounded(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, DriveReadError> {
+        read_file_using_limit(uri, max_bytes, |operation| self.send(operation))
     }
 }
 

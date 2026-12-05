@@ -121,7 +121,7 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
             let source =
                 std::str::from_utf8(original).map_err(|_| "This document is not UTF-8 text.")?;
             match ext.as_str() {
-                "md" | "markdown" => (HTML, markdown(source).into_bytes(), false),
+                "md" | "markdown" => (HTML, wrap(&markdown_html(source).body).into_bytes(), false),
                 "txt" => (
                     HTML,
                     wrap(&format!("<pre>{}</pre>", escape(source))).into_bytes(),
@@ -169,21 +169,53 @@ img{{max-width:100%;height:auto}}
     )
 }
 
-fn markdown(source: &str) -> String {
+pub struct MarkdownHtml {
+    pub body: String,
+    pub formatted: bool,
+    pub images: Vec<String>,
+}
+
+/// Generate inert markup for document and conversation views.
+pub fn markdown_html(source: &str) -> MarkdownHtml {
     let source = super::markdown::pipe_tables(source);
     let mut body = String::new();
+    let mut formatted = false;
+    let mut images = Vec::new();
     html::push_html(
         &mut body,
         Parser::new_ext(&source, super::markdown::options()).map(|event| match event {
             Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
             Event::Start(Tag::MetadataBlock(_)) => {
+                formatted = true;
                 Event::Html(CowStr::Borrowed("<pre class=\"metadata\">"))
             }
             Event::End(TagEnd::MetadataBlock(_)) => Event::Html(CowStr::Borrowed("</pre>")),
-            other => other,
+            other => {
+                if matches!(&other, Event::Start(tag) if !matches!(tag, Tag::Paragraph))
+                    || matches!(&other, Event::Rule | Event::HardBreak | Event::Code(_))
+                {
+                    formatted = true;
+                }
+                if let Event::Start(Tag::Image { dest_url, .. }) = &other {
+                    if images.len() < 4
+                        && !images.iter().any(|uri| uri == dest_url.as_ref())
+                        && matches!(
+                            crate::terminal::links::Target::parse(dest_url),
+                            Some(crate::terminal::links::Target::Drive(_))
+                        )
+                    {
+                        images.push(dest_url.to_string());
+                    }
+                }
+                other
+            }
         }),
     );
-    wrap(&body)
+    MarkdownHtml {
+        body,
+        formatted,
+        images,
+    }
 }
 
 pub enum Navigation {
@@ -385,12 +417,29 @@ mod tests {
 
     #[test]
     fn preserves_fences_and_escapes_raw_html_in_markdown() {
-        let html = markdown(
+        let html = markdown_html(
             "~~~text\n|col1|col2|\n|val1|val2|\n~~~\n\n| prose |\n\n<script>alert(1)</script>\n\n[next](remuda:///guide.md)",
-        );
+        ).body;
         assert!(!html.contains("<table>"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("href=\"remuda:///guide.md\""));
+    }
+
+    #[test]
+    fn conversation_markup_shares_table_html_and_collects_only_explicit_drive_images() {
+        let content = markdown_html(
+            "**Ready**\n\n| Test | Result |\n|---|---|\n| Scope | Pass |\n\n\
+             ![Preview](remuda:///preview.png) ![Duplicate](remuda:///preview.png)\n\n\
+             ![External](https://example.org/pixel.png) ![Local](file:///private.png)\n\n\
+             <script>alert(1)</script>",
+        );
+        assert!(content.formatted);
+        assert!(content.body.contains("<strong>Ready</strong>"));
+        assert!(content.body.contains("<table>"));
+        assert!(content.body.contains("<td>Scope</td>"));
+        assert!(!content.body.contains("<script>"));
+        assert_eq!(content.images, ["remuda:///preview.png"]);
+        assert!(!markdown_html("Plain message\nwith a line break.").formatted);
     }
 
     #[test]

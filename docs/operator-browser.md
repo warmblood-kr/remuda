@@ -22,21 +22,20 @@ For the macOS and Windows workspace over local or SSH connections, see the
 
 ## Open a session owner's inbox from another cluster node
 
-On the node that owns the inbox, grant the other admitted node access once.
-For example, run this on M2 to use its existing conversation history from Home.
+Currently admitted cluster nodes have read and write access to another node's
+operator inbox by default. From Home's Open Remuda, select a session on M2 and
+open Conversation. Home discovers its inbox over the authenticated cluster
+connection. Existing messages remain in M2's inbox. Both nodes need the daemon
+version that supports native discovery, and Home needs the corresponding Browser.
 
-```sh
-remuda cluster inbox grant home-desktop
-```
+Run these commands on the node that owns the inbox.
 
-In Home's Open Remuda, select an M2 session and open Conversation. Home discovers
-the inbox through its authenticated cluster connection to M2. M2 uses the
-existing operator inbox and checks the Home node key on each request. The
-grant covers reading and sending. Both nodes need the daemon version that
-supports discovery, and Home needs the corresponding Browser.
+- `remuda cluster inbox revoke home-desktop` disables access for that peer.
+- `remuda cluster inbox grant home-desktop` restores access for that peer.
+- `remuda cluster inbox off` disables access for all native peers.
+- `remuda cluster inbox on` restores the default and keeps any individual denials.
 
-Run `remuda cluster inbox revoke home-desktop` on M2 to remove that access.
-The inbox and its messages remain on M2.
+The local operator and paired operator devices retain their own access.
 
 ## Node-owned operator conversations across several inboxes
 
@@ -66,10 +65,9 @@ can stay in the same file.
 
 | Order | Node | Settings |
 | --- | --- | --- |
-| 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each paired device that should have access. Run `remuda cluster inbox grant home-desktop` to grant Home access to the M1 mailbox. |
-| 2 | M2 | Run `remuda cluster inbox grant home-desktop` to grant Home access to the existing M2 mailbox. |
-| 3 | M2 | Add `M1_FINGERPRINT` to `destinations[DEVICE]` for each of the two already paired devices. |
-| 4 | Home | Include M1 and M2 in `native_destinations` and set `native_legacy_home` to `M2_FINGERPRINT`. |
+| 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each paired device that should have access. |
+| 2 | M2 | Add `M1_FINGERPRINT` to `destinations[DEVICE]` for each of the two already paired devices. |
+| 3 | Home | Include M1 and M2 in `native_destinations` and set `native_legacy_home` to `M2_FINGERPRINT`. |
 
 The default applies when `prefer_node_inbox` is omitted on M2 and home.
 An existing explicit `false` continues to opt out. Select an M1 session with
@@ -89,6 +87,24 @@ M2 and home. Keep the grants and mailbox IDs so already-created M1 threads
 remain available. A new send checks the current default before its first
 write. If acknowledgement is lost, retry uses the original inbox and request
 ID.
+
+## Conversation attachments
+
+Open Remuda on a cluster desktop can paste an image into the conversation
+composer or attach a file with the paperclip. The selected file is copied
+to the cluster Drive when attached. The draft shows the attachment before
+you send the message. The recipient can open its Drive link and use Download,
+including for files that have no preview.
+
+Attachments are limited to 16 MiB per file. The Drive URL includes the content
+SHA-256, and the store checks the digest before accepting a reference to different
+bytes. Conversation Markdown uses the same HTML rendering rules as documents.
+Inline thumbnails fetch only explicit Drive URLs through the current reader's
+permissions.
+
+A local terminal accepts images through the terminal editor's paste action.
+For a remote session from Open Remuda on a cluster node, the paste creates a
+Drive link and adds it to the same line draft.
 
 ## Shared workspace architecture
 

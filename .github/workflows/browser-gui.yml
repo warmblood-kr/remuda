@@ -64,6 +64,10 @@ jobs:
           -- workspace::worker::windows_tests line_input::tests
           workspace_refresh_survives_a_reentrant_window_update
           selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback
+          conversation_renders_markdown_in_the_thread
+          pasted_conversation_image_is_attached_and_sent_with_its_draft
+          binary_conversation_attachment_keeps_the_original_for_download
+          windows_bitmap_is_used_even_when_the_platform_returns_text
           composer_keys_edit_lines_and_restore_draft_after_recalling_history
           session_sidebar_scrolls_without_scrolling_the_terminal
       - run: cargo build --locked -p remuda-node --bin remuda

@@ -32,6 +32,8 @@ use remuda::document::web::{self, Navigation};
 const SPLIT_WIDTH: f32 = 1120.;
 const SIDEBAR_WIDTH: f32 = 208.;
 
+pub(crate) type ReadInlineImage = Arc<dyn Fn(&str) -> Option<Arc<gpui::RenderImage>> + Send + Sync>;
+
 struct Document {
     uri: String,
     source_node: Option<String>,
@@ -55,16 +57,28 @@ enum DriveSource {
 
 impl DriveSource {
     fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
+        self.read_bounded(uri, remuda::drive::store::MAX_BLOB_BYTES)
+    }
+
+    fn read_bounded(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         match self {
             Self::Workspace(connection) => {
-                remuda::cluster::operator::browser::read_workspace_document(uri, |op| {
-                    connection.workspace_request(op)
-                })
+                remuda::cluster::operator::browser::read_workspace_document_bounded(
+                    uri,
+                    max_bytes,
+                    |op| connection.workspace_request(op),
+                )
             }
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            Self::Paired(drive) => return drive.read_drive(uri).map_err(|error| error.to_string()),
-            Self::Remote(client) => client.read_file(uri),
-            Self::Local => remuda::cluster::operator::browser::read_local_drive(uri),
+            Self::Paired(drive) => {
+                return drive
+                    .read_drive_bounded(uri, max_bytes)
+                    .map_err(|error| error.to_string())
+            }
+            Self::Remote(client) => client.read_file_bounded(uri, max_bytes),
+            Self::Local => {
+                remuda::cluster::operator::browser::read_local_drive_bounded(uri, max_bytes)
+            }
         }
         .map_err(|error| error.to_string())
     }
@@ -1258,6 +1272,15 @@ impl Browser {
             }
         };
         self.show_file_error(error.into());
+    }
+
+    pub(crate) fn inline_image_reader(&self) -> Option<ReadInlineImage> {
+        const INLINE_BYTES: u64 = 4 * 1024 * 1024;
+        let drive = self.access.drive_source()?;
+        Some(Arc::new(move |uri| {
+            let bytes = drive.read_bounded(uri, INLINE_BYTES).ok()?;
+            browser_media::conversation_image(&bytes)
+        }))
     }
 
     fn show_file_error(&mut self, error: String) {
@@ -2886,7 +2909,16 @@ fn decode_document(
 ) -> Result<Document, String> {
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
-    let decoded = browser_media::decode(path, &bytes);
+    let decoded = browser_media::decode(path, &bytes).or_else(|error| {
+        if path.split('/').next() == Some(remuda_core::drive::ATTACHMENT_DIRECTORY) {
+            Ok(browser_media::unavailable_reader(
+                path,
+                "Use Download to save this attachment.".into(),
+            ))
+        } else {
+            Err(error)
+        }
+    });
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let (media, reader_available) = match decoded {
         Ok(media) => (media, true),
@@ -3344,6 +3376,15 @@ mod tests {
             request,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn binary_conversation_attachment_keeps_the_original_for_download() {
+        let bytes = vec![0xff, 0xfe, 0xfd, 0x00];
+        let hash = remuda::drive::store::sha256_hex(&bytes);
+        let uri = format!("remuda:///conversation-attachments/{hash}/artifact.bin");
+        let document = read(|_| Ok(bytes.clone()), uri, None).unwrap();
+        assert_eq!(document.original.as_ref(), bytes);
     }
 
     #[test]
