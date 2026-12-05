@@ -1,8 +1,6 @@
 //! Connect the terminal input editor to the owning workspace.
 use super::LocalGui;
-use crate::terminal::line_input::{
-    KillLine, LineInput, LogicalEdit, LogicalEnd, LogicalHome, MOBILE_COMPOSER_BUTTON_HEIGHT,
-};
+use crate::terminal::line_input::{KillLine, LineInput, MOBILE_COMPOSER_BUTTON_HEIGHT};
 use crate::theme::theme;
 use gpui::{div, prelude::*, rgb, Context};
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp, Paste};
@@ -20,6 +18,7 @@ pub(super) fn view(
     let submit_on_enter = input.submit_on_enter();
     div()
         .id("line-composer")
+        .key_context("TerminalComposer")
         .debug_selector(|| "line-composer".into())
         .w_full()
         .when(!submit_on_enter, |composer| composer.flex_none())
@@ -65,21 +64,9 @@ pub(super) fn view(
                 cx.stop_propagation();
             }
         }))
-        .capture_action(cx.listener(|gui, _: &LogicalHome, window, cx| {
-            if let Some(input) = &gui.line_input {
-                input.logical_edit(LogicalEdit::Home, window, cx);
-            }
-            cx.stop_propagation();
-        }))
-        .capture_action(cx.listener(|gui, _: &LogicalEnd, window, cx| {
-            if let Some(input) = &gui.line_input {
-                input.logical_edit(LogicalEdit::End, window, cx);
-            }
-            cx.stop_propagation();
-        }))
         .capture_action(cx.listener(|gui, _: &KillLine, window, cx| {
             if let Some(input) = &gui.line_input {
-                input.logical_edit(LogicalEdit::Kill, window, cx);
+                input.kill_line(window, cx);
             }
             cx.stop_propagation();
         }))

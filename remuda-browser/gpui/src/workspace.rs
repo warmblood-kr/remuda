@@ -2726,10 +2726,41 @@ printf '\001'"#,
             editor.acknowledge(&bytes, window, cx);
             cx.notify();
         });
-        cx.simulate_keystrokes("escape enter a b c shift-enter x y z ctrl-a ctrl-f up");
+        cx.simulate_keystrokes("escape enter a b c shift-enter x y z");
+        let assert_selection = |cx: &mut gpui::VisualTestContext, expected| {
+            assert_eq!(
+                view.read_with(cx, |gui, cx| {
+                    gui.line_input
+                        .as_ref()
+                        .unwrap()
+                        .state
+                        .read(cx)
+                        .selected_range()
+                }),
+                expected,
+            );
+        };
+        cx.simulate_keystrokes("home");
+        assert_selection(cx, 4..4);
+        cx.simulate_keystrokes("ctrl-e");
+        assert_selection(cx, 4..4);
+        cx.simulate_keystrokes("end");
+        assert_selection(cx, 7..7);
+        cx.simulate_keystrokes("ctrl-home");
+        assert_selection(cx, 0..0);
+        cx.simulate_keystrokes("ctrl-end");
+        assert_selection(cx, 7..7);
+        cx.simulate_keystrokes("ctrl-a");
+        assert_selection(cx, 0..7);
+        #[cfg(target_os = "macos")]
+        {
+            cx.simulate_keystrokes("ctrl-end cmd-a");
+            assert_selection(cx, 0..7);
+        }
+        cx.simulate_keystrokes("ctrl-end home ctrl-f up");
         // Keep the same column in the first line. Backspace proves the
         // cursor moved into the draft before Up reaches the history.
-        cx.simulate_keystrokes("backspace ctrl-e ctrl-b up");
+        cx.simulate_keystrokes("backspace end ctrl-b up");
         assert_eq!(
             cx.read(|app| view
                 .read(app)

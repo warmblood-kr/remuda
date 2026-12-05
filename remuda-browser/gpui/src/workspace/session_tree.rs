@@ -936,12 +936,7 @@ impl LocalGui {
                     .py_1()
                     .text_sm()
                     .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(if focused {
-                        sidebar_theme().accent
-                    } else {
-                        sidebar_theme().panel
-                    }))
+                    .when(focused && !selected, |d| d.bg(rgb(sidebar_theme().focus)))
                     .when(selected, |d| d.bg(rgb(sidebar_theme().selected)))
                     .child(
                         div()
