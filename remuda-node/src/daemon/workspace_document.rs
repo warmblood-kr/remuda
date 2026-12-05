@@ -3,13 +3,12 @@
 use crate::cluster::operator::browser::{self, Operation};
 use crate::document::delivery::{
     wire::{self, Reply},
-    Delivery,
+    WorkspaceDelivery,
 };
 use remuda_core::protocol::{Response, WorkspaceDocumentOp};
-use std::sync::Mutex;
 
 pub(super) fn respond_local(
-    delivery: &Mutex<Delivery>,
+    delivery: &WorkspaceDelivery,
     operation: WorkspaceDocumentOp,
 ) -> Response {
     let answer = match operation {
@@ -50,7 +49,7 @@ pub(super) fn respond_local(
 }
 
 pub(super) fn respond_operator(
-    delivery: &Mutex<Delivery>,
+    delivery: &WorkspaceDelivery,
     operator_key: &[u8; 32],
     operation: WorkspaceDocumentOp,
 ) -> Response {

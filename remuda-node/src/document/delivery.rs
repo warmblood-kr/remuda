@@ -7,6 +7,7 @@ pub use subscription::{subscribe, trace_request, DocumentSource, Receipt};
 
 pub use remuda_core::protocol::{BrowserDocumentOrigin, BrowserDocumentOutcome as Outcome};
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const SINK_TTL: Duration = Duration::from_secs(5);
@@ -35,6 +36,57 @@ struct Pending {
     deadline: Instant,
     discovery_deadline: Instant,
     recipients: HashMap<String, Recipient>,
+}
+
+/// The workspace's publication and receipt store, shared by polling and
+/// event-driven transports. Socket I/O runs outside this store.
+#[derive(Default)]
+pub struct WorkspaceDelivery {
+    delivery: Mutex<Delivery>,
+    published: Condvar,
+}
+
+impl WorkspaceDelivery {
+    /// Publish through the workspace's existing subscriber and receipt rules.
+    pub fn publish(&self, request: DocumentRequest) -> Outcome {
+        let outcome = self.lock().publish_workspace(request, Instant::now());
+        if outcome == Outcome::Pending {
+            self.published.notify_all();
+        }
+        outcome
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Delivery> {
+        self.delivery
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn wait_for_event(
+        &self,
+        instance: &str,
+        after: Option<&DocumentRequest>,
+        wait: Duration,
+    ) -> Result<Option<DocumentRequest>, Outcome> {
+        // Refresh the subscriber lease before half of its TTL can elapse.
+        let deadline = Instant::now() + wait.min(SINK_TTL / 2);
+        let mut delivery = self.lock();
+        loop {
+            let now = Instant::now();
+            let event = delivery.poll(instance, now)?;
+            if event.is_some() && event.as_ref() != after {
+                return Ok(event);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            (delivery, _) = self
+                .published
+                .wait_timeout(delivery, remaining)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
 }
 
 #[derive(Default)]
