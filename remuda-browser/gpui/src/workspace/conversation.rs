@@ -203,20 +203,28 @@ impl WorkspaceConversation {
                     ConversationReply::Mail(request.request().clone(), Some(request), result)
                 }
                 ConversationRequest::History(request) => {
-                    let (sources, route_unavailable) = match selection.as_ref().filter(|_| discover)
-                    {
+                    let sources = match selection.as_ref().filter(|_| discover) {
                         Some(selection) => {
                             match ConversationSources::discover(&*inbox, selection) {
-                                Ok(discovered) => (discovered.map(history::Sources::new), false),
-                                Err(error) => {
-                                    (None, error.kind() != std::io::ErrorKind::Unsupported)
+                                Ok(sources) => Ok(sources.map(history::Sources::new)),
+                                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                                    Ok(None)
                                 }
+                                Err(error) => Err(error),
                             }
                         }
-                        None => (sources, false),
+                        None => Ok(sources),
                     };
                     match (sources, selection.as_ref()) {
-                        (Some(mut sources), Some(selection)) => {
+                        (Err(error), _) => ConversationReply::History(
+                            request,
+                            Err(inbox::Failure {
+                                message: error.to_string(),
+                                uncertain: false,
+                            }),
+                            true,
+                        ),
+                        (Ok(Some(mut sources)), Some(selection)) => {
                             let batch = sources.fetch(request, &*inbox, selection);
                             ConversationReply::Sources(sources, batch)
                         }
@@ -233,7 +241,7 @@ impl WorkspaceConversation {
                                     request.execute(&*inbox, selection.as_ref(), thread.as_deref())
                                 }
                             },
-                            route_unavailable,
+                            false,
                         ),
                     }
                 }
@@ -350,13 +358,6 @@ impl Conversation {
                                 retry: ConversationRequest::History(request),
                             });
                         }
-                    }
-                    if route_unavailable && self.timeline.read_failure.is_none() {
-                        self.timeline.read_failure = Some(ReadFailure {
-                            message: "Inbox routing is unavailable. Showing the existing history."
-                                .into(),
-                            retry: ConversationRequest::History(history::Read::recent()),
-                        });
                     }
                 }
                 return;

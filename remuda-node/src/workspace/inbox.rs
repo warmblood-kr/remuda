@@ -29,6 +29,10 @@ pub trait Inbox: Send + Sync {
         ))
     }
 
+    fn routes_for(&self, _selection: &Selection) -> io::Result<InboxRoutes> {
+        self.routes()
+    }
+
     /// Submit one operation to its stable mailbox destination. Write retries
     /// reuse the original destination, command and request ID.
     fn request_at(
@@ -75,6 +79,29 @@ impl Inbox for NativeInbox {
 
     fn routes(&self) -> io::Result<InboxRoutes> {
         decode_routes(self.local_request(&DaemonRequest::LocalOperatorInboxRoutes)?)
+    }
+
+    fn routes_for(&self, selection: &Selection) -> io::Result<InboxRoutes> {
+        let Some(destination) = &selection.peer else {
+            return self.routes();
+        };
+        let response = self.local_request(&DaemonRequest::LocalOperatorInboxRoutesFor {
+            destination: destination.clone(),
+        })?;
+        if matches!(&response, Response::Error(reason) if reason.contains(
+            "unknown variant `LocalOperatorInboxRoutesFor`"
+        )) {
+            let routes = self.routes().ok();
+            if let Some(routes) = routes.filter(|routes| {
+                routes.destinations.contains(destination) || routes.legacy_home != routes.local_home
+            }) {
+                return Ok(routes);
+            }
+            return Err(io::Error::other(
+                "The local daemon needs an update to find the selected node's operator inbox.",
+            ));
+        }
+        decode_routes(response)
     }
 
     fn request_at(
@@ -342,7 +369,7 @@ pub struct ConversationSources {
 
 impl ConversationSources {
     pub fn discover(inbox: &dyn Inbox, selection: &Selection) -> io::Result<Option<Self>> {
-        let routes = inbox.routes()?;
+        let routes = inbox.routes_for(selection)?;
         let Some(counterpart) = selection.peer.as_ref().or(routes.local_home.as_ref()) else {
             return Ok(None);
         };

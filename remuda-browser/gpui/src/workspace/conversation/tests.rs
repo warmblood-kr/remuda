@@ -97,6 +97,125 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
     });
 }
 
+#[gpui::test]
+fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback(
+    cx: &mut TestAppContext,
+) {
+    use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
+    use remuda::connection::gateway::WorkspacePeerInfo;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    #[derive(Default)]
+    struct RemoteInboxState {
+        discovery_ready: AtomicBool,
+        history_denied: AtomicBool,
+        local_calls: AtomicUsize,
+    }
+
+    struct RemoteInbox(Arc<RemoteInboxState>);
+
+    impl Inbox for RemoteInbox {
+        fn supports(&self, selection: &Selection) -> bool {
+            selection.peer.as_deref() == Some("m2")
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            if !self.0.discovery_ready.load(Relaxed) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "M2 inbox grant required.",
+                ));
+            }
+            Ok(inbox::InboxRoutes {
+                local_home: Some("home".into()),
+                legacy_home: Some("m2".into()),
+                destinations: vec!["m2".into()],
+                prefer_node_inbox: true,
+            })
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            self.0.local_calls.fetch_add(1, Relaxed);
+            Ok(Response::Error("Called the local inbox.".into()))
+        }
+
+        fn request_at(&self, target: &str, op: InboxOp, _: Option<&str>) -> io::Result<Response> {
+            assert_eq!(target, "m2");
+            assert!(matches!(op, InboxOp::History { node: None, .. }));
+            if self.0.history_denied.load(Relaxed) {
+                return Ok(Response::Error("M2 inbox access was revoked.".into()));
+            }
+            Ok(Response::Value(json!({ "messages": [] }).to_string()))
+        }
+    }
+
+    let inbox = Arc::new(RemoteInboxState::default());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let row = Session {
+            name: "agent".into(),
+            instance_id: Some("instance".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        let mut gui = gui_for(window, cx, row.clone());
+        gui.catalog_state.apply_batch(CatalogBatch {
+            primary_fingerprint: None,
+            nodes: vec![CatalogNodeObservation::Peer {
+                peer: WorkspacePeerInfo {
+                    fingerprint: "m2".into(),
+                    label: "M2".into(),
+                    admitted: true,
+                },
+                rows: Some(vec![row.clone()]),
+                unreachable: false,
+            }],
+        });
+        gui.select_session(Some("m2".into()), row);
+        gui.conversation = WorkspaceConversation::with_inbox(RemoteInbox(Arc::clone(&inbox)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_some());
+    assert_eq!(inbox.local_calls.load(Relaxed), 0);
+    let assert_failure = |cx: &mut VisualTestContext, expected: &str| {
+        view.read_with(cx, |gui, _| {
+            assert_eq!(
+                state(gui).timeline.read_failure.as_ref().unwrap().message,
+                expected
+            );
+        });
+    };
+    assert_failure(cx, "M2 inbox grant required.");
+    set_draft(&view, cx, "Keep this draft");
+    click(cx, "conversation-send");
+    assert_eq!(inbox.local_calls.load(Relaxed), 0);
+
+    inbox.discovery_ready.store(true, Relaxed);
+    click(cx, "conversation-retry-read");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+
+    inbox.history_denied.store(true, Relaxed);
+    view.update_in(cx, |gui, window, cx| gui.refresh_conversation(window, cx));
+    wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_some());
+    assert_failure(cx, "M2 inbox access was revoked.");
+
+    inbox.history_denied.store(false, Relaxed);
+    click(cx, "conversation-retry-read");
+    wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_none());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this draft"
+        );
+    });
+    assert_eq!(inbox.local_calls.load(Relaxed), 0);
+}
+
 #[derive(Default)]
 struct RoutedState {
     calls: Vec<(String, InboxOp, Option<String>)>,

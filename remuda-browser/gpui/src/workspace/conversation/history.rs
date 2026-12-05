@@ -269,7 +269,20 @@ pub(super) struct Sources {
 struct Store {
     source: InboxSource,
     cursor: Cursor,
-    available: bool,
+    availability: Availability,
+}
+
+#[derive(Clone)]
+enum Availability {
+    Unknown,
+    Ready,
+    Failed(String),
+}
+
+impl Store {
+    fn available(&self) -> bool {
+        matches!(self.availability, Availability::Ready)
+    }
 }
 
 impl Sources {
@@ -282,7 +295,7 @@ impl Sources {
                 .map(|source| Store {
                     source,
                     cursor: Cursor::Unloaded,
-                    available: false,
+                    availability: Availability::Unknown,
                 })
                 .collect(),
             more_newer: false,
@@ -295,21 +308,35 @@ impl Sources {
             source,
             self.stores
                 .iter()
-                .any(|store| store.source == *source && store.available),
+                .any(|store| store.source == *source && store.available()),
         ))
     }
 
     pub(super) fn legacy(&self) -> Option<(&InboxSource, bool)> {
         self.stores
             .first()
-            .map(|store| (&store.source, store.available))
+            .map(|store| (&store.source, store.available()))
     }
 
     pub(super) fn failure_status(&self) -> Option<String> {
-        let unavailable = self.stores.iter().filter(|store| !store.available).count();
+        let unavailable = self
+            .stores
+            .iter()
+            .filter(|store| !store.available())
+            .count();
         match unavailable {
             0 => None,
-            count if count == self.stores.len() => Some("Conversation sources unavailable.".into()),
+            count if count == self.stores.len() => Some(
+                self.preferred
+                    .as_ref()
+                    .and_then(|source| self.stores.iter().find(|store| &store.source == source))
+                    .or_else(|| self.stores.first())
+                    .and_then(|store| match &store.availability {
+                        Availability::Failed(message) => Some(message.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "Conversation sources unavailable.".into()),
+            ),
             _ => Some(
                 "One conversation source is unavailable. Showing available and cached messages."
                     .into(),
@@ -363,7 +390,15 @@ impl Sources {
                 .collect();
             handles
                 .into_iter()
-                .map(|(index, handle)| (index, handle.join().ok().and_then(Result::ok)))
+                .map(|(index, handle)| {
+                    let result = handle.join().unwrap_or_else(|_| {
+                        Err(Failure {
+                            message: "Conversation source stopped while reading.".into(),
+                            uncertain: false,
+                        })
+                    });
+                    (index, result)
+                })
                 .collect::<Vec<_>>()
         });
         let mut messages = Vec::new();
@@ -371,11 +406,14 @@ impl Sources {
         self.more_newer = false;
         for (index, result) in outcomes {
             let store = &mut self.stores[index];
-            store.available = result.is_some();
-            if let Some(mut batch) = result {
-                any_available = true;
-                self.more_newer |= store.cursor.accept(&mut batch);
-                messages.extend(batch.messages);
+            match result {
+                Ok(mut batch) => {
+                    store.availability = Availability::Ready;
+                    any_available = true;
+                    self.more_newer |= store.cursor.accept(&mut batch);
+                    messages.extend(batch.messages);
+                }
+                Err(error) => store.availability = Availability::Failed(error.message),
             }
         }
         any_available.then_some(Batch {
