@@ -97,6 +97,264 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
     });
 }
 
+#[derive(Default)]
+struct RoutedState {
+    calls: Vec<(String, InboxOp, Option<String>)>,
+    legacy_down: bool,
+    legacy_read: bool,
+    lost_reply: bool,
+}
+
+struct RoutedFixture(Arc<Mutex<RoutedState>>);
+
+impl Inbox for RoutedFixture {
+    fn supports(&self, _: &Selection) -> bool {
+        true
+    }
+
+    fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+        Ok(inbox::InboxRoutes {
+            local_home: Some("m1".into()),
+            legacy_home: Some("m2".into()),
+            destinations: vec!["m1".into(), "m2".into()],
+        })
+    }
+
+    fn request(&self, _: InboxOp) -> io::Result<Response> {
+        panic!("program used its default Inbox instead of an authorized source")
+    }
+
+    fn request_at(
+        &self,
+        target: &str,
+        operation: InboxOp,
+        request_id: Option<&str>,
+    ) -> io::Result<Response> {
+        let mut state = self.0.lock().unwrap();
+        state.calls.push((
+            target.to_owned(),
+            operation.clone(),
+            request_id.map(str::to_owned),
+        ));
+        let is_legacy = target == "m2";
+        if is_legacy && state.legacy_down {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "M2 unavailable"));
+        }
+        let mut message = json!({
+            "message_id": "inquiry",
+            "thread_id": "inquiry",
+            "from": {"alias": "agent", "kind": "agent"},
+            "subject": if is_legacy { "Legacy topic" } else { "Local topic" },
+            "created_at": "2026-12-05 20:00:00",
+            "text": target,
+            "is_read": is_legacy && state.legacy_read,
+        });
+        let expected_peer = is_legacy.then_some("m1");
+        let response = match operation {
+            InboxOp::History {
+                thread_id,
+                node,
+                before_seq,
+                after_seq,
+                ..
+            } => {
+                if let Some(id) = thread_id {
+                    assert_eq!(id, "inquiry");
+                    assert!(node.is_none());
+                } else {
+                    assert_eq!(node.as_deref(), expected_peer);
+                }
+                if let Some(before) = before_seq {
+                    assert_eq!(before, 8);
+                    message["message_id"] = json!("older");
+                    json!({"messages": [message], "newest_seq": 7})
+                } else {
+                    assert!(after_seq.is_none_or(|cursor| cursor == 8));
+                    json!({"messages": [message], "newest_seq": 8, "previous_before_seq": 8})
+                }
+            }
+            InboxOp::Open { message_id } => {
+                assert_eq!(message_id, "inquiry");
+                assert!(is_legacy);
+                state.legacy_read = true;
+                message["is_read"] = json!(true);
+                message
+            }
+            InboxOp::Reply {
+                node,
+                message_id,
+                text,
+                ..
+            } => {
+                assert_eq!(node.as_deref(), expected_peer);
+                assert_eq!(message_id, "inquiry");
+                assert_eq!(text, "legacy follow-up");
+                assert!(is_legacy && request_id.is_some());
+                if !state.lost_reply {
+                    state.lost_reply = true;
+                    return Ok(Response::Uncertain);
+                }
+                json!({"message_id": "legacy-reply"})
+            }
+            InboxOp::Send { node, text, .. } => {
+                assert_eq!(node.as_deref(), expected_peer);
+                assert!(!is_legacy && request_id.is_some());
+                assert_eq!(text, "new conversation");
+                json!({"message_id": "new-message"})
+            }
+            _ => panic!("unexpected Inbox operation"),
+        };
+        Ok(Response::Value(response.to_string()))
+    }
+}
+
+#[gpui::test]
+fn routed_conversation_keeps_each_topics_storage_and_retries_the_original_submission(
+    cx: &mut TestAppContext,
+) {
+    let routed = Arc::new(Mutex::new(RoutedState::default()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("instance-one".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(RoutedFixture(Arc::clone(&routed)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .is_some_and(|page| page.messages.len() == 2)
+    });
+    view.update_in(cx, |gui, window, cx| {
+        let read = state(gui).timeline.read_history(true);
+        gui.dispatch_conversation(ConversationRequest::History(read), window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.page.as_ref().unwrap().messages.len() == 4
+    });
+    assert_eq!(
+        routed
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(_, op, _)| matches!(
+                op,
+                InboxOp::History {
+                    before_seq: Some(8),
+                    ..
+                }
+            ))
+            .count(),
+        2,
+    );
+    routed.lock().unwrap().legacy_down = true;
+    view.update_in(cx, |gui, window, cx| gui.refresh_conversation(window, cx));
+    wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_some());
+    view.read_with(cx, |gui, _| {
+        assert_eq!(state(gui).timeline.page.as_ref().unwrap().messages.len(), 4);
+        assert!(state(gui)
+            .timeline
+            .read_failure
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("cached"));
+    });
+    {
+        let mut state = routed.lock().unwrap();
+        state.legacy_down = false;
+        // Reading this message in a second client will update an already loaded row.
+        state.legacy_read = true;
+    }
+    view.update_in(cx, |gui, window, cx| gui.refresh_conversation(window, cx));
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.read_failure.is_none()
+            && state(gui)
+                .timeline
+                .page
+                .as_ref()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| {
+                    message.storage_node() == Some("m2")
+                        && message.message_id == "inquiry"
+                        && message.is_read
+                })
+    });
+    view.update_in(cx, |gui, window, cx| {
+        let source = state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.storage_node() == Some("m2"))
+            .unwrap()
+            .source
+            .clone();
+        gui.open_conversation_thread("inquiry".into(), source, window, cx);
+    });
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    view.update_in(cx, |gui, window, cx| {
+        let source = state(gui).timeline.source.clone();
+        gui.conversation_action_at(Request::Open("inquiry".into()), source, window, cx);
+    });
+    wait_for(&view, cx, |gui| state(gui).timeline.opened.is_some());
+    set_draft(&view, cx, "legacy follow-up");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| state(gui).pending_write.is_some());
+    set_draft(&view, cx, "edited draft");
+    click(cx, "conversation-retry-send");
+    wait_for(&view, cx, |gui| state(gui).pending_write.is_none());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "edited draft")
+    });
+    view.update_in(cx, |gui, window, cx| {
+        assert!(gui.close_conversation_thread(window, cx));
+    });
+    wait_for(&view, cx, |gui| !gui.conversation.pending);
+    set_draft(&view, cx, "new conversation");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |_| {
+        routed
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(node, op, _)| node == "m1" && matches!(op, InboxOp::Send { .. }))
+    });
+    let guard = routed.lock().unwrap();
+    let replies: Vec<_> = guard
+        .calls
+        .iter()
+        .filter(|(_, op, _)| matches!(op, InboxOp::Reply { .. }))
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0], replies[1]);
+    assert!(guard
+        .calls
+        .iter()
+        .any(|(node, op, _)| node == "m2" && matches!(op, InboxOp::Open { .. })));
+}
+
 #[gpui::test]
 fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft(
     cx: &mut TestAppContext,
@@ -206,12 +464,14 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
             ResultPage {
                 selection: None,
                 thread: Some("latest-topic".into()),
+                source: None,
                 result: ConversationReply::History(
                     state.timeline.history.read(false),
                     Err(inbox::Failure {
                         message: "Timeline is temporarily unavailable".into(),
                         uncertain: false,
                     }),
+                    false,
                 ),
             },
             window,

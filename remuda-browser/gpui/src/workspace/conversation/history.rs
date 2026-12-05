@@ -1,5 +1,8 @@
 //! Newest-first entry and incremental reads for one conversation history.
-use super::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
+use super::inbox::{
+    ConversationSources, Failure, Inbox, InboxSource, Message, Page, PageMove, Reply, Request,
+    Selection,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
@@ -8,6 +11,7 @@ pub(super) enum Direction {
     Newer,
 }
 
+#[derive(Clone)]
 pub(super) enum Cursor {
     Unloaded,
     Seek {
@@ -42,6 +46,12 @@ pub(super) struct Batch {
     pub(super) messages: Vec<Message>,
     cursor: Cursor,
     more_newer: bool,
+}
+
+impl Batch {
+    pub(super) fn more_newer(&self) -> bool {
+        self.more_newer
+    }
 }
 
 impl Cursor {
@@ -131,11 +141,25 @@ impl Cursor {
 }
 
 impl Read {
+    pub(super) fn recent() -> Self {
+        Cursor::Unloaded.read(false)
+    }
+
     pub(super) fn execute(
         self,
         inbox: &dyn Inbox,
         selection: Option<&Selection>,
         thread: Option<&str>,
+    ) -> Result<Batch, Failure> {
+        self.execute_at(inbox, selection, thread, None)
+    }
+
+    pub(super) fn execute_at(
+        self,
+        inbox: &dyn Inbox,
+        selection: Option<&Selection>,
+        thread: Option<&str>,
+        source: Option<&InboxSource>,
     ) -> Result<Batch, Failure> {
         // Threads include every participant visible to the operator, as in Archive.
         let selection = selection.filter(|_| thread.is_none());
@@ -146,7 +170,7 @@ impl Read {
                     before_seq: before,
                     after_seq: after,
                 };
-                match execute(request, inbox, selection) {
+                match execute(request, inbox, selection, source) {
                     Ok(page) => Ok(Batch {
                         direction: self.direction,
                         cursor: Cursor::Seek {
@@ -160,13 +184,13 @@ impl Read {
                         if matches!(self.direction, Direction::Recent)
                             && error.history_unsupported() =>
                     {
-                        read_forward(inbox, selection, thread, None, self.direction)
+                        read_forward(inbox, selection, thread, source, None, self.direction)
                     }
                     Err(error) => Err(error),
                 }
             }
             Query::Forward { after } => {
-                read_forward(inbox, selection, thread, after, self.direction)
+                read_forward(inbox, selection, thread, source, after, self.direction)
             }
         }
     }
@@ -176,10 +200,12 @@ fn execute(
     request: Request,
     inbox: &dyn Inbox,
     selection: Option<&Selection>,
+    source: Option<&InboxSource>,
 ) -> Result<Page, Failure> {
-    let reply = match selection {
-        Some(selection) => request.execute(inbox, selection),
-        None => request.execute_archive(inbox),
+    let reply = match (source, selection) {
+        (Some(source), _) => request.read_at(inbox, source, selection),
+        (None, Some(selection)) => request.execute(inbox, selection),
+        (None, None) => request.execute_archive(inbox),
     }?;
     match reply {
         Reply::Page(page) => Ok(page),
@@ -194,6 +220,7 @@ fn read_forward(
     inbox: &dyn Inbox,
     selection: Option<&Selection>,
     thread: Option<&str>,
+    source: Option<&InboxSource>,
     mut after: Option<u64>,
     direction: Direction,
 ) -> Result<Batch, Failure> {
@@ -208,7 +235,7 @@ fn read_forward(
             },
             None => Request::Page(after, PageMove::Current),
         };
-        let page = execute(request, inbox, selection)?;
+        let page = execute(request, inbox, selection, source)?;
         match direction {
             Direction::Newer => messages.extend(page.messages),
             Direction::Recent | Direction::Older => messages = page.messages,
@@ -226,6 +253,137 @@ fn read_forward(
         }
         older.push(after);
         after = next;
+    }
+}
+
+/// The selected session can have a legacy conversation history and new topics
+/// on its own node. Each mailbox keeps its own cursor and availability.
+#[derive(Clone)]
+pub(super) struct Sources {
+    preferred: Option<InboxSource>,
+    stores: Vec<Store>,
+    more_newer: bool,
+}
+
+#[derive(Clone)]
+struct Store {
+    source: InboxSource,
+    cursor: Cursor,
+    available: bool,
+}
+
+impl Sources {
+    pub(super) fn new(routes: ConversationSources) -> Self {
+        Self {
+            preferred: routes.preferred,
+            stores: routes
+                .all
+                .into_iter()
+                .map(|source| Store {
+                    source,
+                    cursor: Cursor::Unloaded,
+                    available: false,
+                })
+                .collect(),
+            more_newer: false,
+        }
+    }
+
+    pub(super) fn preferred(&self) -> Option<(&InboxSource, bool)> {
+        let source = self.preferred.as_ref()?;
+        Some((
+            source,
+            self.stores
+                .iter()
+                .any(|store| store.source == *source && store.available),
+        ))
+    }
+
+    pub(super) fn legacy(&self) -> Option<(&InboxSource, bool)> {
+        self.stores
+            .first()
+            .map(|store| (&store.source, store.available))
+    }
+
+    pub(super) fn failure_status(&self) -> Option<String> {
+        let unavailable = self.stores.iter().filter(|store| !store.available).count();
+        match unavailable {
+            0 => None,
+            count if count == self.stores.len() => Some("Conversation sources unavailable.".into()),
+            _ => Some(
+                "One conversation source is unavailable. Showing available and cached messages."
+                    .into(),
+            ),
+        }
+    }
+
+    pub(super) fn has_older(&self) -> bool {
+        self.stores.iter().any(|store| store.cursor.has_older())
+    }
+
+    pub(super) fn read(&self, near_top: bool) -> Read {
+        Read {
+            direction: if near_top {
+                Direction::Older
+            } else {
+                Direction::Newer
+            },
+            query: Query::Seek {
+                before: None,
+                after: None,
+            },
+        }
+    }
+
+    pub(super) fn fetch(
+        &mut self,
+        read: Read,
+        inbox: &dyn Inbox,
+        selection: &Selection,
+    ) -> Option<Batch> {
+        let outcomes = std::thread::scope(|scope| {
+            let handles: Vec<_> = self
+                .stores
+                .iter()
+                .enumerate()
+                .filter_map(|(index, store)| {
+                    let read = match read.direction {
+                        Direction::Recent => Read::recent(),
+                        Direction::Older if store.cursor.has_older() => store.cursor.read(true),
+                        Direction::Older => return None,
+                        Direction::Newer => store.cursor.read(false),
+                    };
+                    Some((
+                        index,
+                        scope.spawn(move || {
+                            read.execute_at(inbox, Some(selection), None, Some(&store.source))
+                        }),
+                    ))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|(index, handle)| (index, handle.join().ok().and_then(Result::ok)))
+                .collect::<Vec<_>>()
+        });
+        let mut messages = Vec::new();
+        let mut any_available = false;
+        self.more_newer = false;
+        for (index, result) in outcomes {
+            let store = &mut self.stores[index];
+            store.available = result.is_some();
+            if let Some(mut batch) = result {
+                any_available = true;
+                self.more_newer |= store.cursor.accept(&mut batch);
+                messages.extend(batch.messages);
+            }
+        }
+        any_available.then_some(Batch {
+            direction: read.direction,
+            messages,
+            cursor: Cursor::Unloaded,
+            more_newer: self.more_newer,
+        })
     }
 }
 

@@ -14,7 +14,9 @@ use gpui::{
     ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, Window,
 };
 use gpui_kit::base::{input::TextareaState, Popover, ScrollbarMode};
-use inbox::{Inbox, Message, NativeInbox, Page, Request};
+use inbox::{
+    ConversationSources, Inbox, InboxSource, Message, NativeInbox, Page, Request, ScopedRequest,
+};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -40,18 +42,25 @@ pub(super) struct WorkspaceConversation {
 struct ResultPage {
     selection: Option<Selection>,
     thread: Option<String>,
+    source: Option<InboxSource>,
     result: ConversationReply,
 }
 
 #[derive(Clone)]
 enum ConversationRequest {
     Mail(Request),
+    ScopedMail(ScopedRequest),
     History(history::Read),
 }
 
 enum ConversationReply {
-    Mail(Request, Result<inbox::Reply, inbox::Failure>),
-    History(history::Read, Result<history::Batch, inbox::Failure>),
+    Mail(
+        Request,
+        Option<ScopedRequest>,
+        Result<inbox::Reply, inbox::Failure>,
+    ),
+    History(history::Read, Result<history::Batch, inbox::Failure>, bool),
+    Sources(history::Sources, Option<history::Batch>),
 }
 
 struct ReadFailure {
@@ -67,10 +76,15 @@ struct Conversation {
     group: Option<group::Composition>,
     notice: Option<String>,
     unconfirmed: bool,
+    pending_write: Option<ScopedRequest>,
 }
 
 struct Timeline {
     thread_id: Option<String>,
+    source: Option<InboxSource>,
+    sources: Option<history::Sources>,
+    checked_routes: bool,
+    route_unavailable: bool,
     scroll: ScrollHandle,
     page: Option<Page>,
     history: history::Cursor,
@@ -142,11 +156,16 @@ impl WorkspaceConversation {
         };
         let inbox = inbox.clone();
         self.pending = true;
-        let thread = match selection {
+        let timeline = match selection {
             Some(selection) => self.drafts.get(selection),
             None => self.archive.as_ref(),
         }
-        .and_then(|conversation| conversation.timeline.thread_id.clone());
+        .map(|conversation| &conversation.timeline);
+        let thread = timeline.and_then(|timeline| timeline.thread_id.clone());
+        let source = timeline.and_then(|timeline| timeline.source.clone());
+        let sources = timeline.and_then(|timeline| timeline.sources.clone());
+        let discover =
+            thread.is_none() && timeline.is_some_and(|timeline| !timeline.checked_routes);
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
         std::thread::spawn(move || {
@@ -156,16 +175,52 @@ impl WorkspaceConversation {
                         Some(selection) => request.execute(&*inbox, selection),
                         None => request.execute_archive(&*inbox),
                     };
-                    ConversationReply::Mail(request, result)
+                    ConversationReply::Mail(request, None, result)
                 }
-                ConversationRequest::History(request) => ConversationReply::History(
-                    request,
-                    request.execute(&*inbox, selection.as_ref(), thread.as_deref()),
-                ),
+                ConversationRequest::ScopedMail(request) => {
+                    let result = request.execute(&*inbox);
+                    ConversationReply::Mail(request.request().clone(), Some(request), result)
+                }
+                ConversationRequest::History(request) => {
+                    let (sources, route_unavailable) = match selection.as_ref().filter(|_| discover)
+                    {
+                        Some(selection) => {
+                            match ConversationSources::discover(&*inbox, selection) {
+                                Ok(discovered) => (discovered.map(history::Sources::new), false),
+                                Err(error) => {
+                                    (None, error.kind() != std::io::ErrorKind::Unsupported)
+                                }
+                            }
+                        }
+                        None => (sources, false),
+                    };
+                    match (sources, selection.as_ref()) {
+                        (Some(mut sources), Some(selection)) => {
+                            let batch = sources.fetch(request, &*inbox, selection);
+                            ConversationReply::Sources(sources, batch)
+                        }
+                        _ => ConversationReply::History(
+                            request,
+                            match source.as_ref() {
+                                Some(source) => request.execute_at(
+                                    &*inbox,
+                                    selection.as_ref(),
+                                    thread.as_deref(),
+                                    Some(source),
+                                ),
+                                None => {
+                                    request.execute(&*inbox, selection.as_ref(), thread.as_deref())
+                                }
+                            },
+                            route_unavailable,
+                        ),
+                    }
+                }
             };
             let _ = reply.send(ResultPage {
                 selection,
                 thread,
+                source,
                 result,
             });
         });
@@ -224,14 +279,17 @@ impl Conversation {
             group: None,
             notice: None,
             unconfirmed: false,
+            pending_write: None,
         }
     }
 
-    fn show_thread(&mut self, thread_id: String) -> bool {
-        if self.timeline.thread_id.as_ref() == Some(&thread_id) {
+    fn show_thread(&mut self, thread_id: String, source: Option<InboxSource>) -> bool {
+        if self.timeline.is_thread(&thread_id, source.as_ref()) {
             return false;
         }
-        let previous = std::mem::replace(&mut self.timeline, Timeline::new(Some(thread_id)));
+        let mut timeline = Timeline::new(Some(thread_id));
+        timeline.source = source;
+        let previous = std::mem::replace(&mut self.timeline, timeline);
         if self.behind_thread.is_none() {
             self.behind_thread = Some(previous);
         }
@@ -239,20 +297,25 @@ impl Conversation {
     }
 
     fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) {
-        let same_timeline = self.timeline.thread_id == response.thread;
-        let (request, result) = match response.result {
-            ConversationReply::Mail(request, result) => {
+        let same_timeline = self.timeline.thread_id == response.thread
+            && self.timeline.source.as_ref().map(InboxSource::destination)
+                == response.source.as_ref().map(InboxSource::destination);
+        let (request, scoped, result) = match response.result {
+            ConversationReply::Mail(request, scoped, result) => {
                 if !same_timeline && !request.is_write() {
                     return;
                 }
-                (request, result)
+                (request, scoped, result)
             }
-            ConversationReply::History(request, result) => {
+            ConversationReply::History(request, result, route_unavailable) => {
                 if same_timeline {
+                    let route_recovered = self.timeline.route_unavailable && !route_unavailable;
+                    self.timeline.checked_routes = !route_unavailable;
+                    self.timeline.route_unavailable = route_unavailable;
                     match result {
                         Ok(batch) => {
                             if self.timeline.read_failure.as_ref().is_some_and(|failure| {
-                                matches!(failure.retry, ConversationRequest::History(retry) if retry == request)
+                                matches!(failure.retry, ConversationRequest::History(retry) if retry == request || route_recovered)
                             }) {
                                 self.timeline.read_failure = None;
                             }
@@ -267,6 +330,36 @@ impl Conversation {
                             });
                         }
                     }
+                    if route_unavailable && self.timeline.read_failure.is_none() {
+                        self.timeline.read_failure = Some(ReadFailure {
+                            message: "Inbox routing is unavailable. Showing the existing history."
+                                .into(),
+                            retry: ConversationRequest::History(history::Read::recent()),
+                        });
+                    }
+                }
+                return;
+            }
+            ConversationReply::Sources(sources, batch) => {
+                if same_timeline {
+                    self.timeline.checked_routes = true;
+                    self.timeline.route_unavailable = false;
+                    let failure = sources.failure_status();
+                    self.timeline.sources = Some(sources);
+                    if let Some(batch) = batch {
+                        self.timeline.accept(batch);
+                    } else {
+                        self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
+                        self.timeline.next_older = self.timeline.next_refresh;
+                    }
+                    if self.timeline.read_failure.as_ref().is_none_or(|failure| {
+                        matches!(failure.retry, ConversationRequest::History(_))
+                    }) {
+                        self.timeline.read_failure = failure.map(|message| ReadFailure {
+                            message,
+                            retry: ConversationRequest::History(history::Read::recent()),
+                        });
+                    }
                 }
                 return;
             }
@@ -274,18 +367,18 @@ impl Conversation {
         match result {
             Ok(inbox::Reply::Page(_)) => {}
             Ok(inbox::Reply::Opened(message)) => {
-                if self
-                    .timeline
-                    .read_failure
-                    .as_ref()
-                    .is_some_and(|failure| matches!(&failure.retry, ConversationRequest::Mail(_)))
-                {
+                if self.timeline.read_failure.as_ref().is_some_and(|failure| {
+                    matches!(
+                        &failure.retry,
+                        ConversationRequest::Mail(_) | ConversationRequest::ScopedMail(_)
+                    )
+                }) {
                     self.timeline.read_failure = None;
                 }
                 if let Some(row) = self.timeline.page.as_mut().and_then(|page| {
                     page.messages
                         .iter_mut()
-                        .find(|row| row.message_id == message.message_id)
+                        .find(|row| row.same_message(&message))
                 }) {
                     row.is_read = message.is_read;
                 }
@@ -293,6 +386,8 @@ impl Conversation {
                 self.timeline.opened = Some(*message);
             }
             Ok(inbox::Reply::Sent { message_id, queued }) => {
+                self.pending_write = None;
+                self.unconfirmed = false;
                 if let Some(text) = request.sent_text() {
                     self.editor.update(cx, |editor, cx| {
                         if editor.value().as_ref() == text
@@ -317,11 +412,17 @@ impl Conversation {
                     self.notice = Some(error.message);
                 }
                 self.unconfirmed |= error.uncertain;
+                if error.uncertain {
+                    self.pending_write = scoped;
+                }
             }
             Err(error) => {
                 self.timeline.read_failure = Some(ReadFailure {
                     message: error.message,
-                    retry: ConversationRequest::Mail(request),
+                    retry: scoped.map_or(
+                        ConversationRequest::Mail(request),
+                        ConversationRequest::ScopedMail,
+                    ),
                 });
             }
         }
@@ -332,6 +433,10 @@ impl Timeline {
     fn new(thread_id: Option<String>) -> Self {
         Self {
             thread_id,
+            source: None,
+            sources: None,
+            checked_routes: false,
+            route_unavailable: false,
             scroll: ScrollHandle::new(),
             page: None,
             history: history::Cursor::Unloaded,
@@ -348,15 +453,32 @@ impl Timeline {
 
     fn poll(&self) -> Option<history::Read> {
         let now = Instant::now();
-        let near_top = self.history.has_older()
+        let has_older = self
+            .sources
+            .as_ref()
+            .map_or_else(|| self.history.has_older(), history::Sources::has_older);
+        let near_top = has_older
             && self.scroll.bounds().size.height > px(0.)
             && self.scroll.offset().y > -px(24.)
             && now >= self.next_older;
         // Locate a just-sent message before fetching older history.
         if near_top && self.reveal_sent.is_none() {
-            return Some(self.history.read(true));
+            return Some(self.read_history(true));
         }
-        (now >= self.next_refresh).then(|| self.history.read(false))
+        (now >= self.next_refresh).then(|| self.read_history(false))
+    }
+
+    fn is_thread(&self, id: &str, source: Option<&InboxSource>) -> bool {
+        self.thread_id.as_deref() == Some(id)
+            && self.source.as_ref().map(InboxSource::destination)
+                == source.map(InboxSource::destination)
+    }
+
+    fn read_history(&self, near_top: bool) -> history::Read {
+        self.sources.as_ref().map_or_else(
+            || self.history.read(near_top),
+            |sources| sources.read(near_top),
+        )
     }
 
     fn pull_for_latest(&mut self, event: &ScrollEvent, line_height: Pixels) -> bool {
@@ -397,7 +519,12 @@ impl Timeline {
         let now = Instant::now();
         self.next_older = now + Duration::from_millis(120);
         let follow = self.scroll.max_offset().y + self.scroll.offset().y < px(24.);
-        self.next_refresh = if self.history.accept(&mut batch) {
+        let more_newer = if self.sources.is_some() {
+            batch.more_newer()
+        } else {
+            self.history.accept(&mut batch)
+        };
+        self.next_refresh = if more_newer {
             now
         } else {
             now + Duration::from_secs(4)
@@ -408,22 +535,61 @@ impl Timeline {
             previous_before_seq: None,
             newest_seq: None,
         });
-        let known = page
+        if self.sources.is_some() {
+            // A provisional read before discovery can only identify the
+            // default mailbox. Replace those rows with scoped results.
+            page.messages.retain(|message| message.source.is_some());
+        }
+        let mut known: HashMap<_, _> = page
             .messages
             .iter()
-            .map(|message| message.message_id.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        batch
-            .messages
-            .retain(|message| !known.contains(message.message_id.as_str()));
-        drop(known);
-        let added = !batch.messages.is_empty();
+            .enumerate()
+            .map(|(index, message)| {
+                (
+                    (
+                        message.storage_node().map(str::to_owned),
+                        message.message_id.clone(),
+                    ),
+                    index,
+                )
+            })
+            .collect();
+        let mut added_messages = Vec::new();
+        for message in batch.messages {
+            let key = (
+                message.storage_node().map(str::to_owned),
+                message.message_id.clone(),
+            );
+            if let Some(&index) = known.get(&key) {
+                if let Some(previous) = page.messages.get_mut(index) {
+                    *previous = message;
+                }
+            } else {
+                known.insert(key, page.messages.len() + added_messages.len());
+                added_messages.push(message);
+            }
+        }
+        let added = !added_messages.is_empty();
         match batch.direction {
             Direction::Older if added => {
                 self.anchor_extent.set(Some(self.scroll.max_offset().y));
-                page.messages.splice(..0, batch.messages);
+                page.messages.splice(..0, added_messages);
             }
-            _ => page.messages.extend(batch.messages),
+            _ => page.messages.extend(added_messages),
+        }
+        if self.sources.is_some() {
+            page.messages.sort_by(|left, right| {
+                (
+                    left.created_at.as_str(),
+                    left.storage_node(),
+                    left.message_id.as_str(),
+                )
+                    .cmp(&(
+                        right.created_at.as_str(),
+                        right.storage_node(),
+                        right.message_id.as_str(),
+                    ))
+            });
         }
         let sent_visible = self.reveal_sent.as_ref().is_some_and(|id| {
             page.messages
@@ -505,12 +671,13 @@ impl LocalGui {
     fn open_conversation_thread(
         &mut self,
         thread_id: String,
+        source: Option<InboxSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self
             .conversation_state_mut()
-            .is_some_and(|state| state.show_thread(thread_id))
+            .is_some_and(|state| state.show_thread(thread_id, source))
         {
             self.tick_conversation(window, cx);
         }
@@ -605,7 +772,13 @@ impl LocalGui {
         self.conversation.tick(selection, visible, window, cx);
     }
 
-    fn conversation_action(&mut self, request: Request, window: &Window, cx: &mut Context<Self>) {
+    fn conversation_action_at(
+        &mut self,
+        request: Request,
+        source: Option<InboxSource>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if request.is_write() {
             if let Some(state) = self
                 .conversation_state_mut()
@@ -614,7 +787,26 @@ impl LocalGui {
                 state.notice = None;
             }
         }
-        self.dispatch_conversation(ConversationRequest::Mail(request), window, cx);
+        let request = match source {
+            Some(source) => {
+                let selection = self
+                    .selection
+                    .as_ref()
+                    .filter(|_| !self.conversation.archive_visible);
+                match request.scoped(source, selection) {
+                    Ok(request) => ConversationRequest::ScopedMail(request),
+                    Err(error) => {
+                        if let Some(state) = self.conversation_state_mut() {
+                            state.notice = Some(error.message);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                }
+            }
+            None => ConversationRequest::Mail(request),
+        };
+        self.dispatch_conversation(request, window, cx);
     }
 
     fn dispatch_conversation(
@@ -634,10 +826,14 @@ impl LocalGui {
     }
 
     fn refresh_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(request) = self
-            .conversation_state_mut()
-            .map(|state| state.timeline.history.read(false))
-        {
+        if let Some(state) = self.conversation_state_mut() {
+            let timeline = &mut state.timeline;
+            let request = if timeline.source.is_some() || timeline.sources.is_some() {
+                history::Read::recent()
+            } else {
+                timeline.checked_routes = false;
+                timeline.read_history(false)
+            };
             self.dispatch_conversation(ConversationRequest::History(request), window, cx);
         }
     }
@@ -694,23 +890,57 @@ impl LocalGui {
         {
             return;
         }
-        let request = if let Some(composition) = &state.group {
-            composition.request(&text, cx)
+        let (request, source) = if let Some(composition) = &state.group {
+            (
+                composition.request(&text, cx),
+                composition.source().cloned(),
+            )
         } else if !text.trim().is_empty() {
-            Some(Request::Send {
-                text,
-                subject: None,
-                reply_to: state
+            let reply_to = state
+                .reply_to
+                .as_ref()
+                .map(|message| message.message_id.clone())
+                .or_else(|| state.timeline.thread_id.clone());
+            let source = if reply_to.is_some() {
+                state
                     .reply_to
                     .as_ref()
-                    .map(|message| message.message_id.clone())
-                    .or_else(|| state.timeline.thread_id.clone()),
-            })
+                    .and_then(|message| message.source.clone())
+                    .or_else(|| state.timeline.source.clone())
+            } else {
+                if state.timeline.route_unavailable {
+                    state.notice = Some("Inbox routing unavailable. Draft kept.".into());
+                    cx.notify();
+                    return;
+                }
+                match state
+                    .timeline
+                    .sources
+                    .as_ref()
+                    .and_then(|sources| sources.preferred().or_else(|| sources.legacy()))
+                {
+                    Some((source, true)) => Some(source.clone()),
+                    Some((_, false)) => {
+                        state.notice = Some("Session inbox unavailable. Draft kept.".into());
+                        cx.notify();
+                        return;
+                    }
+                    None => None,
+                }
+            };
+            (
+                Some(Request::Send {
+                    text,
+                    subject: None,
+                    reply_to,
+                }),
+                source,
+            )
         } else {
-            None
+            (None, None)
         };
         if let Some(request) = request {
-            self.conversation_action(request, window, cx);
+            self.conversation_action_at(request, source, window, cx);
         }
     }
 
@@ -907,7 +1137,27 @@ impl LocalGui {
                                 .child(notice.clone()),
                         )
                     })
-                    .when(state.unconfirmed, |pane| {
+                    .when_some(state.pending_write.as_ref(), |pane, pending| {
+                        let pending = pending.clone();
+                        pane.child(
+                            action_button(
+                                "conversation-retry-send",
+                                "Retry original message",
+                                false,
+                            )
+                            .disabled(busy || !current)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.dispatch_conversation(
+                                        ConversationRequest::ScopedMail(pending.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                    })
+                    .when(state.unconfirmed && state.pending_write.is_none(), |pane| {
                         pane.child(
                             action_button(
                                 "conversation-acknowledge",
@@ -1155,10 +1405,11 @@ fn conversation_messages(
             })
             .children(page.messages.iter().map(|message| {
                 let id = message.message_id.clone();
+                let source = message.source.clone();
                 let opened = timeline
                     .opened
                     .as_ref()
-                    .filter(|opened| opened.message_id == id);
+                    .filter(|opened| opened.same_message(message));
                 div()
                     .flex()
                     .flex_col()
@@ -1210,8 +1461,9 @@ fn conversation_messages(
                                 action_button(format!("conversation-open-{id}"), "Open", false)
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |gui, _, window, cx| {
-                                        gui.conversation_action(
+                                        gui.conversation_action_at(
                                             Request::Open(id.clone()),
+                                            source.clone(),
                                             window,
                                             cx,
                                         )
@@ -1244,6 +1496,7 @@ fn conversation_messages(
                     )
                     .when_some(opened, |row, message| {
                         let thread = message.thread_id.clone();
+                        let source = message.source.clone();
                         row.when(has_reader && !timeline.opened_links.is_empty(), |row| {
                             row.child(document_links(&timeline.opened_links, cx))
                         })
@@ -1252,7 +1505,12 @@ fn conversation_messages(
                                 action_button("conversation-show-thread", "Open thread", false)
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |gui, _, window, cx| {
-                                        gui.open_conversation_thread(thread.clone(), window, cx);
+                                        gui.open_conversation_thread(
+                                            thread.clone(),
+                                            source.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         })
