@@ -3,6 +3,7 @@
 use crate::connection::ipc::TryClone as _;
 use interprocess::local_socket::traits::ListenerExt as _;
 use remuda_core::protocol::Request::{
+    LocalOperatorInboxAccess as InboxAccess, LocalOperatorInboxGrant as InboxGrant,
     LocalOperatorInboxRoutes as InboxRoutes, LocalOperatorInboxRoutesFor as InboxRoutesFor,
 };
 use remuda_core::protocol::{Request, Response};
@@ -782,7 +783,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
         InboxRoutes | InboxRoutesFor { .. } => Err(refusal("LocalOperatorInboxRoutes")),
-        Request::LocalOperatorInboxGrant { .. } => Err(refusal("LocalOperatorInboxGrant")),
+        InboxGrant { .. } | InboxAccess { .. } => Err(refusal("LocalOperatorInboxGrant")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),
         Request::SecretAnswer { .. } => Err(refusal("SecretAnswer")),
@@ -1081,6 +1082,7 @@ mod tests {
             }
         ))
         .is_err());
+        assert!(authorize(&Request::LocalOperatorInboxAccess { enabled: false }).is_err());
         assert!(authorize(&Request::LocalOperatorInboxGrant {
             node: "example".into(),
             allow: true,

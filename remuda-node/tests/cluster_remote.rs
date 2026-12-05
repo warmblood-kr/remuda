@@ -3592,13 +3592,15 @@ fn native_inbox_grant_preserves_existing_mailbox_and_paired_routes() {
     );
     assert!(!run("grant", &home_id).status.success());
     assert_eq!(persisted(), different);
+    let mut revoked = original.clone();
+    revoked["native_denied"] = json!([&home_id]);
     assert!(run("revoke", &home_id).status.success());
-    assert_eq!(persisted(), original);
+    assert_eq!(persisted(), revoked);
     assert!(run("revoke", &home_id).status.success());
-    assert_eq!(persisted(), original);
+    assert_eq!(persisted(), revoked);
     fs::remove_file(&grants_file).unwrap();
     assert!(run("revoke", &home_id).status.success());
-    assert!(!grants_file.exists());
+    assert_eq!(persisted(), json!({"native_denied": [&home_id]}));
     assert!(run("grant", &home_id).status.success());
     assert_eq!(
         persisted(),
@@ -4134,7 +4136,7 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         instance_id: instance_id.clone(),
         after_seq: None,
     };
-    assert_inbox_access_denied(&native, &home, &list);
+    decode(native.request_at(&home, list.clone(), None).unwrap());
     assert_inbox_access_denied(&unlinked, &home, &list);
     write_config(
         &session_node,
@@ -4340,23 +4342,18 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
 
 #[test]
 #[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
-#[allow(clippy::too_many_lines)] // Keep one real thread across discovery, reply and revocation.
 fn native_desktop_discovers_existing_operator_history_without_local_configuration() {
-    use remuda::workspace::inbox::{
-        ConversationSources, Inbox, NativeInbox, PageMove, Reply, Request as Mail, Selection,
-    };
-    use remuda_core::workspace::inbox::InboxOp;
+    use remuda::workspace::inbox::{ConversationSources, NativeInbox, Selection};
 
     let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
     let owner = Node::start("inbox-owner");
     let desktop = Node::start("inbox-desktop");
-    let ungranted = Node::start("inbox-ungranted");
-    admit_nodes(&[&owner, &desktop, &ungranted]);
+    let peer = Node::start("inbox-peer");
+    admit_nodes(&[&owner, &desktop, &peer]);
     let listener = Listener::start(&owner);
-    for client in [&desktop, &ungranted] {
+    for client in [&desktop, &peer] {
         point_client_at(client, &owner, &listener);
     }
-    let (paired, _) = redeem_browser_invite(&owner, listener.address, "--owner");
     install_butler_mod(&owner, &repo);
     eval_node(&owner, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
     let local_inbox =
@@ -4373,7 +4370,51 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
         name: "butler".into(),
         instance,
     };
+    let native = local_inbox(&desktop);
+    let other = local_inbox(&peer);
+    let grants = owner.state.join("remuda/cluster/operator-inbox.json");
+    let mailbox = owner.state.join("remuda/cluster/browser-owner-mailbox");
+    assert!(!grants.exists());
+    assert!(!mailbox.exists());
+    let discover = |client: &NativeInbox| ConversationSources::discover(client, &selection);
+    let sources = discover(&native)
+        .expect("an admitted desktop can discover the owner inbox without a grant")
+        .unwrap();
+    let owner_id = fs::read(&mailbox).unwrap();
+    assert!(!grants.exists());
+    assert!(discover(&other).unwrap().is_some());
+    let (paired, _) = redeem_browser_invite(&owner, listener.address, "--owner");
+    assert_eq!(fs::read(&mailbox).unwrap(), owner_id);
     let tablet = remuda::workspace::inbox::PairedInbox(paired);
+    let source = sources.new_thread_source().unwrap();
+    assert_eq!(source.destination(), destination);
+    assert_native_inbox_history(&tablet, &native, &selection, source);
+
+    assert!(!desktop
+        .state
+        .join("remuda/cluster/operator-inbox.json")
+        .exists());
+    assert!(!grants.exists());
+    assert_native_inbox_scope(
+        &owner,
+        (&desktop, &native),
+        (&peer, &other),
+        &tablet,
+        &selection,
+        source,
+    );
+    assert_eq!(fs::read(mailbox).unwrap(), owner_id);
+}
+
+fn assert_native_inbox_history(
+    tablet: &remuda::workspace::inbox::PairedInbox,
+    native: &remuda::workspace::inbox::NativeInbox,
+    selection: &remuda::workspace::inbox::Selection,
+    source: &remuda::workspace::inbox::InboxSource,
+) {
+    use remuda::workspace::inbox::{Inbox, PageMove, Reply, Request as Mail};
+    use remuda_core::workspace::inbox::InboxOp;
+
     let created = tablet
         .request(InboxOp::Send {
             session: selection.name.clone(),
@@ -4388,34 +4429,9 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
     };
     let message = serde_json::from_str::<serde_json::Value>(&created).unwrap();
     let message_id = message["message_id"].as_str().unwrap();
-    let native = local_inbox(&desktop);
-    let other = local_inbox(&ungranted);
-    let is_denied = |inbox: &NativeInbox| {
-        matches!(ConversationSources::discover(inbox, &selection),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
-    };
-    assert!(
-        is_denied(&native),
-        "an ungranted selection must report the remote denial"
-    );
-    assert!(is_denied(&other));
-    let change_grant = |verb: &str| {
-        let result = owner
-            .command()
-            .args(["cluster", "inbox", verb, &desktop.fingerprint()])
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-    };
-    change_grant("grant");
-    let sources = ConversationSources::discover(&native, &selection)
-        .unwrap()
-        .unwrap();
-    let source = sources.new_thread_source().unwrap();
-    assert_eq!(source.destination(), destination);
     let request = Mail::Page(None, PageMove::Current);
     let Reply::Page(history) = request
-        .read_at(&native, source, Some(&selection))
+        .read_at(native, source, Some(selection))
         .unwrap_or_else(|error| panic!("{}", error.message))
     else {
         panic!("desktop could not read owner history");
@@ -4429,13 +4445,13 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
         reply_to: Some(message_id.to_owned()),
         subject: None,
     }
-    .scoped(source.clone(), Some(&selection))
+    .scoped(source.clone(), Some(selection))
     .unwrap_or_else(|error| panic!("{}", error.message));
     let Reply::Sent {
         message_id: follow_up_id,
         ..
     } = follow_up
-        .execute(&native)
+        .execute(native)
         .unwrap_or_else(|error| panic!("{}", error.message))
     else {
         panic!("desktop could not continue the same conversation");
@@ -4451,16 +4467,47 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
     assert!(
         matches!(tablet_history, Response::Value(contents) if contents.contains(&follow_up_id))
     );
+}
 
-    assert!(!desktop
-        .state
-        .join("remuda/cluster/operator-inbox.json")
-        .exists());
-    assert!(is_denied(&other));
+fn assert_native_inbox_scope(
+    owner: &Node,
+    (desktop, native): (&Node, &remuda::workspace::inbox::NativeInbox),
+    (peer, other): (&Node, &remuda::workspace::inbox::NativeInbox),
+    tablet: &remuda::workspace::inbox::PairedInbox,
+    selection: &remuda::workspace::inbox::Selection,
+    source: &remuda::workspace::inbox::InboxSource,
+) {
+    use remuda::workspace::inbox::{
+        ConversationSources, Inbox, NativeInbox, PageMove, Request as Mail,
+    };
+    use remuda_core::workspace::inbox::InboxOp;
 
-    change_grant("revoke");
-    assert!(request.read_at(&native, source, Some(&selection)).is_err());
-    assert!(is_denied(&native));
+    let discover = |inbox: &NativeInbox| ConversationSources::discover(inbox, selection);
+    let request = Mail::Page(None, PageMove::Current);
+    let is_denied = |inbox: &NativeInbox| matches!(discover(inbox), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied);
+    let inbox_control = |args: &[&str]| {
+        let result = owner
+            .command()
+            .args(["cluster", "inbox"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    let desktop_id = desktop.fingerprint();
+    inbox_control(&["revoke", &desktop_id]);
+    assert!(request.read_at(native, source, Some(selection)).is_err());
+    assert!(is_denied(native));
+    assert!(discover(other).unwrap().is_some());
+
+    inbox_control(&["grant", &desktop_id]);
+    assert!(request.read_at(native, source, Some(selection)).is_ok());
+    let other_id = peer.fingerprint();
+    inbox_control(&["revoke", &other_id]);
+    inbox_control(&["off"]);
+    assert!(is_denied(native));
+    assert!(is_denied(other));
+    assert!(request.read_at(native, source, Some(selection)).is_err());
     assert!(matches!(
         tablet.request(InboxOp::Archive {
             after_seq: None,
@@ -4469,6 +4516,19 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
         }),
         Ok(Response::Value(_))
     ));
+    inbox_control(&["on"]);
+    assert!(request.read_at(native, source, Some(selection)).is_ok());
+    assert!(is_denied(other));
+    inbox_control(&["grant", &other_id]);
+    let revoke = owner
+        .command()
+        .args(["cluster", "revoke", &desktop_id, "--yes"])
+        .output()
+        .unwrap();
+    assert!(revoke.status.success(), "{revoke:?}");
+    assert!(discover(native).is_err());
+    assert!(request.read_at(native, source, Some(selection)).is_err());
+    assert!(discover(other).unwrap().is_some());
 }
 
 #[test]

@@ -2700,11 +2700,21 @@ fn handle_request(
             };
             reply(&stream, &response)
         }
-        Request::LocalOperatorInboxGrant { node, allow } => {
+        request @ (Request::LocalOperatorInboxGrant { .. }
+        | Request::LocalOperatorInboxAccess { .. }) => {
             let caller = caller_context(&stream, registry, accepted);
             let response = if matches!(caller.kind, crate::script::image::CallerKind::Outside) {
-                crate::cluster::operator::inbox::set_native_owner(&node, allow)
-                    .map_or_else(|error| Response::error(error.to_string()), |_| Response::Ok)
+                use crate::cluster::operator::inbox;
+                let changed = match request {
+                    Request::LocalOperatorInboxGrant { node, allow } => {
+                        inbox::set_native_owner(&node, allow)
+                    }
+                    Request::LocalOperatorInboxAccess { enabled } => {
+                        inbox::set_native_access(enabled)
+                    }
+                    _ => unreachable!(),
+                };
+                changed.map_or_else(|error| Response::error(error.to_string()), |_| Response::Ok)
             } else {
                 Response::error("workspace inbox grants require the local operator")
             };

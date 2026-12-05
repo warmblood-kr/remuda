@@ -1,10 +1,13 @@
-use super::{configured_owner_mailbox, read_grants, Grants, GRANTS_FILE, MAX_GRANTS_BYTES};
+use super::{
+    configured_or_provisioned_owner, provision_owner_mailbox_locked, read_grants, Grants,
+    GRANTS_FILE, MAX_GRANTS_BYTES,
+};
 use crate::cluster::{
     configuration, identity,
     membership::{addressing, registry},
     storage,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::{io, path::Path};
 
 pub(crate) fn set_native_owner(node: &str, allow: bool) -> io::Result<()> {
@@ -27,55 +30,92 @@ pub(crate) fn set_native_owner(node: &str, allow: bool) -> io::Result<()> {
             "peer node is revoked",
         ));
     }
-    let mailbox = allow.then(configured_owner_mailbox).transpose()?;
-    update_grants(&directory.join(GRANTS_FILE), &peer.node_fp, mailbox)
+    change_grants(&directory.join(GRANTS_FILE), |grants| {
+        if allow {
+            let mailbox =
+                configured_or_provisioned_owner(|| provision_owner_mailbox_locked(&directory))?;
+            grant(grants, &peer.node_fp, mailbox)
+        } else {
+            revoke(grants, &peer.node_fp)
+        }
+    })
 }
 
-fn update_grants(path: &Path, peer: &str, mailbox: Option<String>) -> io::Result<()> {
-    let mut config: Value = match read_grants(path) {
+pub(crate) fn set_native_access(enabled: bool) -> io::Result<()> {
+    let directory = storage::cluster_state_dir()?.join("cluster");
+    storage::verify_directory(&directory)?;
+    let _lock = storage::StateLock::acquire(&directory)?;
+    change_grants(&directory.join(GRANTS_FILE), |grants| {
+        if enabled {
+            grants.remove("native_member_access");
+        } else {
+            grants.insert("native_member_access".into(), Value::Bool(false));
+        }
+        Ok(())
+    })
+}
+
+fn grant(grants: &mut Map<String, Value>, peer: &str, mailbox: String) -> io::Result<()> {
+    let owners = grants.entry("native_owners").or_insert_with(|| json!({}));
+    let owners = owners.as_object_mut().ok_or_else(invalid_grants)?;
+    match owners.get(peer) {
+        Some(existing) if existing.as_str() != Some(&mailbox) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "peer is already granted access to a different inbox; revoke access first",
+            ));
+        }
+        Some(_) => {}
+        None => {
+            owners.insert(peer.to_owned(), Value::String(mailbox));
+        }
+    }
+    if let Some(denied) = grants
+        .get_mut("native_denied")
+        .and_then(Value::as_array_mut)
+    {
+        denied.retain(|node| node.as_str() != Some(peer));
+        if denied.is_empty() {
+            grants.remove("native_denied");
+        }
+    }
+    Ok(())
+}
+
+fn revoke(grants: &mut Map<String, Value>, peer: &str) -> io::Result<()> {
+    if let Some(owners) = grants
+        .get_mut("native_owners")
+        .and_then(Value::as_object_mut)
+    {
+        owners.remove(peer);
+    }
+    let denied = grants.entry("native_denied").or_insert_with(|| json!([]));
+    let denied = denied.as_array_mut().ok_or_else(invalid_grants)?;
+    if !denied.iter().any(|node| node.as_str() == Some(peer)) {
+        denied.push(Value::String(peer.to_owned()));
+    }
+    Ok(())
+}
+
+fn change_grants(
+    path: &Path,
+    change: impl FnOnce(&mut Map<String, Value>) -> io::Result<()>,
+) -> io::Result<()> {
+    let original: Map<String, Value> = match read_grants(path) {
         Ok(bytes) => {
             serde_json::from_slice::<Grants>(&bytes).map_err(io::Error::other)?;
             serde_json::from_slice(&bytes).map_err(io::Error::other)?
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound && mailbox.is_some() => json!({}),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
         Err(error) => return Err(error),
     };
-    if mailbox.is_none() && config.get("native_owners").is_none() {
+    // Edit only the receiver policy, preserving optional and paired settings on disk.
+    let mut grants = original.clone();
+    change(&mut grants)?;
+    if grants == original {
         return Ok(());
     }
-    // Change only the receiver-owned mapping, preserving optional route policy.
-    let owners = config
-        .as_object_mut()
-        .and_then(|object| {
-            object
-                .entry("native_owners")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-        })
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid operator inbox grants")
-        })?;
-    let changed = match mailbox {
-        Some(id) => match owners.get(peer) {
-            Some(existing) if existing.as_str() == Some(id.as_str()) => false,
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "peer is already granted access to a different inbox; revoke access first",
-                ))
-            }
-            None => {
-                owners.insert(peer.to_owned(), Value::String(id));
-                true
-            }
-        },
-        None => owners.remove(peer).is_some(),
-    };
-    if !changed {
-        return Ok(());
-    }
-    let bytes = serde_json::to_vec_pretty(&config).map_err(io::Error::other)?;
+    let bytes = serde_json::to_vec_pretty(&grants).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_GRANTS_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -83,4 +123,8 @@ fn update_grants(path: &Path, peer: &str, mailbox: Option<String>) -> io::Result
         ));
     }
     storage::atomic_write(path, &bytes)
+}
+
+fn invalid_grants() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid operator inbox grants")
 }
