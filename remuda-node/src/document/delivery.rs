@@ -15,6 +15,7 @@ const SINK_TTL: Duration = Duration::from_secs(5);
 pub const DELIVERY_TTL: Duration = Duration::from_secs(210);
 const MAX_RESULTS: usize = 64;
 const MAX_SUBSCRIBERS: usize = 16;
+const MAX_PENDING: usize = 8;
 
 pub use remuda_core::protocol::BrowserDocumentRequest as DocumentRequest;
 
@@ -36,6 +37,55 @@ struct Pending {
     deadline: Instant,
     discovery_deadline: Instant,
     recipients: HashMap<String, Recipient>,
+}
+
+impl Pending {
+    fn expire(&mut self, subscribers: &HashMap<String, Instant>, now: Instant) -> Option<Outcome> {
+        for (instance, recipient) in &mut self.recipients {
+            if now < self.deadline && subscribers.contains_key(instance) {
+                continue;
+            }
+            match recipient {
+                Recipient::Waiting => *recipient = Recipient::Finished(Outcome::NoActiveBrowser),
+                Recipient::Dispatched => *recipient = Recipient::Finished(Outcome::Unknown),
+                Recipient::Finished(_) => {}
+            }
+        }
+        if now < self.discovery_deadline {
+            return None;
+        }
+        let mut outcomes = self.recipients.values().map(|recipient| match recipient {
+            Recipient::Finished(outcome) => Some(*outcome),
+            _ => None,
+        });
+        let mut displayed = 0;
+        let mut read_failed = false;
+        let mut too_large = false;
+        let mut unknown = false;
+        for outcome in &mut outcomes {
+            match outcome {
+                Some(Outcome::Displayed) => displayed += 1,
+                Some(Outcome::ReadFailed) => read_failed = true,
+                Some(Outcome::TooLarge) => too_large = true,
+                Some(Outcome::Unknown) => unknown = true,
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        Some(if displayed > 0 && displayed == self.recipients.len() {
+            Outcome::Displayed
+        } else if displayed > 0 {
+            Outcome::PartiallyDisplayed
+        } else if too_large {
+            Outcome::TooLarge
+        } else if unknown {
+            Outcome::Unknown
+        } else if read_failed {
+            Outcome::ReadFailed
+        } else {
+            Outcome::NoActiveBrowser
+        })
+    }
 }
 
 struct Completed {
@@ -79,9 +129,10 @@ impl WorkspaceDelivery {
         let mut delivery = self.lock();
         loop {
             let now = Instant::now();
-            let event = delivery.poll(instance, now)?;
-            if event.is_some() && event.as_ref() != after {
-                return Ok(event);
+            if let Some(event) =
+                delivery.poll_skipping(instance, now, |request| after == Some(request))?
+            {
+                return Ok(Some(event));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -97,7 +148,7 @@ impl WorkspaceDelivery {
 
 #[derive(Default)]
 pub(crate) struct Delivery {
-    pending: Option<Pending>,
+    pending: VecDeque<Pending>,
     results: VecDeque<Completed>,
     subscribers: HashMap<String, Instant>,
 }
@@ -129,19 +180,22 @@ impl Delivery {
                 Outcome::ConflictingRequest
             };
         }
-        if let Some(pending) = &self.pending {
+        if let Some(pending) = self.pending.iter().find(|pending| {
+            pending.request.id == request.id && pending.request.origin == request.origin
+        }) {
             return if pending.request == request {
                 Outcome::Pending
-            } else if pending.request.id == request.id && pending.request.origin == request.origin {
-                Outcome::ConflictingRequest
             } else {
-                Outcome::Busy
+                Outcome::ConflictingRequest
             };
+        }
+        if self.pending.len() >= MAX_PENDING {
+            return Outcome::Busy;
         }
         if discovery.is_zero() && self.subscribers.is_empty() {
             return Outcome::NoActiveBrowser;
         }
-        self.pending = Some(Pending {
+        self.pending.push_back(Pending {
             request,
             deadline: now + DELIVERY_TTL,
             discovery_deadline: now + discovery,
@@ -159,12 +213,24 @@ impl Delivery {
         instance: &str,
         now: Instant,
     ) -> Result<Option<DocumentRequest>, Outcome> {
+        self.poll_skipping(instance, now, |_| false)
+    }
+
+    fn poll_skipping(
+        &mut self,
+        instance: &str,
+        now: Instant,
+        skip: impl Fn(&DocumentRequest) -> bool,
+    ) -> Result<Option<DocumentRequest>, Outcome> {
         self.expire(now);
         if !self.subscribers.contains_key(instance) && self.subscribers.len() >= MAX_SUBSCRIBERS {
             return Err(Outcome::Busy);
         }
         self.subscribers.insert(instance.to_owned(), now);
-        Ok(self.pending.as_mut().and_then(|pending| {
+        Ok(self.pending.iter_mut().find_map(|pending| {
+            if skip(&pending.request) {
+                return None;
+            }
             if now < pending.discovery_deadline && pending.recipients.len() < MAX_SUBSCRIBERS {
                 pending
                     .recipients
@@ -196,8 +262,8 @@ impl Delivery {
         }
         let Some(pending) = self
             .pending
-            .as_mut()
-            .filter(|pending| pending.request == *request)
+            .iter_mut()
+            .find(|pending| pending.request == *request)
         else {
             return self.results.iter().any(|result| {
                 result.request == *request
@@ -219,69 +285,20 @@ impl Delivery {
     fn expire(&mut self, now: Instant) {
         self.subscribers
             .retain(|_, last| now.saturating_duration_since(*last) < SINK_TTL);
-        let Some(pending) = self.pending.as_mut() else {
-            return;
-        };
-        for (instance, recipient) in &mut pending.recipients {
-            if now < pending.deadline && self.subscribers.contains_key(instance) {
-                continue;
+        for _ in 0..self.pending.len() {
+            let mut pending = self.pending.pop_front().expect("pending delivery");
+            if let Some(outcome) = pending.expire(&self.subscribers, now) {
+                if self.results.len() == MAX_RESULTS {
+                    self.results.pop_front();
+                }
+                self.results.push_back(Completed {
+                    request: pending.request,
+                    outcome,
+                    recipients: pending.recipients,
+                });
+            } else {
+                self.pending.push_back(pending);
             }
-            match recipient {
-                Recipient::Waiting => *recipient = Recipient::Finished(Outcome::NoActiveBrowser),
-                Recipient::Dispatched => *recipient = Recipient::Finished(Outcome::Unknown),
-                Recipient::Finished(_) => {}
-            }
-        }
-        if now < pending.discovery_deadline {
-            return;
-        }
-        let mut outcomes = pending
-            .recipients
-            .values()
-            .map(|recipient| match recipient {
-                Recipient::Finished(outcome) => Some(*outcome),
-                _ => None,
-            });
-        let mut displayed = 0;
-        let mut read_failed = false;
-        let mut too_large = false;
-        let mut unknown = false;
-        for outcome in &mut outcomes {
-            match outcome {
-                Some(Outcome::Displayed) => displayed += 1,
-                Some(Outcome::ReadFailed) => read_failed = true,
-                Some(Outcome::TooLarge) => too_large = true,
-                Some(Outcome::Unknown) => unknown = true,
-                Some(_) => {}
-                None => return,
-            }
-        }
-        let outcome = if displayed > 0 && displayed == pending.recipients.len() {
-            Outcome::Displayed
-        } else if displayed > 0 {
-            Outcome::PartiallyDisplayed
-        } else if too_large {
-            Outcome::TooLarge
-        } else if unknown {
-            Outcome::Unknown
-        } else if read_failed {
-            Outcome::ReadFailed
-        } else {
-            Outcome::NoActiveBrowser
-        };
-        self.complete(outcome);
-    }
-
-    fn complete(&mut self, outcome: Outcome) {
-        if let Some(pending) = self.pending.take() {
-            if self.results.len() == MAX_RESULTS {
-                self.results.pop_front();
-            }
-            self.results.push_back(Completed {
-                request: pending.request,
-                outcome,
-                recipients: pending.recipients,
-            });
         }
     }
 }
@@ -382,6 +399,47 @@ mod tests {
             ..request
         };
         assert!(!delivery.finish("window", &different_body, Outcome::Displayed, completed));
+    }
+
+    #[test]
+    fn independent_publications_keep_legacy_order_and_exact_window_receipts() {
+        let delivery = WorkspaceDelivery::default();
+        let a = request();
+        let b = DocumentRequest {
+            id: "second".into(),
+            ..a.clone()
+        };
+        let now = Instant::now();
+        assert_eq!(delivery.lock().poll("legacy", now), Ok(None));
+        assert_eq!(
+            delivery.wait_for_event("modern", None, Duration::ZERO),
+            Ok(None)
+        );
+        assert_eq!(delivery.publish(a.clone()), Outcome::Pending);
+        assert_eq!(delivery.publish(b.clone()), Outcome::Pending);
+        assert_eq!(delivery.lock().poll("legacy", now), Ok(Some(a.clone())));
+        assert_eq!(
+            delivery.wait_for_event("modern", None, Duration::ZERO),
+            Ok(Some(a.clone()))
+        );
+        assert_eq!(
+            delivery.wait_for_event("modern", Some(&a), Duration::ZERO),
+            Ok(Some(b.clone()))
+        );
+        assert!(!delivery
+            .lock()
+            .finish("legacy", &b, Outcome::Displayed, now));
+        assert!(delivery
+            .lock()
+            .finish("modern", &b, Outcome::Displayed, now));
+        assert_eq!(delivery.lock().poll("legacy", now), Ok(Some(a.clone())));
+        assert!(delivery
+            .lock()
+            .finish("legacy", &a, Outcome::Displayed, now));
+        assert_eq!(delivery.lock().poll("legacy", now), Ok(Some(b)));
+        assert!(delivery
+            .lock()
+            .finish("modern", &a, Outcome::Displayed, now));
     }
 
     #[test]
