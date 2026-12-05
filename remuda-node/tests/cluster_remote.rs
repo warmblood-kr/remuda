@@ -3850,13 +3850,102 @@ fn explicit_relay_home_shares_a_butler_thread_with_local_operator() {
     assert_eq!(decode(gateway.request(archive).unwrap()), gateway_before);
 }
 
+fn assert_inbox_access_denied(
+    client: &dyn remuda::workspace::inbox::Inbox,
+    destination: &str,
+    list: &remuda_core::workspace::inbox::InboxOp,
+) {
+    let response = client.request_at(destination, list.clone(), None).unwrap();
+    assert!(
+        matches!(&response, Response::Error(error) if error.contains("access denied")),
+        "unexpected inbox response: {response:?}"
+    );
+}
+
+fn read_scoped_conversation(
+    client: &dyn remuda::workspace::inbox::Inbox,
+    selection: &remuda::workspace::inbox::Selection,
+) -> (
+    remuda::workspace::inbox::ConversationSources,
+    Vec<remuda::workspace::inbox::Message>,
+) {
+    use remuda::workspace::inbox::{ConversationSources, PageMove, Reply, Request as Mail};
+
+    let sources = ConversationSources::discover(client, selection)
+        .unwrap()
+        .unwrap();
+    let mut messages = Vec::new();
+    for source in &sources.all {
+        let Reply::Page(page) = Mail::Page(None, PageMove::Current)
+            .read_at(client, source, Some(selection))
+            .unwrap_or_else(|error| panic!("{}", error.message))
+        else {
+            panic!("expected a conversation page");
+        };
+        messages.extend(page.messages);
+    }
+    (sources, messages)
+}
+
+fn assert_scoped_conversation_history(
+    messages: &[remuda::workspace::inbox::Message],
+    legacy: (&str, &str),
+    read_reply: (&str, &str),
+) {
+    assert!(messages
+        .iter()
+        .any(|row| row.message_id == legacy.0 && row.storage_node() == Some(legacy.1)));
+    assert!(messages.iter().any(|row| {
+        row.message_id == read_reply.0 && row.storage_node() == Some(read_reply.1) && row.is_read
+    }));
+}
+
+fn assert_scoped_conversation_rollback(
+    desktop: &dyn remuda::workspace::inbox::Inbox,
+    tablet: &dyn remuda::workspace::inbox::Inbox,
+    selection: &remuda::workspace::inbox::Selection,
+    preferred: &remuda::workspace::inbox::InboxSource,
+    gateway: &str,
+    original: &str,
+) {
+    use remuda::workspace::inbox::{Reply, Request as Mail};
+
+    let home = selection.peer.as_deref().unwrap();
+    assert_eq!(preferred.destination(), home);
+    let Reply::Sent {
+        message_id: after_rollback,
+        ..
+    } = (Mail::Send {
+        text: "new thread after rollback".into(),
+        reply_to: None,
+        subject: None,
+    })
+    .prepare_new_thread(desktop, selection, preferred)
+    .unwrap_or_else(|error| panic!("{}", error.message))
+    .execute(desktop)
+    .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("legacy inbox should remain writable after rollback");
+    };
+    let (rolled_back, messages) = read_scoped_conversation(tablet, selection);
+    assert_eq!(
+        rolled_back.new_thread_source().unwrap().destination(),
+        gateway
+    );
+    assert!(messages
+        .iter()
+        .any(|row| row.message_id == after_rollback && row.storage_node() == Some(gateway)));
+    assert!(messages
+        .iter()
+        .any(|row| row.thread_id == original && row.storage_node() == Some(home)));
+}
+
 #[test]
 #[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // One thread crosses the paired and native admission surfaces.
 fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
     use remuda::workspace::inbox::{
-        ConversationSources, Inbox, NativeInbox, PageMove, PairedInbox, Reply, Request as Mail,
-        Selection,
+        ConversationSources, Inbox, NativeInbox, PairedInbox, Reply, Request as Mail, Selection,
     };
     use remuda_core::workspace::inbox::InboxOp;
     use serde_json::{json, Value};
@@ -3975,11 +4064,8 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         instance_id: instance_id.clone(),
         after_seq: None,
     };
-    for inbox in [&native as &dyn Inbox, &unlinked] {
-        assert!(
-            matches!(inbox.request_at(&home, list.clone(), None).unwrap(), Response::Error(error) if error.contains("access denied"))
-        );
-    }
+    assert_inbox_access_denied(&native, &home, &list);
+    assert_inbox_access_denied(&unlinked, &home, &list);
     write_config(
         &session_node,
         grant(json!({(&desktop_id): INBOX_TEST_OWNER})),
@@ -4054,7 +4140,7 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         .unwrap();
     let preferred = sources.new_thread_source().unwrap();
     assert_eq!(preferred.destination(), home);
-    let mail = || Mail::Send {
+    let mail = Mail::Send {
         text: "from paired owner".into(),
         reply_to: None,
         subject: None,
@@ -4062,7 +4148,7 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
     let Reply::Sent {
         message_id: original,
         queued: false,
-    } = mail()
+    } = mail
         .prepare_new_thread(&phone, &selection, preferred)
         .unwrap_or_else(|error| panic!("{}", error.message))
         .execute(&phone)
@@ -4143,31 +4229,11 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         old_gateway_archive
     );
 
-    let read_stores = |client: &dyn Inbox| {
-        let sources = ConversationSources::discover(client, &selection)
-            .unwrap()
-            .unwrap();
-        let mut messages = Vec::new();
-        for source in &sources.all {
-            let Reply::Page(page) = Mail::Page(None, PageMove::Current)
-                .read_at(client, source, Some(&selection))
-                .unwrap_or_else(|error| panic!("{}", error.message))
-            else {
-                panic!("expected a conversation page");
-            };
-            messages.extend(page.messages);
-        }
-        (sources, messages)
-    };
+    let read_stores = |client: &dyn Inbox| read_scoped_conversation(client, &selection);
     let (desktop_sources, desktop_messages) = read_stores(&native);
     let (_, mobile_messages) = read_stores(&tablet);
     for messages in [&desktop_messages, &mobile_messages] {
-        assert!(messages.iter().any(|row| {
-            row.message_id == legacy_id && row.storage_node() == Some(gateway_id.as_str())
-        }));
-        assert!(messages.iter().any(|row| {
-            row.message_id == reply_id && row.storage_node() == Some(home.as_str()) && row.is_read
-        }));
+        assert_scoped_conversation_history(messages, (legacy_id, &gateway_id), (reply_id, &home));
     }
     let legacy_source = desktop_messages
         .iter()
@@ -4198,30 +4264,14 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
 
     write_config(&gateway, gateway_links(false));
     write_config(&desktop, desktop_links(false));
-    let previously_preferred = desktop_sources.new_thread_source().unwrap();
-    assert_eq!(previously_preferred.destination(), home);
-    let Reply::Sent {
-        message_id: after_rollback,
-        ..
-    } = mail()
-        .prepare_new_thread(&native, &selection, previously_preferred)
-        .unwrap_or_else(|error| panic!("{}", error.message))
-        .execute(&native)
-        .unwrap_or_else(|error| panic!("{}", error.message))
-    else {
-        panic!("legacy inbox should remain writable after rollback");
-    };
-    let (rolled_back, messages) = read_stores(&tablet);
-    assert_eq!(
-        rolled_back.new_thread_source().unwrap().destination(),
-        gateway_id
+    assert_scoped_conversation_rollback(
+        &native,
+        &tablet,
+        &selection,
+        desktop_sources.new_thread_source().unwrap(),
+        &gateway_id,
+        &original,
     );
-    assert!(messages.iter().any(|row| {
-        row.message_id == after_rollback && row.storage_node() == Some(gateway_id.as_str())
-    }));
-    assert!(messages
-        .iter()
-        .any(|row| { row.thread_id == original && row.storage_node() == Some(home.as_str()) }));
 }
 
 #[test]
