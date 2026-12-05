@@ -2,7 +2,7 @@
 
 use super::Receipt;
 use remuda_core::protocol::BrowserDocumentRequest as DocumentRequest;
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,19 +19,12 @@ struct Presentation {
     reported: bool,
 }
 
+#[derive(Default)]
 pub(super) struct ReceiptRoutes {
     presentations: Vec<Presentation>,
-    capacity: usize,
 }
 
 impl ReceiptRoutes {
-    pub(super) fn new(capacity: usize) -> Self {
-        Self {
-            presentations: Vec::new(),
-            capacity,
-        }
-    }
-
     pub(super) fn register(
         &mut self,
         request: DocumentRequest,
@@ -47,7 +40,7 @@ impl ReceiptRoutes {
         {
             return Registration::AlreadyPresented;
         }
-        if now >= deadline || self.presentations.len() == self.capacity {
+        if now >= deadline {
             return Registration::Unavailable;
         }
         self.presentations.push(Presentation {
@@ -59,9 +52,13 @@ impl ReceiptRoutes {
         Registration::Accepted
     }
 
-    /// Call in the same critical section as registration when the view handoff fails.
-    pub(super) fn abandon(&mut self, request: &DocumentRequest) {
-        self.presentations.retain(|entry| &entry.request != request);
+    pub(super) fn remove(
+        &mut self,
+        request: &DocumentRequest,
+        worker: &Arc<mpsc::Sender<Receipt>>,
+    ) {
+        self.presentations
+            .retain(|entry| &entry.request != request || !Arc::ptr_eq(&entry.worker, worker));
     }
 
     pub(super) fn report(&mut self, receipt: Receipt, now: Instant) -> bool {
@@ -75,6 +72,12 @@ impl ReceiptRoutes {
         };
         entry.reported = true;
         entry.worker.send(receipt).is_ok()
+    }
+
+    pub(super) fn retains(&self, worker: &Arc<mpsc::Sender<Receipt>>) -> bool {
+        self.presentations
+            .iter()
+            .any(|entry| Arc::ptr_eq(&entry.worker, worker))
     }
 
     pub(super) fn expire(&mut self, now: Instant) {
@@ -104,7 +107,7 @@ mod tests {
     fn exact_presentation_route_keeps_original_worker_alive_during_discovery_loss() {
         let now = Instant::now();
         let deadline = now + Duration::from_secs(15);
-        let mut routes = ReceiptRoutes::new(3);
+        let mut routes = ReceiptRoutes::default();
         let (discovered, governing_worker) = mpsc::channel();
         let discovered = Arc::new(discovered);
         let original = Arc::downgrade(&discovered);
@@ -146,10 +149,10 @@ mod tests {
     }
 
     #[test]
-    fn capacity_and_failed_document_handoff_allow_a_later_presentation() {
+    fn removal_and_expiration_release_the_presentation_route() {
         let now = Instant::now();
         let deadline = now + Duration::from_secs(15);
-        let mut routes = ReceiptRoutes::new(1);
+        let mut routes = ReceiptRoutes::default();
         let (source, _worker) = mpsc::channel();
         let source = Arc::new(source);
         let first = request(Some("m1"), "first.md");
@@ -164,11 +167,11 @@ mod tests {
             Registration::AlreadyPresented
         );
         assert_eq!(
-            routes.register(second.clone(), source.clone(), deadline, now),
+            routes.register(second.clone(), source.clone(), now, now),
             Registration::Unavailable
         );
 
-        routes.abandon(&first);
+        routes.remove(&first, &source);
         assert_eq!(
             routes.register(second.clone(), source.clone(), deadline, now),
             Registration::Accepted

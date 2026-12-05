@@ -7,13 +7,42 @@ use remuda_core::protocol::{
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod routes;
+use routes::{ReceiptRoutes, Registration};
 
 pub type Receipt = (DocumentRequest, Outcome);
 
 const MAX_IN_FLIGHT: usize = 2;
 const MAX_RECENT_REQUESTS: usize = 16;
+
+struct WorkerRoute {
+    routes: Weak<Mutex<ReceiptRoutes>>,
+    sender: Weak<mpsc::Sender<Receipt>>,
+}
+
+impl WorkerRoute {
+    fn register(&self, request: &DocumentRequest, deadline: Instant) -> Registration {
+        match (self.routes.upgrade(), self.sender.upgrade()) {
+            (Some(routes), Some(sender)) => routes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .register(request.clone(), sender, deadline, Instant::now()),
+            _ => Registration::Unavailable,
+        }
+    }
+
+    fn release(&self, request: &DocumentRequest) {
+        if let (Some(routes), Some(sender)) = (self.routes.upgrade(), self.sender.upgrade()) {
+            routes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(request, &sender);
+        }
+    }
+}
 
 struct DocumentJob<D> {
     request: DocumentRequest,
@@ -35,7 +64,11 @@ enum Progress {
 }
 
 impl<D: Send + 'static> DocumentJob<D> {
-    fn start(source: &impl DocumentSource<Document = D>, request: DocumentRequest) -> Self {
+    fn start(
+        source: &impl DocumentSource<Document = D>,
+        request: DocumentRequest,
+        deadline: Instant,
+    ) -> Self {
         let (loaded, response) = mpsc::sync_channel(1);
         let reader = source.clone();
         let to_read = request.clone();
@@ -51,7 +84,7 @@ impl<D: Send + 'static> DocumentJob<D> {
         };
         Self {
             request,
-            deadline: Instant::now() + DELIVERY_TTL,
+            deadline,
             state,
         }
     }
@@ -102,6 +135,7 @@ fn finish_next<S: DocumentSource>(
     recent: &mut VecDeque<DocumentRequest>,
     source: &S,
     instance: &str,
+    worker_route: &WorkerRoute,
 ) {
     let Some((index, outcome)) = jobs
         .iter()
@@ -133,6 +167,7 @@ fn finish_next<S: DocumentSource>(
     }) {
         jobs.push_back(job);
     } else {
+        worker_route.release(&job.request);
         remember(recent, job.request);
     }
 }
@@ -202,38 +237,39 @@ fn route<S: DocumentSource>(
     results: mpsc::Receiver<Receipt>,
 ) {
     let instance = window_instance();
-    let (local_results, local_receiver) = mpsc::channel();
-    let local = source.clone();
-    let local_documents = documents.clone();
-    let local_instance = instance.clone();
-    std::thread::spawn(move || {
-        serve(
-            local,
-            local_documents,
-            local_receiver,
-            PollCadence::Local,
-            &local_instance,
-        )
-    });
+    let routes = Arc::new(Mutex::new(ReceiptRoutes::default()));
+    let _local = start_source(
+        source.clone(),
+        documents.clone(),
+        instance.clone(),
+        &routes,
+        PollCadence::Local,
+    );
 
-    let mut peers = HashMap::<String, mpsc::Sender<Receipt>>::new();
+    let mut peers = HashMap::<String, Arc<mpsc::Sender<Receipt>>>::new();
     let mut next_discovery = Instant::now();
     loop {
         if Instant::now() >= next_discovery {
             if let Ok(available) = source.discover() {
-                peers.retain(|node, _| available.contains(node));
+                {
+                    let mut table = routes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    table.expire(Instant::now());
+                    peers.retain(|node, worker| available.contains(node) || table.retains(worker));
+                }
                 for fingerprint in available {
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         peers.entry(fingerprint.clone())
                     {
                         if let Some(peer) = source.peer(fingerprint) {
-                            let (sender, receiver) = mpsc::channel();
-                            let documents = documents.clone();
-                            let instance = instance.clone();
-                            std::thread::spawn(move || {
-                                serve(peer, documents, receiver, PollCadence::Peer, &instance)
-                            });
-                            entry.insert(sender);
+                            entry.insert(start_source(
+                                peer,
+                                documents.clone(),
+                                instance.clone(),
+                                &routes,
+                                PollCadence::Peer,
+                            ));
                         }
                     }
                 }
@@ -242,17 +278,32 @@ fn route<S: DocumentSource>(
         }
         match results.recv_timeout(Duration::from_millis(150)) {
             Ok(receipt) => {
-                let route = receipt
-                    .0
-                    .origin
-                    .as_ref()
-                    .and_then(|origin| peers.get(&origin.node));
-                let _ = route.unwrap_or(&local_results).send(receipt);
+                routes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .report(receipt, Instant::now());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
+}
+
+fn start_source<S: DocumentSource>(
+    source: S,
+    documents: mpsc::SyncSender<S::Document>,
+    instance: String,
+    routes: &Arc<Mutex<ReceiptRoutes>>,
+    cadence: PollCadence,
+) -> Arc<mpsc::Sender<Receipt>> {
+    let (sender, receiver) = mpsc::channel();
+    let sender = Arc::new(sender);
+    let route = WorkerRoute {
+        routes: Arc::downgrade(routes),
+        sender: Arc::downgrade(&sender),
+    };
+    std::thread::spawn(move || serve(source, documents, receiver, cadence, &instance, &route));
+    sender
 }
 
 fn window_instance() -> String {
@@ -271,6 +322,7 @@ fn serve<S: DocumentSource>(
     results: mpsc::Receiver<Receipt>,
     poll_cadence: PollCadence,
     instance: &str,
+    worker_route: &WorkerRoute,
 ) {
     let mut jobs = VecDeque::<DocumentJob<S::Document>>::new();
     let mut recent = VecDeque::new();
@@ -292,6 +344,7 @@ fn serve<S: DocumentSource>(
         jobs.retain_mut(|job| match job.advance(&documents, now) {
             Progress::Active => true,
             Progress::Retired => {
+                worker_route.release(&job.request);
                 remember(&mut recent, job.request.clone());
                 false
             }
@@ -303,7 +356,7 @@ fn serve<S: DocumentSource>(
         if closed {
             return;
         }
-        finish_next(&mut jobs, &mut recent, &source, instance);
+        finish_next(&mut jobs, &mut recent, &source, instance, worker_route);
 
         let in_flight: Vec<_> = jobs.iter().map(|job| job.request.clone()).collect();
         let has_room = jobs.len() < MAX_IN_FLIGHT;
@@ -318,8 +371,11 @@ fn serve<S: DocumentSource>(
             .unwrap_or_default()
             .filter(|request| has_room && !in_flight.contains(request) && !recent.contains(request))
         {
-            trace_request(&request.id, format_args!("dispatched via {poll_cadence:?}"));
-            jobs.push_back(DocumentJob::start(&source, request));
+            let deadline = Instant::now() + DELIVERY_TTL;
+            if worker_route.register(&request, deadline) == Registration::Accepted {
+                trace_request(&request.id, format_args!("dispatched via {poll_cadence:?}"));
+                jobs.push_back(DocumentJob::start(&source, request, deadline));
+            }
         }
         std::thread::sleep(poll_cadence.interval(poll_failed));
     }
@@ -512,5 +568,103 @@ mod tests {
             rendered.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+    }
+
+    #[derive(Clone)]
+    struct IntermittentPeer {
+        event: DocumentRequest,
+        peer: bool,
+        published: Arc<AtomicBool>,
+        omit: Arc<AtomicBool>,
+        discoveries: mpsc::Sender<bool>,
+        attempts: mpsc::Sender<(bool, String, Receipt)>,
+    }
+
+    impl DocumentSource for IntermittentPeer {
+        type Document = DocumentRequest;
+
+        fn discover(&self) -> io::Result<Vec<String>> {
+            let absent = self.omit.load(Ordering::SeqCst);
+            self.discoveries.send(absent).ok();
+            Ok(if absent {
+                Vec::new()
+            } else {
+                vec!["m1".into()]
+            })
+        }
+
+        fn peer(&self, fingerprint: String) -> Option<Self> {
+            assert_eq!(fingerprint, "m1");
+            Some(Self {
+                peer: true,
+                ..self.clone()
+            })
+        }
+
+        fn poll(&self, _window: &str) -> io::Result<Option<DocumentRequest>> {
+            Ok((self.peer && self.published.load(Ordering::SeqCst)).then(|| self.event.clone()))
+        }
+
+        fn read(&self, request: DocumentRequest) -> Result<Self::Document, Outcome> {
+            Ok(request)
+        }
+
+        fn finish(&self, window: &str, receipt: Receipt) -> io::Result<()> {
+            self.attempts
+                .send((self.peer, window.into(), receipt))
+                .unwrap();
+            if self.published.swap(false, Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "committed, response lost",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn receipt_goes_to_exact_original_source_after_peer_leaves_discovery() {
+        let (discoveries, observed_discovery) = mpsc::channel();
+        let (attempts, observed_finish) = mpsc::channel();
+        let (view, shown) = mpsc::sync_channel(1);
+        let (results, receipts) = mpsc::channel();
+        let request = DocumentRequest {
+            id: "discovery-loss".into(),
+            uri: "remuda:///fixture/remote.md".into(),
+            origin: Some(remuda_core::protocol::BrowserDocumentOrigin {
+                node: "m1".into(),
+                session: "publisher".into(),
+                instance_id: "publisher-instance".into(),
+            }),
+        };
+        let omit = Arc::new(AtomicBool::new(false));
+        subscribe(
+            IntermittentPeer {
+                event: request.clone(),
+                peer: false,
+                published: Arc::new(AtomicBool::new(true)),
+                omit: omit.clone(),
+                discoveries,
+                attempts,
+            },
+            view,
+            receipts,
+        );
+
+        let timeout = Duration::from_secs(6);
+        assert!(!observed_discovery.recv_timeout(timeout).unwrap());
+        assert_eq!(shown.recv_timeout(timeout).unwrap(), request);
+        omit.store(true, Ordering::SeqCst);
+        assert!(observed_discovery.recv_timeout(timeout).unwrap());
+
+        let displayed = (request, Outcome::Displayed);
+        results.send(displayed.clone()).unwrap();
+        let first = observed_finish.recv_timeout(Duration::from_secs(3)).expect(
+            "the original peer must receive the displayed receipt even after an empty discovery",
+        );
+        assert!(first.0);
+        assert_eq!(first.2, displayed);
+        assert_eq!(observed_finish.recv_timeout(timeout).unwrap(), first);
     }
 }

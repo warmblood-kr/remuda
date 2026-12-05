@@ -8208,22 +8208,23 @@ fn workspace_delivers_an_independent_document_to_a_capable_window() {
             ),
         );
     };
-    let receive = |instance: &str, known, expected: &str| {
-        let mut received = None;
-        assert!(wait_for_marker(
-            || {
-                if let Reply::Event(event) = poll(instance, known.clone()) {
-                    received = event;
-                }
-                received
-                    .as_ref()
-                    .is_some_and(|request| request.id == expected)
-            },
-            Duration::from_secs(4),
-            Duration::from_millis(50)
-        ));
-        received.unwrap()
-    };
+    let receive =
+        |instance: &str, known: Vec<remuda_core::protocol::BrowserDocumentKey>, expected: &str| {
+            let mut received = None;
+            assert!(wait_for_marker(
+                || {
+                    if let Reply::Event(event) = poll(instance, known.clone()) {
+                        received = event;
+                    }
+                    received
+                        .as_ref()
+                        .is_some_and(|request| request.id == expected)
+                },
+                Duration::from_secs(4),
+                Duration::from_millis(50)
+            ));
+            received.unwrap()
+        };
     let finish = |instance: &str, request| {
         send(WorkspaceDocumentOp::Finish {
             instance: instance.into(),
