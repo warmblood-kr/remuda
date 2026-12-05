@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Maximum body or preview bytes the native Codex inbox helper accepts.
+pub const INLINE_BODY_BYTES: usize = 2 * 1024;
+
 /// Authorized routing choices, independent of current reachability.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxRoutes {
