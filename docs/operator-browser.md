@@ -88,6 +88,24 @@ remain available. A new send checks the current default before its first
 write. If acknowledgement is lost, retry uses the original inbox and request
 ID.
 
+## Conversation attachments
+
+Open Remuda on a cluster desktop can paste an image into the conversation
+composer or attach a file with the paperclip. The selected file is copied
+to the cluster Drive when attached. The draft shows the attachment before
+you send the message. The recipient can open its Drive link and use Download,
+including for files that have no preview.
+
+Attachments are limited to 16 MiB per file. The Drive URL includes the content
+SHA-256, and the store checks the digest before accepting a reference to different
+bytes. Conversation Markdown uses the same HTML rendering rules as documents.
+Inline thumbnails fetch only explicit Drive URLs through the current reader's
+permissions.
+
+A local terminal accepts images through the terminal editor's paste action.
+For a remote session from Open Remuda on a cluster node, the paste creates a
+Drive link and adds it to the same line draft.
+
 ## Shared workspace architecture
 
 A cluster node and a paired Browser client are two entry points to the same
