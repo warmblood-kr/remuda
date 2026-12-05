@@ -3538,6 +3538,74 @@ fn write_private_cluster_file(node: &Node, file: &str, bytes: &[u8]) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+#[test]
+fn native_inbox_grant_preserves_existing_mailbox_and_paired_routes() {
+    use serde_json::{json, Value};
+
+    let owner = Node::start("inbox-grant-owner");
+    let home = Node::start("inbox-grant-home");
+    admit_pair(&owner, &home);
+    let home_id = home.fingerprint();
+    let owner_id = owner.fingerprint();
+    let home_label = remuda::cluster::membership::addressing::node_label(&home_id);
+    let mailbox_file = owner.state.join("remuda/cluster/browser-owner-mailbox");
+    let grants_name = "operator-inbox.json";
+    let grants_file = owner.state.join("remuda/cluster").join(grants_name);
+    write_private_cluster_file(&owner, "browser-owner-mailbox", INBOX_TEST_OWNER.as_bytes());
+    let original = json!({
+        "routes": {"paired": &owner_id},
+        "mailboxes": {"paired": {"mailbox_id": INBOX_TEST_OWNER, "gateways": [&owner_id]}},
+        "destinations": {"paired": [&owner_id]},
+        "native_destinations": [&home_id],
+        "native_legacy_home": &home_id,
+        "native_owners": {},
+        "prefer_node_inbox": false,
+    });
+    write_private_cluster_file(&owner, grants_name, &serde_json::to_vec(&original).unwrap());
+
+    let run = |action: &str, target: &str| {
+        owner
+            .command()
+            .args(["cluster", "inbox", action, target])
+            .output()
+            .unwrap()
+    };
+    let persisted =
+        || -> Value { serde_json::from_slice(&fs::read(&grants_file).unwrap()).unwrap() };
+    let granted = run("grant", &home_label);
+    assert!(granted.status.success(), "grant: {granted:?}");
+    assert!(!String::from_utf8_lossy(&granted.stdout).contains(INBOX_TEST_OWNER));
+    assert!(run("grant", &home_id).status.success());
+    let mut expected = original.clone();
+    expected["native_owners"][&home_id] = json!(INBOX_TEST_OWNER);
+    assert_eq!(persisted(), expected);
+    assert!(!run("grant", &owner_id).status.success());
+    assert_eq!(persisted(), expected);
+    assert_eq!(fs::read_to_string(mailbox_file).unwrap(), INBOX_TEST_OWNER);
+
+    let mut different = expected;
+    different["native_owners"][&home_id] = json!("01ARZ3NDEKTSV4RRFFQ69G5FAW");
+    write_private_cluster_file(
+        &owner,
+        grants_name,
+        &serde_json::to_vec(&different).unwrap(),
+    );
+    assert!(!run("grant", &home_id).status.success());
+    assert_eq!(persisted(), different);
+    assert!(run("revoke", &home_id).status.success());
+    assert_eq!(persisted(), original);
+    assert!(run("revoke", &home_id).status.success());
+    assert_eq!(persisted(), original);
+    fs::remove_file(&grants_file).unwrap();
+    assert!(run("revoke", &home_id).status.success());
+    assert!(!grants_file.exists());
+    assert!(run("grant", &home_id).status.success());
+    assert_eq!(
+        persisted(),
+        json!({"native_owners": {(&home_id): INBOX_TEST_OWNER}})
+    );
+}
+
 struct PairedInboxFixture {
     primary: Node,
     standby: Node,
@@ -4268,6 +4336,139 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         &gateway_id,
         &original,
     );
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // Keep one real thread across discovery, reply and revocation.
+fn native_desktop_discovers_existing_operator_history_without_local_configuration() {
+    use remuda::workspace::inbox::{
+        ConversationSources, Inbox, NativeInbox, PageMove, Reply, Request as Mail, Selection,
+    };
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let owner = Node::start("inbox-owner");
+    let desktop = Node::start("inbox-desktop");
+    let ungranted = Node::start("inbox-ungranted");
+    admit_nodes(&[&owner, &desktop, &ungranted]);
+    let listener = Listener::start(&owner);
+    for client in [&desktop, &ungranted] {
+        point_client_at(client, &owner, &listener);
+    }
+    let (paired, _) = redeem_browser_invite(&owner, listener.address, "--owner");
+    install_butler_mod(&owner, &repo);
+    eval_node(&owner, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+    let local_inbox =
+        |node: &Node| NativeInbox::new(&remuda::daemon::socket_path_in(&node.runtime, &node.name));
+    let instance = local_rows(&remuda::daemon::socket_path_in(&owner.runtime, &owner.name))
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let destination = owner.fingerprint();
+    let selection = Selection {
+        peer: Some(destination.clone()),
+        name: "butler".into(),
+        instance,
+    };
+    let tablet = remuda::workspace::inbox::PairedInbox(paired);
+    let created = tablet
+        .request(InboxOp::Send {
+            session: selection.name.clone(),
+            instance_id: selection.instance.clone(),
+            node: None,
+            text: "Existing conversation from tablet".into(),
+            subject: None,
+        })
+        .unwrap();
+    let Response::Value(created) = created else {
+        panic!("tablet could not post the original message: {created:?}");
+    };
+    let message = serde_json::from_str::<serde_json::Value>(&created).unwrap();
+    let message_id = message["message_id"].as_str().unwrap();
+    let native = local_inbox(&desktop);
+    let other = local_inbox(&ungranted);
+    let is_denied = |inbox: &NativeInbox| {
+        matches!(ConversationSources::discover(inbox, &selection),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    assert!(
+        is_denied(&native),
+        "an ungranted selection must report the remote denial"
+    );
+    assert!(is_denied(&other));
+    let change_grant = |verb: &str| {
+        let result = owner
+            .command()
+            .args(["cluster", "inbox", verb, &desktop.fingerprint()])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    change_grant("grant");
+    let sources = ConversationSources::discover(&native, &selection)
+        .unwrap()
+        .unwrap();
+    let source = sources.new_thread_source().unwrap();
+    assert_eq!(source.destination(), destination);
+    let request = Mail::Page(None, PageMove::Current);
+    let Reply::Page(history) = request
+        .read_at(&native, source, Some(&selection))
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("desktop could not read owner history");
+    };
+    assert!(history
+        .messages
+        .iter()
+        .any(|row| row.message_id == message_id));
+    let follow_up = Mail::Send {
+        text: "Continue from the native desktop".into(),
+        reply_to: Some(message_id.to_owned()),
+        subject: None,
+    }
+    .scoped(source.clone(), Some(&selection))
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let Reply::Sent {
+        message_id: follow_up_id,
+        ..
+    } = follow_up
+        .execute(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("desktop could not continue the same conversation");
+    };
+    let tablet_history = tablet
+        .request(InboxOp::List {
+            session: selection.name.clone(),
+            instance_id: selection.instance.clone(),
+            node: None,
+            after_seq: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(tablet_history, Response::Value(contents) if contents.contains(&follow_up_id))
+    );
+
+    assert!(!desktop
+        .state
+        .join("remuda/cluster/operator-inbox.json")
+        .exists());
+    assert!(is_denied(&other));
+
+    change_grant("revoke");
+    assert!(request.read_at(&native, source, Some(&selection)).is_err());
+    assert!(is_denied(&native));
+    assert!(matches!(
+        tablet.request(InboxOp::Archive {
+            after_seq: None,
+            member_id: None,
+            thread_id: None
+        }),
+        Ok(Response::Value(_))
+    ));
 }
 
 #[test]

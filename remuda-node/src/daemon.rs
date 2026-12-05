@@ -2679,16 +2679,34 @@ fn handle_request(
             let response = operation().unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &response)
         }
-        Request::LocalOperatorInboxRoutes => {
+        request @ (Request::LocalOperatorInboxRoutes
+        | Request::LocalOperatorInboxRoutesFor { .. }) => {
             let caller = caller_context(&stream, registry, accepted);
             let response = if matches!(caller.kind, crate::script::image::CallerKind::Outside) {
-                crate::cluster::operator::inbox::native_routes()
+                use crate::cluster::operator::inbox;
+                let routes = match request {
+                    Request::LocalOperatorInboxRoutesFor { destination } => {
+                        inbox::native_routes_for(&destination)
+                    }
+                    _ => inbox::native_routes(),
+                };
+                routes
                     .and_then(|routes| {
                         serde_json::to_string(&routes).map_err(std::io::Error::other)
                     })
                     .map_or_else(|error| Response::error(error.to_string()), Response::Value)
             } else {
                 Response::error("workspace inbox requires the local operator")
+            };
+            reply(&stream, &response)
+        }
+        Request::LocalOperatorInboxGrant { node, allow } => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = if matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+                crate::cluster::operator::inbox::set_native_owner(&node, allow)
+                    .map_or_else(|error| Response::error(error.to_string()), |_| Response::Ok)
+            } else {
+                Response::error("workspace inbox grants require the local operator")
             };
             reply(&stream, &response)
         }

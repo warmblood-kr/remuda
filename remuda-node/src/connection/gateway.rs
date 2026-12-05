@@ -2,6 +2,9 @@
 
 use crate::connection::ipc::TryClone as _;
 use interprocess::local_socket::traits::ListenerExt as _;
+use remuda_core::protocol::Request::{
+    LocalOperatorInboxRoutes as InboxRoutes, LocalOperatorInboxRoutesFor as InboxRoutesFor,
+};
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::input::validate_batch;
 use serde::{Deserialize, Serialize};
@@ -778,7 +781,8 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::Eval { .. } => Err(refusal("Eval")),
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
-        Request::LocalOperatorInboxRoutes => Err(refusal("LocalOperatorInboxRoutes")),
+        InboxRoutes | InboxRoutesFor { .. } => Err(refusal("LocalOperatorInboxRoutes")),
+        Request::LocalOperatorInboxGrant { .. } => Err(refusal("LocalOperatorInboxGrant")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),
         Request::SecretAnswer { .. } => Err(refusal("SecretAnswer")),
@@ -1076,6 +1080,11 @@ mod tests {
                 message_id: "example".into(),
             }
         ))
+        .is_err());
+        assert!(authorize(&Request::LocalOperatorInboxGrant {
+            node: "example".into(),
+            allow: true,
+        })
         .is_err());
         assert!(authorize(&Request::Send {
             name: "dev".into(),

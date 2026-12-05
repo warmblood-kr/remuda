@@ -216,6 +216,14 @@ pub enum Request {
     },
     /// Discover the local operator's provisioned destinations.
     LocalOperatorInboxRoutes,
+    LocalOperatorInboxRoutesFor {
+        destination: String,
+    },
+    /// Change a peer's access to this node's operator inbox from local IPC.
+    LocalOperatorInboxGrant {
+        node: String,
+        allow: bool,
+    },
     WorkspaceDocument(WorkspaceDocumentOp),
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {
