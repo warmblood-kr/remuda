@@ -8174,6 +8174,81 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
 }
 
 #[test]
+fn workspace_delivers_an_independent_document_to_a_capable_window() {
+    use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
+
+    let node = Node::start_with_binary_env_named(
+        "workspace",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    let socket = remuda::daemon::socket_path_in(&node.runtime, "default");
+    let send = |operation| {
+        let response =
+            remuda::connection::local::request(&socket, &Request::WorkspaceDocument(operation))
+                .unwrap();
+        let Response::Value(reply) = response else {
+            panic!("{response:?}");
+        };
+        serde_json::from_str::<Reply>(&reply).unwrap()
+    };
+    let poll = |instance: &str, known| {
+        send(WorkspaceDocumentOp::Poll {
+            instance: instance.into(),
+            known,
+        })
+    };
+    let publish = |id: &str| {
+        node.start_named_session(
+            &format!("writer-{id}"),
+            &format!(
+                "'{}' browser open-document --session {id} remuda:///notes/{id}.md",
+                node.binary.display()
+            ),
+        );
+    };
+    let receive = |instance: &str, known, expected: &str| {
+        let mut received = None;
+        assert!(wait_for_marker(
+            || {
+                if let Reply::Event(event) = poll(instance, known.clone()) {
+                    received = event;
+                }
+                received
+                    .as_ref()
+                    .is_some_and(|request| request.id == expected)
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        received.unwrap()
+    };
+    let finish = |instance: &str, request| {
+        send(WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request,
+            outcome: Outcome::Displayed,
+        })
+    };
+
+    assert!(matches!(poll("modern", Vec::new()), Reply::Event(None)));
+    assert!(matches!(poll("legacy", Vec::new()), Reply::Event(None)));
+    publish("a");
+    let a = receive("modern", Vec::new(), "a");
+    publish("b");
+    let b = receive("modern", vec![a.key()], "b");
+    assert!(matches!(finish("modern", b.clone()), Reply::Accepted));
+    assert!(matches!(finish("modern", b.clone()), Reply::Accepted));
+    assert!(matches!(finish("legacy", b.clone()), Reply::Denied));
+    assert_eq!(receive("legacy", Vec::new(), "a"), a);
+    assert!(matches!(finish("legacy", a.clone()), Reply::Accepted));
+    assert_eq!(receive("legacy", Vec::new(), "b"), b);
+    assert!(matches!(finish("legacy", b), Reply::Accepted));
+    assert!(matches!(finish("modern", a), Reply::Accepted));
+}
+
+#[test]
 fn lua_resolves_only_a_live_session_at_the_admitted_peer() {
     let operator = Node::start("team-operator");
     let peer = Node::start("team-peer");

@@ -2605,6 +2605,14 @@ impl DocumentSource for DocumentAccess {
     type Document = Document;
 
     fn poll(&self, instance: &str) -> std::io::Result<Option<DocumentRequest>> {
+        self.poll_excluding(instance, &[])
+    }
+
+    fn poll_excluding(
+        &self,
+        instance: &str,
+        in_flight: &[DocumentRequest],
+    ) -> std::io::Result<Option<DocumentRequest>> {
         match &self.client {
             Some(client) => client
                 .send(&Operation::Poll {
@@ -2612,7 +2620,7 @@ impl DocumentSource for DocumentAccess {
                 })
                 .map(Reply::into_polled_document)
                 .map_err(std::io::Error::other),
-            None => wire::poll(instance, |operation| {
+            None => wire::poll_excluding(instance, in_flight, |operation| {
                 self.connection.workspace_request(operation)
             }),
         }
