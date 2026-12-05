@@ -12,61 +12,128 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Receipt = (DocumentRequest, Outcome);
 
-const MAX_PENDING_RECEIPTS: usize = 16;
+const MAX_IN_FLIGHT: usize = 2;
+const MAX_RECENT_REQUESTS: usize = 16;
 
-struct Dispatched {
+struct DocumentJob<D> {
     request: DocumentRequest,
     deadline: Instant,
+    state: DocumentState<D>,
 }
 
-#[derive(Default)]
-struct ReceiptRetries {
-    pending: VecDeque<(Receipt, Instant)>,
+enum DocumentState<D> {
+    Reading(mpsc::Receiver<Result<D, Outcome>>),
+    Ready(D),
+    Presenting,
+    Receipt(Outcome),
 }
 
-impl ReceiptRetries {
-    fn can_dispatch(&self) -> bool {
-        self.pending.len() < MAX_PENDING_RECEIPTS
-    }
+enum Progress {
+    Active,
+    Retired,
+    Closed,
+}
 
-    fn record(&mut self, dispatched: &Dispatched, outcome: Outcome) {
-        if self
-            .pending
-            .iter()
-            .any(|((request, _), _)| *request == dispatched.request)
+impl<D: Send + 'static> DocumentJob<D> {
+    fn start(source: &impl DocumentSource<Document = D>, request: DocumentRequest) -> Self {
+        let (loaded, response) = mpsc::sync_channel(1);
+        let reader = source.clone();
+        let to_read = request.clone();
+        let state = if std::thread::Builder::new()
+            .spawn(move || {
+                let _ = loaded.send(reader.read(to_read));
+            })
+            .is_ok()
         {
-            return;
+            DocumentState::Reading(response)
+        } else {
+            DocumentState::Receipt(Outcome::ReadFailed)
+        };
+        Self {
+            request,
+            deadline: Instant::now() + DELIVERY_TTL,
+            state,
         }
-        self.pending
-            .push_back(((dispatched.request.clone(), outcome), dispatched.deadline));
     }
 
-    fn send_next(&mut self, source: &impl DocumentSource, instance: &str) {
-        let now = Instant::now();
-        self.pending.retain(|(_, deadline)| now < *deadline);
-        let Some((receipt, deadline)) = self.pending.pop_front() else {
-            return;
-        };
-        let id = &receipt.0.id;
-        trace_request(id, format_args!("sending receipt {:?}", receipt.1));
-        let result = source.finish(instance, receipt.clone());
-        trace_request(
-            id,
-            format_args!(
-                "receipt {:?}",
-                result.as_ref().map_err(|error| error.kind())
-            ),
-        );
-        if result.is_err_and(|error| {
-            !matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied
-                    | io::ErrorKind::InvalidData
-                    | io::ErrorKind::InvalidInput
-            )
-        }) {
-            self.pending.push_back((receipt, deadline));
+    fn advance(&mut self, documents: &mpsc::SyncSender<D>, now: Instant) -> Progress {
+        if let DocumentState::Reading(response) = &self.state {
+            let result = match response.try_recv() {
+                Ok(result) => result,
+                // A blocked reader still owns this slot until it returns.
+                Err(mpsc::TryRecvError::Empty) => return Progress::Active,
+                Err(mpsc::TryRecvError::Disconnected) => Err(Outcome::ReadFailed),
+            };
+            trace_request(
+                &self.request.id,
+                format_args!("read {:?}", result.as_ref().map(|_| ())),
+            );
+            self.state = match result {
+                Ok(document) => DocumentState::Ready(document),
+                Err(outcome) => DocumentState::Receipt(outcome),
+            };
         }
+        if now >= self.deadline {
+            return Progress::Retired;
+        }
+        match std::mem::replace(&mut self.state, DocumentState::Presenting) {
+            DocumentState::Ready(document) => match documents.try_send(document) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(document)) => {
+                    self.state = DocumentState::Ready(document);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return Progress::Closed,
+            },
+            other => self.state = other,
+        };
+        Progress::Active
+    }
+}
+
+fn remember(recent: &mut VecDeque<DocumentRequest>, request: DocumentRequest) {
+    if recent.len() == MAX_RECENT_REQUESTS {
+        recent.pop_front();
+    }
+    recent.push_back(request);
+}
+
+fn finish_next<S: DocumentSource>(
+    jobs: &mut VecDeque<DocumentJob<S::Document>>,
+    recent: &mut VecDeque<DocumentRequest>,
+    source: &S,
+    instance: &str,
+) {
+    let Some((index, outcome)) = jobs
+        .iter()
+        .enumerate()
+        .find_map(|(index, job)| match job.state {
+            DocumentState::Receipt(outcome) => Some((index, outcome)),
+            _ => None,
+        })
+    else {
+        return;
+    };
+    let job = jobs.remove(index).expect("the selected job still exists");
+    trace_request(&job.request.id, format_args!("sending receipt {outcome:?}"));
+    let result = source.finish(instance, (job.request.clone(), outcome));
+    trace_request(
+        &job.request.id,
+        format_args!(
+            "receipt {:?}",
+            result.as_ref().map_err(|error| error.kind())
+        ),
+    );
+    if result.is_err_and(|error| {
+        !matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied
+                | io::ErrorKind::InvalidData
+                | io::ErrorKind::InvalidInput
+        )
+    }) {
+        jobs.push_back(job);
+    } else {
+        remember(recent, job.request);
     }
 }
 
@@ -85,6 +152,13 @@ pub trait DocumentSource: Clone + Send + 'static {
     type Document: Send + 'static;
 
     fn poll(&self, instance: &str) -> io::Result<Option<DocumentRequest>>;
+    fn poll_excluding(
+        &self,
+        instance: &str,
+        _in_flight: &[DocumentRequest],
+    ) -> io::Result<Option<DocumentRequest>> {
+        self.poll(instance)
+    }
     fn finish(&self, instance: &str, receipt: Receipt) -> io::Result<()>;
     fn read(&self, request: DocumentRequest) -> Result<Self::Document, Outcome>;
 
@@ -198,74 +272,55 @@ fn serve<S: DocumentSource>(
     poll_cadence: PollCadence,
     instance: &str,
 ) {
-    let (load, requests) = mpsc::sync_channel::<DocumentRequest>(1);
-    let (loaded, documents_loaded) = mpsc::sync_channel(1);
-    let reader = source.clone();
-    std::thread::spawn(move || {
-        while let Ok(request) = requests.recv() {
-            let result = reader.read(request.clone());
-            if loaded.send((request, result)).is_err() {
-                break;
-            }
-        }
-    });
-    let mut current: Option<Dispatched> = None;
-    let mut receipts = ReceiptRetries::default();
+    let mut jobs = VecDeque::<DocumentJob<S::Document>>::new();
+    let mut recent = VecDeque::new();
     loop {
         match results.try_recv() {
             Ok((request, outcome)) => {
-                if let Some(current) = current
-                    .as_ref()
-                    .filter(|current| current.request == request)
-                {
-                    receipts.record(current, outcome);
+                if let Some(job) = jobs.iter_mut().find(|job| {
+                    job.request == request && matches!(job.state, DocumentState::Presenting)
+                }) {
+                    job.state = DocumentState::Receipt(outcome);
                 }
             }
             Err(mpsc::TryRecvError::Disconnected) => return,
-            _ => {}
+            Err(mpsc::TryRecvError::Empty) => {}
         }
-        let result = source.poll(instance);
+
+        let now = Instant::now();
+        let mut closed = false;
+        jobs.retain_mut(|job| match job.advance(&documents, now) {
+            Progress::Active => true,
+            Progress::Retired => {
+                remember(&mut recent, job.request.clone());
+                false
+            }
+            Progress::Closed => {
+                closed = true;
+                false
+            }
+        });
+        if closed {
+            return;
+        }
+        finish_next(&mut jobs, &mut recent, &source, instance);
+
+        let in_flight: Vec<_> = jobs.iter().map(|job| job.request.clone()).collect();
+        let has_room = jobs.len() < MAX_IN_FLIGHT;
+        let result = if has_room {
+            source.poll_excluding(instance, &in_flight)
+        } else {
+            // Keep the window lease while both presentation slots are occupied.
+            source.poll(instance)
+        };
         let poll_failed = result.is_err();
-        if let Some(request) = result.unwrap_or_default().filter(|request| {
-            receipts.can_dispatch()
-                && current
-                    .as_ref()
-                    .is_none_or(|current| &current.request != request)
-        }) {
+        if let Some(request) = result
+            .unwrap_or_default()
+            .filter(|request| has_room && !in_flight.contains(request) && !recent.contains(request))
+        {
             trace_request(&request.id, format_args!("dispatched via {poll_cadence:?}"));
-            let dispatched = Dispatched {
-                request,
-                deadline: Instant::now() + DELIVERY_TTL,
-            };
-            if load.try_send(dispatched.request.clone()).is_err() {
-                receipts.record(&dispatched, Outcome::ReadFailed);
-            }
-            current = Some(dispatched);
+            jobs.push_back(DocumentJob::start(&source, request));
         }
-        while let Ok((request, result)) = documents_loaded.try_recv() {
-            let Some(current) = current
-                .as_ref()
-                .filter(|current| current.request == request)
-            else {
-                continue;
-            };
-            trace_request(
-                &request.id,
-                format_args!("read {:?}", result.as_ref().map(|_| ())),
-            );
-            let failure = match result {
-                Ok(document) => match documents.try_send(document) {
-                    Ok(()) => None,
-                    Err(mpsc::TrySendError::Disconnected(_)) => return,
-                    Err(mpsc::TrySendError::Full(_)) => Some(Outcome::ReadFailed),
-                },
-                Err(error) => Some(error),
-            };
-            if let Some(outcome) = failure {
-                receipts.record(current, outcome);
-            }
-        }
-        receipts.send_next(&source, instance);
         std::thread::sleep(poll_cadence.interval(poll_failed));
     }
 }
@@ -274,7 +329,7 @@ fn serve<S: DocumentSource>(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     #[derive(Clone)]
     struct CommittedReceipt {
@@ -339,6 +394,120 @@ mod tests {
             .expect("an empty poll must not prevent retrying the committed receipt");
         assert_eq!(retry, first, "retry keeps the exact request and window");
         assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            rendered.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[derive(Clone)]
+    struct IndependentDocuments {
+        events: [DocumentRequest; 2],
+        released: Arc<Mutex<mpsc::Receiver<()>>>,
+        reads: mpsc::Sender<String>,
+        probes: mpsc::Sender<()>,
+        finished: Arc<Mutex<Vec<Receipt>>>,
+        receipts: mpsc::Sender<(String, Receipt)>,
+    }
+
+    impl DocumentSource for IndependentDocuments {
+        type Document = DocumentRequest;
+
+        fn poll(&self, instance: &str) -> io::Result<Option<DocumentRequest>> {
+            self.poll_excluding(instance, &[])
+        }
+
+        fn poll_excluding(
+            &self,
+            _instance: &str,
+            in_flight: &[DocumentRequest],
+        ) -> io::Result<Option<DocumentRequest>> {
+            let _ = self.probes.send(());
+            let finished = self.finished.lock().unwrap();
+            Ok(self
+                .events
+                .iter()
+                .find(|event| {
+                    !in_flight.contains(event)
+                        && !finished.iter().any(|(finished, _)| finished == *event)
+                })
+                .cloned())
+        }
+
+        fn finish(&self, instance: &str, receipt: Receipt) -> io::Result<()> {
+            self.finished.lock().unwrap().push(receipt.clone());
+            self.receipts.send((instance.into(), receipt)).unwrap();
+            Ok(())
+        }
+
+        fn read(&self, request: DocumentRequest) -> Result<Self::Document, Outcome> {
+            self.reads.send(request.id.clone()).unwrap();
+            if request == self.events[0] && self.released.lock().unwrap().recv().is_err() {
+                return Err(Outcome::ReadFailed);
+            }
+            Ok(request)
+        }
+    }
+
+    fn event(id: &str) -> DocumentRequest {
+        DocumentRequest {
+            id: id.into(),
+            uri: format!("remuda:///{id}.md"),
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn independent_reads_wait_for_render_capacity_and_confirm_their_own_receipts() {
+        let (release, released) = mpsc::channel();
+        let (reads, started) = mpsc::channel();
+        let (probes, polled) = mpsc::channel();
+        let (receipts, finished) = mpsc::channel();
+        let (documents, rendered) = mpsc::sync_channel(1);
+        let (results, reported) = mpsc::channel();
+        let (first, second, existing) = (event("held"), event("ready"), event("existing"));
+        documents.send(existing.clone()).unwrap();
+        subscribe(
+            IndependentDocuments {
+                events: [first.clone(), second.clone()],
+                released: Arc::new(Mutex::new(released)),
+                reads,
+                probes,
+                finished: Arc::new(Mutex::new(Vec::new())),
+                receipts,
+            },
+            documents,
+            reported,
+        );
+
+        let timeout = Duration::from_secs(4);
+        assert_eq!(started.recv_timeout(timeout).unwrap(), first.id);
+        assert_eq!(
+            started.recv_timeout(timeout).expect("B starts with A held"),
+            second.id
+        );
+        // Leave the render queue occupied while the subscription advances.
+        while polled.try_recv().is_ok() {}
+        polled.recv_timeout(timeout).unwrap();
+        polled.recv_timeout(timeout).unwrap();
+        assert!(matches!(
+            finished.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(rendered.recv_timeout(timeout).unwrap(), existing);
+        assert_eq!(rendered.recv_timeout(timeout).unwrap(), second);
+        results.send((second.clone(), Outcome::Displayed)).unwrap();
+        let (window, b_receipt) = finished.recv_timeout(timeout).unwrap();
+        assert_eq!(b_receipt, (second, Outcome::Displayed));
+
+        release.send(()).unwrap();
+        assert_eq!(rendered.recv_timeout(timeout).unwrap(), first);
+        results.send((first.clone(), Outcome::Displayed)).unwrap();
+        assert_eq!(
+            finished.recv_timeout(timeout).unwrap(),
+            (window, (first, Outcome::Displayed))
+        );
+        assert!(matches!(started.try_recv(), Err(mpsc::TryRecvError::Empty)));
         assert!(matches!(
             rendered.try_recv(),
             Err(mpsc::TryRecvError::Empty)
