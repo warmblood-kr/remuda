@@ -963,6 +963,13 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
             .opened
             .is_some()
     });
+    for width in [402., 1100.] {
+        cx.simulate_resize(gpui::size(px(width), px(700.)));
+        let forward = cx.debug_bounds("conversation-forward").unwrap();
+        assert_eq!(forward.size, gpui::size(px(40.), px(40.)));
+        assert!(cx.debug_bounds("conversation-reply").is_none());
+        assert!(cx.debug_bounds("conversation-reply-all").is_none());
+    }
     click(cx, "conversation-forward");
     click(cx, "group-recipient-0-To");
     click(cx, "conversation-send");
@@ -1141,12 +1148,15 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             .any(|message| message.text == answer)
     });
     let reply = view.read_with(cx, |gui, _| {
-        state(gui)
-            .timeline
-            .page
-            .as_ref()
-            .unwrap()
-            .messages
+        let page = state(gui).timeline.page.as_ref().unwrap();
+        let topic = page
+            .topics
+            .iter()
+            .find(|topic| topic.thread_id == original)
+            .unwrap();
+        assert_eq!(topic.reply_count, 1);
+        assert_eq!(topic.root.as_ref().unwrap().text, "실제 결재 요청");
+        page.messages
             .iter()
             .find(|message| message.text == answer)
             .unwrap()
@@ -1937,14 +1947,25 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                     thread_id: None,
                     after_seq: None,
                     ..
-                } => json!({"messages":[message("recent", "recent", "Recent topic")],
+                } => json!({"messages":[message("recent-reply", "recent", "Most recent reply")],
+                           "topics":[{
+                               "thread_id":"recent",
+                               "root":message("recent", "recent", "Original message\n\n**Second paragraph**"),
+                               "reply_count":12,
+                               "last_reply_at":"2026-12-04T13:30:00Z"
+                           }],
                            "previous_before_seq":20, "newest_seq":20}),
                 InboxOp::History {
                     thread_id: Some(thread),
                     after_seq: None,
                     ..
                 } => {
-                    json!({"messages":[message("recent", thread, "Recent topic")], "newest_seq":20})
+                    let mut original = message("recent", thread, "Recent topic");
+                    original["recipients"] = json!([
+                        {"role":"to", "address":{"alias":"operator","kind":"operator"}},
+                        {"role":"cc", "address":{"alias":"reviewer","kind":"agent"}}
+                    ]);
+                    json!({"messages":[original], "newest_seq":20})
                 }
                 InboxOp::History {
                     thread_id: Some(thread),
@@ -1991,16 +2012,39 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             .is_some_and(|page| page.messages.len() == 2)
     });
     view.read_with(cx, |gui, _| {
-        let messages = &state(gui).timeline.page.as_ref().unwrap().messages;
-        assert_eq!(messages[0].message_id, "earlier");
-        assert_eq!(messages[1].message_id, "recent");
+        let page = state(gui).timeline.page.as_ref().unwrap();
+        assert_eq!(page.messages[0].message_id, "earlier");
+        assert_eq!(page.messages[1].message_id, "recent-reply");
+        let summary = &page.topics[0];
+        assert_eq!(
+            summary.root.as_ref().unwrap().text,
+            "Original message\n\n**Second paragraph**"
+        );
+        assert_eq!(summary.reply_count, 12);
     });
     assert!(cx.debug_bounds("conversation-older").is_none());
+    let replies = cx.debug_bounds("topic-recent-replies").unwrap();
+    let root = cx.debug_bounds("conversation-markdown-body").unwrap();
+    assert!(root.bottom() <= replies.top());
+    assert!(cx.debug_bounds("conversation-last-reply").is_some());
     click(cx, "topic-recent");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.thread_id.as_deref() == Some("recent")
             && state(gui).timeline.page.is_some()
     });
+    for width in [402., 1100.] {
+        cx.simulate_resize(gpui::size(px(width), px(600.)));
+        for action in [
+            "thread-reply-recent",
+            "conversation-forward",
+            "conversation-reply-all",
+        ] {
+            let button = cx
+                .debug_bounds(action)
+                .unwrap_or_else(|| panic!("missing {action}"));
+            assert_eq!(button.size, gpui::size(px(40.), px(40.)));
+        }
+    }
     set_draft(&view, cx, "In this thread");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {

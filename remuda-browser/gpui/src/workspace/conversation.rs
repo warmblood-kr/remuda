@@ -630,6 +630,7 @@ impl Timeline {
         let mut changed = self.page.is_none();
         let page = self.page.get_or_insert_with(|| Page {
             messages: Vec::new(),
+            topics: Vec::new(),
             next_after_seq: None,
             previous_before_seq: None,
             newest_seq: None,
@@ -637,9 +638,21 @@ impl Timeline {
         if self.sources.is_some() {
             // A provisional read before discovery can only identify the
             // default mailbox. Replace those rows with scoped results.
-            let prior_len = page.messages.len();
+            let prior_len = (page.messages.len(), page.topics.len());
             page.messages.retain(|message| message.source.is_some());
-            changed |= page.messages.len() != prior_len;
+            page.topics.retain(|topic| topic.source.is_some());
+            changed |= prior_len != (page.messages.len(), page.topics.len());
+        }
+        for topic in batch.topics {
+            if let Some(current) = page.topics.iter_mut().find(|current| {
+                current.thread_id == topic.thread_id && current.source == topic.source
+            }) {
+                changed |= *current != topic;
+                *current = topic;
+            } else {
+                page.topics.push(topic);
+                changed = true;
+            }
         }
         let mut known: HashMap<_, _> = page
             .messages
@@ -1170,7 +1183,14 @@ impl LocalGui {
                     })
                     .when(
                         !in_thread && state.timeline.opened.is_none() && !archive,
-                        |pane| pane.child(presentation::topic_list(state, busy || !current, cx)),
+                        |pane| {
+                            pane.child(presentation::topic_list(
+                                state,
+                                busy || !current,
+                                self.documents.as_ref().map(gpui::Entity::downgrade),
+                                cx,
+                            ))
+                        },
                     )
                     .when(
                         !in_thread && (state.timeline.opened.is_some() || archive),
@@ -1600,30 +1620,6 @@ fn conversation_messages(
                                             cx,
                                         )
                                     })),
-                            )
-                            .when_some(
-                                opened.filter(|message| can_reply && message.can_reply()),
-                                |header, message| {
-                                    let message = message.clone();
-                                    header.child(
-                                        action_button("conversation-reply", "Reply", false)
-                                            .disabled(disabled)
-                                            .on_click(cx.listener(move |gui, _, window, cx| {
-                                                if let Some(state) =
-                                                    gui.selection.as_ref().and_then(|key| {
-                                                        gui.conversation.drafts.get_mut(key)
-                                                    })
-                                                {
-                                                    state.reply_to = Some(message.clone());
-                                                    state.editor.update(cx, |editor, cx| {
-                                                        editor.focus(window, cx)
-                                                    });
-                                                    gui.platform.request_keyboard(window);
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                },
                             ),
                     )
                     .when_some(opened, |row, message| {
@@ -1645,7 +1641,9 @@ fn conversation_messages(
                         })
                         .child(group::message_actions(
                             message,
-                            disabled || state.unconfirmed,
+                            can_reply.then_some("conversation-reply".into()),
+                            disabled,
+                            state.unconfirmed,
                             cx,
                         ))
                         .child(message_body::MessageBody {
@@ -1655,7 +1653,6 @@ fn conversation_messages(
                                 message.message_id
                             ),
                             text: message.text.clone(),
-                            outbound: false,
                             reader: reader.clone(),
                         })
                     })
