@@ -2886,7 +2886,16 @@ fn decode_document(
 ) -> Result<Document, String> {
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
-    let decoded = browser_media::decode(path, &bytes);
+    let decoded = browser_media::decode(path, &bytes).or_else(|error| {
+        if path.split('/').next() == Some(remuda_core::drive::ATTACHMENT_DIRECTORY) {
+            Ok(browser_media::unavailable_reader(
+                path,
+                "Use Download to save this attachment.".into(),
+            ))
+        } else {
+            Err(error)
+        }
+    });
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let (media, reader_available) = match decoded {
         Ok(media) => (media, true),
@@ -3344,6 +3353,15 @@ mod tests {
             request,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn binary_conversation_attachment_keeps_the_original_for_download() {
+        let bytes = vec![0xff, 0xfe, 0xfd, 0x00];
+        let hash = remuda::drive::store::sha256_hex(&bytes);
+        let uri = format!("remuda:///conversation-attachments/{hash}/artifact.bin");
+        let document = read(|_| Ok(bytes.clone()), uri, None).unwrap();
+        assert_eq!(document.original.as_ref(), bytes);
     }
 
     #[test]

@@ -98,6 +98,81 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
 }
 
 #[gpui::test]
+fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAppContext) {
+    struct AttachmentInbox(Fixture);
+    impl Inbox for AttachmentInbox {
+        fn supports(&self, selection: &Selection) -> bool {
+            self.0.supports(selection)
+        }
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            self.0.request(request)
+        }
+        fn supports_attachments(&self) -> bool {
+            true
+        }
+        fn store_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+            assert_eq!(name, "clipboard-image.png");
+            assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfixture");
+            Ok("remuda:///conversation-attachments/hash/clipboard-image.png".into())
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "worker".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(AttachmentInbox(Fixture {
+            requests: requests.clone(),
+            message: json!({
+                "message_id": "topic", "thread_id": "topic", "from": {"alias":"worker"},
+                "created_at": "2026-12-04T12:00:00Z", "subject": "Topic", "text": "History",
+                "is_read": true
+            }),
+        }));
+        gui.select_conversation(true, window, cx);
+        gui
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.checked_routes && !gui.conversation.pending
+    });
+    set_draft(&view, cx, "Here is the screenshot");
+    view.update_in(cx, |gui, window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            b"\x89PNG\r\n\x1a\nfixture".to_vec(),
+        )));
+        state(gui)
+            .editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+        window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).attachments.len() == 1 && !gui.conversation.pending
+    });
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).attachments.is_empty() && !gui.conversation.pending
+    });
+    assert!(requests.lock().unwrap().iter().any(|request| matches!(
+        request,
+        InboxOp::Send { text, .. }
+            if text == "Here is the screenshot\n\n![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>)"
+    )));
+}
+
+#[gpui::test]
 fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback(
     cx: &mut TestAppContext,
 ) {

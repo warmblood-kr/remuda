@@ -1,6 +1,7 @@
 //! The conversation view of the current workspace selection.
 
 pub(super) use remuda::workspace::inbox;
+mod attachments;
 mod group;
 mod history;
 mod presentation;
@@ -78,6 +79,8 @@ struct Conversation {
     notice: Option<String>,
     unconfirmed: bool,
     pending_write: Option<ScopedRequest>,
+    attachments: Vec<attachments::Attachment>,
+    attachment_pending: bool,
 }
 
 struct Timeline {
@@ -309,6 +312,8 @@ impl Conversation {
             notice: None,
             unconfirmed: false,
             pending_write: None,
+            attachments: Vec::new(),
+            attachment_pending: false,
         }
     }
 
@@ -412,10 +417,12 @@ impl Conversation {
                 self.unconfirmed = false;
                 if let Some(text) = request.sent_text() {
                     self.editor.update(cx, |editor, cx| {
-                        if editor.value().as_ref() == text
+                        if attachments::message_text(editor.value().as_ref(), &self.attachments)
+                            == text
                             && editor.marked_text_range(window, cx).is_none()
                         {
                             editor.set_value("", window, cx);
+                            self.attachments.clear();
                         }
                     });
                 }
@@ -906,8 +913,10 @@ impl LocalGui {
         let Some(state) = self.conversation_state_mut() else {
             return;
         };
-        let text = state.editor.read(cx).value().to_string();
+        let text =
+            attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
+            || state.attachment_pending
             || text.len() > 64 * 1024
             || state.editor.update(cx, |editor, cx| {
                 editor.marked_text_range(window, cx).is_some()
@@ -1235,6 +1244,7 @@ impl LocalGui {
             .text()
             .chars()
             .any(|c| !c.is_whitespace())
+            || !state.attachments.is_empty()
             || group.is_some_and(group::Composition::allows_empty_body);
         let send = if let Some(group) = group {
             action_button("conversation-send", group.button_label(), true)
@@ -1271,6 +1281,7 @@ impl LocalGui {
                 !may_send
                     || disabled
                     || state.unconfirmed
+                    || state.attachment_pending
                     || group.is_some_and(|group| !group.has_targets()),
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
@@ -1298,12 +1309,21 @@ impl LocalGui {
                         .child(format!("To · {title}")),
                 )
             })
+            .when(!state.attachments.is_empty(), |composer| {
+                composer.child(self.conversation_attachments(state, cx))
+            })
             .child(
                 div()
                     .flex()
                     .items_end()
                     .gap_2()
                     .min_w_0()
+                    .when(self.conversation.can_attach_files(), |row| {
+                        row.child(self.conversation_attachment_button(
+                            disabled || state.attachment_pending || state.unconfirmed,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .id("conversation-draft")
@@ -1320,6 +1340,13 @@ impl LocalGui {
                             .on_click(cx.listener(|gui, _, window, _| {
                                 gui.platform.request_keyboard(window);
                             }))
+                            .capture_action(cx.listener(
+                                |gui, _: &gpui_kit::base::input::Paste, window, cx| {
+                                    if gui.paste_conversation_image(window, cx) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .child(crate::widgets::editing::text_area(
                                 &state.editor,
                                 self.platform.mobile,

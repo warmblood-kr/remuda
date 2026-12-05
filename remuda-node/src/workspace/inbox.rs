@@ -20,6 +20,14 @@ pub trait Inbox: Send + Sync {
     /// Send an already scoped operation. Mailbox-wide queries have no live selection.
     fn request(&self, command: InboxOp) -> io::Result<Response>;
 
+    fn supports_attachments(&self) -> bool {
+        false
+    }
+
+    fn store_attachment(&self, _name: &str, _bytes: &[u8]) -> Result<String, String> {
+        Err("This connection cannot upload Drive attachments.".into())
+    }
+
     /// Provisioned destinations. A successful scoped read establishes whether
     /// the destination currently accepts the operator and has a loaded inbox.
     fn routes(&self) -> io::Result<InboxRoutes> {
@@ -71,6 +79,14 @@ impl NativeInbox {
 impl Inbox for NativeInbox {
     fn supports(&self, _: &Selection) -> bool {
         true
+    }
+
+    fn supports_attachments(&self) -> bool {
+        true
+    }
+
+    fn store_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        crate::drive::attachment::store(name, bytes)
     }
 
     fn request(&self, command: InboxOp) -> io::Result<Response> {
