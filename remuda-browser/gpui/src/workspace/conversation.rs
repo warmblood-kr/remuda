@@ -36,7 +36,8 @@ pub(super) struct WorkspaceConversation {
     drafts: HashMap<Selection, Conversation>,
     archive: Option<Conversation>,
     pub(super) archive_visible: bool,
-    pending: bool,
+    mail_pending: bool,
+    history_pending: bool,
     replies: (Sender<ResultPage>, Receiver<ResultPage>),
     pub(super) controls: Option<FocusHandle>,
 }
@@ -46,6 +47,7 @@ struct ResultPage {
     thread: Option<String>,
     source: Option<InboxSource>,
     result: ConversationReply,
+    started_at: Instant,
 }
 
 #[derive(Clone)]
@@ -84,6 +86,11 @@ struct Conversation {
     attachment_pending: bool,
 }
 
+struct SentMessage {
+    id: String,
+    acknowledged_at: Instant,
+}
+
 struct Timeline {
     thread_id: Option<String>,
     source: Option<InboxSource>,
@@ -98,7 +105,7 @@ struct Timeline {
     opened: Option<Message>,
     read_failure: Option<ReadFailure>,
     latest_pull: Option<Pixels>,
-    reveal_sent: Option<String>,
+    reveal_sent: Option<SentMessage>,
     next_refresh: Instant,
 }
 
@@ -110,7 +117,8 @@ impl WorkspaceConversation {
             drafts: HashMap::new(),
             archive: None,
             archive_visible: false,
-            pending: false,
+            mail_pending: false,
+            history_pending: false,
             replies: mpsc::channel(),
             controls: None,
         }
@@ -148,7 +156,11 @@ impl WorkspaceConversation {
     }
 
     fn dispatch(&mut self, selection: Option<&Selection>, request: ConversationRequest) {
-        if self.pending {
+        let pending = match &request {
+            ConversationRequest::History(_) => &mut self.history_pending,
+            _ => &mut self.mail_pending,
+        };
+        if *pending {
             return;
         }
         let Some(inbox) = self
@@ -159,7 +171,7 @@ impl WorkspaceConversation {
             return;
         };
         let inbox = inbox.clone();
-        self.pending = true;
+        *pending = true;
         let timeline = match selection {
             Some(selection) => self.drafts.get(selection),
             None => self.archive.as_ref(),
@@ -172,6 +184,7 @@ impl WorkspaceConversation {
             thread.is_none() && timeline.is_some_and(|timeline| !timeline.checked_routes);
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
+        let started_at = Instant::now();
         std::thread::spawn(move || {
             let result = match request {
                 ConversationRequest::Mail(request) => {
@@ -254,6 +267,7 @@ impl WorkspaceConversation {
                 thread,
                 source,
                 result,
+                started_at,
             });
         });
     }
@@ -264,34 +278,52 @@ impl WorkspaceConversation {
         visible: bool,
         window: &mut Window,
         cx: &mut App,
-    ) {
-        if let Ok(response) = self.replies.1.try_recv() {
-            self.pending = false;
+    ) -> bool {
+        let mut changed = false;
+        while let Ok(response) = self.replies.1.try_recv() {
+            let selected = response
+                .selection
+                .as_ref()
+                .map_or(self.archive_visible, |target| {
+                    !self.archive_visible && Some(target) == selection
+                });
+            match &response.result {
+                ConversationReply::Mail(..) => {
+                    self.mail_pending = false;
+                    changed |= visible;
+                }
+                ConversationReply::History(..) | ConversationReply::Sources(..) => {
+                    self.history_pending = false;
+                }
+            }
             let state = match &response.selection {
                 Some(selection) => self.drafts.get_mut(selection),
                 None => self.archive.as_mut(),
             };
             if let Some(conversation) = state {
-                conversation.complete(response, window, cx);
+                changed |= conversation.complete(response, window, cx) && visible && selected;
             }
         }
         if self.archive_visible && visible {
+            changed |= self.archive.is_none();
             let state = self
                 .archive
                 .get_or_insert_with(|| Conversation::new(window, cx));
             if let Some(request) = state.timeline.poll() {
                 self.dispatch(None, ConversationRequest::History(request));
             }
-            return;
+            return changed;
         }
         let Some(selection) = selection.filter(|_| visible) else {
-            return;
+            return changed;
         };
+        changed |= !self.drafts.contains_key(selection);
         self.ensure(selection, window, cx);
         let state = &self.drafts[selection];
         if let Some(request) = state.timeline.poll() {
             self.dispatch(Some(selection), ConversationRequest::History(request));
         }
+        changed
     }
 }
 
@@ -330,69 +362,90 @@ impl Conversation {
         true
     }
 
-    fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) {
+    fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) -> bool {
         let same_timeline = self.timeline.thread_id == response.thread
             && self.timeline.source.as_ref().map(InboxSource::destination)
                 == response.source.as_ref().map(InboxSource::destination);
         let (request, scoped, result) = match response.result {
             ConversationReply::Mail(request, scoped, result) => {
                 if !same_timeline && !request.is_write() {
-                    return;
+                    return false;
                 }
                 (request, scoped, result)
             }
             ConversationReply::History(request, result, route_unavailable) => {
-                if same_timeline {
-                    let route_recovered = self.timeline.route_unavailable && !route_unavailable;
-                    self.timeline.checked_routes = !route_unavailable;
-                    self.timeline.route_unavailable = route_unavailable;
-                    match result {
-                        Ok(batch) => {
-                            if self.timeline.read_failure.as_ref().is_some_and(|failure| {
-                                matches!(failure.retry, ConversationRequest::History(retry) if retry == request || route_recovered)
-                            }) {
-                                self.timeline.read_failure = None;
-                            }
-                            self.timeline.accept(batch);
-                        }
-                        Err(error) => {
-                            self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
-                            self.timeline.next_older = self.timeline.next_refresh;
-                            self.timeline.read_failure = Some(ReadFailure {
-                                message: error.message,
-                                retry: ConversationRequest::History(request),
-                            });
-                        }
-                    }
+                if !same_timeline {
+                    return false;
                 }
-                return;
-            }
-            ConversationReply::Sources(sources, batch) => {
-                if same_timeline {
-                    self.timeline.checked_routes = true;
-                    self.timeline.route_unavailable = false;
-                    let failure = sources.failure_status();
-                    self.timeline.sources = Some(sources);
-                    if let Some(batch) = batch {
-                        self.timeline.accept(batch);
-                    } else {
+                let route_changed = self.timeline.route_unavailable != route_unavailable;
+                let route_recovered = self.timeline.route_unavailable && !route_unavailable;
+                self.timeline.checked_routes = !route_unavailable;
+                self.timeline.route_unavailable = route_unavailable;
+                return match result {
+                    Ok(batch) => {
+                        let recovered = self.timeline.read_failure.as_ref().is_some_and(|failure| {
+                            matches!(failure.retry, ConversationRequest::History(retry) if retry == request || route_recovered)
+                        });
+                        if recovered {
+                            self.timeline.read_failure = None;
+                        }
+                        self.timeline.accept_history(batch, response.started_at)
+                            || recovered
+                            || route_changed
+                    }
+                    Err(error) => {
                         self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
                         self.timeline.next_older = self.timeline.next_refresh;
-                    }
-                    if self.timeline.read_failure.as_ref().is_none_or(|failure| {
-                        matches!(failure.retry, ConversationRequest::History(_))
-                    }) {
-                        self.timeline.read_failure = failure.map(|message| ReadFailure {
-                            message,
-                            retry: ConversationRequest::History(history::Read::recent()),
+                        let changed = self
+                            .timeline
+                            .read_failure
+                            .as_ref()
+                            .is_none_or(|failure| failure.message != error.message);
+                        self.timeline.read_failure = Some(ReadFailure {
+                            message: error.message,
+                            retry: ConversationRequest::History(request),
                         });
+                        changed || route_changed
                     }
+                };
+            }
+            ConversationReply::Sources(sources, batch) => {
+                if !same_timeline {
+                    return false;
                 }
-                return;
+                let mut changed = !self.timeline.checked_routes || self.timeline.route_unavailable;
+                self.timeline.checked_routes = true;
+                self.timeline.route_unavailable = false;
+                let failure = sources.failure_status();
+                self.timeline.sources = Some(sources);
+                if let Some(batch) = batch {
+                    changed |= self.timeline.accept_history(batch, response.started_at);
+                } else {
+                    self.timeline.next_refresh = Instant::now() + Duration::from_secs(4);
+                    self.timeline.next_older = self.timeline.next_refresh;
+                }
+                if self
+                    .timeline
+                    .read_failure
+                    .as_ref()
+                    .is_none_or(|failure| matches!(failure.retry, ConversationRequest::History(_)))
+                {
+                    changed |= self
+                        .timeline
+                        .read_failure
+                        .as_ref()
+                        .map(|error| &error.message)
+                        != failure.as_ref();
+                    self.timeline.read_failure = failure.map(|message| ReadFailure {
+                        message,
+                        retry: ConversationRequest::History(history::Read::recent()),
+                    });
+                }
+                return changed;
             }
         };
         match result {
-            Ok(inbox::Reply::Page(_)) => {}
+            Ok(inbox::Reply::Page(_)) => return false,
             Ok(inbox::Reply::Opened(message)) => {
                 if self.timeline.read_failure.as_ref().is_some_and(|failure| {
                     matches!(
@@ -432,8 +485,12 @@ impl Conversation {
                 } else {
                     "Saved to inbox".into()
                 });
-                self.timeline.reveal_sent = Some(message_id);
-                self.timeline.next_refresh = Instant::now();
+                let now = Instant::now();
+                self.timeline.reveal_sent = Some(SentMessage {
+                    id: message_id,
+                    acknowledged_at: now,
+                });
+                self.timeline.next_refresh = now;
             }
             Err(error) if request.is_write() => {
                 if !self.unconfirmed {
@@ -454,6 +511,7 @@ impl Conversation {
                 });
             }
         }
+        true
     }
 }
 
@@ -541,7 +599,20 @@ impl Timeline {
         }
     }
 
-    fn accept(&mut self, mut batch: history::Batch) {
+    fn accept_history(&mut self, batch: history::Batch, started_at: Instant) -> bool {
+        let changed = self.accept(batch);
+        // History requested before acknowledgment may not contain the sent message.
+        if self
+            .reveal_sent
+            .as_ref()
+            .is_some_and(|sent| sent.acknowledged_at > started_at)
+        {
+            self.next_refresh = Instant::now();
+        }
+        changed
+    }
+
+    fn accept(&mut self, mut batch: history::Batch) -> bool {
         use history::Direction;
         let now = Instant::now();
         self.next_older = now + Duration::from_millis(120);
@@ -556,8 +627,10 @@ impl Timeline {
         } else {
             now + Duration::from_secs(4)
         };
+        let mut changed = self.page.is_none();
         let page = self.page.get_or_insert_with(|| Page {
             messages: Vec::new(),
+            topics: Vec::new(),
             next_after_seq: None,
             previous_before_seq: None,
             newest_seq: None,
@@ -565,7 +638,21 @@ impl Timeline {
         if self.sources.is_some() {
             // A provisional read before discovery can only identify the
             // default mailbox. Replace those rows with scoped results.
+            let prior_len = (page.messages.len(), page.topics.len());
             page.messages.retain(|message| message.source.is_some());
+            page.topics.retain(|topic| topic.source.is_some());
+            changed |= prior_len != (page.messages.len(), page.topics.len());
+        }
+        for topic in batch.topics {
+            if let Some(current) = page.topics.iter_mut().find(|current| {
+                current.thread_id == topic.thread_id && current.source == topic.source
+            }) {
+                changed |= *current != topic;
+                *current = topic;
+            } else {
+                page.topics.push(topic);
+                changed = true;
+            }
         }
         let mut known: HashMap<_, _> = page
             .messages
@@ -589,6 +676,7 @@ impl Timeline {
             );
             if let Some(&index) = known.get(&key) {
                 if let Some(previous) = page.messages.get_mut(index) {
+                    changed |= *previous != message;
                     *previous = message;
                 }
             } else {
@@ -618,10 +706,10 @@ impl Timeline {
                     ))
             });
         }
-        let sent_visible = self.reveal_sent.as_ref().is_some_and(|id| {
+        let sent_visible = self.reveal_sent.as_ref().is_some_and(|sent| {
             page.messages
                 .iter()
-                .any(|message| &message.message_id == id)
+                .any(|message| message.message_id == sent.id)
         });
         if sent_visible {
             self.reveal_sent = None;
@@ -632,6 +720,7 @@ impl Timeline {
         {
             self.scroll.scroll_to_bottom();
         }
+        changed || added || sent_visible
     }
 
     fn keep_scroll_position(
@@ -707,6 +796,7 @@ impl LocalGui {
             .is_some_and(|state| state.show_thread(thread_id, source))
         {
             self.tick_conversation(window, cx);
+            cx.notify();
         }
     }
 
@@ -790,13 +880,17 @@ impl LocalGui {
         cx.notify();
     }
 
-    pub(super) fn tick_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn tick_conversation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let selection = self
             .selection
             .as_ref()
             .filter(|selection| !self.showing_node_details() && self.selection_current(selection));
         let visible = self.showing_conversation(window);
-        self.conversation.tick(selection, visible, window, cx);
+        self.conversation.tick(selection, visible, window, cx)
     }
 
     fn conversation_action_at(
@@ -1033,7 +1127,8 @@ impl LocalGui {
             .selection
             .as_ref()
             .map(|selection| selection.name.as_str());
-        let busy = self.conversation.pending;
+        let busy = self.conversation.mail_pending;
+        let loading_history = self.conversation.history_pending;
         let current = archive
             || self
                 .selection
@@ -1068,7 +1163,7 @@ impl LocalGui {
                     .min_h_0()
                     .gap_2()
                     .child(conversation_toolbar(state, busy || !current, cx))
-                    .when(state.timeline.page.is_none() && busy, |pane| {
+                    .when(state.timeline.page.is_none() && loading_history, |pane| {
                         pane.child(
                             div()
                                 .text_sm()
@@ -1088,7 +1183,14 @@ impl LocalGui {
                     })
                     .when(
                         !in_thread && state.timeline.opened.is_none() && !archive,
-                        |pane| pane.child(presentation::topic_list(state, busy || !current, cx)),
+                        |pane| {
+                            pane.child(presentation::topic_list(
+                                state,
+                                busy || !current,
+                                self.documents.as_ref().map(gpui::Entity::downgrade),
+                                cx,
+                            ))
+                        },
                     )
                     .when(
                         !in_thread && (state.timeline.opened.is_some() || archive),
@@ -1518,30 +1620,6 @@ fn conversation_messages(
                                             cx,
                                         )
                                     })),
-                            )
-                            .when_some(
-                                opened.filter(|message| can_reply && message.can_reply()),
-                                |header, message| {
-                                    let message = message.clone();
-                                    header.child(
-                                        action_button("conversation-reply", "Reply", false)
-                                            .disabled(disabled)
-                                            .on_click(cx.listener(move |gui, _, window, cx| {
-                                                if let Some(state) =
-                                                    gui.selection.as_ref().and_then(|key| {
-                                                        gui.conversation.drafts.get_mut(key)
-                                                    })
-                                                {
-                                                    state.reply_to = Some(message.clone());
-                                                    state.editor.update(cx, |editor, cx| {
-                                                        editor.focus(window, cx)
-                                                    });
-                                                    gui.platform.request_keyboard(window);
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                },
                             ),
                     )
                     .when_some(opened, |row, message| {
@@ -1563,7 +1641,9 @@ fn conversation_messages(
                         })
                         .child(group::message_actions(
                             message,
-                            disabled || state.unconfirmed,
+                            can_reply.then_some("conversation-reply".into()),
+                            disabled,
+                            state.unconfirmed,
                             cx,
                         ))
                         .child(message_body::MessageBody {
@@ -1573,7 +1653,6 @@ fn conversation_messages(
                                 message.message_id
                             ),
                             text: message.text.clone(),
-                            outbound: false,
                             reader: reader.clone(),
                         })
                     })

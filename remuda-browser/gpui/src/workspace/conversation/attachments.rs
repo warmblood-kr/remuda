@@ -241,7 +241,7 @@ impl LocalGui {
                             IconName::X,
                             "Remove attachment",
                         )
-                        .disabled(state.unconfirmed || self.conversation.pending)
+                        .disabled(state.unconfirmed || self.conversation.mail_pending)
                         .on_click(cx.listener(move |gui, _, _, cx| {
                             if let Some(state) = gui.conversation_state_mut() {
                                 if index < state.attachments.len() {

@@ -19,7 +19,6 @@ type InlineImages = Arc<HashMap<String, Arc<RenderImage>>>;
 pub(super) struct MessageBody {
     pub key: String,
     pub text: String,
-    pub outbound: bool,
     pub reader: Option<WeakEntity<Browser>>,
 }
 
@@ -104,7 +103,7 @@ impl RenderOnce for MessageBody {
             .text_sm()
             .line_height(px(22.))
             .whitespace_normal()
-            .when(self.outbound, |body| body.text_right());
+            .text_left();
         if preview.formatted {
             content = content
                 .debug_selector(|| "conversation-markdown-body".into())
@@ -149,14 +148,17 @@ fn rich_text(
             Some(Target::Web(_)) => Some(link.clone()),
             _ => None,
         })
-        .on_link_click(move |url, _, window, cx| match Target::parse(url) {
-            Some(Target::Drive(_)) => {
-                if let Some(reader) = &reader {
-                    open_drive(reader, url, window, cx);
+        .on_link_click(move |url, _, window, cx| {
+            cx.stop_propagation();
+            match Target::parse(url) {
+                Some(Target::Drive(_)) => {
+                    if let Some(reader) = &reader {
+                        open_drive(reader, url, window, cx);
+                    }
                 }
+                Some(Target::Web(url)) => cx.open_url(url.as_str()),
+                _ => {}
             }
-            Some(Target::Web(url)) => cx.open_url(url.as_str()),
-            _ => {}
         })
         .image_source(move |uri| {
             images.get(uri.as_ref()).cloned().map_or_else(
@@ -184,7 +186,10 @@ fn drive_link_buttons(
             )
             .accessibility_label(format!("Open {name}"))
             .text_color(rgb(theme().fg))
-            .on_click(move |_, window, cx| open_drive(&reader, &uri, window, cx))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open_drive(&reader, &uri, window, cx);
+            })
         }))
         .into_any_element()
 }
