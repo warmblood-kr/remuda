@@ -4040,6 +4040,7 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         Some(gateway_id.as_str())
     );
     assert!(phone_routes.destinations.contains(&home));
+    assert!(phone_routes.prefer_node_inbox);
     assert!(!unlinked.routes().unwrap().destinations.contains(&home));
     let native_routes = native.routes().unwrap();
     assert_eq!(
@@ -4051,6 +4052,7 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         Some(gateway_id.as_str())
     );
     assert!(native_routes.destinations.contains(&home));
+    assert!(native_routes.prefer_node_inbox);
 
     let decode = |response| {
         let Response::Value(value) = response else {
@@ -4071,22 +4073,16 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         grant(json!({(&desktop_id): INBOX_TEST_OWNER})),
     );
     let gateway_mailbox = eval_node(&gateway, "return remuda.cluster.owner_mailbox_id()");
-    let gateway_links = |prefer_node_inbox| {
-        json!({
-            "destinations": {(&phone_id): [&home], (&tablet_id): [&home]},
-            "native_owners": {(&desktop_id): &gateway_mailbox},
-            "prefer_node_inbox": prefer_node_inbox,
-        })
-    };
-    let desktop_links = |prefer_node_inbox| {
-        json!({
-            "native_destinations": [&home, &gateway_id],
-            "native_legacy_home": &gateway_id,
-            "prefer_node_inbox": prefer_node_inbox,
-        })
-    };
-    write_config(&gateway, gateway_links(false));
-    write_config(&desktop, desktop_links(false));
+    let mut gateway_links = json!({
+        "destinations": {(&phone_id): [&home], (&tablet_id): [&home]},
+        "native_owners": {(&desktop_id): &gateway_mailbox},
+    });
+    let mut desktop_links = json!({
+        "native_destinations": [&home, &gateway_id],
+        "native_legacy_home": &gateway_id,
+    });
+    write_config(&gateway, gateway_links.clone());
+    write_config(&desktop, desktop_links.clone());
     let archive = InboxOp::Archive {
         after_seq: None,
         member_id: None,
@@ -4133,8 +4129,6 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
         name: "butler".into(),
         instance: instance_id.clone(),
     };
-    write_config(&gateway, gateway_links(true));
-    write_config(&desktop, desktop_links(true));
     let sources = ConversationSources::discover(&phone, &selection)
         .unwrap()
         .unwrap();
@@ -4262,8 +4256,10 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
             && row.storage_node() == Some(gateway_id.as_str())
     }));
 
-    write_config(&gateway, gateway_links(false));
-    write_config(&desktop, desktop_links(false));
+    gateway_links["prefer_node_inbox"] = json!(false);
+    desktop_links["prefer_node_inbox"] = json!(false);
+    write_config(&gateway, gateway_links);
+    write_config(&desktop, desktop_links);
     assert_scoped_conversation_rollback(
         &native,
         &tablet,

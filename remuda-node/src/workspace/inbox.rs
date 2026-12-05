@@ -857,7 +857,7 @@ mod tests {
             local_home: Some("home".into()),
             legacy_home: Some("home".into()),
             destinations: vec!["home".into()],
-            prefer_node_inbox: false,
+            prefer_node_inbox: true,
         });
         assert!(ConversationSources::discover(&fixture, &selection)
             .unwrap()

@@ -96,8 +96,7 @@ struct Grants {
     native_legacy_home: Option<String>,
     #[serde(default)]
     native_owners: HashMap<String, String>,
-    #[serde(default)]
-    prefer_node_inbox: bool,
+    prefer_node_inbox: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -165,7 +164,7 @@ fn list_routes(
     local_home: Option<String>,
     legacy_home: Option<String>,
     mut destinations: Vec<String>,
-    prefer_node_inbox: bool,
+    prefer_node_inbox: Option<bool>,
 ) -> InboxRoutes {
     if let Some(local) = &local_home {
         destinations.push(local.clone());
@@ -176,7 +175,7 @@ fn list_routes(
         local_home,
         legacy_home,
         destinations,
-        prefer_node_inbox,
+        prefer_node_inbox: prefer_node_inbox.unwrap_or(true),
     }
 }
 
