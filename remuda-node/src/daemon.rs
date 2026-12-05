@@ -2692,6 +2692,16 @@ fn handle_request(
             };
             reply(&stream, &response)
         }
+        Request::LocalOperatorInboxGrant { node, allow } => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = if matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+                crate::cluster::operator::inbox::set_native_owner(&node, allow)
+                    .map_or_else(|error| Response::error(error.to_string()), |_| Response::Ok)
+            } else {
+                Response::error("workspace inbox grants require the local operator")
+            };
+            reply(&stream, &response)
+        }
         Request::LocalButlerMail { source, envelope } => {
             let response = crate::script::cluster::receive_butler_mail(image, &source, &envelope);
             reply(&stream, &response)
