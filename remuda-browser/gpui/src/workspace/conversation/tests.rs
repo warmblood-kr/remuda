@@ -1851,3 +1851,48 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         );
     });
 }
+
+#[gpui::test]
+fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
+    let message = json!({
+        "message_id": "rich-message",
+        "thread_id": "rich-message",
+        "from": {"alias": "agent", "kind": "session"},
+        "subject": "Rich message",
+        "created_at": "2026-12-04T12:00:00Z",
+        "text": "**Ready**\n\n| Result | Count |\n| --- | ---: |\n| Pass | 4 |\n\n[Design](remuda:///plan.md)",
+        "is_read": true,
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Default::default(),
+            message,
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_conversation_thread("rich-message".into(), None, window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("rich-message")
+            && state(gui).timeline.page.is_some()
+    });
+    assert!(cx.debug_bounds("conversation-markdown-body").is_some());
+}

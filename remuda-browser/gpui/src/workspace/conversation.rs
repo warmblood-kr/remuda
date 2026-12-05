@@ -4,6 +4,7 @@ pub(super) use remuda::workspace::inbox;
 mod attachments;
 mod group;
 mod history;
+mod message_body;
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -95,7 +96,6 @@ struct Timeline {
     anchor_extent: Rc<Cell<Option<Pixels>>>,
     next_older: Instant,
     opened: Option<Message>,
-    opened_links: Vec<String>,
     read_failure: Option<ReadFailure>,
     latest_pull: Option<Pixels>,
     reveal_sent: Option<String>,
@@ -409,7 +409,6 @@ impl Conversation {
                 }) {
                     row.is_read = message.is_read;
                 }
-                self.timeline.opened_links = remuda::document::links::in_message(&message.text);
                 self.timeline.opened = Some(*message);
             }
             Ok(inbox::Reply::Sent { message_id, queued }) => {
@@ -472,7 +471,6 @@ impl Timeline {
             anchor_extent: Rc::new(Cell::new(None)),
             next_older: Instant::now(),
             opened: None,
-            opened_links: Vec::new(),
             read_failure: None,
             latest_pull: None,
             reveal_sent: None,
@@ -1083,7 +1081,7 @@ impl LocalGui {
                             state,
                             exact_session,
                             busy || !current,
-                            self.documents.is_some(),
+                            self.documents.as_ref().map(gpui::Entity::downgrade),
                             !archive,
                             cx,
                         ))
@@ -1098,7 +1096,7 @@ impl LocalGui {
                             pane.child(conversation_messages(
                                 state,
                                 busy || !current,
-                                self.documents.is_some(),
+                                self.documents.as_ref().map(gpui::Entity::downgrade),
                                 !archive,
                                 cx,
                             ))
@@ -1433,7 +1431,7 @@ fn conversation_toolbar(
 fn conversation_messages(
     state: &Conversation,
     disabled: bool,
-    has_reader: bool,
+    reader: Option<gpui::WeakEntity<crate::document::browser::Browser>>,
     can_reply: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -1549,10 +1547,7 @@ fn conversation_messages(
                     .when_some(opened, |row, message| {
                         let thread = message.thread_id.clone();
                         let source = message.source.clone();
-                        row.when(has_reader && !timeline.opened_links.is_empty(), |row| {
-                            row.child(document_links(&timeline.opened_links, cx))
-                        })
-                        .when(timeline.thread_id.is_none(), |row| {
+                        row.when(timeline.thread_id.is_none(), |row| {
                             row.child(
                                 action_button("conversation-show-thread", "Open thread", false)
                                     .disabled(disabled)
@@ -1571,13 +1566,16 @@ fn conversation_messages(
                             disabled || state.unconfirmed,
                             cx,
                         ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_sm()
-                                .whitespace_normal()
-                                .child(message.text.clone()),
-                        )
+                        .child(message_body::MessageBody {
+                            key: format!(
+                                "opened-{}-{}",
+                                message.storage_node().unwrap_or_default(),
+                                message.message_id
+                            ),
+                            text: message.text.clone(),
+                            outbound: false,
+                            reader: reader.clone(),
+                        })
                     })
             }))
         });
@@ -1585,33 +1583,4 @@ fn conversation_messages(
         crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content),
         cx,
     )
-}
-
-fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_2()
-        .children(uris.iter().enumerate().map(|(index, uri)| {
-            let uri = uri.clone();
-            let name = uri.rsplit('/').next().unwrap_or_default();
-            action_button(
-                format!("conversation-document-{index}"),
-                name.to_owned(),
-                false,
-            )
-            .accessibility_label(format!("Open {name}"))
-            .text_color(rgb(theme().fg))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(documents) = &this.documents {
-                    if this.platform.mobile {
-                        window.dismiss_virtual_keyboard();
-                    }
-                    documents.update(cx, |reader, cx| {
-                        reader.open_drive_link(&uri);
-                        cx.notify();
-                    });
-                }
-            }))
-        }))
 }
