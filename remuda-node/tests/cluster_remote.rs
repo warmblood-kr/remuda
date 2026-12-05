@@ -1658,7 +1658,7 @@ fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
                     .find_map(|line| {
                         let request = serde_json::from_slice::<Request>(line).ok()?;
                         let Request::WorkspaceDocument(
-                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance },
+                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance, .. },
                         ) = request
                         else {
                             return None;
@@ -5275,6 +5275,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     let open_uri = "remuda:///shared/operator-open.md";
     let open_poll = || WorkspaceDocumentOp::Poll {
         instance: "ipad-window".into(),
+        known: Vec::new(),
     };
     let open_request = |address, operation: &WorkspaceDocumentOp| {
         join::operator_workspace_document(
@@ -7895,6 +7896,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         };
         let poll = || WorkspaceDocumentOp::Poll {
             instance: "fixture-window".into(),
+            known: Vec::new(),
         };
         assert!(matches!(send(poll()), Reply::Event(None)));
         let receipt = node.root.join("receipt.json");
@@ -8123,6 +8125,7 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
     let poll = |instance: &str| {
         send(WorkspaceDocumentOp::Poll {
             instance: instance.into(),
+            known: Vec::new(),
         })
     };
     assert!(matches!(poll("window-one"), Reply::Event(None)));
