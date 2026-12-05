@@ -36,10 +36,12 @@ const _: () = assert!(MAX_CLUSTER_REQUEST_BYTES < crate::connection::gateway::MA
 pub const MAX_GLOBAL_REQUESTS: usize = 64;
 pub const MAX_PREAUTH_REQUESTS: usize = 64;
 pub const MAX_PEER_REQUESTS: usize = 8;
-/// Large-response pool (v2): bounds ciphertext assembly and write time, after dispatch builds payload.
+/// Shared budget for file chunks and large regular responses.
 const MAX_LARGE_GLOBAL: usize = 4;
-// File writes may use at most three slots so a terminal capture can still reply.
+// Reserve one slot for general work even when file reads saturate.
 const MAX_LARGE_FILE_TRANSFERS: usize = MAX_LARGE_GLOBAL - 1;
+const MAX_FILE_TRANSFERS_PER_PEER: usize = 2;
+const LARGE_RESPONSE_BUSY: &str = "cluster busy: too many large responses in flight; retry";
 /// Absolute deadline for writing one large response (mirrors the client total).
 const WRITE_SLICE: usize = 1024;
 const LARGE_WRITE_TOTAL: Duration = Duration::from_secs(30);
@@ -255,7 +257,7 @@ struct RequestLimiter {
     next_preauth_id: AtomicUsize,
     preauth_limit_override: AtomicUsize,
     active_peers: Mutex<HashMap<String, usize>>,
-    large: Mutex<Vec<(String, LargeResponseKind)>>,
+    large: Mutex<Vec<(String, LargeWorkKind)>>,
     join_attempts: Mutex<HashMap<std::net::IpAddr, VecDeque<Instant>>>,
     registry_requests: Mutex<HashMap<String, RegistryTokenBucket>>,
     vfs_requests: Mutex<HashMap<String, RegistryTokenBucket>>,
@@ -316,12 +318,12 @@ struct RegistryTokenBucket {
 struct GlobalPermit(Arc<RequestLimiter>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LargeResponseKind {
+enum LargeWorkKind {
     FileTransfer,
     Regular,
 }
 
-impl LargeResponseKind {
+impl LargeWorkKind {
     fn for_request(request: Option<&Request>) -> Self {
         match request {
             Some(
@@ -330,18 +332,22 @@ impl LargeResponseKind {
                 | Request::WorkspaceDocument(
                     WorkspaceDocumentOp::ReadChunk { .. }
                     | WorkspaceDocumentOp::ReadSessionChunk { .. },
-                ),
+                )
+                | Request::WorkspaceOperatorDocument {
+                    operation: WorkspaceDocumentOp::ReadChunk { .. },
+                    ..
+                },
             ) => Self::FileTransfer,
             _ => Self::Regular,
         }
     }
 }
 
-/// RAII slot in the large-response pool (releases on drop, error or panic).
+/// RAII slot in the shared large-work budget.
 struct LargePermit {
     limiter: Arc<RequestLimiter>,
     fingerprint: String,
-    kind: LargeResponseKind,
+    kind: LargeWorkKind,
 }
 
 struct PreauthPermit {
@@ -847,27 +853,33 @@ impl RequestLimiter {
     fn acquire_large(
         self: &Arc<Self>,
         fingerprint: &str,
-        kind: LargeResponseKind,
-    ) -> Option<LargePermit> {
+        kind: LargeWorkKind,
+    ) -> Option<Arc<LargePermit>> {
         let mut large = self.large.lock().unwrap_or_else(|p| p.into_inner());
-        let duplicate = large
+        let peer_limit = match kind {
+            LargeWorkKind::FileTransfer => MAX_FILE_TRANSFERS_PER_PEER,
+            LargeWorkKind::Regular => 1,
+        };
+        let peer_full = large
             .iter()
-            .any(|(peer, active)| peer == fingerprint && *active == kind);
-        let file_slots_full = kind == LargeResponseKind::FileTransfer
+            .filter(|(peer, active)| peer == fingerprint && *active == kind)
+            .count()
+            >= peer_limit;
+        let file_slots_full = kind == LargeWorkKind::FileTransfer
             && large
                 .iter()
-                .filter(|(_, active)| *active == LargeResponseKind::FileTransfer)
+                .filter(|(_, active)| *active == LargeWorkKind::FileTransfer)
                 .count()
                 >= MAX_LARGE_FILE_TRANSFERS;
-        if duplicate || file_slots_full || large.len() >= MAX_LARGE_GLOBAL {
+        if peer_full || file_slots_full || large.len() >= MAX_LARGE_GLOBAL {
             return None;
         }
         large.push((fingerprint.to_owned(), kind));
-        Some(LargePermit {
+        Some(Arc::new(LargePermit {
             limiter: self.clone(),
             fingerprint: fingerprint.to_owned(),
             kind,
-        })
+        }))
     }
 
     #[cfg(test)]
@@ -976,7 +988,12 @@ impl Drop for GlobalPermit {
 impl Drop for LargePermit {
     fn drop(&mut self) {
         let mut large = self.limiter.large.lock().unwrap_or_else(|p| p.into_inner());
-        large.retain(|(peer, kind)| peer != &self.fingerprint || *kind != self.kind);
+        if let Some(index) = large
+            .iter()
+            .position(|(peer, kind)| peer == &self.fingerprint && *kind == self.kind)
+        {
+            large.swap_remove(index);
+        }
     }
 }
 
@@ -1965,7 +1982,7 @@ fn handle_unadmitted_peer(
                 &response,
                 &state.limiter,
                 peer_fp,
-                LargeResponseKind::Regular,
+                None,
             );
         }
         return send_encrypted_response(stream, opened, &response);
@@ -2647,12 +2664,11 @@ fn handle_admitted_request(
     let AdmittedRequestContext {
         state,
         peer_fp,
-        member_permit,
         authorize,
-        dispatch,
         control_source,
         limits,
-    } = context;
+        ..
+    } = &context;
     // The cluster listener has two protocol verbs which the local
     // remote-control front must refuse. Decode and authorize them here,
     // after the member check above, instead of using that front's combined
@@ -2677,25 +2693,25 @@ fn handle_admitted_request(
     let audited = request.as_ref().and_then(cluster::audit::action);
     let audit = |outcome| {
         if let Some(action) = &audited {
-            state.audit.record(&peer_fp, action, outcome);
+            state.audit.record(peer_fp, action, outcome);
         }
     };
     if let Some(request) = request.as_ref() {
-        if let Err(response) = authorize_remote_request_with_source(request, &control_source) {
+        if let Err(response) = authorize_remote_request_with_source(request, control_source) {
             audit(cluster::audit::Outcome::Refused);
             let response = serde_json::to_vec(&response).unwrap_or_else(|_| b"null".to_vec());
             return send_encrypted_response(stream, opened, &response);
         }
     }
     if let Some(bytes) = request.as_ref().and_then(remote_input_bytes) {
-        if !state.limiter.allow_remote_input(&peer_fp, bytes) {
+        if !state.limiter.allow_remote_input(peer_fp, bytes) {
             audit(cluster::audit::Outcome::Limited);
             let response =
                 serde_json::to_vec(&Response::RateLimited).unwrap_or_else(|_| b"null".to_vec());
             return send_encrypted_response(stream, opened, &response);
         }
     }
-    let Some(peer_permit) = state.limiter.acquire_peer(&peer_fp) else {
+    let Some(peer_permit) = state.limiter.acquire_peer(peer_fp) else {
         audit(cluster::audit::Outcome::Limited);
         return ignore_response_error(write_http_response(
             stream,
@@ -2703,41 +2719,33 @@ fn handle_admitted_request(
             b"peer request capacity reached",
         ));
     };
+    let file_permit = match LargeWorkKind::for_request(request.as_ref()) {
+        LargeWorkKind::FileTransfer => {
+            let Some(permit) = state
+                .limiter
+                .acquire_large(peer_fp, LargeWorkKind::FileTransfer)
+            else {
+                audit(cluster::audit::Outcome::Limited);
+                return send_encrypted_response(stream, opened, &encode_error(LARGE_RESPONSE_BUSY));
+            };
+            Some(permit)
+        }
+        LargeWorkKind::Regular => None,
+    };
     // A granted leave revokes the caller, so only the check before dispatch
     // applies to it.
     let leaving = matches!(request, Some(Request::ClusterLeave));
-    let payload = opened.payload.clone();
-    let peer_static = opened.peer_static.clone();
-    let dispatch_worker = dispatch.clone();
-    let authorize_worker = authorize.clone();
-    let worker_global = member_permit.clone();
-    let worker_peer = peer_permit.clone();
-    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-    let worker = std::thread::Builder::new()
-        .name("remuda-cluster-dispatch".into())
-        .spawn(move || {
-            let _global = worker_global;
-            let _peer = worker_peer;
-            let mut checked = false;
-            let result = dispatch_and_reauthorize(
-                &peer_static,
-                |key| {
-                    if leaving && checked {
-                        return Ok(());
-                    }
-                    checked = true;
-                    authorize_worker(key)
-                },
-                limits.post_dispatch_hold,
-                || dispatch_worker(&payload, &peer_static),
-            );
-            let _ = reply_tx.send(result);
-        });
-    if worker.is_err() {
+    let Ok(reply_rx) = start_admitted_dispatch(
+        &opened,
+        &context,
+        leaving,
+        peer_permit.clone(),
+        file_permit.clone(),
+    ) else {
         audit(cluster::audit::Outcome::Failed);
         let response = encode_error("unable to start request worker");
         return send_encrypted_response(stream, opened, &response);
-    }
+    };
     let response = match reply_rx.recv_timeout(effective_hold_timeout(limits.outer_hold)) {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => encode_error(&error.to_string()),
@@ -2758,30 +2766,67 @@ fn handle_admitted_request(
         opened,
         &response,
         &state.limiter,
-        &peer_fp,
-        LargeResponseKind::for_request(request.as_ref()),
+        peer_fp,
+        file_permit,
     )
 }
 
-/// A v2 response over one frame takes a large-pool permit after the payload is
-/// built (size unknown earlier) and before sealing; exhausted replies "busy".
+fn start_admitted_dispatch(
+    opened: &frame::OpenedRequest,
+    context: &AdmittedRequestContext,
+    leaving: bool,
+    peer_permit: Arc<PeerPermit>,
+    file_permit: Option<Arc<LargePermit>>,
+) -> io::Result<std::sync::mpsc::Receiver<io::Result<Vec<u8>>>> {
+    let payload = opened.payload.clone();
+    let peer_static = opened.peer_static.clone();
+    let dispatch = context.dispatch.clone();
+    let authorize = context.authorize.clone();
+    let global_permit = context.member_permit.clone();
+    let hold = context.limits.post_dispatch_hold;
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("remuda-cluster-dispatch".into())
+        .spawn(move || {
+            // A timed-out handler can finish before its dispatch worker stops.
+            let _permits = (global_permit, peer_permit, file_permit);
+            let mut checked = false;
+            let result = dispatch_and_reauthorize(
+                &peer_static,
+                |key| {
+                    if leaving && checked {
+                        return Ok(());
+                    }
+                    checked = true;
+                    authorize(key)
+                },
+                hold,
+                || dispatch(&payload, &peer_static),
+            );
+            let _ = reply_tx.send(result);
+        })?;
+    Ok(reply_rx)
+}
+
+/// A file chunk already holds capacity from dispatch. A regular v2 response
+/// claims capacity only if its payload exceeds one frame.
 fn send_dispatched_response(
     stream: TcpStream,
     opened: frame::OpenedRequest,
     payload: &[u8],
     limiter: &Arc<RequestLimiter>,
     peer_fp: &str,
-    kind: LargeResponseKind,
+    reserved: Option<Arc<LargePermit>>,
 ) {
     if !opened.chunked || payload.len() <= frame::MAX_RECORD_PLAINTEXT {
         return send_encrypted_response(stream, opened, payload);
     }
-    match limiter.acquire_large(peer_fp, kind) {
+    match reserved.or_else(|| limiter.acquire_large(peer_fp, LargeWorkKind::Regular)) {
         Some(_permit) => {
             send_encrypted_response_within(stream, opened, payload, Some(LARGE_WRITE_TOTAL))
         }
         None => {
-            let busy = encode_error("cluster busy: too many large responses in flight; retry");
+            let busy = encode_error(LARGE_RESPONSE_BUSY);
             send_encrypted_response(stream, opened, &busy)
         }
     }
@@ -5885,7 +5930,7 @@ mod tests {
         let held = server
             .state
             .limiter
-            .acquire_large(&peer_fp, LargeResponseKind::Regular)
+            .acquire_large(&peer_fp, LargeWorkKind::Regular)
             .unwrap();
         let client = crate::cluster::remote::ClusterClient::with_timeouts(
             Arc::new(crate::platform::clock::SystemWallClock::new()),
@@ -6069,10 +6114,10 @@ mod tests {
         let limiter = server.state.limiter.clone();
         let peer_fp = cluster::encoding::fingerprint(&peer.public);
         let held = limiter
-            .acquire_large(&peer_fp, LargeResponseKind::Regular)
+            .acquire_large(&peer_fp, LargeWorkKind::Regular)
             .unwrap();
         assert!(limiter
-            .acquire_large(&peer_fp, LargeResponseKind::Regular)
+            .acquire_large(&peer_fp, LargeWorkKind::Regular)
             .is_none());
         assert!(is_busy(&big_request(&server, &peer).unwrap()));
         // Small traffic keeps its own pool while the large one is exhausted.
@@ -6093,12 +6138,12 @@ mod tests {
         let others: Vec<_> = (0..MAX_LARGE_GLOBAL)
             .map(|i| {
                 limiter
-                    .acquire_large(&format!("other-{i}"), LargeResponseKind::Regular)
+                    .acquire_large(&format!("other-{i}"), LargeWorkKind::Regular)
                     .unwrap()
             })
             .collect();
         assert!(limiter
-            .acquire_large("one-more", LargeResponseKind::Regular)
+            .acquire_large("one-more", LargeWorkKind::Regular)
             .is_none());
         assert!(is_busy(&big_request(&server, &peer).unwrap()));
         size.store(100, Ordering::SeqCst);
@@ -6108,8 +6153,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn large_terminal_capture_survives_a_drive_transfer_from_the_same_peer() {
+    fn large_capture_fixture() -> Response {
         let row = remuda_core::protocol::StyledRun {
             text: "terminal output".repeat(10),
             hyperlink: None,
@@ -6122,7 +6166,7 @@ mod tests {
             inverse: false,
             wide: false,
         };
-        let screen = Response::StyledScreen {
+        Response::StyledScreen {
             rows: vec![vec![row]; 260],
             instance_id: Some("instance".into()),
             output_version: None,
@@ -6134,22 +6178,51 @@ mod tests {
                 col: 0,
                 visible: false,
             },
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_work_allows_two_reads_and_terminal_traffic_from_the_same_peer() {
+        let screen = large_capture_fixture();
         let capture_bytes = serde_json::to_vec(&screen).unwrap();
         assert!(capture_bytes.len() > frame::MAX_RECORD_PLAINTEXT);
-        let blob = Response::ClusterVfsBlobChunk {
-            sha256: "a".repeat(64),
+        let blob = |sha256| Response::ClusterVfsBlobChunk {
+            sha256,
             offset: 0,
             total: 70 * 1024,
             data_b64: cluster::encoding::encode_base64(&vec![7; 70 * 1024]),
         };
-        let blob_bytes = serde_json::to_vec(&blob).unwrap();
-        assert!(blob_bytes.len() > frame::MAX_RECORD_PLAINTEXT);
+        assert!(
+            serde_json::to_vec(&blob("a".repeat(64))).unwrap().len() > frame::MAX_RECORD_PLAINTEXT
+        );
+        let (entered, dispatched) = mpsc::channel();
+        let (release_a, wait_a) = mpsc::channel();
+        let (release_b, wait_b) = mpsc::channel();
+        let wait_a = Mutex::new(wait_a);
+        let wait_b = Mutex::new(wait_b);
         let timeout = Duration::from_secs(5);
         let (server, peer, _) = socket_server(
             move |payload, _| match decode_cluster_request(payload).unwrap() {
                 Request::CaptureStyled { .. } => Ok(capture_bytes.clone()),
-                Request::ClusterVfsBlobGet { .. } => Ok(blob_bytes.clone()),
+                Request::Input { .. } => serde_json::to_vec(&Response::Ack { duplicate: false })
+                    .map_err(io::Error::other),
+                Request::ClusterVfsBlobGet { sha256, .. } => {
+                    let file = sha256.as_bytes()[0];
+                    entered.send(file).unwrap();
+                    let gate = match file {
+                        b'a' => Some(&wait_a),
+                        b'b' => Some(&wait_b),
+                        _ => None,
+                    };
+                    if let Some(gate) = gate {
+                        gate.lock()
+                            .unwrap()
+                            .recv_timeout(timeout)
+                            .map_err(io::Error::other)?;
+                    }
+                    serde_json::to_vec(&blob(sha256)).map_err(io::Error::other)
+                }
                 _ => unreachable!("unexpected request"),
             },
             timeout,
@@ -6157,54 +6230,82 @@ mod tests {
             timeout,
             timeout,
         );
-        let peer_fp = cluster::encoding::fingerprint(&peer.public);
-        // Hold the permits that would otherwise be released by the socket writes.
-        let limiter = &server.state.limiter;
-        let _drive_write = limiter
-            .acquire_large(&peer_fp, LargeResponseKind::FileTransfer)
-            .unwrap();
-        let _other_writes: Vec<_> = (1..MAX_LARGE_FILE_TRANSFERS)
-            .map(|i| {
-                limiter
-                    .acquire_large(&format!("file-peer-{i}"), LargeResponseKind::FileTransfer)
-                    .unwrap()
+        let request = |request: Request| {
+            crate::cluster::remote::ClusterClient::system()
+                .request(
+                    server.address,
+                    &server.responder_public,
+                    &peer.private,
+                    &request,
+                )
+                .unwrap()
+        };
+        let read = |file: &str| {
+            request(Request::ClusterVfsBlobGet {
+                sha256: file.repeat(64),
+                offset: 0,
             })
-            .collect();
-        assert!(limiter
-            .acquire_large("another-file-peer", LargeResponseKind::FileTransfer)
-            .is_none());
-        let second_file = crate::cluster::remote::ClusterClient::system()
-            .request(
-                server.address,
-                &server.responder_public,
-                &peer.private,
-                &Request::ClusterVfsBlobGet {
-                    sha256: "a".repeat(64),
-                    offset: 0,
-                },
-            )
-            .unwrap();
-        assert!(is_busy(&second_file));
-        let reply = crate::cluster::remote::ClusterClient::system()
-            .request(
-                server.address,
-                &server.responder_public,
-                &peer.private,
-                &Request::CaptureStyled {
+        };
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| read("a"));
+            assert_eq!(dispatched.recv_timeout(timeout).unwrap(), b'a');
+            let b = scope.spawn(|| read("b"));
+            assert_eq!(dispatched.recv_timeout(timeout).unwrap(), b'b');
+            // Neither file can finish yet. A third file must stay out of dispatch.
+            assert!(
+                is_busy(&read("c")),
+                "third file entered while two reads were held"
+            );
+            assert_eq!(dispatched.try_recv(), Err(mpsc::TryRecvError::Empty));
+            // Fill the remaining file capacity on another peer to prove that
+            // terminal traffic also progresses when the global file budget is full.
+            let _other_file = server
+                .state
+                .limiter
+                .acquire_large("another-peer", LargeWorkKind::FileTransfer)
+                .unwrap();
+            assert_eq!(
+                request(Request::CaptureStyled {
                     name: "build".into(),
                     scrollback: 0,
-                },
-            )
-            .unwrap();
-        assert!(
-            matches!(reply, Response::StyledScreen { .. }),
-            "{}",
-            match &reply {
-                Response::Error(reason) => reason,
-                _ => "unexpected capture response",
-            }
-        );
-        assert_eq!(reply, screen);
+                }),
+                screen
+            );
+            assert_eq!(
+                request(Request::Input {
+                    name: "build".into(),
+                    instance_id: "instance".into(),
+                    client_id: "00000000000000000000000000000001".into(),
+                    seq: 1,
+                    bytes: b"hello\r".to_vec(),
+                }),
+                Response::Ack { duplicate: false }
+            );
+            release_b.send(()).unwrap();
+            assert_eq!(b.join().unwrap(), blob("b".repeat(64)));
+            assert!(!a.is_finished());
+            release_a.send(()).unwrap();
+            assert_eq!(a.join().unwrap(), blob("a".repeat(64)));
+        });
+    }
+
+    #[test]
+    fn file_permits_release_only_their_own_slot_after_the_last_owner_drops() {
+        let limiter = Arc::new(RequestLimiter::default());
+        let acquire = || limiter.acquire_large("p", LargeWorkKind::FileTransfer);
+        let first = acquire().unwrap();
+        let worker = first.clone();
+        let second = acquire().unwrap();
+
+        drop(first);
+        assert!(acquire().is_none());
+        drop(worker);
+        assert_eq!(limiter.large_active(), 1);
+        let third = acquire().unwrap();
+        assert!(acquire().is_none());
+        drop(second);
+        drop(third);
+        assert_eq!(limiter.large_active(), 0);
     }
 
     #[test]
@@ -6212,14 +6313,12 @@ mod tests {
         let limiter = Arc::new(RequestLimiter::default());
         let l = limiter.clone();
         let result = std::panic::catch_unwind(move || {
-            let _permit = l.acquire_large("p", LargeResponseKind::Regular).unwrap();
+            let _permit = l.acquire_large("p", LargeWorkKind::Regular).unwrap();
             panic!("boom");
         });
         assert!(result.is_err());
         assert_eq!(limiter.large_active(), 0);
-        assert!(limiter
-            .acquire_large("p", LargeResponseKind::Regular)
-            .is_some());
+        assert!(limiter.acquire_large("p", LargeWorkKind::Regular).is_some());
     }
 
     /// (server-side stream with a tiny send buffer, client-side stream with a tiny window)
@@ -6405,7 +6504,7 @@ mod tests {
     fn cut_connection_is_shut_down_and_frees_the_large_pool_for_another_peer() {
         let limiter = Arc::new(RequestLimiter::default());
         let permit = limiter
-            .acquire_large("peer-a", LargeResponseKind::Regular)
+            .acquire_large("peer-a", LargeWorkKind::Regular)
             .unwrap();
         let (server, mut client) = tiny_buffer_pair();
         let started = Instant::now();
@@ -6427,7 +6526,7 @@ mod tests {
         assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
         assert_eq!(limiter.large_active(), 0);
         assert!(limiter
-            .acquire_large("peer-b", LargeResponseKind::Regular)
+            .acquire_large("peer-b", LargeWorkKind::Regular)
             .is_some());
         // Shut down: draining what was buffered ends in EOF, not a hang.
         client
