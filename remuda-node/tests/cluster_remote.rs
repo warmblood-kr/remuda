@@ -4340,6 +4340,7 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
 
 #[test]
 #[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // Keep one real thread across discovery, reply and revocation.
 fn native_desktop_discovers_existing_operator_history_without_local_configuration() {
     use remuda::workspace::inbox::{
         ConversationSources, Inbox, NativeInbox, PageMove, Reply, Request as Mail, Selection,
