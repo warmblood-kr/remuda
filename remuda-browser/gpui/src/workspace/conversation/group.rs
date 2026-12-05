@@ -1,8 +1,11 @@
 //! Addressing and actions for composed group mail in the workspace.
 
 use super::{action_button, inbox, theme, LocalGui, Message, Request, Selection};
-use gpui::{div, prelude::*, px, rgb, App, Context, Entity, Window};
-use gpui_kit::base::input::InputState;
+use gpui::{div, prelude::*, px, rgb, App, Context, Entity, SharedString, Window};
+use gpui_kit::{
+    assets::IconName,
+    base::{input::InputState, Button},
+};
 use remuda_core::workspace::inbox::InboxOp;
 
 use inbox::{GroupRecipient, RecipientRole};
@@ -266,11 +269,38 @@ impl LocalGui {
     }
 }
 
+enum MessageAction {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+impl MessageAction {
+    fn button(self, id: impl Into<SharedString>) -> Button {
+        let (icon, label) = match self {
+            Self::Reply => (IconName::Reply, "Reply"),
+            Self::ReplyAll => (IconName::ReplyAll, "Reply all"),
+            Self::Forward => (IconName::Forward, "Forward"),
+        };
+        crate::workspace::session_tree::action_control(id, false)
+            .size(px(40.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .accessibility_label(label)
+            .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(label.into())).into())
+            .child(icon)
+    }
+}
+
 pub(super) fn message_actions(
     message: &Message,
+    reply_control_id: Option<SharedString>,
     disabled: bool,
+    delivery_unconfirmed: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let reply = message.clone();
     let forward = message.message_id.clone();
     let parent = forward.clone();
     let forward_source = message.source.clone();
@@ -330,9 +360,20 @@ pub(super) fn message_actions(
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .when_some(
+                        reply_control_id.filter(|_| message.can_reply()),
+                        |row, id| {
+                            row.child(MessageAction::Reply.button(id).disabled(disabled).on_click(
+                                cx.listener(move |gui, _, window, cx| {
+                                    gui.choose_reply(&reply, window, cx);
+                                }),
+                            ))
+                        },
+                    )
                     .child(
-                        action_button("conversation-forward", "Forward", false)
-                            .disabled(disabled)
+                        MessageAction::Forward
+                            .button("conversation-forward")
+                            .disabled(disabled || delivery_unconfirmed)
                             .on_click(cx.listener(move |gui, _, window, cx| {
                                 gui.start_group(
                                     Kind::Forward(forward.clone(), forward_source.clone()),
@@ -345,8 +386,9 @@ pub(super) fn message_actions(
                         message.can_reply() && !message.recipients.is_empty(),
                         |row| {
                             row.child(
-                                action_button("conversation-reply-all", "Reply all", false)
-                                    .disabled(disabled)
+                                MessageAction::ReplyAll
+                                    .button("conversation-reply-all")
+                                    .disabled(disabled || delivery_unconfirmed)
                                     .on_click(cx.listener(move |gui, _, window, cx| {
                                         gui.start_group(
                                             Kind::ReplyAll(parent.clone(), parent_source.clone()),

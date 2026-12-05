@@ -814,6 +814,13 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
             .opened
             .is_some()
     });
+    for width in [402., 1100.] {
+        cx.simulate_resize(gpui::size(px(width), px(700.)));
+        let forward = cx.debug_bounds("conversation-forward").unwrap();
+        assert_eq!(forward.size, gpui::size(px(40.), px(40.)));
+        assert!(cx.debug_bounds("conversation-reply").is_none());
+        assert!(cx.debug_bounds("conversation-reply-all").is_none());
+    }
     click(cx, "conversation-forward");
     click(cx, "group-recipient-0-To");
     click(cx, "conversation-send");
@@ -1801,7 +1808,12 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                     after_seq: None,
                     ..
                 } => {
-                    json!({"messages":[message("recent", thread, "Recent topic")], "newest_seq":20})
+                    let mut original = message("recent", thread, "Recent topic");
+                    original["recipients"] = json!([
+                        {"role":"to", "address":{"alias":"operator","kind":"operator"}},
+                        {"role":"cc", "address":{"alias":"reviewer","kind":"agent"}}
+                    ]);
+                    json!({"messages":[original], "newest_seq":20})
                 }
                 InboxOp::History {
                     thread_id: Some(thread),
@@ -1867,6 +1879,19 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         state(gui).timeline.thread_id.as_deref() == Some("recent")
             && state(gui).timeline.page.is_some()
     });
+    for width in [402., 1100.] {
+        cx.simulate_resize(gpui::size(px(width), px(600.)));
+        for action in [
+            "thread-reply-recent",
+            "conversation-forward",
+            "conversation-reply-all",
+        ] {
+            let button = cx
+                .debug_bounds(action)
+                .unwrap_or_else(|| panic!("missing {action}"));
+            assert_eq!(button.size, gpui::size(px(40.), px(40.)));
+        }
+    }
     set_draft(&view, cx, "In this thread");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {

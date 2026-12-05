@@ -2081,6 +2081,10 @@ pub(super) fn action_button(
     text: impl Into<SharedString>,
     emphasized: bool,
 ) -> Button {
+    action_control(id, emphasized).child(text.into())
+}
+
+pub(super) fn action_control(id: impl Into<SharedString>, emphasized: bool) -> Button {
     let id = id.into();
     Button::new(id.clone())
         .debug_selector(move || id.to_string())
@@ -2102,7 +2106,6 @@ pub(super) fn action_button(
             d.bg(rgb(theme().control_hover))
                 .text_color(rgb(theme().on_control))
         })
-        .child(text.into())
 }
 
 fn sidebar_toggle(id: &'static str, icon: IconName, label: &'static str, pressed: bool) -> Toggle {

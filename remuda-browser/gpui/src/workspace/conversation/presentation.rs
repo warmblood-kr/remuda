@@ -186,7 +186,6 @@ pub(super) fn thread_messages(
                                 });
                                 let open_id = message.message_id.clone();
                                 let source = message.source.clone();
-                                let reply_message = message.clone();
                                 let selector = format!("conversation-message-{open_id}");
                                 let block = message_block(outbound)
                                     .id(selector.clone())
@@ -232,36 +231,6 @@ pub(super) fn thread_messages(
                                                     "✓✓",
                                                 ))
                                             })
-                                            .when(
-                                                can_reply
-                                                    && message.can_reply()
-                                                    && reply_to_session
-                                                        == Some(message.from.alias.as_str()),
-                                                |bar| {
-                                                    bar.child(
-                                                        action_button(
-                                                            format!(
-                                                                "thread-reply-{}",
-                                                                message.message_id
-                                                            ),
-                                                            "Reply",
-                                                            false,
-                                                        )
-                                                        .bg(rgb(colors.bg))
-                                                        .text_color(rgb(colors.link))
-                                                        .disabled(disabled)
-                                                        .on_click(cx.listener(
-                                                            move |gui, _, window, cx| {
-                                                                gui.choose_reply(
-                                                                    &reply_message,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    )
-                                                },
-                                            )
                                             .when(!outbound && !message.is_read, |bar| {
                                                 bar.child(
                                                     action_button(
@@ -300,7 +269,15 @@ pub(super) fn thread_messages(
                                             })
                                             .child(group::message_actions(
                                                 message,
-                                                disabled || state.unconfirmed,
+                                                (can_reply
+                                                    && reply_to_session
+                                                        == Some(message.from.alias.as_str()))
+                                                .then(|| {
+                                                    format!("thread-reply-{}", message.message_id)
+                                                        .into()
+                                                }),
+                                                disabled,
+                                                state.unconfirmed,
                                                 cx,
                                             )),
                                     );

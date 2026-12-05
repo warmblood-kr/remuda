@@ -1536,30 +1536,6 @@ fn conversation_messages(
                                             cx,
                                         )
                                     })),
-                            )
-                            .when_some(
-                                opened.filter(|message| can_reply && message.can_reply()),
-                                |header, message| {
-                                    let message = message.clone();
-                                    header.child(
-                                        action_button("conversation-reply", "Reply", false)
-                                            .disabled(disabled)
-                                            .on_click(cx.listener(move |gui, _, window, cx| {
-                                                if let Some(state) =
-                                                    gui.selection.as_ref().and_then(|key| {
-                                                        gui.conversation.drafts.get_mut(key)
-                                                    })
-                                                {
-                                                    state.reply_to = Some(message.clone());
-                                                    state.editor.update(cx, |editor, cx| {
-                                                        editor.focus(window, cx)
-                                                    });
-                                                    gui.platform.request_keyboard(window);
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                },
                             ),
                     )
                     .when_some(opened, |row, message| {
@@ -1581,7 +1557,9 @@ fn conversation_messages(
                         })
                         .child(group::message_actions(
                             message,
-                            disabled || state.unconfirmed,
+                            can_reply.then_some("conversation-reply".into()),
+                            disabled,
+                            state.unconfirmed,
                             cx,
                         ))
                         .child(message_body::MessageBody {
