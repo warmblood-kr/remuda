@@ -3538,6 +3538,74 @@ fn write_private_cluster_file(node: &Node, file: &str, bytes: &[u8]) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+#[test]
+fn native_inbox_grant_preserves_existing_mailbox_and_paired_routes() {
+    use serde_json::{json, Value};
+
+    let owner = Node::start("inbox-grant-owner");
+    let home = Node::start("inbox-grant-home");
+    admit_pair(&owner, &home);
+    let home_id = home.fingerprint();
+    let owner_id = owner.fingerprint();
+    let home_label = remuda::cluster::membership::addressing::node_label(&home_id);
+    let mailbox_file = owner.state.join("remuda/cluster/browser-owner-mailbox");
+    let grants_name = "operator-inbox.json";
+    let grants_file = owner.state.join("remuda/cluster").join(grants_name);
+    write_private_cluster_file(&owner, "browser-owner-mailbox", INBOX_TEST_OWNER.as_bytes());
+    let original = json!({
+        "routes": {"paired": &owner_id},
+        "mailboxes": {"paired": {"mailbox_id": INBOX_TEST_OWNER, "gateways": [&owner_id]}},
+        "destinations": {"paired": [&owner_id]},
+        "native_destinations": [&home_id],
+        "native_legacy_home": &home_id,
+        "native_owners": {},
+        "prefer_node_inbox": false,
+    });
+    write_private_cluster_file(&owner, grants_name, &serde_json::to_vec(&original).unwrap());
+
+    let run = |action: &str, target: &str| {
+        owner
+            .command()
+            .args(["cluster", "inbox", action, target])
+            .output()
+            .unwrap()
+    };
+    let persisted =
+        || -> Value { serde_json::from_slice(&fs::read(&grants_file).unwrap()).unwrap() };
+    let granted = run("grant", &home_label);
+    assert!(granted.status.success(), "grant: {granted:?}");
+    assert!(!String::from_utf8_lossy(&granted.stdout).contains(INBOX_TEST_OWNER));
+    assert!(run("grant", &home_id).status.success());
+    let mut expected = original.clone();
+    expected["native_owners"][&home_id] = json!(INBOX_TEST_OWNER);
+    assert_eq!(persisted(), expected);
+    assert!(!run("grant", &owner_id).status.success());
+    assert_eq!(persisted(), expected);
+    assert_eq!(fs::read_to_string(mailbox_file).unwrap(), INBOX_TEST_OWNER);
+
+    let mut different = expected;
+    different["native_owners"][&home_id] = json!("01ARZ3NDEKTSV4RRFFQ69G5FAW");
+    write_private_cluster_file(
+        &owner,
+        grants_name,
+        &serde_json::to_vec(&different).unwrap(),
+    );
+    assert!(!run("grant", &home_id).status.success());
+    assert_eq!(persisted(), different);
+    assert!(run("revoke", &home_id).status.success());
+    assert_eq!(persisted(), original);
+    assert!(run("revoke", &home_id).status.success());
+    assert_eq!(persisted(), original);
+    fs::remove_file(&grants_file).unwrap();
+    assert!(run("revoke", &home_id).status.success());
+    assert!(!grants_file.exists());
+    assert!(run("grant", &home_id).status.success());
+    assert_eq!(
+        persisted(),
+        json!({"native_owners": {(&home_id): INBOX_TEST_OWNER}})
+    );
+}
+
 struct PairedInboxFixture {
     primary: Node,
     standby: Node,

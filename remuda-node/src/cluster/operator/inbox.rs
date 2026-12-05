@@ -20,11 +20,16 @@ use std::{
     time::Duration,
 };
 
+mod native_grant;
+pub(crate) use native_grant::set_native_owner;
+
 pub(in crate::cluster) const CLIENT: &[u8] = b"remuda-operator-inbox-v1\n";
 pub(in crate::cluster) const CLIENT_ROUTES: &[u8] = b"remuda-operator-inbox-routes-v1\n";
 pub(in crate::cluster) const RELAY: &[u8] = b"remuda-operator-inbox-relay-v1\n";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAILBOX_FILE: &str = "browser-owner-mailbox";
+const GRANTS_FILE: &str = "operator-inbox.json";
+const MAX_GRANTS_BYTES: u64 = 16 * 1024;
 // Relay JSON adds an authenticated SHA-256 fingerprint with 43 unpadded
 // Base64 characters, plus its wrapper and a longer protocol prefix.
 const RELAY_ENVELOPE_BYTES: usize = RELAY.len() + br#"{"device":"SHA256:","request":}"#.len() + 43;
@@ -108,17 +113,10 @@ struct MailboxGrant {
 
 impl Grants {
     fn load() -> io::Result<Self> {
-        const MAX_BYTES: u64 = 16 * 1024;
-        let path = storage::cluster_state_dir()?.join("cluster/operator-inbox.json");
-        storage::check_existing_private_file(&path)?;
-        let file = std::fs::File::open(&path)?;
-        storage::check_private_file(&file, "operator inbox grants", &path)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(denied());
-        }
-        serde_json::from_slice(&bytes).map_err(io::Error::other)
+        let path = storage::cluster_state_dir()?
+            .join("cluster")
+            .join(GRANTS_FILE);
+        serde_json::from_slice(&read_grants(&path)?).map_err(io::Error::other)
     }
 
     fn load_or_empty() -> io::Result<Self> {
@@ -127,6 +125,18 @@ impl Grants {
             result => result,
         }
     }
+}
+
+fn read_grants(path: &Path) -> io::Result<Vec<u8>> {
+    storage::check_existing_private_file(path)?;
+    let file = std::fs::File::open(path)?;
+    storage::check_private_file(&file, "operator inbox grants", path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_GRANTS_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_GRANTS_BYTES {
+        return Err(denied());
+    }
+    Ok(bytes)
 }
 
 fn route_allowed(device: &str, home: &str, is_owner: bool) -> bool {

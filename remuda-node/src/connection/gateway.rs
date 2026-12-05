@@ -779,6 +779,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
         Request::LocalOperatorInboxRoutes => Err(refusal("LocalOperatorInboxRoutes")),
+        Request::LocalOperatorInboxGrant { .. } => Err(refusal("LocalOperatorInboxGrant")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),
         Request::SecretAnswer { .. } => Err(refusal("SecretAnswer")),
@@ -1076,6 +1077,11 @@ mod tests {
                 message_id: "example".into(),
             }
         ))
+        .is_err());
+        assert!(authorize(&Request::LocalOperatorInboxGrant {
+            node: "example".into(),
+            allow: true,
+        })
         .is_err());
         assert!(authorize(&Request::Send {
             name: "dev".into(),
