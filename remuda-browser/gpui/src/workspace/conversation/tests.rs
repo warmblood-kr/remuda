@@ -992,12 +992,15 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             .any(|message| message.text == answer)
     });
     let reply = view.read_with(cx, |gui, _| {
-        state(gui)
-            .timeline
-            .page
-            .as_ref()
-            .unwrap()
-            .messages
+        let page = state(gui).timeline.page.as_ref().unwrap();
+        let topic = page
+            .topics
+            .iter()
+            .find(|topic| topic.thread_id == original)
+            .unwrap();
+        assert_eq!(topic.reply_count, 1);
+        assert_eq!(topic.root.as_ref().unwrap().text, "실제 결재 요청");
+        page.messages
             .iter()
             .find(|message| message.text == answer)
             .unwrap()
@@ -1786,7 +1789,12 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                     thread_id: None,
                     after_seq: None,
                     ..
-                } => json!({"messages":[message("recent", "recent", "Recent topic")],
+                } => json!({"messages":[message("recent-reply", "recent", "Most recent reply")],
+                           "topics":[{
+                               "thread_id":"recent",
+                               "root":message("recent", "recent", "Original message\n\n**Second paragraph**"),
+                               "reply_count":12
+                           }],
                            "previous_before_seq":20, "newest_seq":20}),
                 InboxOp::History {
                     thread_id: Some(thread),
@@ -1840,11 +1848,20 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             .is_some_and(|page| page.messages.len() == 2)
     });
     view.read_with(cx, |gui, _| {
-        let messages = &state(gui).timeline.page.as_ref().unwrap().messages;
-        assert_eq!(messages[0].message_id, "earlier");
-        assert_eq!(messages[1].message_id, "recent");
+        let page = state(gui).timeline.page.as_ref().unwrap();
+        assert_eq!(page.messages[0].message_id, "earlier");
+        assert_eq!(page.messages[1].message_id, "recent-reply");
+        let summary = &page.topics[0];
+        assert_eq!(
+            summary.root.as_ref().unwrap().text,
+            "Original message\n\n**Second paragraph**"
+        );
+        assert_eq!(summary.reply_count, 12);
     });
     assert!(cx.debug_bounds("conversation-older").is_none());
+    let replies = cx.debug_bounds("topic-recent-replies").unwrap();
+    let root = cx.debug_bounds("conversation-markdown-body").unwrap();
+    assert!(root.bottom() <= replies.top());
     click(cx, "topic-recent");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.thread_id.as_deref() == Some("recent")

@@ -1,7 +1,7 @@
 //! Newest-first entry and incremental reads for one conversation history.
 use super::inbox::{
     ConversationSources, Failure, Inbox, InboxSource, Message, Page, PageMove, Reply, Request,
-    Selection,
+    Selection, TopicSummary,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,7 @@ enum Query {
 pub(super) struct Batch {
     pub(super) direction: Direction,
     pub(super) messages: Vec<Message>,
+    pub(super) topics: Vec<TopicSummary>,
     cursor: Cursor,
     more_newer: bool,
 }
@@ -179,6 +180,7 @@ impl Read {
                         },
                         more_newer: after.is_some() && page.next_after_seq.is_some(),
                         messages: page.messages,
+                        topics: page.topics,
                     }),
                     Err(error)
                         if matches!(self.direction, Direction::Recent)
@@ -226,6 +228,7 @@ fn read_forward(
 ) -> Result<Batch, Failure> {
     let mut older = Vec::new();
     let mut messages = Vec::new();
+    let mut topics = Vec::new();
     loop {
         let request = match thread {
             Some(thread_id) => Request::Thread {
@@ -237,8 +240,14 @@ fn read_forward(
         };
         let page = execute(request, inbox, selection, source)?;
         match direction {
-            Direction::Newer => messages.extend(page.messages),
-            Direction::Recent | Direction::Older => messages = page.messages,
+            Direction::Newer => {
+                messages.extend(page.messages);
+                topics.extend(page.topics);
+            }
+            Direction::Recent | Direction::Older => {
+                messages = page.messages;
+                topics = page.topics;
+            }
         }
         let next = page
             .next_after_seq
@@ -247,6 +256,7 @@ fn read_forward(
             return Ok(Batch {
                 direction,
                 messages,
+                topics,
                 cursor: Cursor::Forward { older, tail: after },
                 more_newer: false,
             });
@@ -402,6 +412,7 @@ impl Sources {
                 .collect::<Vec<_>>()
         });
         let mut messages = Vec::new();
+        let mut topics = Vec::new();
         let mut any_available = false;
         self.more_newer = false;
         for (index, result) in outcomes {
@@ -412,6 +423,7 @@ impl Sources {
                     any_available = true;
                     self.more_newer |= store.cursor.accept(&mut batch);
                     messages.extend(batch.messages);
+                    topics.extend(batch.topics);
                 }
                 Err(error) => store.availability = Availability::Failed(error.message),
             }
@@ -419,6 +431,7 @@ impl Sources {
         any_available.then_some(Batch {
             direction: read.direction,
             messages,
+            topics,
             cursor: Cursor::Unloaded,
             more_newer: self.more_newer,
         })

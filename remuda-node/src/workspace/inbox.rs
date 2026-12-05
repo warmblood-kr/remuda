@@ -291,11 +291,28 @@ pub enum Request {
 #[derive(Deserialize, Serialize)]
 pub struct Page {
     pub messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<TopicSummary>,
     pub next_after_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_before_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest_seq: Option<u64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct TopicSummary {
+    pub thread_id: String,
+    pub root: Option<Message>,
+    pub reply_count: usize,
+    #[serde(skip)]
+    pub source: Option<InboxSource>,
+}
+
+impl TopicSummary {
+    pub fn matches(&self, message: &Message) -> bool {
+        self.thread_id == message.thread_id && self.source == message.source
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -719,6 +736,12 @@ impl Request {
             Reply::Page(page) => {
                 for message in &mut page.messages {
                     message.source = Some(source.clone());
+                }
+                for topic in &mut page.topics {
+                    topic.source = Some(source.clone());
+                    if let Some(root) = &mut topic.root {
+                        root.source = Some(source.clone());
+                    }
                 }
             }
             Reply::Opened(message) => message.source = Some(source.clone()),

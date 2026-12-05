@@ -558,6 +558,7 @@ impl Timeline {
         };
         let page = self.page.get_or_insert_with(|| Page {
             messages: Vec::new(),
+            topics: Vec::new(),
             next_after_seq: None,
             previous_before_seq: None,
             newest_seq: None,
@@ -566,6 +567,16 @@ impl Timeline {
             // A provisional read before discovery can only identify the
             // default mailbox. Replace those rows with scoped results.
             page.messages.retain(|message| message.source.is_some());
+            page.topics.retain(|topic| topic.source.is_some());
+        }
+        for topic in batch.topics {
+            if let Some(current) = page.topics.iter_mut().find(|current| {
+                current.thread_id == topic.thread_id && current.source == topic.source
+            }) {
+                *current = topic;
+            } else {
+                page.topics.push(topic);
+            }
         }
         let mut known: HashMap<_, _> = page
             .messages
@@ -1088,7 +1099,14 @@ impl LocalGui {
                     })
                     .when(
                         !in_thread && state.timeline.opened.is_none() && !archive,
-                        |pane| pane.child(presentation::topic_list(state, busy || !current, cx)),
+                        |pane| {
+                            pane.child(presentation::topic_list(
+                                state,
+                                busy || !current,
+                                self.documents.as_ref().map(gpui::Entity::downgrade),
+                                cx,
+                            ))
+                        },
                     )
                     .when(
                         !in_thread && (state.timeline.opened.is_some() || archive),
@@ -1573,7 +1591,6 @@ fn conversation_messages(
                                 message.message_id
                             ),
                             text: message.text.clone(),
-                            outbound: false,
                             reader: reader.clone(),
                         })
                     })

@@ -55,6 +55,43 @@ fn mine(message: &inbox::Message) -> bool {
     message.from.kind.as_deref() == Some("operator")
 }
 
+fn message_byline(message: &inbox::Message, unread: usize) -> impl IntoElement {
+    let date = message
+        .created_at
+        .split_once(['T', ' '])
+        .map_or(message.created_at.as_str(), |(date, _)| date);
+    let timestamp = format!("{date} {}", time(message)).trim_end().to_owned();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .text_color(rgb(theme().muted))
+        .child(author(message))
+        .child(meta_label(
+            &message.message_id,
+            message.created_at.clone(),
+            &timestamp,
+        ))
+        .when(unread > 0, |line| {
+            line.child(unread_dot(
+                format!("unread-{}", message.message_id),
+                format!("{unread} unread"),
+            ))
+        })
+}
+
+fn message_block(outbound: bool) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w_0()
+        .w(relative(if outbound { 0.82 } else { 1. }))
+        .max_w(px(520.))
+}
+
 fn subject(message: &inbox::Message) -> Option<&str> {
     let subject = message.subject.trim_start_matches("Re: ");
     (!subject.is_empty() && subject != "Message from operator").then_some(subject)
@@ -151,37 +188,13 @@ pub(super) fn thread_messages(
                                 let source = message.source.clone();
                                 let reply_message = message.clone();
                                 let selector = format!("conversation-message-{open_id}");
-                                let block = div()
+                                let block = message_block(outbound)
                                     .id(selector.clone())
                                     .debug_selector(move || selector.clone())
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .min_w_0()
-                                    .w_full()
-                                    .max_w(px(520.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap_2()
-                                            .text_xs()
-                                            .text_color(rgb(colors.muted))
-                                            .when(outbound, |byline| byline.justify_end())
-                                            .child(author(message))
-                                            .child(meta_label(
-                                                &message.message_id,
-                                                message.created_at.clone(),
-                                                time(message),
-                                            ))
-                                            .when(!outbound && !message.is_read, |byline| {
-                                                byline.child(unread_dot(
-                                                    format!("unread-{}", message.message_id),
-                                                    "Unread message".into(),
-                                                ))
-                                            }),
-                                    )
+                                    .child(message_byline(
+                                        message,
+                                        usize::from(!outbound && !message.is_read),
+                                    ))
                                     .when_some(quote, |block, quote| {
                                         block.child(
                                             div()
@@ -202,7 +215,6 @@ pub(super) fn thread_messages(
                                                 message.message_id
                                             ),
                                             text: message.text.clone(),
-                                            outbound,
                                             reader: reader.clone(),
                                         })
                                     })
@@ -310,9 +322,10 @@ pub(super) fn thread_messages(
 
 struct Topic<'a> {
     id: &'a str,
-    title: Option<&'a str>,
+    root: Option<&'a inbox::Message>,
     latest: &'a inbox::Message,
     unread: usize,
+    reply_count: usize,
     last_index: usize,
 }
 
@@ -324,25 +337,41 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
         .enumerate()
         .filter(|(_, message)| message.receipt_of.is_none())
     {
+        let root = (message.message_id == message.thread_id).then_some(message);
         let unread = usize::from(!mine(message) && !message.is_read);
+        let reply = usize::from(root.is_none());
         if let Some(topic) = topics
             .iter_mut()
             .find(|topic| topic.latest.same_thread(message))
         {
-            if message.message_id == message.thread_id {
-                topic.title = subject(message);
-            }
+            topic.root = root.or(topic.root);
             topic.latest = message;
             topic.unread += unread;
+            topic.reply_count += reply;
             topic.last_index = index;
         } else {
             topics.push(Topic {
                 id: &message.thread_id,
-                title: subject(message),
+                root,
                 latest: message,
                 unread,
+                reply_count: reply,
                 last_index: index,
             });
+        }
+    }
+    for topic in &mut topics {
+        if let Some(summary) = page
+            .topics
+            .iter()
+            .find(|summary| summary.matches(topic.latest))
+        {
+            topic.root = summary
+                .root
+                .as_ref()
+                .filter(|root| root.message_id == topic.id && root.same_thread(topic.latest))
+                .or(topic.root);
+            topic.reply_count = summary.reply_count;
         }
     }
     topics.sort_by_key(|topic| topic.last_index);
@@ -352,6 +381,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
 pub(super) fn topic_list(
     state: &Conversation,
     disabled: bool,
+    reader: Option<WeakEntity<Browser>>,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let colors = theme();
@@ -374,8 +404,9 @@ pub(super) fn topic_list(
                     .max_w(px(770.))
                     .w_full()
                     .mx_auto()
-                    .px_2()
-                    .pt_3()
+                    .px_3()
+                    .pt_2()
+                    .pb_3()
                     .when(
                         topics.is_empty() && state.timeline.read_failure.is_none(),
                         |list| {
@@ -389,81 +420,72 @@ pub(super) fn topic_list(
                     .children(topics.into_iter().map(|topic| {
                         let thread = topic.id.to_owned();
                         let source = topic.latest.source.clone();
-                        let excerpt = excerpt(topic.latest);
-                        let headline = topic.title.map_or_else(|| excerpt.clone(), str::to_owned);
                         let selector = format!("topic-{thread}");
                         let element = source.as_ref().map_or_else(
                             || selector.clone(),
                             |source| format!("{selector}-{}", source.destination()),
                         );
-                        gpui_kit::base::Button::new(element)
-                            .debug_selector(move || selector.clone())
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .min_w_0()
-                            .gap_1()
-                            .p_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(rgb(colors.border))
-                            .bg(rgb(colors.panel))
-                            .disabled(disabled)
-                            .hover(|button| button.bg(rgb(colors.hover)))
-                            .focus_visible(|button| button.border_color(rgb(colors.accent)))
-                            .on_click(cx.listener(move |gui, _, window, cx| {
-                                gui.open_conversation_thread(
-                                    thread.clone(),
-                                    source.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .min_w_0()
-                                    .w_full()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(headline),
-                                    )
-                                    .when(topic.unread > 0, |line| {
-                                        line.child(unread_dot(
-                                            format!("topic-unread-{}", topic.id),
-                                            format!("{} unread", topic.unread),
-                                        ))
-                                    }),
-                            )
-                            .when(topic.title.is_some(), |card| {
-                                card.child(
-                                    div().w_full().min_w_0().truncate().text_sm().child(excerpt),
+                        let outbound = topic.root.is_some_and(mine);
+                        let count = match topic.reply_count {
+                            1 => "1 reply".to_owned(),
+                            count => format!("{count} replies"),
+                        };
+                        let reply_selector = format!("{element}-replies");
+                        let open_thread = thread.clone();
+                        let open_source = source.clone();
+                        let block = message_block(outbound)
+                            .when_some(topic.root, |block, message| {
+                                block.child(message_byline(message, topic.unread)).child(
+                                    MessageBody {
+                                        key: format!("{element}-root"),
+                                        text: message.text.clone(),
+                                        reader: reader.clone(),
+                                    },
+                                )
+                            })
+                            .when(topic.root.is_none(), |block| {
+                                block.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(colors.muted))
+                                        .child("Original message unavailable"),
                                 )
                             })
                             .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .truncate()
+                                action_button(reply_selector.clone(), count, false)
+                                    .debug_selector(move || reply_selector.clone())
+                                    .self_start()
                                     .text_xs()
-                                    .text_color(rgb(colors.muted))
-                                    .child(author(topic.latest))
-                                    .child(meta_label(
-                                        &topic.latest.message_id,
-                                        topic.latest.created_at.clone(),
-                                        time(topic.latest),
-                                    )),
-                            )
+                                    .text_color(rgb(colors.link))
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |gui, _, window, cx| {
+                                        cx.stop_propagation();
+                                        gui.open_conversation_thread(
+                                            thread.clone(),
+                                            source.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            );
+                        div()
+                            .id(element)
+                            .debug_selector(move || selector.clone())
+                            .flex()
+                            .flex_none()
+                            .min_w_0()
+                            .when(outbound, |row| row.justify_end())
+                            .child(block)
+                            .when(!disabled, |row| {
+                                row.on_click(cx.listener(move |gui, _, window, cx| {
+                                    gui.open_conversation_thread(
+                                        open_thread.clone(),
+                                        open_source.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                            })
                     })),
             )
         });
@@ -521,9 +543,10 @@ pub(super) fn context_panel(
                 );
                 action_button(
                     element,
-                    topic
-                        .title
-                        .map_or_else(|| excerpt(topic.latest), str::to_owned),
+                    topic.root.and_then(subject).map_or_else(
+                        || excerpt(topic.root.unwrap_or(topic.latest)),
+                        str::to_owned,
+                    ),
                     active,
                 )
                 .w_full()
