@@ -574,6 +574,11 @@ impl LocalGui {
         if editor.composing(window, cx) {
             return;
         }
+        if let Err(reason) = editor.insert_uploaded_image(window, cx) {
+            self.live_notice = Some(reason);
+            cx.notify();
+            return;
+        }
         self.live_notice = Some(match editor.bytes(cx) {
             Ok(bytes) => match live.submit_line(&bytes) {
                 live_session::Submit::Queued => {
@@ -623,7 +628,7 @@ impl LocalGui {
                         .as_ref()
                         .and_then(|selection| self.catalog_state.tree_peer(selection)),
                 ) {
-                    self.live_notice = Some("Clipboard images require a session on this device");
+                    self.upload_terminal_clipboard_image(image, window, cx);
                 } else if self.connect_composer_transport() {
                     self.paste_terminal_image(&image);
                 }
@@ -633,6 +638,61 @@ impl LocalGui {
         }
         self.mark_terminal_input(cx);
         cx.notify();
+    }
+
+    fn upload_terminal_clipboard_image(
+        &mut self,
+        image: gpui::Image,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.terminal.publishes_drive_attachments() {
+            self.live_notice = Some("This connection cannot upload Drive attachments");
+            return;
+        }
+        let (Some(selection), Some(editor)) = (self.selection.clone(), &mut self.line_input) else {
+            return;
+        };
+        if !editor.start_image_upload() {
+            self.live_notice = Some("An image is still being attached · draft retained");
+            return;
+        }
+        self.live_notice = Some("Uploading image to Drive…");
+        let editor_id = editor.state.entity_id();
+        let upload = cx.background_executor().spawn(async move {
+            let (name, bytes) = clipboard_image::image_attachment(&image)?;
+            remuda::drive::attachment::store(name, &bytes)
+                .map_err(|_| "Could not upload image · draft retained")
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = upload.await;
+            let _ = view.update_in(cx, |gui, window, cx| {
+                let Some(editor) = gui.line_input.as_mut().filter(|editor| {
+                    editor.state.entity_id() == editor_id
+                        && gui.selection.as_ref() == Some(&selection)
+                }) else {
+                    return;
+                };
+                gui.live_notice = Some(match result {
+                    Ok(uri) => {
+                        editor.complete_image_upload(Some(uri));
+                        match editor.insert_uploaded_image(window, cx) {
+                            Ok(true) => "Image link added to the draft",
+                            Ok(false) => {
+                                "Image ready · link will be added when text composition ends"
+                            }
+                            Err(reason) => reason,
+                        }
+                    }
+                    Err(reason) => {
+                        editor.complete_image_upload(None);
+                        reason
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn paste_terminal_image(&mut self, image: &gpui::Image) {
@@ -835,6 +895,12 @@ impl LocalGui {
         {
             // Closing a shared document can return focus to the terminal pane.
             self.focus_terminal_input(window, cx);
+        }
+        if let Some(editor) = &mut self.line_input {
+            if matches!(editor.insert_uploaded_image(window, cx), Ok(true)) {
+                self.live_notice = Some("Image link added to the draft");
+                cx.notify();
+            }
         }
         if let Some(event) = self.live.as_ref().and_then(live_session::LiveSession::poll) {
             self.apply_live_event(event, window, cx);

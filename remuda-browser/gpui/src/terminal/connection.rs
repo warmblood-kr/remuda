@@ -93,6 +93,10 @@ impl WorkspaceTerminal {
         matches!(&self.connection, Connection::Native) && tree_peer.is_none()
     }
 
+    pub(crate) fn publishes_drive_attachments(&self) -> bool {
+        matches!(&self.connection, Connection::Native)
+    }
+
     pub(crate) fn input(&self, selection: &Selection, compose: bool) -> io::Result<LiveSession> {
         match &self.connection {
             Connection::Native => LiveSession::new(selection, compose),
