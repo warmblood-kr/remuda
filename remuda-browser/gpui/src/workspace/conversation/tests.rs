@@ -111,9 +111,13 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
             true
         }
         fn store_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
-            assert_eq!(name, "clipboard-image.png");
-            assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfixture");
-            Ok("remuda:///conversation-attachments/hash/clipboard-image.png".into())
+            if name == "clipboard-image.png" {
+                assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfixture");
+                Ok("remuda:///conversation-attachments/hash/clipboard-image.png".into())
+            } else {
+                assert_eq!(bytes, b"file contents");
+                Ok("remuda:///conversation-attachments/hash/notes.txt".into())
+            }
         }
     }
 
@@ -161,6 +165,24 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     wait_for(&view, cx, |gui| {
         state(gui).attachments.len() == 1 && !gui.conversation.pending
     });
+    #[cfg(any(windows, target_os = "macos"))]
+    let selected_file = {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.txt");
+        std::fs::write(&path, b"file contents").unwrap();
+        click(cx, "conversation-attach");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories);
+            Some(vec![path])
+        });
+        wait_for(&view, cx, |gui| {
+            state(gui).attachments.len() == 2 && !gui.conversation.pending
+        });
+        "\n\n[notes.txt](<remuda:///conversation-attachments/hash/notes.txt>)"
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let selected_file = "";
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
         state(gui).attachments.is_empty() && !gui.conversation.pending
@@ -168,7 +190,7 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     assert!(requests.lock().unwrap().iter().any(|request| matches!(
         request,
         InboxOp::Send { text, .. }
-            if text == "Here is the screenshot\n\n![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>)"
+            if text == &format!("Here is the screenshot\n\n![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>){selected_file}")
     )));
 }
 
