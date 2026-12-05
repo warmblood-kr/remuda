@@ -6,13 +6,14 @@
 pub mod drain;
 mod repair;
 
+use super::chunk::DOCUMENT_READ_TIMEOUT;
 use super::store::{
     unix_now, VfsError, VfsErrorKind, VfsIndex, VfsResult, VfsStore, MAX_BLOB_BYTES,
 };
 use crate::cluster;
 use crate::cluster::membership::registry::NodeState;
 use crate::cluster::membership::registry::Registry;
-use crate::cluster::transport::peer_link::{request_replication_peer, OLD_BUILD_REFUSALS};
+use crate::cluster::transport::peer_link::{request_replication_peer_until, OLD_BUILD_REFUSALS};
 use base64::Engine;
 use remuda_core::drive::{self as rules, VfsEntry};
 use remuda_core::protocol::{Request, Response};
@@ -368,9 +369,19 @@ pub(super) fn live_placement(entry: &VfsEntry, members: &Members) -> Vec<String>
 // Talking to peers.
 
 pub(super) fn request_peer(peer_fp: &str, request: &Request) -> Result<Response, String> {
-    let result = request_replication_peer(peer_fp, request, REQUEST_TIMEOUT)
+    request_peer_until(peer_fp, request, None)
+}
+
+fn request_peer_until(
+    peer_fp: &str,
+    request: &Request,
+    deadline: Option<Instant>,
+) -> Result<Response, String> {
+    let result = request_replication_peer_until(peer_fp, request, REQUEST_TIMEOUT, deadline)
         .map_err(|error| error.to_string());
-    record_health(peer_fp, result.is_ok());
+    if result.is_ok() || deadline.is_none_or(|deadline| Instant::now() < deadline) {
+        record_health(peer_fp, result.is_ok());
+    }
     result
 }
 
@@ -606,15 +617,20 @@ fn describe(response: &Response) -> String {
 }
 
 /// Download a blob from one peer and verify it.
-fn pull_blob_from(peer_fp: &str, entry: &VfsEntry) -> Result<Vec<u8>, String> {
+fn pull_blob_from(
+    peer_fp: &str,
+    entry: &VfsEntry,
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>, String> {
     let mut bytes: Vec<u8> = Vec::new();
     loop {
-        let response = request_peer(
+        let response = request_peer_until(
             peer_fp,
             &Request::ClusterVfsBlobGet {
                 sha256: entry.sha256.clone(),
                 offset: bytes.len() as u64,
             },
+            deadline,
         )?;
         let Response::ClusterVfsBlobChunk {
             offset,
@@ -647,20 +663,51 @@ fn pull_blob_from(peer_fp: &str, entry: &VfsEntry) -> Result<Vec<u8>, String> {
 /// Fetch a blob this node lacks: placement nodes first, then every other
 /// reachable peer. The copy is verified and kept locally.
 pub fn fetch_blob(store: &VfsStore, entry: &VfsEntry) -> VfsResult<Vec<u8>> {
+    fetch_blob_until(store, entry, None)
+}
+
+/// Keep one budget for all network requests that fill a document's cold cache.
+pub(crate) fn fetch_document_blob(store: &VfsStore, entry: &VfsEntry) -> VfsResult<Vec<u8>> {
+    fetch_blob_until(store, entry, Some(Instant::now() + DOCUMENT_READ_TIMEOUT))
+}
+
+fn fetch_blob_until(
+    store: &VfsStore,
+    entry: &VfsEntry,
+    deadline: Option<Instant>,
+) -> VfsResult<Vec<u8>> {
     let members = members()?;
     let reachable: Vec<&str> = members.reachable.iter().map(String::as_str).collect();
     let ranked = rules::rank_nodes(&entry.sha256, &reachable);
+    let bytes = fetch_from_peers(entry, ranked, deadline, Instant::now, pull_blob_from)?;
+    store.import_blob(&entry.sha256, &bytes)?;
+    Ok(bytes)
+}
+
+fn fetch_from_peers<'a>(
+    entry: &VfsEntry,
+    ranked: impl IntoIterator<Item = &'a str>,
+    deadline: Option<Instant>,
+    now: impl Fn() -> Instant,
+    mut pull: impl FnMut(&str, &VfsEntry, Option<Instant>) -> Result<Vec<u8>, String>,
+) -> VfsResult<Vec<u8>> {
+    let check_budget = || {
+        if deadline.is_some_and(|deadline| now() >= deadline) {
+            return Err(VfsError::new(
+                VfsErrorKind::TimedOut,
+                "Document read timed out",
+            ));
+        }
+        Ok(())
+    };
+    check_budget()?;
     let mut tried = Vec::new();
     for peer in ranked {
-        match pull_blob_from(peer, entry) {
-            Ok(bytes) => {
-                store.import_blob(&entry.sha256, &bytes)?;
-                return Ok(bytes);
-            }
-            Err(reason) => tried.push(format!(
-                "{} ({reason})",
-                cluster::membership::addressing::node_label(peer)
-            )),
+        let result = pull(peer, entry, deadline);
+        check_budget()?;
+        match result {
+            Ok(bytes) => return Ok(bytes),
+            Err(reason) => tried.push((peer, reason)),
         }
     }
     Err(VfsError::new(
@@ -671,6 +718,15 @@ pub fn fetch_blob(store: &VfsStore, entry: &VfsEntry) -> VfsResult<Vec<u8>> {
                 entry.path
             )
         } else {
+            let tried: Vec<_> = tried
+                .into_iter()
+                .map(|(peer, reason)| {
+                    format!(
+                        "{} ({reason})",
+                        cluster::membership::addressing::node_label(peer)
+                    )
+                })
+                .collect();
             format!(
                 "no reachable copy of {}; tried {}",
                 entry.path,
@@ -1045,6 +1101,50 @@ mod tests {
             vv: Default::default(),
             conflicts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn cold_read_shares_one_deadline_across_peer_failover() {
+        use std::cell::Cell;
+
+        let entry = entry("doc.txt", &"a".repeat(64));
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(90);
+        let now = Cell::new(started);
+        let mut attempted = Vec::new();
+        let result = fetch_from_peers(
+            &entry,
+            ["first", "second", "untouched"],
+            Some(deadline),
+            || now.get(),
+            |peer, _, budget| {
+                attempted.push(peer.to_owned());
+                assert_eq!(budget, Some(deadline));
+                now.set(now.get() + Duration::from_millis(50));
+                Err("fixture peer timed out".into())
+            },
+        );
+        assert_eq!(attempted, ["first", "second"]);
+        assert_eq!(result.unwrap_err().kind, VfsErrorKind::TimedOut);
+
+        now.set(started);
+        let result = fetch_from_peers(
+            &entry,
+            ["first", "second"],
+            Some(deadline),
+            || now.get(),
+            |peer, pinned, budget| {
+                assert_eq!(budget, Some(deadline));
+                assert_eq!(pinned.sha256, entry.sha256);
+                now.set(now.get() + Duration::from_millis(40));
+                if peer == "first" {
+                    Err("fixture copy unavailable".into())
+                } else {
+                    Ok(vec![b'x'])
+                }
+            },
+        );
+        assert_eq!(result.unwrap(), b"x");
     }
 
     #[test]

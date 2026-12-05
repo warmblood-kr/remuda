@@ -684,7 +684,7 @@ fn read_document(uri: &str) -> Option<String> {
     let bytes = match store.read_blob(&entry.sha256) {
         Ok(bytes) => bytes,
         Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-            replication::fetch_blob(&store, entry).ok()?
+            replication::fetch_document_blob(&store, entry).ok()?
         }
         Err(_) => return None,
     };

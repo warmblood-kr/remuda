@@ -8,8 +8,10 @@ use std::{
     fmt,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
+    time::Duration,
 };
 
+pub(crate) const DOCUMENT_READ_TIMEOUT: Duration = Duration::from_secs(180);
 pub(crate) const CHUNK_BYTES: usize = 32 * 1024;
 pub const OPEN_DOCUMENT_MAX_BYTES: u64 = 50_000_000;
 
@@ -27,6 +29,7 @@ pub enum DriveReadError {
     Unavailable,
     Changed,
     Transport,
+    TimedOut,
     InvalidResponse,
     TooLarge,
 }
@@ -38,6 +41,7 @@ impl fmt::Display for DriveReadError {
             Self::Unavailable => "Document could not be read",
             Self::Changed => "Document changed while loading",
             Self::Transport => "Could not reach the document service",
+            Self::TimedOut => "Document read timed out",
             Self::InvalidResponse => "Document data failed verification",
             Self::TooLarge => "Open Document exceeds the 50 MB limit (50,000,000 bytes)",
         })
