@@ -2,9 +2,9 @@
 
 use super::{
     replication,
-    store::{sha256_hex, VfsStore},
+    store::{sha256_hex, VfsError, VfsStore},
 };
-use remuda_core::drive::{VfsUri, ATTACHMENT_DIRECTORY};
+use remuda_core::drive::{VfsEntry, VfsUri, ATTACHMENT_DIRECTORY};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -17,12 +17,28 @@ pub fn store(name: &str, bytes: &[u8]) -> Result<String, String> {
         .map_err(|error| error.to_string())?
         .ok_or("Join a cluster to attach files.")?;
     let settings = store.settings().map_err(|error| error.to_string())?;
-    let path = content_path(name, bytes);
-    let entry = store
-        .put(&path, bytes, settings.default_replicas, &identity.node_fp)
-        .map_err(|error| error.to_string())?;
+    let (entry, uri) = persist(
+        &store,
+        name,
+        bytes,
+        settings.default_replicas,
+        &identity.node_fp,
+    )
+    .map_err(|error| error.to_string())?;
     replication::push_entries(&[entry]);
-    Ok(VfsUri::format(&settings.cluster_name, &path))
+    Ok(uri)
+}
+
+fn persist(
+    store: &VfsStore,
+    name: &str,
+    bytes: &[u8],
+    replicas: u8,
+    writer: &str,
+) -> Result<(VfsEntry, String), VfsError> {
+    let path = content_path(name, bytes);
+    let entry = store.put(&path, bytes, replicas, writer)?;
+    Ok((entry, VfsUri::format("", &path)))
 }
 
 fn content_path(name: &str, bytes: &[u8]) -> String {
@@ -54,10 +70,15 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("remuda-attachment-{}", sha256_hex(&test_id)));
         let store = VfsStore::open_at(&directory).unwrap();
-        let path = content_path("sample.png", b"first");
-        assert!(store.put(&path, b"first", 1, "source").is_ok());
-        assert!(store.put(&path, b"changed", 1, "source").is_err());
-        let mut entry = store.put(&path, b"first", 1, "source").unwrap();
+        let (mut entry, uri) = persist(&store, "sample.png", b"first", 1, "source").unwrap();
+        let parsed = VfsUri::parse(&uri).unwrap();
+        assert!(
+            parsed.cluster.is_none(),
+            "workspace readers use local cluster URIs"
+        );
+        assert_eq!(entry.path, parsed.path);
+        assert_eq!(store.read_blob(&entry.sha256).unwrap(), b"first");
+        assert!(store.put(&parsed.path, b"changed", 1, "source").is_err());
         entry.sha256 = sha256_hex(b"changed");
         assert!(entry.validate().is_err());
         std::fs::remove_dir_all(directory).unwrap();
