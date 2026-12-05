@@ -98,6 +98,142 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
 }
 
 #[gpui::test]
+fn send_stays_available_during_a_background_history_refresh(cx: &mut TestAppContext) {
+    struct SlowInbox {
+        history_started: Sender<()>,
+        finish_history: Mutex<Receiver<serde_json::Value>>,
+        send_started: Sender<String>,
+        finish_send: Mutex<Receiver<()>>,
+    }
+
+    impl Inbox for SlowInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            let response = match request {
+                InboxOp::History {
+                    after_seq: None, ..
+                } => {
+                    json!({"messages": [], "newest_seq": 10})
+                }
+                InboxOp::History {
+                    after_seq: Some(10),
+                    ..
+                } => {
+                    self.history_started.send(()).unwrap();
+                    self.finish_history
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(io::Error::other)?
+                }
+                InboxOp::Send { text, .. } => {
+                    self.send_started.send(text).unwrap();
+                    self.finish_send
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                    json!({"message_id": "sent"})
+                }
+                _ => panic!("unexpected conversation request"),
+            };
+            Ok(Response::Value(response.to_string()))
+        }
+    }
+
+    let (history_started, history_started_rx) = mpsc::channel();
+    let (finish_history, finish_history_rx) = mpsc::channel();
+    let (send_started, send_started_rx) = mpsc::channel();
+    let (finish_send, finish_send_rx) = mpsc::channel();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(SlowInbox {
+            history_started,
+            finish_history: Mutex::new(finish_history_rx),
+            send_started,
+            finish_send: Mutex::new(finish_send_rx),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(620.)));
+    view.update_in(cx, |gui, window, cx| {
+        gui.select_conversation(true, window, cx)
+    });
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    set_draft(&view, cx, "Send while reading history");
+    view.update_in(cx, |gui, window, cx| {
+        gui.conversation_state_mut().unwrap().timeline.next_refresh = Instant::now();
+        assert!(!gui.tick_conversation(window, cx));
+    });
+    history_started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+
+    click(cx, "conversation-send");
+    assert_eq!(
+        send_started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap(),
+        "Send while reading history"
+    );
+    set_draft(&view, cx, "Keep this newer draft");
+    click(cx, "conversation-send");
+    assert!(matches!(
+        send_started_rx.recv_timeout(Duration::from_millis(150)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    finish_send.send(()).unwrap();
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    view.read_with(cx, |gui, app| {
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this newer draft"
+        );
+    });
+    finish_history
+        .send(json!({"messages": [], "newest_seq": 10}))
+        .unwrap();
+    let follow_up_deadline = Instant::now() + Duration::from_secs(1);
+    wait_for(&view, cx, |_| {
+        assert!(
+            Instant::now() < follow_up_deadline,
+            "a stale refresh delayed the sent message"
+        );
+        history_started_rx.try_recv().is_ok()
+    });
+    finish_history
+        .send(json!({"messages": [{
+        "message_id": "sent",
+        "thread_id": "sent",
+        "from": {"alias": "operator", "kind": "operator"},
+        "subject": "Message from operator",
+        "created_at": "2026-12-05T01:00:00Z",
+        "text": "Send while reading history",
+        "is_read": true,
+    }], "newest_seq": 11}))
+        .unwrap();
+    wait_for(&view, cx, |gui| state(gui).timeline.reveal_sent.is_none());
+}
+
+#[gpui::test]
 fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAppContext) {
     struct AttachmentInbox(Fixture);
     impl Inbox for AttachmentInbox {
@@ -149,7 +285,8 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
         gui
     });
     wait_for(&view, cx, |gui| {
-        state(gui).timeline.checked_routes && !gui.conversation.pending
+        state(gui).timeline.checked_routes
+            && !(gui.conversation.mail_pending || gui.conversation.history_pending)
     });
     set_draft(&view, cx, "Here is the screenshot");
     view.update_in(cx, |gui, window, cx| {
@@ -163,7 +300,8 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
         window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
     });
     wait_for(&view, cx, |gui| {
-        state(gui).attachments.len() == 1 && !gui.conversation.pending
+        state(gui).attachments.len() == 1
+            && !(gui.conversation.mail_pending || gui.conversation.history_pending)
     });
     #[cfg(any(windows, target_os = "macos"))]
     let selected_file = {
@@ -177,7 +315,8 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
             Some(vec![path])
         });
         wait_for(&view, cx, |gui| {
-            state(gui).attachments.len() == 2 && !gui.conversation.pending
+            state(gui).attachments.len() == 2
+                && !(gui.conversation.mail_pending || gui.conversation.history_pending)
         });
         "\n\n[notes.txt](<remuda:///conversation-attachments/hash/notes.txt>)"
     };
@@ -185,7 +324,8 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     let selected_file = "";
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).attachments.is_empty() && !gui.conversation.pending
+        state(gui).attachments.is_empty()
+            && !(gui.conversation.mail_pending || gui.conversation.history_pending)
     });
     assert!(requests.lock().unwrap().iter().any(|request| matches!(
         request,
@@ -547,7 +687,9 @@ fn routed_conversation_keeps_each_topics_storage_and_retries_the_original_submis
     view.update_in(cx, |gui, window, cx| {
         assert!(gui.close_conversation_thread(window, cx));
     });
-    wait_for(&view, cx, |gui| !gui.conversation.pending);
+    wait_for(&view, cx, |gui| {
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
+    });
     set_draft(&view, cx, "new conversation");
     click(cx, "conversation-send");
     wait_for(&view, cx, |_| {
@@ -621,7 +763,9 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
     assert!(cx.debug_bounds("conversation-refresh").is_some());
     assert!(cx.debug_bounds("conversation-group-message").is_some());
     click(cx, "conversation-refresh");
-    wait_for(&view, cx, |gui| !gui.conversation.pending);
+    wait_for(&view, cx, |gui| {
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
+    });
 
     let topic_count = requests.lock().unwrap().len();
     let topic_position = view.read_with(cx, |gui, _| state(gui).timeline.scroll.bounds().center());
@@ -650,7 +794,9 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
         0.,
     );
     wait_for(&view, cx, |_| requests.lock().unwrap().len() > topic_count);
-    wait_for(&view, cx, |gui| !gui.conversation.pending);
+    wait_for(&view, cx, |gui| {
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
+    });
 
     click(cx, "topic-latest-topic");
     wait_for(&view, cx, |gui| {
@@ -671,7 +817,9 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
     scroll(cx, position, ScrollSource::Touch, TouchPhase::Started, -70.);
     scroll(cx, position, ScrollSource::Touch, TouchPhase::Ended, 0.);
     wait_for(&view, cx, |_| requests.lock().unwrap().len() > before);
-    wait_for(&view, cx, |gui| !gui.conversation.pending);
+    wait_for(&view, cx, |gui| {
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
+    });
 
     set_draft(&view, cx, "Keep this draft");
     view.update_in(cx, |gui, window, cx| {
@@ -682,6 +830,7 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
                 selection: None,
                 thread: Some("latest-topic".into()),
                 source: None,
+                started_at: Instant::now(),
                 result: ConversationReply::History(
                     state.timeline.history.read(false),
                     Err(inbox::Failure {
@@ -1191,7 +1340,8 @@ fn direct_mobile_composer_keeps_send_inline_and_scrolls_after_two_rows(cx: &mut 
         gui.select_conversation(true, window, cx)
     });
     wait_for(&view, cx, |gui| {
-        !gui.conversation.pending && state(gui).timeline.page.is_some()
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
+            && state(gui).timeline.page.is_some()
     });
     for width in [402., 1194.] {
         cx.simulate_resize(gpui::size(px(width), px(800.)));
@@ -1273,12 +1423,13 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
     cx.simulate_resize(gpui::size(px(1250.), px(740.)));
     click(cx, "session-mode-conversation");
     wait_for(&view, cx, |gui| {
-        !gui.conversation.pending && state(gui).timeline.page.is_some()
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
+            && state(gui).timeline.page.is_some()
     });
     click(cx, "topic-topic");
     wait_for(&view, cx, |gui| {
         let timeline = &state(gui).timeline;
-        !gui.conversation.pending
+        !(gui.conversation.mail_pending || gui.conversation.history_pending)
             && timeline.thread_id.as_deref() == Some("topic")
             && timeline.page.is_some()
     });

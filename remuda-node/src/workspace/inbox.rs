@@ -300,7 +300,7 @@ pub struct Page {
     pub newest_seq: Option<u64>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TopicSummary {
     pub thread_id: String,
     pub root: Option<Message>,
@@ -317,7 +317,7 @@ impl TopicSummary {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Message {
     pub message_id: String,
     pub thread_id: String,
@@ -336,7 +336,7 @@ pub struct Message {
     pub source: Option<InboxSource>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Recipient {
     pub role: RecipientRole,
     pub address: Sender,
@@ -344,7 +344,7 @@ pub struct Recipient {
     pub delivery: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Sender {
     pub alias: String,
     pub kind: Option<String>,

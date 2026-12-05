@@ -1278,6 +1278,8 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let showing_conversation = self.showing_conversation(window);
+        let showing_session_pane = !showing_node && (split || !document_selected);
+        self.update_terminal_visibility(showing_session_pane && !showing_conversation);
         let showing_archive = self.conversation.archive_visible;
         let conversation_available = self.conversation.supports(self.selection.as_ref());
         let header_docs = docs
@@ -1734,7 +1736,7 @@ impl Render for LocalGui {
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
-                            .when(!showing_node && (split || !document_selected), |d| {
+                            .when(showing_session_pane, |d| {
                                 d.child(
                                     div()
                                         .id("session-pane")
@@ -1941,6 +1943,7 @@ impl Render for LocalGui {
                                                         .child(
                                                             div()
                                                                 .id("terminal-cells")
+                                                                .track_scroll(&self.terminal_cells_scroll)
                                                                 .on_mouse_down(MouseButton::Left, cx.listener(
                                                                     |this, _, window, cx| {
                                                                         this.focus_terminal_input(window, cx);
