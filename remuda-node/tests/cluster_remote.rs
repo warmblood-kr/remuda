@@ -1658,7 +1658,7 @@ fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
                     .find_map(|line| {
                         let request = serde_json::from_slice::<Request>(line).ok()?;
                         let Request::WorkspaceDocument(
-                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance },
+                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance, .. },
                         ) = request
                         else {
                             return None;
@@ -5275,6 +5275,7 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     let open_uri = "remuda:///shared/operator-open.md";
     let open_poll = || WorkspaceDocumentOp::Poll {
         instance: "ipad-window".into(),
+        known: Vec::new(),
     };
     let open_request = |address, operation: &WorkspaceDocumentOp| {
         join::operator_workspace_document(
@@ -5635,10 +5636,10 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             let (_socket, _) = blackhole.accept().unwrap();
             std::thread::sleep(Duration::from_millis(1200));
         });
-        let finish = WorkspaceDocumentOp::Finish {
-            instance: "ipad-window".into(),
-            request,
-            outcome: Outcome::Displayed,
+        let finish = |instance: &str, outcome| WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request: request.clone(),
+            outcome,
         };
         assert_eq!(
             remuda::cluster::operator::browser::read_workspace_open_document(
@@ -5648,8 +5649,9 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             .unwrap(),
             b"# Operator document",
         );
+        let displayed = finish("ipad-window", Outcome::Displayed);
         assert!(matches!(
-            open_request(unreachable, &finish).unwrap(),
+            open_request(unreachable, &displayed).unwrap(),
             Reply::Accepted
         ));
         blocked.join().unwrap();
@@ -5667,6 +5669,19 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
             Reply::Event(None)
         ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &displayed).unwrap(),
+            Reply::Accepted
+        ));
+        for invalid in [
+            finish("unserved-window", Outcome::Displayed),
+            finish("ipad-window", Outcome::ReadFailed),
+        ] {
+            assert!(matches!(
+                open_request(primary_invite.issuer_addr, &invalid).unwrap(),
+                Reply::Denied
+            ));
+        }
     }
     session_node.stop_daemon();
     let nodes = list(standby_listener.address, read_pin).unwrap();
@@ -7895,6 +7910,7 @@ fn document_open_without_browser_policy_uses_local_and_ssh_workspace_transports(
         };
         let poll = || WorkspaceDocumentOp::Poll {
             instance: "fixture-window".into(),
+            known: Vec::new(),
         };
         assert!(matches!(send(poll()), Reply::Event(None)));
         let receipt = node.root.join("receipt.json");
@@ -8123,6 +8139,7 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
     let poll = |instance: &str| {
         send(WorkspaceDocumentOp::Poll {
             instance: instance.into(),
+            known: Vec::new(),
         })
     };
     assert!(matches!(poll("window-one"), Reply::Event(None)));
@@ -8168,6 +8185,82 @@ fn workspace_document_reaches_both_windows_including_a_late_subscriber() {
         Duration::from_secs(8),
         Duration::from_millis(50)
     ));
+}
+
+#[test]
+fn workspace_delivers_an_independent_document_to_a_capable_window() {
+    use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
+
+    let node = Node::start_with_binary_env_named(
+        "workspace",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        Vec::new(),
+        Some("default"),
+    );
+    let socket = remuda::daemon::socket_path_in(&node.runtime, "default");
+    let send = |operation| {
+        let response =
+            remuda::connection::local::request(&socket, &Request::WorkspaceDocument(operation))
+                .unwrap();
+        let Response::Value(reply) = response else {
+            panic!("{response:?}");
+        };
+        serde_json::from_str::<Reply>(&reply).unwrap()
+    };
+    let poll = |instance: &str, known| {
+        send(WorkspaceDocumentOp::Poll {
+            instance: instance.into(),
+            known,
+        })
+    };
+    let publish = |id: &str| {
+        node.start_named_session(
+            &format!("writer-{id}"),
+            &format!(
+                "'{}' browser open-document --session {id} remuda:///notes/{id}.md",
+                node.binary.display()
+            ),
+        );
+    };
+    let receive =
+        |instance: &str, known: Vec<remuda_core::protocol::BrowserDocumentKey>, expected: &str| {
+            let mut received = None;
+            assert!(wait_for_marker(
+                || {
+                    if let Reply::Event(event) = poll(instance, known.clone()) {
+                        received = event;
+                    }
+                    received
+                        .as_ref()
+                        .is_some_and(|request| request.id == expected)
+                },
+                Duration::from_secs(4),
+                Duration::from_millis(50)
+            ));
+            received.unwrap()
+        };
+    let finish = |instance: &str, request| {
+        send(WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request,
+            outcome: Outcome::Displayed,
+        })
+    };
+
+    assert!(matches!(poll("modern", Vec::new()), Reply::Event(None)));
+    assert!(matches!(poll("legacy", Vec::new()), Reply::Event(None)));
+    publish("a");
+    let a = receive("modern", Vec::new(), "a");
+    publish("b");
+    let b = receive("modern", vec![a.key()], "b");
+    assert!(matches!(finish("modern", b.clone()), Reply::Accepted));
+    assert!(matches!(finish("modern", b.clone()), Reply::Accepted));
+    assert!(matches!(finish("legacy", b.clone()), Reply::Denied));
+    assert_eq!(receive("legacy", Vec::new(), "a"), a);
+    assert!(matches!(finish("legacy", a.clone()), Reply::Accepted));
+    assert_eq!(receive("legacy", Vec::new(), "b"), b);
+    assert!(matches!(finish("legacy", b), Reply::Accepted));
+    assert!(matches!(finish("modern", a), Reply::Accepted));
 }
 
 #[test]

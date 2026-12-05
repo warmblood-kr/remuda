@@ -553,7 +553,7 @@ impl NativeDocument {
 struct DocumentTab {
     generation: u64,
     document: Document,
-    pending_presentation: Option<DocumentRequest>,
+    pending_presentations: Vec<DocumentRequest>,
     painted: Rc<Cell<bool>>,
     scroll: gpui::ScrollHandle,
     zoom: f32,
@@ -564,11 +564,30 @@ struct DocumentTab {
 
 impl DocumentTab {
     fn unseen(&self) -> bool {
-        self.pending_presentation.is_some() && !self.painted.get()
+        !self.pending_presentations.is_empty() && !self.painted.get()
+    }
+
+    fn request_presentation(&mut self, request: DocumentRequest) {
+        if self.pending_presentations.contains(&request) {
+            return;
+        }
+        // Requests for the same unpainted revision can share its pending frame.
+        if !self.unseen() {
+            self.pending_presentations.clear();
+            self.painted = Default::default();
+        }
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        if self.native_preview.selected {
+            self.native_preview.receipt_deadline =
+                Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
+        }
+        delivery::trace_request(&request.id, format_args!("opened tab {}", self.generation));
+        self.pending_presentations.push(request);
     }
 }
 
 pub(crate) struct Browser {
+    _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
     platform: crate::platform::WorkspacePlatform,
     destination: String,
@@ -650,28 +669,23 @@ pub fn open(
             app.new(|cx: &mut Context<Browser>| {
                 cx.observe_window_activation(window, |_, _, cx| cx.notify())
                     .detach();
-                cx.spawn(async move |view, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-                    if handle
-                        .update(cx, |_, window, cx| {
-                            view.update(cx, |browser, cx| browser.tick(window, cx))
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                })
-                .detach();
-                Browser::new(
+                let mut browser = Browser::new(
                     destination,
                     DocumentAccess::new(DeliveryConnection::Unsupported, client),
                     terminal,
                     screen,
                     focus,
                     cx,
-                )
+                );
+                browser._refresh_task = Some(crate::workspace::refresh_window(
+                    handle,
+                    cx,
+                    Duration::from_millis(100),
+                    |browser, window, cx| {
+                        browser.tick(window, cx);
+                    },
+                ));
+                browser
             })
         },
     )
@@ -700,6 +714,7 @@ impl Browser {
         let native_source = source.filter(|_| native_document::enabled());
         let platform = crate::platform::WorkspacePlatform::current();
         Self {
+            _refresh_task: None,
             embedded: access.embedded(),
             access,
             platform,
@@ -776,6 +791,37 @@ impl Browser {
             focus,
             cx,
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_queued_drive_result(focus: FocusHandle, cx: &mut App) -> Self {
+        let mut browser = Self::new(
+            String::new(),
+            DocumentAccess::new(DeliveryConnection::Unsupported, None),
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        );
+        let (actions, commands) = mpsc::sync_channel(2);
+        let (loaded, results) = mpsc::channel();
+        let mut drive = Drive::with_workers(
+            actions.clone(),
+            std::array::from_fn(|_| actions.clone()),
+            results,
+        );
+        let uri = "remuda:///fixture/document.md".to_owned();
+        assert!(drive.send(DriveAction::Open {
+            uri: uri.clone(),
+            from_sidebar: true,
+        }));
+        let (ticket, _) = commands.try_recv().unwrap();
+        let document = read(|_| Ok(b"# Opened from Drive".to_vec()), uri, None).unwrap();
+        loaded
+            .send((ticket, Ok(DriveResult::Document(document))))
+            .unwrap();
+        browser.drive = Some(drive);
+        browser
     }
 
     #[cfg(test)]
@@ -899,7 +945,8 @@ impl Browser {
             }
         }
         for (index, tab) in self.document_tabs.iter_mut().enumerate() {
-            if tab.painted.get() && tab.pending_presentation.take().is_some() {
+            if tab.painted.get() && !tab.pending_presentations.is_empty() {
+                tab.pending_presentations.clear();
                 cx.notify();
             }
             #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
@@ -909,7 +956,7 @@ impl Browser {
                     .receipt_deadline
                     .is_some_and(|deadline| Instant::now() >= deadline)
                 {
-                    tab.pending_presentation = None;
+                    tab.pending_presentations.clear();
                     cx.notify();
                 } else if index == self.document_index && tab.native_preview.preview.is_some() {
                     // Check the native view on the next real Document paint.
@@ -1029,16 +1076,6 @@ impl Browser {
         let index = existing.unwrap_or(self.document_tabs.len());
         if existing.is_some() && self.document_tabs[index].document.revision == document.revision {
             self.switch_document_tab(index, cx);
-            let tab = &mut self.document_tabs[index];
-            if request.is_some() {
-                tab.pending_presentation = request;
-                tab.painted = Default::default();
-                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-                if tab.native_preview.selected {
-                    tab.native_preview.receipt_deadline =
-                        Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
-                }
-            }
         } else {
             if select {
                 self.hide_native_document(cx);
@@ -1057,16 +1094,12 @@ impl Browser {
             #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
             let native_preview = NativeDocument {
                 selected: document.web_page.is_some() && native_enabled,
-                receipt_deadline: (document.web_page.is_some()
-                    && native_enabled
-                    && request.is_some())
-                .then(|| Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL),
                 ..NativeDocument::default()
             };
             let tab = DocumentTab {
                 generation: self.document_generation,
                 document,
-                pending_presentation: request,
+                pending_presentations: Vec::new(),
                 painted: Default::default(),
                 scroll: Default::default(),
                 zoom: 1.,
@@ -1086,9 +1119,8 @@ impl Browser {
                 self.document_tabs.push(tab);
             }
         }
-        let tab = &self.document_tabs[index];
-        if let Some(request) = &tab.pending_presentation {
-            delivery::trace_request(&request.id, format_args!("opened tab {}", tab.generation));
+        if let Some(request) = request {
+            self.document_tabs[index].request_presentation(request);
         }
     }
 
@@ -1786,13 +1818,20 @@ impl Browser {
     }
 
     fn acknowledge_document(&self, generation: u64, painted: &Rc<Cell<bool>>) {
-        let Some(tab) = self
-            .document_tab()
-            .filter(|tab| tab.generation == generation && Rc::ptr_eq(&tab.painted, painted))
-        else {
+        let Some(tab) = self.document_tab().filter(|tab| {
+            tab.generation == generation && Rc::ptr_eq(&tab.painted, painted) && tab.unseen()
+        }) else {
             return;
         };
-        if let Some(request) = tab.pending_presentation.as_ref().filter(|request| {
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let renderer = if tab.native_preview.selected {
+            "native"
+        } else {
+            "reader"
+        };
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let renderer = "reader";
+        for request in tab.pending_presentations.iter().filter(|request| {
             request.uri == tab.document.uri
                 && tab.document.source_node.as_ref().is_none_or(|node| {
                     request
@@ -1801,26 +1840,12 @@ impl Browser {
                         .is_some_and(|origin| &origin.node == node)
                 })
         }) {
-            if !painted.replace(true) {
-                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-                let renderer = if tab.native_preview.selected {
-                    "native"
-                } else {
-                    "reader"
-                };
-                #[cfg(not(any(
-                    target_os = "macos",
-                    windows,
-                    target_os = "ios",
-                    target_os = "android"
-                )))]
-                let renderer = "reader";
-                delivery::trace_request(
-                    &request.id,
-                    format_args!("presented tab {generation} using {renderer}"),
-                );
-                let _ = self.displayed.send((request.clone(), Outcome::Displayed));
-            }
+            painted.set(true);
+            delivery::trace_request(
+                &request.id,
+                format_args!("presented tab {generation} using {renderer}"),
+            );
+            let _ = self.displayed.send((request.clone(), Outcome::Displayed));
         }
     }
 
@@ -2608,6 +2633,14 @@ impl DocumentSource for DocumentAccess {
     type Document = Document;
 
     fn poll(&self, instance: &str) -> std::io::Result<Option<DocumentRequest>> {
+        self.poll_excluding(instance, &[])
+    }
+
+    fn poll_excluding(
+        &self,
+        instance: &str,
+        in_flight: &[DocumentRequest],
+    ) -> std::io::Result<Option<DocumentRequest>> {
         match &self.client {
             Some(client) => client
                 .send(&Operation::Poll {
@@ -2615,7 +2648,7 @@ impl DocumentSource for DocumentAccess {
                 })
                 .map(Reply::into_polled_document)
                 .map_err(std::io::Error::other),
-            None => wire::poll(instance, |operation| {
+            None => wire::poll_excluding(instance, in_flight, |operation| {
                 self.connection.workspace_request(operation)
             }),
         }
@@ -3354,6 +3387,7 @@ mod tests {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             Browser {
+                _refresh_task: None,
                 access: DocumentAccess::new(DeliveryConnection::Unsupported, None),
                 platform: crate::platform::WorkspacePlatform::current(),
                 destination: "pilot".into(),
@@ -3439,6 +3473,10 @@ mod tests {
             uri: document(None).uri,
             origin: None,
         };
+        let second_request = DocumentRequest {
+            id: "also-requested-plan".into(),
+            ..request.clone()
+        };
         send_document
             .send(document(Some(request.clone())))
             .ok()
@@ -3448,20 +3486,20 @@ mod tests {
             assert!(!browser.tick(window, cx));
             assert!(browser.active == Content::Terminal);
             let tab = browser.document_tab().unwrap();
-            assert_eq!(tab.pending_presentation, Some(request.clone()));
+            assert_eq!(tab.pending_presentations, std::slice::from_ref(&request));
             let generation = tab.generation;
             let painted = tab.painted.clone();
             browser.acknowledge_document(generation.wrapping_sub(1), &painted);
             browser.acknowledge_document(generation, &Rc::new(Cell::new(false)));
-            browser
-                .document_tab_mut()
-                .unwrap()
-                .pending_presentation
-                .as_mut()
-                .unwrap()
-                .uri = "remuda:///old".into();
+            browser.document_tab_mut().unwrap().pending_presentations[0].uri =
+                "remuda:///old".into();
             browser.acknowledge_document(generation, &painted);
-            browser.document_tab_mut().unwrap().pending_presentation = Some(request.clone());
+            browser.document_tab_mut().unwrap().pending_presentations[0] = request.clone();
+            for request in [second_request.clone(), second_request.clone()] {
+                send_document.send(document(Some(request))).unwrap();
+                assert!(!browser.tick(window, cx));
+                assert_eq!(browser.document_tabs.len(), 1);
+            }
         });
         assert!(
             receipt.try_recv().is_err(),
@@ -3498,6 +3536,10 @@ mod tests {
         assert_eq!(
             receipt.try_recv().ok(),
             Some((request.clone(), Outcome::Displayed))
+        );
+        assert_eq!(
+            receipt.try_recv().ok(),
+            Some((second_request, Outcome::Displayed))
         );
         let terminal = cx.debug_bounds("browser-terminal-tab").unwrap();
         cx.simulate_click(terminal.center(), gpui::Modifiers::none());
@@ -3747,8 +3789,12 @@ mod tests {
             uri: request.uri.clone(),
             origin: None,
         };
+        let superseded = DocumentRequest {
+            id: "superseded-plan".into(),
+            ..update.clone()
+        };
         view.update_in(cx, |browser, window, cx| {
-            browser.open_document(document(None), true, window, cx);
+            browser.open_document(document(Some(superseded)), true, window, cx);
             let first = browser.document_tab().unwrap();
             let generation = first.generation;
             let painted = first.painted.clone();
@@ -3768,6 +3814,7 @@ mod tests {
             cx.notify();
         });
         assert_eq!(receipt.try_recv().ok(), Some((update, Outcome::Displayed)));
+        assert!(receipt.try_recv().is_err());
 
         view.update_in(cx, |browser, window, cx| {
             let slow = "remuda:///pilot/slow.md";

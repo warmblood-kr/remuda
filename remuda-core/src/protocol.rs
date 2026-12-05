@@ -628,11 +628,36 @@ pub struct BrowserDocumentRequest {
     pub origin: Option<BrowserDocumentOrigin>,
 }
 
+/// Identifies one publication inside its origin, independent of the content URI.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BrowserDocumentKey {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BrowserDocumentOrigin>,
+}
+
+impl BrowserDocumentKey {
+    pub fn identifies(&self, request: &BrowserDocumentRequest) -> bool {
+        self.id == request.id && self.origin == request.origin
+    }
+}
+
+impl BrowserDocumentRequest {
+    pub fn key(&self) -> BrowserDocumentKey {
+        BrowserDocumentKey {
+            id: self.id.clone(),
+            origin: self.origin.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum WorkspaceDocumentOp {
     Peers,
     Poll {
         instance: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        known: Vec<BrowserDocumentKey>,
     },
     Finish {
         instance: String,

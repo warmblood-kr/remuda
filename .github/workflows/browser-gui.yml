@@ -57,11 +57,12 @@ jobs:
           save-if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Build Browser
         run: cargo build --locked --manifest-path remuda-browser/gpui/Cargo.toml
-      - name: Verify Windows provider, Kit composer and scrollbar
+      - name: Verify Windows worker, workspace refresh, Kit composer and scrollbar
         if: runner.os == 'Windows'
         run: >-
           cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
-          -- provider::windows_tests line_input::tests
+          -- workspace::worker::windows_tests line_input::tests
+          workspace_refresh_survives_a_reentrant_window_update
           composer_keys_edit_lines_and_restore_draft_after_recalling_history
           session_sidebar_scrolls_without_scrolling_the_terminal
       - run: cargo build --locked -p remuda-node --bin remuda

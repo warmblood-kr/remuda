@@ -116,6 +116,7 @@ enum TreeRow {
 }
 
 struct LocalGui {
+    _refresh_task: Option<gpui::Task<()>>,
     platform: WorkspacePlatform,
     terminal: WorkspaceTerminal,
     ssh_startup_failure: Option<(String, BootstrapFailure)>,
@@ -209,6 +210,7 @@ impl LocalGui {
     ) -> Self {
         let (preview_sender, preview_results) = mpsc::channel();
         Self {
+            _refresh_task: None,
             platform,
             terminal,
             ssh_startup_failure: None,
@@ -277,6 +279,18 @@ impl LocalGui {
         );
         gui.ssh_startup_failure = Some((destination, failure));
         gui
+    }
+
+    fn start_refresh(&mut self, window: gpui::AnyWindowHandle, cx: &Context<Self>) {
+        self._refresh_task = Some(refresh_window(
+            window,
+            cx,
+            Duration::from_millis(150),
+            |gui, window, cx| {
+                gui.tick(window, cx);
+                cx.notify();
+            },
+        ));
     }
 
     fn cancel_preview_request(&mut self) {
@@ -1357,6 +1371,22 @@ fn open_local_window(cx: &mut App, bounds: Bounds<gpui::Pixels>) -> gpui::AnyWin
     open_workspace(cx, bounds, WorkspaceEntry::Local)
 }
 
+/// The window's root owns the task. A nested platform message pump can make
+/// the app temporarily unavailable for one tick while that root is still alive.
+pub(crate) fn refresh_window<T: 'static>(
+    window: gpui::AnyWindowHandle,
+    cx: &Context<T>,
+    interval: Duration,
+    refresh: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> gpui::Task<()> {
+    cx.spawn(async move |view, cx| loop {
+        cx.background_executor().timer(interval).await;
+        let _ = window.update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| refresh(view, window, cx))
+        });
+    })
+}
+
 enum WorkspaceEntry {
     #[cfg(not(target_os = "ios"))]
     Local,
@@ -1437,23 +1467,7 @@ fn open_workspace(
 
                     gui.refresh();
                     gui.refresh_nodes();
-                    cx.spawn(async move |weak, cx| loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(150))
-                            .await;
-                        if window
-                            .update(cx, |_, window, cx| {
-                                weak.update(cx, |this: &mut LocalGui, cx| {
-                                    this.tick(window, cx);
-                                    cx.notify();
-                                })
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    })
-                    .detach();
+                    gui.start_refresh(window, cx);
                     gui
                 })
             },
@@ -1485,6 +1499,76 @@ mod tests {
         gui.preview_refresh.complete(paused);
         gui.start_preview_work().unwrap()
     }
+
+    #[gpui::test]
+    fn workspace_refresh_survives_a_reentrant_window_update(cx: &mut gpui::TestAppContext) {
+        // Use the production ticker with a disconnected workspace so that no
+        // daemon or network requests are needed for this scheduler test.
+        let window = cx.update(|app| {
+            open_workspace(
+                app,
+                default_window_bounds(app),
+                WorkspaceEntry::Failed("fixture".into(), BootstrapFailure::SshConnection),
+            )
+            .downcast::<LocalGui>()
+            .unwrap()
+        });
+        cx.run_until_parked();
+
+        let executor = cx.background_executor.clone();
+        let mut nested = cx.to_async();
+        let interval = Duration::from_millis(150);
+        window
+            .update(cx, |gui, _, cx| {
+                let focus = cx.focus_handle();
+                let documents = cx.new(|cx| browser::Browser::with_queued_drive_result(focus, cx));
+                gui.documents = Some(documents.clone());
+                let selection = Selection {
+                    peer: None,
+                    name: "fixture".into(),
+                    instance: "instance".into(),
+                };
+                gui.catalog_state.sessions.replace(vec![row("fixture")]);
+                gui.selection = Some(selection.clone());
+                gui.preview_refresh.select(&selection);
+                let (ticket, selection) = gui.preview_refresh.start_now().unwrap();
+                gui.preview_sender
+                    .send((ticket, selection, Ok(Screen::from("new terminal output"))))
+                    .unwrap();
+
+                assert!(window.update(&mut nested, |_, _, _| ()).is_err());
+                executor.advance_clock(interval);
+                while executor.tick() {}
+                assert!(gui.preview.is_none());
+                assert!(!documents.read(cx).has_document());
+            })
+            .unwrap();
+        assert!(window.update(&mut nested, |_, _, _| ()).is_ok());
+
+        executor.advance_clock(interval);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |gui, window, cx| {
+                assert_eq!(
+                    gui.preview.as_ref().map(|screen| screen.text.as_str()),
+                    Some("new terminal output"),
+                    "the production ticker must drain results after one busy frame"
+                );
+                assert!(
+                    gui.documents.as_ref().unwrap().read(cx).has_document(),
+                    "the same tick must open the queued Drive document"
+                );
+                window.remove_window();
+                cx.weak_entity()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(view.upgrade().is_none());
+        executor.advance_clock(interval);
+        cx.run_until_parked();
+        assert!(!cx.dispatcher.advance_clock_to_next_timer());
+    }
+
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn local_gui_reuses_the_open_window_and_recreates_a_closed_one(cx: &mut gpui::TestAppContext) {
