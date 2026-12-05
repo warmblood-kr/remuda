@@ -151,7 +151,28 @@ impl Inbox for PairedInbox {
     }
 
     fn routes(&self) -> io::Result<InboxRoutes> {
-        decode_routes(self.0.inbox_routes()?)
+        match self.0.inbox_routes() {
+            Ok(response) => decode_routes(response),
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    && matches!(
+                        self.request(InboxOp::Archive {
+                            after_seq: None,
+                            member_id: None,
+                            thread_id: None,
+                        }),
+                        Ok(Response::Value(_))
+                    ) =>
+            {
+                // Older paired listeners reject the unknown control message
+                // before replying. Require a working authenticated legacy inbox.
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "scoped inbox unavailable",
+                ))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn request_at(
@@ -171,6 +192,16 @@ fn decode_routes(response: Response) -> io::Result<InboxRoutes> {
             io::ErrorKind::WouldBlock,
             "inbox gateway is busy",
         )),
+        Response::Error(reason)
+            if reason.contains(
+                "could not read the request: unknown variant `LocalOperatorInboxRoutes`",
+            ) =>
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "scoped inbox unavailable",
+            ))
+        }
         Response::Error(reason)
             if reason.contains("access denied")
                 || reason.contains("requires the local operator") =>
@@ -329,12 +360,17 @@ impl ConversationSources {
             remote_node: (destination != counterpart).then(|| counterpart.clone()),
             default_home: default_home.map(str::to_owned),
         };
-        let preferred = current.then(|| source(counterpart));
+        let current = current.then(|| source(counterpart));
         let mut all = vec![source(legacy)];
-        if let Some(preferred) = preferred.as_ref().filter(|preferred| **preferred != all[0]) {
-            all.push(preferred.clone());
+        if let Some(current) = current.as_ref().filter(|source| **source != all[0]) {
+            all.push(current.clone());
         }
+        let preferred = current.filter(|_| routes.prefer_node_inbox);
         Ok(Some(Self { preferred, all }))
+    }
+
+    pub fn new_thread_source(&self) -> Option<&InboxSource> {
+        self.preferred.as_ref().or_else(|| self.all.first())
     }
 }
 
@@ -398,6 +434,32 @@ impl Failure {
 }
 
 impl Request {
+    pub fn starts_thread(&self) -> bool {
+        matches!(self, Self::Send { reply_to: None, .. })
+    }
+
+    /// Recheck the ingress preference before the first write. A retry uses
+    /// the resulting frozen ScopedRequest even if the preference changes.
+    pub fn prepare_new_thread(
+        self,
+        inbox: &dyn Inbox,
+        selection: &Selection,
+        observed: &InboxSource,
+    ) -> Result<ScopedRequest, Failure> {
+        let unavailable = || Failure {
+            message: "Inbox routing unavailable. Draft kept.".into(),
+            uncertain: false,
+        };
+        let sources = ConversationSources::discover(inbox, selection)
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let source = sources.new_thread_source().ok_or_else(unavailable)?;
+        if source.destination() != observed.destination() {
+            Request::Page(None, PageMove::Current).read_at(inbox, source, Some(selection))?;
+        }
+        self.scoped(source.clone(), Some(selection))
+    }
+
     pub fn page_movement(&self) -> Option<(Option<u64>, PageMove)> {
         match self {
             Self::Page(cursor, movement)
@@ -697,11 +759,11 @@ mod tests {
             operation: InboxOp,
             _: Option<&str>,
         ) -> io::Result<Response> {
-            assert_eq!(target, "m1");
+            assert!(matches!(target, "m1" | "m2"));
             let InboxOp::List { node, .. } = operation else {
                 panic!("wrong inbox operation");
             };
-            assert_eq!(node, None);
+            assert_eq!(node.as_deref(), (target == "m2").then_some("m1"));
             Ok(Response::Value(
                 serde_json::json!({
                     "messages": [{
@@ -731,6 +793,7 @@ mod tests {
             local_home: Some("home".into()),
             legacy_home: Some("m2".into()),
             destinations: vec!["home".into(), "m2".into(), "m1".into()],
+            prefer_node_inbox: true,
         });
         let sources = ConversationSources::discover(&fixture, &selection)
             .unwrap()
@@ -794,6 +857,7 @@ mod tests {
             local_home: Some("home".into()),
             legacy_home: Some("home".into()),
             destinations: vec!["home".into()],
+            prefer_node_inbox: false,
         });
         assert!(ConversationSources::discover(&fixture, &selection)
             .unwrap()
@@ -805,6 +869,57 @@ mod tests {
             .unwrap();
         assert!(sources.preferred.is_none());
         assert_eq!(sources.all[0].destination(), "m2");
+    }
+
+    #[test]
+    fn new_thread_rollback_keeps_both_stores_and_refreshes_the_default_before_sending() {
+        let selection = Selection {
+            name: "agent".into(),
+            instance: "instance".into(),
+            peer: Some("m1".into()),
+        };
+        let mut fixture = RoutedFixture(InboxRoutes {
+            local_home: Some("home".into()),
+            legacy_home: Some("m2".into()),
+            destinations: vec!["m2".into(), "m1".into()],
+            prefer_node_inbox: true,
+        });
+        let before = ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .unwrap();
+        let observed = before.new_thread_source().unwrap();
+        assert_eq!(observed.destination(), "m1");
+        fixture.0.prefer_node_inbox = false;
+        let rolled_back = ConversationSources::discover(&fixture, &selection)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.all, rolled_back.all);
+        assert_eq!(rolled_back.new_thread_source().unwrap().destination(), "m2");
+
+        let request = Request::Send {
+            text: "new default".into(),
+            reply_to: None,
+            subject: None,
+        };
+        let prepared = request
+            .prepare_new_thread(&fixture, &selection, observed)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(prepared.source.destination(), "m2");
+        assert!(prepared.request_id.is_some());
+        assert!(matches!(
+            prepared.operation,
+            InboxOp::Send { node: Some(node), .. } if node == "m1"
+        ));
+    }
+
+    #[test]
+    fn an_older_daemon_and_a_permission_denial_have_distinct_route_outcomes() {
+        let legacy = decode_routes(Response::error(
+            "the daemon: it could not read the request: unknown variant `LocalOperatorInboxRoutes`",
+        ));
+        let denied = decode_routes(Response::error("operator inbox access denied"));
+        assert_eq!(legacy.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -49,6 +49,7 @@ struct ResultPage {
 #[derive(Clone)]
 enum ConversationRequest {
     Mail(Request),
+    NewThread(Request, InboxSource),
     ScopedMail(ScopedRequest),
     History(history::Read),
 }
@@ -176,6 +177,26 @@ impl WorkspaceConversation {
                         None => request.execute_archive(&*inbox),
                     };
                     ConversationReply::Mail(request, None, result)
+                }
+                ConversationRequest::NewThread(request, observed) => {
+                    let prepared = selection
+                        .as_ref()
+                        .ok_or_else(|| inbox::Failure {
+                            message: "Choose a session to send a message.".into(),
+                            uncertain: false,
+                        })
+                        .and_then(|selection| {
+                            request
+                                .clone()
+                                .prepare_new_thread(&*inbox, selection, &observed)
+                        });
+                    match prepared {
+                        Ok(scoped) => {
+                            let result = scoped.execute(&*inbox);
+                            ConversationReply::Mail(request, Some(scoped), result)
+                        }
+                        Err(error) => ConversationReply::Mail(request, None, Err(error)),
+                    }
                 }
                 ConversationRequest::ScopedMail(request) => {
                     let result = request.execute(&*inbox);
@@ -788,6 +809,9 @@ impl LocalGui {
             }
         }
         let request = match source {
+            Some(source) if request.starts_thread() => {
+                ConversationRequest::NewThread(request, source)
+            }
             Some(source) => {
                 let selection = self
                     .selection
@@ -908,7 +932,7 @@ impl LocalGui {
                     .and_then(|message| message.source.clone())
                     .or_else(|| state.timeline.source.clone())
             } else {
-                if state.timeline.route_unavailable {
+                if state.timeline.route_unavailable || !state.timeline.checked_routes {
                     state.notice = Some("Inbox routing unavailable. Draft kept.".into());
                     cx.notify();
                     return;

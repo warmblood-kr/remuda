@@ -8,6 +8,8 @@ pub struct InboxRoutes {
     pub local_home: Option<String>,
     pub legacy_home: Option<String>,
     pub destinations: Vec<String>,
+    #[serde(default)]
+    pub prefer_node_inbox: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

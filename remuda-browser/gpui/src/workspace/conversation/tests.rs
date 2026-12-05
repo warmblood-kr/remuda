@@ -117,6 +117,7 @@ impl Inbox for RoutedFixture {
             local_home: Some("m1".into()),
             legacy_home: Some("m2".into()),
             destinations: vec!["m1".into(), "m2".into()],
+            prefer_node_inbox: true,
         })
     }
 
