@@ -70,7 +70,7 @@ pub(crate) fn respond_local(
     operation: WorkspaceDocumentOp,
 ) -> Response {
     if matches!(&operation,
-        WorkspaceDocumentOp::Poll { instance } | WorkspaceDocumentOp::Finish { instance, .. }
+        WorkspaceDocumentOp::Poll { instance, .. } | WorkspaceDocumentOp::Finish { instance, .. }
             if instance.starts_with(OPERATOR_SUBSCRIBER_PREFIX)
     ) {
         return encode_reply(Reply::Denied);
@@ -85,7 +85,9 @@ pub fn respond_operator(
     mut operation: WorkspaceDocumentOp,
 ) -> Response {
     match operation {
-        WorkspaceDocumentOp::Poll { ref mut instance }
+        WorkspaceDocumentOp::Poll {
+            ref mut instance, ..
+        }
         | WorkspaceDocumentOp::Finish {
             ref mut instance, ..
         } => {
@@ -120,9 +122,13 @@ pub fn wait_operator(
 
 fn respond(delivery: &WorkspaceDelivery, operation: WorkspaceDocumentOp) -> Response {
     let answer = match operation {
-        WorkspaceDocumentOp::Poll { instance } if valid_id(&instance) => {
+        WorkspaceDocumentOp::Poll { instance, known }
+            if valid_id(&instance) && known.len() <= super::MAX_PENDING =>
+        {
             let mut delivery = delivery.lock();
-            match delivery.poll(&instance, std::time::Instant::now()) {
+            match delivery.poll_skipping(&instance, std::time::Instant::now(), |request| {
+                known.iter().any(|key| key.identifies(request))
+            }) {
                 Ok(event) => Reply::Event(event),
                 Err(outcome) => Reply::Outcome(outcome),
             }
@@ -153,8 +159,17 @@ pub fn poll(
     instance: &str,
     send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
 ) -> io::Result<Option<DocumentRequest>> {
+    poll_excluding(instance, &[], send)
+}
+
+pub fn poll_excluding(
+    instance: &str,
+    known: &[DocumentRequest],
+    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> io::Result<Option<DocumentRequest>> {
     send(WorkspaceDocumentOp::Poll {
         instance: instance.to_owned(),
+        known: known.iter().map(DocumentRequest::key).collect(),
     })
     .map(Reply::into_polled_document)
 }
@@ -219,6 +234,33 @@ mod tests {
     }
 
     #[test]
+    fn polling_with_a_known_request_can_deliver_another_on_the_same_wire() {
+        let delivery = WorkspaceDelivery::default();
+        let a = DocumentRequest {
+            id: "a".into(),
+            uri: "remuda:///a".into(),
+            origin: None,
+        };
+        let b = DocumentRequest {
+            id: "b".into(),
+            uri: "remuda:///b".into(),
+            origin: None,
+        };
+        let poll = |input| {
+            let op = serde_json::from_value(input).unwrap();
+            decode_reply(respond_local(&delivery, op)).unwrap()
+        };
+        let legacy = serde_json::json!({"Poll":{"instance":"window"}});
+        assert!(matches!(poll(legacy.clone()), Reply::Event(None)));
+        assert_eq!(delivery.publish(a.clone()), Outcome::Pending);
+        assert_eq!(delivery.publish(b.clone()), Outcome::Pending);
+        assert!(matches!(poll(legacy.clone()), Reply::Event(Some(event)) if event == a));
+        let modern = serde_json::json!({"Poll":{"instance":"window", "known":[{"id":"a"}]}});
+        assert!(matches!(poll(modern), Reply::Event(Some(event)) if event == b));
+        assert!(matches!(poll(legacy), Reply::Event(Some(event)) if event == a));
+    }
+
+    #[test]
     fn waiting_and_polling_windows_share_publications_and_receipts() {
         let delivery = WorkspaceDelivery::default();
         let request = DocumentRequest {
@@ -228,6 +270,7 @@ mod tests {
         };
         let poll = || WorkspaceDocumentOp::Poll {
             instance: "local-window".into(),
+            known: Vec::new(),
         };
         let finish = || WorkspaceDocumentOp::Finish {
             instance: "window-1".into(),
@@ -310,6 +353,7 @@ mod tests {
         };
         let poll = |instance: &str| WorkspaceDocumentOp::Poll {
             instance: instance.into(),
+            known: Vec::new(),
         };
         let finish = |instance: &str| WorkspaceDocumentOp::Finish {
             instance: instance.into(),

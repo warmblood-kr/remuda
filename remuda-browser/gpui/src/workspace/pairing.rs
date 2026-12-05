@@ -17,12 +17,7 @@ use remuda::{
     SystemWallClock,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    net::SocketAddr,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{io, net::SocketAddr, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 const PROFILES_ACCOUNT: &str = "cluster-profiles-v1";
@@ -1018,22 +1013,7 @@ fn paired_browser(
         Some(cx.new(|cx| crate::document::browser::Browser::paired(connection, focus, cx)));
     let effects = gui.catalog_state.apply_batch(initial);
     gui.apply_catalog_effects(effects);
-    let handle = window.window_handle();
-    cx.spawn(async move |weak, cx| loop {
-        cx.background_executor()
-            .timer(Duration::from_millis(150))
-            .await;
-        match handle.update(cx, |_, window, cx| {
-            weak.update(cx, |view, cx| {
-                view.tick(window, cx);
-                cx.notify();
-            })
-        }) {
-            Ok(Ok(())) => {}
-            _ => break,
-        }
-    })
-    .detach();
+    gui.start_refresh(window.window_handle(), cx);
     gui
 }
 

@@ -1212,6 +1212,7 @@ mod tests {
                 operator_key: [9; 32],
                 operation: remuda_core::protocol::WorkspaceDocumentOp::Poll {
                     instance: "window".into(),
+                    known: Vec::new(),
                 },
             },
             Request::ClusterRegistryUpdate {

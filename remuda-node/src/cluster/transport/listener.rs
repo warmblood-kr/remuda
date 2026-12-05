@@ -1261,7 +1261,7 @@ fn authorize_remote_request_with_control(
     if let Request::WorkspaceDocument(operation) = request {
         use remuda_core::protocol::WorkspaceDocumentOp;
         return match operation {
-            WorkspaceDocumentOp::Poll { instance }
+            WorkspaceDocumentOp::Poll { instance, .. }
             | WorkspaceDocumentOp::Finish { instance, .. }
                 if instance.len() <= 63 && crate::document::delivery::valid_id(instance) =>
             {
@@ -1377,7 +1377,7 @@ fn forward_peer_delivery(
     let local_request = match delivery {
         PeerDelivery::Document(mut operation) => {
             // Scope caller-controlled window IDs to the key authenticated by Noise.
-            if let WorkspaceDocumentOp::Poll { instance }
+            if let WorkspaceDocumentOp::Poll { instance, .. }
             | WorkspaceDocumentOp::Finish { instance, .. } = &mut operation
             {
                 let principal: String = authenticated_key
@@ -3263,7 +3263,12 @@ mod tests {
             uri: "remuda:///notes/readme.md".into(),
             origin: None,
         };
-        let poll = |instance| Request::WorkspaceDocument(WorkspaceDocumentOp::Poll { instance });
+        let poll = |instance| {
+            Request::WorkspaceDocument(WorkspaceDocumentOp::Poll {
+                instance,
+                known: Vec::new(),
+            })
+        };
         let finish = |instance| {
             Request::WorkspaceDocument(WorkspaceDocumentOp::Finish {
                 instance,
