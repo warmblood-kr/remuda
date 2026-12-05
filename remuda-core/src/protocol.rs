@@ -224,6 +224,10 @@ pub enum Request {
         node: String,
         allow: bool,
     },
+    /// Toggle operator inbox access for native peers of this node.
+    LocalOperatorInboxAccess {
+        enabled: bool,
+    },
     WorkspaceDocument(WorkspaceDocumentOp),
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {

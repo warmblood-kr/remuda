@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 pub(in crate::cluster) mod drive;
 use drive::DriveGrant;
-pub use drive::{list_local_drive, read_local_drive};
+pub use drive::{list_local_drive, read_local_drive, read_local_drive_bounded};
 
 const SOURCE_ENVELOPE: &[u8] = b"remuda-browser-source-v1\n";
 const ENVELOPE: &[u8] = b"remuda-browser-v1\n";
@@ -435,6 +435,14 @@ pub fn read_workspace_document(
     request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
 ) -> Result<Vec<u8>, DriveReadError> {
     read_workspace_document_using(uri, crate::drive::store::MAX_BLOB_BYTES, request)
+}
+
+pub fn read_workspace_document_bounded(
+    uri: &str,
+    max_bytes: u64,
+    request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_workspace_document_using(uri, max_bytes, request)
 }
 
 pub fn read_workspace_open_document(

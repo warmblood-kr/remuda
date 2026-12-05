@@ -680,6 +680,8 @@ impl VfsStore {
         rules::validate_replicas(replicas)
             .map_err(|error| VfsError::new(VfsErrorKind::BadUri, error.0))?;
         let sha256 = self.put_blob(bytes)?;
+        rules::validate_attachment_identity(path, &sha256)
+            .map_err(|error| VfsError::new(VfsErrorKind::BadUri, error.0))?;
         self.write_entry(path, |version, current| VfsEntry {
             path: path.to_owned(),
             sha256,

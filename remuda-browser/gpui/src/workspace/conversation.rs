@@ -1,8 +1,10 @@
 //! The conversation view of the current workspace selection.
 
 pub(super) use remuda::workspace::inbox;
+mod attachments;
 mod group;
 mod history;
+mod message_body;
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -78,6 +80,8 @@ struct Conversation {
     notice: Option<String>,
     unconfirmed: bool,
     pending_write: Option<ScopedRequest>,
+    attachments: Vec<attachments::Attachment>,
+    attachment_pending: bool,
 }
 
 struct Timeline {
@@ -92,7 +96,6 @@ struct Timeline {
     anchor_extent: Rc<Cell<Option<Pixels>>>,
     next_older: Instant,
     opened: Option<Message>,
-    opened_links: Vec<String>,
     read_failure: Option<ReadFailure>,
     latest_pull: Option<Pixels>,
     reveal_sent: Option<String>,
@@ -309,6 +312,8 @@ impl Conversation {
             notice: None,
             unconfirmed: false,
             pending_write: None,
+            attachments: Vec::new(),
+            attachment_pending: false,
         }
     }
 
@@ -404,7 +409,6 @@ impl Conversation {
                 }) {
                     row.is_read = message.is_read;
                 }
-                self.timeline.opened_links = remuda::document::links::in_message(&message.text);
                 self.timeline.opened = Some(*message);
             }
             Ok(inbox::Reply::Sent { message_id, queued }) => {
@@ -412,10 +416,12 @@ impl Conversation {
                 self.unconfirmed = false;
                 if let Some(text) = request.sent_text() {
                     self.editor.update(cx, |editor, cx| {
-                        if editor.value().as_ref() == text
+                        if attachments::message_text(editor.value().as_ref(), &self.attachments)
+                            == text
                             && editor.marked_text_range(window, cx).is_none()
                         {
                             editor.set_value("", window, cx);
+                            self.attachments.clear();
                         }
                     });
                 }
@@ -465,7 +471,6 @@ impl Timeline {
             anchor_extent: Rc::new(Cell::new(None)),
             next_older: Instant::now(),
             opened: None,
-            opened_links: Vec::new(),
             read_failure: None,
             latest_pull: None,
             reveal_sent: None,
@@ -906,8 +911,10 @@ impl LocalGui {
         let Some(state) = self.conversation_state_mut() else {
             return;
         };
-        let text = state.editor.read(cx).value().to_string();
+        let text =
+            attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
+            || state.attachment_pending
             || text.len() > 64 * 1024
             || state.editor.update(cx, |editor, cx| {
                 editor.marked_text_range(window, cx).is_some()
@@ -1074,7 +1081,7 @@ impl LocalGui {
                             state,
                             exact_session,
                             busy || !current,
-                            self.documents.is_some(),
+                            self.documents.as_ref().map(gpui::Entity::downgrade),
                             !archive,
                             cx,
                         ))
@@ -1089,7 +1096,7 @@ impl LocalGui {
                             pane.child(conversation_messages(
                                 state,
                                 busy || !current,
-                                self.documents.is_some(),
+                                self.documents.as_ref().map(gpui::Entity::downgrade),
                                 !archive,
                                 cx,
                             ))
@@ -1235,6 +1242,7 @@ impl LocalGui {
             .text()
             .chars()
             .any(|c| !c.is_whitespace())
+            || !state.attachments.is_empty()
             || group.is_some_and(group::Composition::allows_empty_body);
         let send = if let Some(group) = group {
             action_button("conversation-send", group.button_label(), true)
@@ -1271,6 +1279,7 @@ impl LocalGui {
                 !may_send
                     || disabled
                     || state.unconfirmed
+                    || state.attachment_pending
                     || group.is_some_and(|group| !group.has_targets()),
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
@@ -1298,12 +1307,21 @@ impl LocalGui {
                         .child(format!("To · {title}")),
                 )
             })
+            .when(!state.attachments.is_empty(), |composer| {
+                composer.child(self.conversation_attachments(state, cx))
+            })
             .child(
                 div()
                     .flex()
                     .items_end()
                     .gap_2()
                     .min_w_0()
+                    .when(self.conversation.can_attach_files(), |row| {
+                        row.child(self.conversation_attachment_button(
+                            disabled || state.attachment_pending || state.unconfirmed,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .id("conversation-draft")
@@ -1320,6 +1338,13 @@ impl LocalGui {
                             .on_click(cx.listener(|gui, _, window, _| {
                                 gui.platform.request_keyboard(window);
                             }))
+                            .capture_action(cx.listener(
+                                |gui, _: &gpui_kit::base::input::Paste, window, cx| {
+                                    if gui.paste_conversation_image(window, cx) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .child(crate::widgets::editing::text_area(
                                 &state.editor,
                                 self.platform.mobile,
@@ -1406,7 +1431,7 @@ fn conversation_toolbar(
 fn conversation_messages(
     state: &Conversation,
     disabled: bool,
-    has_reader: bool,
+    reader: Option<gpui::WeakEntity<crate::document::browser::Browser>>,
     can_reply: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -1522,10 +1547,7 @@ fn conversation_messages(
                     .when_some(opened, |row, message| {
                         let thread = message.thread_id.clone();
                         let source = message.source.clone();
-                        row.when(has_reader && !timeline.opened_links.is_empty(), |row| {
-                            row.child(document_links(&timeline.opened_links, cx))
-                        })
-                        .when(timeline.thread_id.is_none(), |row| {
+                        row.when(timeline.thread_id.is_none(), |row| {
                             row.child(
                                 action_button("conversation-show-thread", "Open thread", false)
                                     .disabled(disabled)
@@ -1544,13 +1566,16 @@ fn conversation_messages(
                             disabled || state.unconfirmed,
                             cx,
                         ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_sm()
-                                .whitespace_normal()
-                                .child(message.text.clone()),
-                        )
+                        .child(message_body::MessageBody {
+                            key: format!(
+                                "opened-{}-{}",
+                                message.storage_node().unwrap_or_default(),
+                                message.message_id
+                            ),
+                            text: message.text.clone(),
+                            outbound: false,
+                            reader: reader.clone(),
+                        })
                     })
             }))
         });
@@ -1558,33 +1583,4 @@ fn conversation_messages(
         crate::widgets::scroll_area(&timeline.scroll, ScrollbarMode::Scrolling, theme(), content),
         cx,
     )
-}
-
-fn document_links(uris: &[String], cx: &mut Context<LocalGui>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_2()
-        .children(uris.iter().enumerate().map(|(index, uri)| {
-            let uri = uri.clone();
-            let name = uri.rsplit('/').next().unwrap_or_default();
-            action_button(
-                format!("conversation-document-{index}"),
-                name.to_owned(),
-                false,
-            )
-            .accessibility_label(format!("Open {name}"))
-            .text_color(rgb(theme().fg))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(documents) = &this.documents {
-                    if this.platform.mobile {
-                        window.dismiss_virtual_keyboard();
-                    }
-                    documents.update(cx, |reader, cx| {
-                        reader.open_drive_link(&uri);
-                        cx.notify();
-                    });
-                }
-            }))
-        }))
 }

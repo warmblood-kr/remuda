@@ -41,11 +41,17 @@ struct HistoryRecall {
     cursor: usize,
 }
 
+enum ImageUpload {
+    Uploading,
+    Ready(String),
+}
+
 pub(crate) struct LineInput {
     pub(crate) state: Entity<TextareaState>,
     history: LineHistory,
     recall: Option<HistoryRecall>,
     controls: ComposerControls,
+    image_upload: Option<ImageUpload>,
 }
 
 pub(crate) const MOBILE_COMPOSER_BUTTON_HEIGHT: f32 = 24.;
@@ -69,6 +75,7 @@ impl LineInput {
             history,
             recall: None,
             controls,
+            image_upload: None,
         }
     }
 
@@ -92,6 +99,53 @@ impl LineInput {
                 false
             }
         })
+    }
+
+    pub(crate) fn start_image_upload(&mut self) -> bool {
+        if self.image_upload.is_some() {
+            return false;
+        }
+        self.image_upload = Some(ImageUpload::Uploading);
+        true
+    }
+
+    pub(crate) fn complete_image_upload(&mut self, uri: Option<String>) {
+        self.image_upload = uri.map(ImageUpload::Ready);
+    }
+
+    pub(crate) fn insert_uploaded_image(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<bool, &'static str> {
+        let Some(upload) = &self.image_upload else {
+            return Ok(false);
+        };
+        let ImageUpload::Ready(uri) = upload else {
+            return Err("Uploading image to Drive…");
+        };
+        if self.composing(window, cx) {
+            return Ok(false);
+        }
+        let state = self.state.read(cx);
+        let text = state.value();
+        let separator = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let suffix = format!("{separator}{uri}");
+        if text.len() + suffix.len() >= MAX_BATCH {
+            return Err("Draft is too long to add the image · draft retained");
+        }
+        let end = text.encode_utf16().count();
+        let selection = state.selected_range();
+        self.state.update(cx, |state, cx| {
+            state.replace_text_in_range(Some(end..end), &suffix, window, cx);
+            state.set_selected_range(selection, cx);
+        });
+        self.image_upload = None;
+        Ok(true)
     }
 
     pub(crate) fn bytes(&self, cx: &App) -> Result<Vec<u8>, &'static str> {
@@ -279,6 +333,51 @@ mod tests {
             assert_eq!(editor.bytes(cx).unwrap(), b"previous\r");
             assert!(editor.history_key(false, window, cx));
             assert_eq!(editor.state.read(cx).cursor(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn uploaded_image_reference_keeps_the_draft_selection_and_preedit(cx: &mut TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            LineInput::with_history(Default::default(), ComposerControls::Keyboard, window, cx)
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert("한글 notes", window, cx);
+            let start = "한".len();
+            let end = "한글".len();
+            editor
+                .state
+                .update(cx, |state, cx| state.set_selected_range(start..end, cx));
+            assert!(editor.start_image_upload());
+            assert!(!editor.start_image_upload());
+            assert!(editor.insert_uploaded_image(window, cx).is_err());
+            let uri = "remuda:///attachments/abc/clipboard.png";
+            editor.complete_image_upload(Some(uri.into()));
+            assert_eq!(editor.insert_uploaded_image(window, cx), Ok(true));
+            assert_eq!(editor.state.read(cx).selected_range(), start..end);
+            assert_eq!(
+                editor.bytes(cx).unwrap(),
+                format!("한글 notes\n{uri}\r").as_bytes()
+            );
+            assert_eq!(editor.insert_uploaded_image(window, cx), Ok(false));
+
+            assert!(editor.start_image_upload());
+            editor.state.update(cx, |state, cx| {
+                let end = state.value().len();
+                state.set_selected_range(end..end, cx);
+                state.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), window, cx);
+            });
+            editor.complete_image_upload(Some(uri.into()));
+            assert_eq!(editor.insert_uploaded_image(window, cx), Ok(false));
+            assert!(editor.composing(window, cx));
+            editor.state.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "한", window, cx);
+            });
+            assert_eq!(editor.insert_uploaded_image(window, cx), Ok(true));
+            assert_eq!(
+                editor.bytes(cx).unwrap(),
+                format!("한글 notes\n{uri}한\n{uri}\r").as_bytes()
+            );
         });
     }
 

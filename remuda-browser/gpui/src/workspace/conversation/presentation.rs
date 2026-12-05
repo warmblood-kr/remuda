@@ -1,8 +1,9 @@
-use super::{action_button, document_links, group, inbox, Conversation, LocalGui};
+use super::{action_button, group, inbox, message_body::MessageBody, Conversation, LocalGui};
+use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::base::ScrollbarMode;
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight};
+use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, WeakEntity};
 
 pub(super) fn time(message: &inbox::Message) -> &str {
     message
@@ -72,7 +73,7 @@ pub(super) fn topic(page: &inbox::Page, id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn remove_links(text: &str, links: &[String]) -> String {
+pub(super) fn remove_links(text: &str, links: &[String]) -> String {
     links
         .iter()
         .fold(text.to_owned(), |text, uri| text.replace(uri, ""))
@@ -97,7 +98,7 @@ pub(super) fn thread_messages(
     state: &Conversation,
     reply_to_session: Option<&str>,
     disabled: bool,
-    has_reader: bool,
+    reader: Option<WeakEntity<Browser>>,
     can_reply: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -143,13 +144,6 @@ pub(super) fn thread_messages(
                                     .map(|parent| {
                                         parent.text.chars().take(100).collect::<String>()
                                     });
-                                let linked_docs =
-                                    remuda::document::links::in_message(&message.text);
-                                let body = if has_reader {
-                                    remove_links(&message.text, &linked_docs).trim().to_owned()
-                                } else {
-                                    message.text.clone()
-                                };
                                 let received = messages.iter().find(|item| {
                                     item.receipt_of.as_deref() == Some(message.message_id.as_str())
                                 });
@@ -200,18 +194,17 @@ pub(super) fn thread_messages(
                                                 .child(quote),
                                         )
                                     })
-                                    .when(!body.is_empty(), |block| {
-                                        block.child(
-                                            div()
-                                                .text_sm()
-                                                .line_height(px(22.))
-                                                .whitespace_normal()
-                                                .when(outbound, |text| text.text_right())
-                                                .child(body),
-                                        )
-                                    })
-                                    .when(has_reader && !linked_docs.is_empty(), |block| {
-                                        block.child(document_links(&linked_docs, cx))
+                                    .when(!message.text.is_empty(), |block| {
+                                        block.child(MessageBody {
+                                            key: format!(
+                                                "thread-{}-{}",
+                                                message.storage_node().unwrap_or_default(),
+                                                message.message_id
+                                            ),
+                                            text: message.text.clone(),
+                                            outbound,
+                                            reader: reader.clone(),
+                                        })
                                     })
                                     .child(
                                         div()
