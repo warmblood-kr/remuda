@@ -1800,7 +1800,8 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                            "topics":[{
                                "thread_id":"recent",
                                "root":message("recent", "recent", "Original message\n\n**Second paragraph**"),
-                               "reply_count":12
+                               "reply_count":12,
+                               "last_reply_at":"2026-12-04T13:30:00Z"
                            }],
                            "previous_before_seq":20, "newest_seq":20}),
                 InboxOp::History {
@@ -1874,6 +1875,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
     let replies = cx.debug_bounds("topic-recent-replies").unwrap();
     let root = cx.debug_bounds("conversation-markdown-body").unwrap();
     assert!(root.bottom() <= replies.top());
+    assert!(cx.debug_bounds("conversation-last-reply").is_some());
     click(cx, "topic-recent");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.thread_id.as_deref() == Some("recent")

@@ -253,6 +253,16 @@ fn read_forward(
             .next_after_seq
             .filter(|next| *next > after.unwrap_or(0));
         if matches!(direction, Direction::Older) || next.is_none() {
+            if selection.is_some() && thread.is_none() && topics.is_empty() {
+                let mut seen = std::collections::HashSet::new();
+                topics = messages
+                    .iter()
+                    .filter(|message| {
+                        message.receipt_of.is_none() && seen.insert(&message.thread_id)
+                    })
+                    .filter_map(|message| legacy_topic(inbox, &message.thread_id, source).ok())
+                    .collect();
+            }
             return Ok(Batch {
                 direction,
                 messages,
@@ -263,6 +273,53 @@ fn read_forward(
         }
         older.push(after);
         after = next;
+    }
+}
+
+// Older Butler nodes expose the chronological thread through Archive.
+fn legacy_topic(
+    inbox: &dyn Inbox,
+    thread_id: &str,
+    source: Option<&InboxSource>,
+) -> Result<TopicSummary, Failure> {
+    let mut summary = TopicSummary {
+        thread_id: thread_id.to_owned(),
+        root: None,
+        reply_count: 0,
+        last_reply_at: None,
+        source: source.cloned(),
+    };
+    let mut after = None;
+    loop {
+        let page = execute(
+            Request::Thread {
+                thread_id: thread_id.to_owned(),
+                after_seq: after,
+                movement: PageMove::Current,
+            },
+            inbox,
+            None,
+            source,
+        )?;
+        for message in page
+            .messages
+            .into_iter()
+            .filter(|message| message.thread_id == thread_id && message.receipt_of.is_none())
+        {
+            if message.message_id == thread_id {
+                summary.root = Some(message);
+            } else {
+                summary.reply_count += 1;
+                summary.last_reply_at = Some(message.created_at);
+            }
+        }
+        let Some(next) = page
+            .next_after_seq
+            .filter(|next| *next > after.unwrap_or(0))
+        else {
+            return Ok(summary);
+        };
+        after = Some(next);
     }
 }
 
@@ -451,28 +508,45 @@ mod tests {
         }
 
         fn request(&self, op: InboxOp) -> std::io::Result<Response> {
-            let (id, next) = match op {
+            let (id, thread, next) = match op {
                 InboxOp::History { .. } => {
                     return Ok(Response::Error("unknown operator mail request".into()));
                 }
+                InboxOp::List {
+                    after_seq: None, ..
+                }
+                | InboxOp::Archive {
+                    thread_id: Some(_),
+                    after_seq: None,
+                    ..
+                } => ("topic", "topic", Some(42)),
+                InboxOp::List {
+                    after_seq: Some(42),
+                    ..
+                }
+                | InboxOp::Archive {
+                    thread_id: Some(_),
+                    after_seq: Some(42),
+                    ..
+                } => ("reply", "topic", None),
                 InboxOp::Archive {
                     after_seq: None, ..
-                } => ("old", Some(42)),
+                } => ("old", "old", Some(42)),
                 InboxOp::Archive {
                     after_seq: Some(42),
                     ..
-                } => ("recent", None),
+                } => ("recent", "recent", None),
                 _ => panic!("unexpected request"),
             };
             Ok(Response::Value(
                 serde_json::json!({
                     "messages": [{
                         "message_id": id,
-                        "thread_id": id,
+                        "thread_id": thread,
                         "from": {"alias": "agent"},
                         "subject": id,
-                        "created_at": "2026-12-04T12:00:00Z",
-                        "text": id,
+                        "created_at": if id == "reply" { "2026-12-04T12:30:00Z" } else { "2026-12-04T12:00:00Z" },
+                        "text": if id == "topic" { "Original message\nSecond line" } else { id },
                         "is_read": true,
                     }],
                     "next_after_seq": next,
@@ -480,6 +554,26 @@ mod tests {
                 .to_string(),
             ))
         }
+    }
+
+    #[test]
+    fn legacy_history_reads_the_root_and_last_reply_outside_the_latest_page() {
+        let selection = Selection {
+            peer: None,
+            name: "agent".into(),
+            instance: "instance".into(),
+        };
+        let batch = Read::recent()
+            .execute(&OldInbox, Some(&selection), None)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(batch.messages[0].message_id, "reply");
+        let topic = &batch.topics[0];
+        assert_eq!(
+            topic.root.as_ref().unwrap().text,
+            "Original message\nSecond line"
+        );
+        assert_eq!(topic.reply_count, 1);
+        assert_eq!(topic.last_reply_at.as_deref(), Some("2026-12-04T12:30:00Z"));
     }
 
     #[test]

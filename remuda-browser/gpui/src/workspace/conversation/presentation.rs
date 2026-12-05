@@ -55,12 +55,15 @@ fn mine(message: &inbox::Message) -> bool {
     message.from.kind.as_deref() == Some("operator")
 }
 
+fn compact_timestamp(timestamp: &str) -> String {
+    match timestamp.split_once(['T', ' ']) {
+        Some((date, time)) if time.get(..5).is_some() => format!("{date} {}", &time[..5]),
+        _ => timestamp.to_owned(),
+    }
+}
+
 fn message_byline(message: &inbox::Message, unread: usize) -> impl IntoElement {
-    let date = message
-        .created_at
-        .split_once(['T', ' '])
-        .map_or(message.created_at.as_str(), |(date, _)| date);
-    let timestamp = format!("{date} {}", time(message)).trim_end().to_owned();
+    let timestamp = compact_timestamp(&message.created_at);
     div()
         .flex()
         .flex_wrap()
@@ -303,6 +306,7 @@ struct Topic<'a> {
     latest: &'a inbox::Message,
     unread: usize,
     reply_count: usize,
+    last_reply_at: Option<&'a str>,
     last_index: usize,
 }
 
@@ -317,6 +321,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
         let root = (message.message_id == message.thread_id).then_some(message);
         let unread = usize::from(!mine(message) && !message.is_read);
         let reply = usize::from(root.is_none());
+        let reply_at = root.is_none().then_some(message.created_at.as_str());
         if let Some(topic) = topics
             .iter_mut()
             .find(|topic| topic.latest.same_thread(message))
@@ -325,6 +330,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
             topic.latest = message;
             topic.unread += unread;
             topic.reply_count += reply;
+            topic.last_reply_at = reply_at.or(topic.last_reply_at);
             topic.last_index = index;
         } else {
             topics.push(Topic {
@@ -333,6 +339,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
                 latest: message,
                 unread,
                 reply_count: reply,
+                last_reply_at: reply_at,
                 last_index: index,
             });
         }
@@ -349,6 +356,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
                 .filter(|root| root.message_id == topic.id && root.same_thread(topic.latest))
                 .or(topic.root);
             topic.reply_count = summary.reply_count;
+            topic.last_reply_at = summary.last_reply_at.as_deref().or(topic.last_reply_at);
         }
     }
     topics.sort_by_key(|topic| topic.last_index);
@@ -429,21 +437,39 @@ pub(super) fn topic_list(
                                 )
                             })
                             .child(
-                                action_button(reply_selector.clone(), count, false)
-                                    .debug_selector(move || reply_selector.clone())
-                                    .self_start()
-                                    .text_xs()
-                                    .text_color(rgb(colors.link))
-                                    .disabled(disabled)
-                                    .on_click(cx.listener(move |gui, _, window, cx| {
-                                        cx.stop_propagation();
-                                        gui.open_conversation_thread(
-                                            thread.clone(),
-                                            source.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        action_button(reply_selector.clone(), count, false)
+                                            .debug_selector(move || reply_selector.clone())
+                                            .self_start()
+                                            .text_xs()
+                                            .text_color(rgb(colors.link))
+                                            .disabled(disabled)
+                                            .on_click(cx.listener(move |gui, _, window, cx| {
+                                                cx.stop_propagation();
+                                                gui.open_conversation_thread(
+                                                    thread.clone(),
+                                                    source.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .when_some(topic.last_reply_at, |footer, timestamp| {
+                                        let label =
+                                            format!("Last reply {}", compact_timestamp(timestamp));
+                                        footer.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(colors.muted))
+                                                .debug_selector(|| "conversation-last-reply".into())
+                                                .child(label),
+                                        )
+                                    }),
                             );
                         div()
                             .id(element)

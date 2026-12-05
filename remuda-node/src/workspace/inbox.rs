@@ -305,6 +305,8 @@ pub struct TopicSummary {
     pub thread_id: String,
     pub root: Option<Message>,
     pub reply_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply_at: Option<String>,
     #[serde(skip)]
     pub source: Option<InboxSource>,
 }
