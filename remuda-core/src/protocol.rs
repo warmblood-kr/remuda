@@ -216,6 +216,9 @@ pub enum Request {
     },
     /// Discover the local operator's provisioned destinations.
     LocalOperatorInboxRoutes,
+    LocalOperatorInboxRoutesFor {
+        destination: String,
+    },
     /// Change a peer's access to this node's operator inbox from local IPC.
     LocalOperatorInboxGrant {
         node: String,

@@ -779,6 +779,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
         Request::LocalOperatorInboxRoutes => Err(refusal("LocalOperatorInboxRoutes")),
+        Request::LocalOperatorInboxRoutesFor { .. } => Err(refusal("LocalOperatorInboxRoutesFor")),
         Request::LocalOperatorInboxGrant { .. } => Err(refusal("LocalOperatorInboxGrant")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
         Request::Db { .. } => Err(refusal("Db")),

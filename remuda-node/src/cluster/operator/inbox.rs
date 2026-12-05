@@ -26,6 +26,9 @@ pub(crate) use native_grant::set_native_owner;
 pub(in crate::cluster) const CLIENT: &[u8] = b"remuda-operator-inbox-v1\n";
 pub(in crate::cluster) const CLIENT_ROUTES: &[u8] = b"remuda-operator-inbox-routes-v1\n";
 pub(in crate::cluster) const RELAY: &[u8] = b"remuda-operator-inbox-relay-v1\n";
+// This exact payload is outside the existing relay envelope. The pinned peer
+// answers only whether the current native caller may use its inbox.
+const DISCOVER_NATIVE: &[u8] = br#"{"discover":"native-operator-inbox"}"#;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAILBOX_FILE: &str = "browser-owner-mailbox";
 const GRANTS_FILE: &str = "operator-inbox.json";
@@ -96,7 +99,7 @@ struct Grants {
     #[serde(default)]
     destinations: HashMap<String, Vec<String>>,
     #[serde(default)]
-    native_destinations: Vec<String>,
+    native_destinations: Option<Vec<String>>,
     #[serde(default)]
     native_legacy_home: Option<String>,
     #[serde(default)]
@@ -219,19 +222,87 @@ pub(in crate::cluster) fn paired_routes(
     ))
 }
 
+impl Grants {
+    fn native_permits(&self, home: &str) -> bool {
+        self.native_destinations
+            .as_ref()
+            .is_none_or(|destinations| destinations.iter().any(|node| node == home))
+    }
+
+    fn explicit_native_home(&self) -> Option<String> {
+        self.native_legacy_home
+            .as_ref()
+            .filter(|home| self.native_permits(home))
+            .cloned()
+    }
+}
+
 pub(crate) fn native_routes() -> io::Result<InboxRoutes> {
-    let local_home = membership::nodes::load()?.map(|(local, _)| local.node_fp);
+    let local = membership::nodes::load()?.map(|(local, _)| local.node_fp);
     let grants = Grants::load_or_empty()?;
-    let legacy_home = grants
-        .native_legacy_home
-        .filter(|home| grants.native_destinations.contains(home))
-        .or_else(|| local_home.clone());
+    let legacy = grants.explicit_native_home().or_else(|| local.clone());
     Ok(list_routes(
-        local_home,
-        legacy_home,
-        grants.native_destinations,
+        local,
+        legacy,
+        grants.native_destinations.unwrap_or_default(),
         grants.prefer_node_inbox,
     ))
+}
+
+pub(crate) fn native_routes_for(home: &str) -> io::Result<InboxRoutes> {
+    let local = membership::nodes::load()?.map(|(local, _)| local.node_fp);
+    if local.as_deref() == Some(home) {
+        return native_routes();
+    }
+    let grants = Grants::load_or_empty()?;
+    let mut legacy = grants.explicit_native_home();
+    let mut destinations = grants.native_destinations.clone().unwrap_or_default();
+    if grants.native_destinations.is_none() {
+        discover_native(home)?;
+        destinations.push(home.to_owned());
+    } else if !grants.native_permits(home) {
+        return match legacy {
+            Some(_) => Ok(list_routes(
+                local,
+                legacy,
+                destinations,
+                grants.prefer_node_inbox,
+            )),
+            None => Err(denied()),
+        };
+    } else if grants.prefer_node_inbox == Some(false) {
+        legacy = legacy.or_else(|| local.clone());
+    }
+    Ok(list_routes(
+        local,
+        legacy.or_else(|| Some(home.to_owned())),
+        destinations,
+        grants.prefer_node_inbox,
+    ))
+}
+
+fn discover_native(home: &str) -> io::Result<()> {
+    match relay_to_peer(home, &[RELAY, DISCOVER_NATIVE].concat(), false)? {
+        PairedReply::Outcome(Response::Ok) => Ok(()),
+        PairedReply::Outcome(Response::Error(reason)) if reason == denied().to_string() => {
+            Err(denied())
+        }
+        PairedReply::Outcome(Response::Error(reason)) if reason.contains("untagged enum Relay") => {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The selected node needs a daemon update to discover its operator inbox.",
+            ))
+        }
+        PairedReply::Outcome(Response::Error(reason)) => Err(io::Error::other(reason)),
+        PairedReply::HomeConnectionLost => Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "The selected node's operator inbox is unreachable.",
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid operator inbox discovery response.",
+        )),
+    }
 }
 
 pub(crate) fn configured_owner_mailbox() -> io::Result<String> {
@@ -263,6 +334,12 @@ impl Home {
         gateway_key: &[u8],
         payload: &[u8],
     ) -> Result<Response, io::Error> {
+        if payload == DISCOVER_NATIVE {
+            native_mailbox(&fingerprint(gateway_key))?;
+            return self.0.as_ref().map(|_| Response::Ok).ok_or_else(|| {
+                io::Error::other("The selected node's operator inbox is unavailable.")
+            });
+        }
         let forwarded: Relay<'_> = serde_json::from_slice(payload)?;
         let (request, device) = match forwarded {
             Relay::Paired(relay) => (relay.request, Some(relay.device)),
@@ -400,10 +477,7 @@ pub(crate) fn route_native(
     operation: InboxOp,
     request_id: Option<&str>,
 ) -> io::Result<Response> {
-    let allowed = || {
-        Grants::load()
-            .is_ok_and(|grants| grants.native_destinations.iter().any(|node| node == home))
-    };
+    let allowed = || Grants::load_or_empty().is_ok_and(|grants| grants.native_permits(home));
     if !allowed() {
         return Err(denied());
     }

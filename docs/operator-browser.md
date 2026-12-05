@@ -20,7 +20,25 @@ Legacy client invitations keep their existing permissions. Use an operator invit
 For the macOS and Windows workspace over local or SSH connections, see the
 [desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md).
 
-## Node-owned operator conversations
+## Open a session owner's inbox from another cluster node
+
+On the node that owns the inbox, grant the other admitted node access once.
+For example, run this on M2 to use its existing conversation history from Home.
+
+```sh
+remuda cluster inbox grant home-desktop
+```
+
+In Home's Open Remuda, select an M2 session and open Conversation. Home discovers
+the inbox through its authenticated cluster connection to M2. M2 uses the
+existing operator inbox and checks the Home node key on each request. The
+grant covers reading and sending. Both nodes need the daemon version that
+supports discovery, and Home needs the corresponding Browser.
+
+Run `remuda cluster inbox revoke home-desktop` on M2 to remove that access.
+The inbox and its messages remain on M2.
+
+## Node-owned operator conversations across several inboxes
 
 In this example, iPad and Android use Owner pairings issued by M2, the
 counterpart session runs on M1, and the same operator uses **Open Remuda** on
@@ -36,7 +54,9 @@ existing IDs, particularly the M2 ID that owns the operator's earlier history.
 For an empty test node, set `REMUDA_BUTLER_OPERATOR_MAILBOX_ID` to a distinct
 canonical ULID in the daemon environment before starting it.
 
-Merge the following settings into the existing private
+Use the following settings when mobile devices need an additional inbox
+through their existing gateway, or a desktop should combine a previous
+inbox with the session owner's history. Merge them into the existing private
 `remuda/cluster/operator-inbox.json` under each daemon account's state root.
 On Unix the state root is `$XDG_STATE_HOME` or `~/.local/state` and the file
 uses mode 0600. On Windows it is `%LOCALAPPDATA%` or the profile's
@@ -46,8 +66,8 @@ can stay in the same file.
 
 | Order | Node | Settings |
 | --- | --- | --- |
-| 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each paired device that should have access. Set `native_owners[HOME_FINGERPRINT]` to the same M1 mailbox ID. |
-| 2 | M2 | Set `native_owners[HOME_FINGERPRINT]` to the existing M2 mailbox ID. |
+| 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each paired device that should have access. Run `remuda cluster inbox grant home-desktop` to grant Home access to the M1 mailbox. |
+| 2 | M2 | Run `remuda cluster inbox grant home-desktop` to grant Home access to the existing M2 mailbox. |
 | 3 | M2 | Add `M1_FINGERPRINT` to `destinations[DEVICE]` for each of the two already paired devices. |
 | 4 | Home | Include M1 and M2 in `native_destinations` and set `native_legacy_home` to `M2_FINGERPRINT`. |
 

@@ -4339,6 +4339,110 @@ fn owner_pairing_and_native_desktop_share_a_scoped_butler_thread() {
 }
 
 #[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn native_desktop_discovers_existing_operator_history_without_local_configuration() {
+    use remuda::workspace::inbox::{
+        ConversationSources, Inbox, NativeInbox, PageMove, Reply, Request as Mail, Selection,
+    };
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let owner = Node::start("inbox-owner");
+    let desktop = Node::start("inbox-desktop");
+    let ungranted = Node::start("inbox-ungranted");
+    admit_nodes(&[&owner, &desktop, &ungranted]);
+    let listener = Listener::start(&owner);
+    for client in [&desktop, &ungranted] {
+        point_client_at(client, &owner, &listener);
+    }
+    let (paired, _) = redeem_browser_invite(&owner, listener.address, "--owner");
+    install_butler_mod(&owner, &repo);
+    eval_node(&owner, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+    let local_inbox =
+        |node: &Node| NativeInbox::new(&remuda::daemon::socket_path_in(&node.runtime, &node.name));
+    let instance = local_rows(&remuda::daemon::socket_path_in(&owner.runtime, &owner.name))
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let destination = owner.fingerprint();
+    let selection = Selection {
+        peer: Some(destination.clone()),
+        name: "butler".into(),
+        instance,
+    };
+    let tablet = remuda::workspace::inbox::PairedInbox(paired);
+    let created = tablet
+        .request(InboxOp::Send {
+            session: selection.name.clone(),
+            instance_id: selection.instance.clone(),
+            node: None,
+            text: "Existing conversation from tablet".into(),
+            subject: None,
+        })
+        .unwrap();
+    let Response::Value(created) = created else {
+        panic!("tablet could not post the original message: {created:?}");
+    };
+    let message = serde_json::from_str::<serde_json::Value>(&created).unwrap();
+    let message_id = message["message_id"].as_str().unwrap();
+    let native = local_inbox(&desktop);
+    let other = local_inbox(&ungranted);
+    let is_denied = |inbox: &NativeInbox| {
+        matches!(ConversationSources::discover(inbox, &selection),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    assert!(
+        is_denied(&native),
+        "an ungranted selection must report the remote denial"
+    );
+    assert!(is_denied(&other));
+    let change_grant = |verb: &str| {
+        let result = owner
+            .command()
+            .args(["cluster", "inbox", verb, &desktop.fingerprint()])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    change_grant("grant");
+    let sources = ConversationSources::discover(&native, &selection)
+        .unwrap()
+        .unwrap();
+    let source = sources.new_thread_source().unwrap();
+    assert_eq!(source.destination(), destination);
+    let request = Mail::Page(None, PageMove::Current);
+    let Reply::Page(history) = request
+        .read_at(&native, source, Some(&selection))
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("desktop could not read owner history");
+    };
+    assert!(history
+        .messages
+        .iter()
+        .any(|row| row.message_id == message_id));
+    assert!(!desktop
+        .state
+        .join("remuda/cluster/operator-inbox.json")
+        .exists());
+    assert!(is_denied(&other));
+
+    change_grant("revoke");
+    assert!(request.read_at(&native, source, Some(&selection)).is_err());
+    assert!(is_denied(&native));
+    assert!(matches!(
+        tablet.request(InboxOp::Archive {
+            after_seq: None,
+            member_id: None,
+            thread_id: None
+        }),
+        Ok(Response::Value(_))
+    ));
+}
+
+#[test]
 #[ignore = "requires REMUDA_LEGACY_INBOX_BIN and REMUDA_BUTLER_MAIL_TEST_REPO"]
 fn scoped_inbox_client_still_uses_an_authorized_downlevel_mailbox() {
     use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};
