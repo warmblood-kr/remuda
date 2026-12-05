@@ -557,6 +557,30 @@ mod tests {
     }
 
     #[test]
+    fn timeline_redraws_for_changed_topic_metadata_only() {
+        use super::super::Timeline;
+
+        let batch = |reply_count| Batch {
+            direction: Direction::Newer,
+            messages: Vec::new(),
+            topics: vec![TopicSummary {
+                thread_id: "topic".into(),
+                root: None,
+                reply_count,
+                last_reply_at: None,
+                source: None,
+            }],
+            cursor: Cursor::Unloaded,
+            more_newer: false,
+        };
+        let mut timeline = Timeline::new(None);
+        assert!(timeline.accept(batch(1)));
+        assert!(!timeline.accept(batch(1)));
+        assert!(timeline.accept(batch(2)));
+        assert!(!timeline.accept(batch(2)));
+    }
+
+    #[test]
     fn legacy_history_reads_the_root_and_last_reply_outside_the_latest_page() {
         let selection = Selection {
             peer: None,
