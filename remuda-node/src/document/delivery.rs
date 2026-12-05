@@ -38,6 +38,12 @@ struct Pending {
     recipients: HashMap<String, Recipient>,
 }
 
+struct Completed {
+    request: DocumentRequest,
+    outcome: Outcome,
+    recipients: HashMap<String, Recipient>,
+}
+
 /// The workspace's publication and receipt store, shared by polling and
 /// event-driven transports. Socket I/O runs outside this store.
 #[derive(Default)]
@@ -92,7 +98,7 @@ impl WorkspaceDelivery {
 #[derive(Default)]
 pub(crate) struct Delivery {
     pending: Option<Pending>,
-    results: VecDeque<(DocumentRequest, Outcome)>,
+    results: VecDeque<Completed>,
     subscribers: HashMap<String, Instant>,
 }
 
@@ -112,13 +118,13 @@ impl Delivery {
         discovery: Duration,
     ) -> Outcome {
         self.expire(now);
-        if let Some((prior, outcome)) = self
+        if let Some(prior) = self
             .results
             .iter()
-            .find(|(prior, _)| prior.id == request.id && prior.origin == request.origin)
+            .find(|prior| prior.request.id == request.id && prior.request.origin == request.origin)
         {
-            return if *prior == request {
-                *outcome
+            return if prior.request == request {
+                prior.outcome
             } else {
                 Outcome::ConflictingRequest
             };
@@ -193,15 +199,19 @@ impl Delivery {
             .as_mut()
             .filter(|pending| pending.request == *request)
         else {
-            return false;
+            return self.results.iter().any(|result| {
+                result.request == *request
+                    && matches!(
+                        result.recipients.get(instance),
+                        Some(Recipient::Finished(prior)) if *prior == outcome
+                    )
+            });
         };
-        let Some(recipient) = pending.recipients.get_mut(instance) else {
-            return false;
-        };
-        if !matches!(recipient, Recipient::Dispatched) {
-            return false;
+        match pending.recipients.get_mut(instance) {
+            Some(Recipient::Finished(prior)) => return *prior == outcome,
+            Some(recipient @ Recipient::Dispatched) => *recipient = Recipient::Finished(outcome),
+            _ => return false,
         }
-        *recipient = Recipient::Finished(outcome);
         self.expire(now);
         true
     }
@@ -267,7 +277,11 @@ impl Delivery {
             if self.results.len() == MAX_RESULTS {
                 self.results.pop_front();
             }
-            self.results.push_back((pending.request, outcome));
+            self.results.push_back(Completed {
+                request: pending.request,
+                outcome,
+                recipients: pending.recipients,
+            });
         }
     }
 }
@@ -340,6 +354,34 @@ mod tests {
             Outcome::PartiallyDisplayed
         );
         assert!(!delivery.finish("two", &request, Outcome::Displayed, expired));
+    }
+
+    #[test]
+    fn exact_receipt_survives_a_lost_response_and_completed_publication() {
+        let now = Instant::now();
+        let request = request();
+        let mut delivery = Delivery::default();
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), now),
+            Outcome::Pending
+        );
+        assert_eq!(delivery.poll("window", now), Ok(Some(request.clone())));
+        // The origin commits this receipt, but the caller never sees the reply.
+        assert!(delivery.finish("window", &request, Outcome::Displayed, now));
+        assert_eq!(delivery.poll("window", now), Ok(None));
+        let completed = now + SINK_TTL;
+        assert_eq!(
+            delivery.publish_workspace(request.clone(), completed),
+            Outcome::Displayed
+        );
+        assert!(delivery.finish("window", &request, Outcome::Displayed, completed));
+        assert!(!delivery.finish("another-window", &request, Outcome::Displayed, completed));
+        assert!(!delivery.finish("window", &request, Outcome::ReadFailed, completed));
+        let different_body = DocumentRequest {
+            uri: "remuda:///pilot/different.md".into(),
+            ..request
+        };
+        assert!(!delivery.finish("window", &different_body, Outcome::Displayed, completed));
     }
 
     #[test]
