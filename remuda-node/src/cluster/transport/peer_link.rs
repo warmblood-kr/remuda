@@ -7,7 +7,7 @@ use crate::cluster::remote::{ClientTimeouts, ClusterClient};
 use remuda_core::protocol::{Request, Response};
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// Error text understood by VFS senders, including older builds.
@@ -68,14 +68,86 @@ pub(crate) fn request_replication_peer(
     request: &Request,
     timeout: Duration,
 ) -> io::Result<Response> {
+    request_replication_peer_until(fingerprint, request, timeout, None)
+}
+
+/// Carry a caller's file-wide budget through every retry of this request.
+pub(crate) fn request_replication_peer_until(
+    fingerprint: &str,
+    request: &Request,
+    timeout: Duration,
+    deadline: Option<Instant>,
+) -> io::Result<Response> {
     let link = NoiseLink::for_admitted_peer(fingerprint)?;
+    retry_replication(
+        |timeout| link.send(request, timeout),
+        timeout,
+        deadline,
+        Instant::now,
+        std::thread::sleep,
+    )
+}
+
+fn retry_replication(
+    mut send: impl FnMut(Duration) -> io::Result<Response>,
+    timeout: Duration,
+    deadline: Option<Instant>,
+    now: impl Fn() -> Instant,
+    mut sleep: impl FnMut(Duration),
+) -> io::Result<Response> {
+    let remaining = || match deadline {
+        Some(deadline) => deadline
+            .checked_duration_since(now())
+            .filter(|time| !time.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "VFS read timed out")),
+        None => Ok(Duration::MAX),
+    };
     for attempt in 0..20 {
-        let response = link.send(request, timeout)?;
+        let response = send(timeout.min(remaining()?));
+        let remaining = remaining()?;
+        let response = response?;
         if matches!(&response, Response::Error(reason) if reason == VFS_RATE_LIMITED) {
-            std::thread::sleep(Duration::from_millis(50 * (attempt + 1)));
+            sleep(remaining.min(Duration::from_millis(50 * (attempt + 1))));
         } else {
             return Ok(response);
         }
     }
     Err(io::Error::other("peer kept refusing: rate limited"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn rate_limit_retries_share_the_remaining_read_budget() {
+        let started = Instant::now();
+        let now = Cell::new(started);
+        let mut attempts = Vec::new();
+        let mut sleeps = Vec::new();
+        let result = retry_replication(
+            |timeout| {
+                attempts.push(timeout);
+                now.set(now.get() + Duration::from_millis(10));
+                Ok(Response::error(VFS_RATE_LIMITED))
+            },
+            Duration::from_secs(10),
+            Some(started + Duration::from_millis(90)),
+            || now.get(),
+            |duration| {
+                sleeps.push(duration);
+                now.set(now.get() + duration);
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            attempts,
+            [Duration::from_millis(90), Duration::from_millis(30)]
+        );
+        assert_eq!(
+            sleeps,
+            [Duration::from_millis(50), Duration::from_millis(20)]
+        );
+    }
 }

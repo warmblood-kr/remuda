@@ -1209,6 +1209,9 @@ impl Render for LocalGui {
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
         let docs = self.documents.clone();
+        let drive_status = docs
+            .as_ref()
+            .and_then(|docs| docs.read(cx).drive_status(window, self.platform));
         let open_terminal_link = docs.as_ref().map(|docs| {
             browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
         });
@@ -2037,6 +2040,7 @@ impl Render for LocalGui {
                 root.child(div().absolute().bottom_2().left_2().px_2().py_1()
                     .bg(rgb(theme().surface)).text_sm().child(notice.clone()))
             })
+            .when_some(drive_status, |root, status| root.child(status))
     }
 }
 

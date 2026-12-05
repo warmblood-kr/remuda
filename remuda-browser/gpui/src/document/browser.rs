@@ -157,71 +157,242 @@ enum DriveResult {
     Refreshed(HashMap<Option<String>, DriveListing>),
 }
 
+const CONCURRENT_DOCUMENT_OPENS: usize = 2;
+type DriveRequest = (u64, DriveAction);
+type DriveReply = (u64, Result<DriveResult, String>);
+
+impl DriveAction {
+    fn opens_document(&self) -> bool {
+        matches!(self, Self::Open { .. } | Self::OpenFile(..))
+    }
+
+    fn run(self, source: &DriveSource) -> Result<DriveResult, String> {
+        match self {
+            Self::List(directory) => source
+                .list(directory, None)
+                .map(|listing| DriveResult::Directory(listing, false)),
+            Self::More(directory, after) => source
+                .list(directory, Some(after))
+                .map(|listing| DriveResult::Directory(listing, true)),
+            Self::Refresh(directories) => refresh_drive(directories, |directory, after| {
+                source.list(directory, after)
+            })
+            .map(DriveResult::Refreshed),
+            Self::Open { uri, .. } => {
+                read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
+            }
+            Self::OpenFile(url, origin) => read_linked_file(url, origin).map(DriveResult::Document),
+        }
+    }
+}
+
+struct DriveWorker {
+    actions: mpsc::SyncSender<DriveRequest>,
+    pending: Option<DriveRequest>,
+}
+
+impl DriveWorker {
+    fn spawn(
+        run: impl Fn(DriveAction) -> Result<DriveResult, String> + Send + 'static,
+        results: mpsc::Sender<DriveReply>,
+    ) -> mpsc::SyncSender<DriveRequest> {
+        let (actions, incoming) = mpsc::sync_channel::<DriveRequest>(1);
+        std::thread::spawn(move || {
+            while let Ok((id, action)) = incoming.recv() {
+                if results.send((id, run(action))).is_err() {
+                    break;
+                }
+            }
+        });
+        actions
+    }
+
+    fn new(actions: mpsc::SyncSender<DriveRequest>) -> Self {
+        Self {
+            actions,
+            pending: None,
+        }
+    }
+
+    fn finish(&mut self, id: u64) -> Option<DriveAction> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == id)
+        {
+            self.pending.take().map(|(_, action)| action)
+        } else {
+            None
+        }
+    }
+}
+
+enum DriveUpdate {
+    Changed,
+    Document {
+        document: Document,
+        foreground: bool,
+        from_sidebar: bool,
+    },
+    OpenFailed(String),
+}
+
 struct Drive {
-    actions: mpsc::SyncSender<(u64, DriveAction)>,
-    results: mpsc::Receiver<(u64, Result<DriveResult, String>)>,
+    directory: DriveWorker,
+    opens: [DriveWorker; CONCURRENT_DOCUMENT_OPENS],
+    results: mpsc::Receiver<DriveReply>,
     listings: HashMap<Option<String>, DriveListing>,
     expanded: HashSet<String>,
     selected: Option<String>,
-    last_action: Option<DriveAction>,
+    retry: Option<DriveAction>,
     call: u64,
-    pending: bool,
+    latest_open: Option<u64>,
     error: Option<String>,
 }
 
 impl Drive {
     fn new(source: Arc<DriveSource>) -> Self {
-        let (actions, incoming) = mpsc::sync_channel(2);
-        let (return_result, results) = mpsc::channel();
-        std::thread::spawn(move || {
-            while let Ok((id, action)) = incoming.recv() {
-                let result = match action {
-                    DriveAction::List(directory) => source
-                        .list(directory, None)
-                        .map(|listing| DriveResult::Directory(listing, false)),
-                    DriveAction::More(directory, after) => source
-                        .list(directory, Some(after))
-                        .map(|listing| DriveResult::Directory(listing, true)),
-                    DriveAction::Refresh(directories) => {
-                        refresh_drive(directories, |directory, after| {
-                            source.list(directory, after)
-                        })
-                        .map(DriveResult::Refreshed)
-                    }
-                    DriveAction::Open { uri, .. } => {
-                        read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
-                    }
-                    DriveAction::OpenFile(url, origin) => {
-                        read_linked_file(url, origin).map(DriveResult::Document)
-                    }
-                };
-                if return_result.send((id, result)).is_err() {
-                    break;
-                }
-            }
-        });
+        Self::with_reader(move |action| action.run(&source))
+    }
+
+    fn with_reader(
+        run: impl Fn(DriveAction) -> Result<DriveResult, String> + Clone + Send + 'static,
+    ) -> Self {
+        let (result, results) = mpsc::channel();
+        let opens = std::array::from_fn(|_| DriveWorker::spawn(run.clone(), result.clone()));
+        Self::with_workers(DriveWorker::spawn(run, result), opens, results)
+    }
+
+    fn with_workers(
+        directory: mpsc::SyncSender<DriveRequest>,
+        opens: [mpsc::SyncSender<DriveRequest>; CONCURRENT_DOCUMENT_OPENS],
+        results: mpsc::Receiver<DriveReply>,
+    ) -> Self {
         Self {
-            actions,
+            directory: DriveWorker::new(directory),
+            opens: opens.map(DriveWorker::new),
             results,
             listings: HashMap::new(),
             expanded: HashSet::new(),
             selected: None,
-            last_action: None,
+            retry: None,
             call: 0,
-            pending: false,
+            latest_open: None,
             error: None,
         }
     }
 
-    fn send(&mut self, action: DriveAction) {
+    fn can_open(&self) -> bool {
+        self.opens.iter().any(|worker| worker.pending.is_none())
+    }
+
+    fn directory_pending(&self) -> bool {
+        self.directory.pending.is_some()
+    }
+
+    fn pending_action(&self) -> Option<&DriveAction> {
+        self.opens
+            .iter()
+            .chain(std::iter::once(&self.directory))
+            .find_map(|worker| worker.pending.as_ref().map(|(_, action)| action))
+    }
+
+    fn send(&mut self, action: DriveAction) -> bool {
+        let opens_document = action.opens_document();
+        let worker = if opens_document {
+            self.opens
+                .iter_mut()
+                .find(|worker| worker.pending.is_none())
+        } else {
+            Some(&mut self.directory).filter(|worker| worker.pending.is_none())
+        };
+        let Some(worker) = worker else {
+            return false;
+        };
         self.call = self.call.wrapping_add(1);
-        self.last_action = Some(action.clone());
-        self.pending = self.actions.try_send((self.call, action)).is_ok();
-        self.error = (!self.pending).then(|| "Drive is busy. Try again.".into());
+        let accepted = worker.actions.try_send((self.call, action.clone())).is_ok();
+        if accepted {
+            worker.pending = Some((self.call, action.clone()));
+        }
+        if opens_document {
+            if accepted {
+                self.latest_open = Some(self.call);
+            }
+        } else {
+            self.error = (!accepted).then(|| "Drive is busy. Try again.".into());
+            self.retry = (!accepted).then_some(action);
+        }
+        accepted
+    }
+
+    fn poll(&mut self) -> Option<DriveUpdate> {
+        while let Ok((id, result)) = self.results.try_recv() {
+            let Some(action) = self
+                .opens
+                .iter_mut()
+                .chain(std::iter::once(&mut self.directory))
+                .find_map(|worker| worker.finish(id))
+            else {
+                continue;
+            };
+            let foreground = self.latest_open == Some(id);
+            match (action, result) {
+                (
+                    DriveAction::List(directory) | DriveAction::More(directory, _),
+                    Ok(DriveResult::Directory(mut listing, append)),
+                ) => {
+                    if append {
+                        if let Some(mut previous) = self.listings.remove(&directory) {
+                            previous.append_page(listing);
+                            listing = previous;
+                        }
+                    }
+                    self.listings.insert(directory, listing);
+                }
+                (DriveAction::Refresh(_), Ok(DriveResult::Refreshed(listings))) => {
+                    self.expanded
+                        .retain(|uri| listings.contains_key(&Some(uri.clone())));
+                    self.listings = listings;
+                    if self.selected.as_ref().is_some_and(|selected| {
+                        !self
+                            .listings
+                            .values()
+                            .any(|page| page.entries.iter().any(|entry| &entry.uri == selected))
+                    }) {
+                        self.selected = None;
+                    }
+                }
+                (action, Ok(DriveResult::Document(document))) => {
+                    return Some(DriveUpdate::Document {
+                        document,
+                        foreground,
+                        from_sidebar: matches!(
+                            action,
+                            DriveAction::Open {
+                                from_sidebar: true,
+                                ..
+                            }
+                        ),
+                    });
+                }
+                (action, Err(error)) if action.opens_document() => {
+                    if foreground {
+                        return Some(DriveUpdate::OpenFailed(error));
+                    }
+                }
+                (action, Err(error)) => {
+                    self.retry = Some(action);
+                    self.error = Some(error);
+                }
+                _ => {}
+            }
+            return Some(DriveUpdate::Changed);
+        }
+        None
     }
 
     fn request_listing(&mut self, directory: Option<String>, after: Option<String>) {
-        if self.pending {
+        if self.directory_pending() {
             return;
         }
         self.send(match after {
@@ -231,7 +402,7 @@ impl Drive {
     }
 
     fn refresh(&mut self) {
-        if self.pending {
+        if self.directory_pending() {
             return;
         }
         let mut directories = vec![RefreshDirectory {
@@ -775,79 +946,30 @@ impl Browser {
             cx.notify();
             window.refresh();
         }
-        if let Some(drive) = &mut self.drive {
-            while let Ok((id, result)) = drive.results.try_recv() {
-                if id != drive.call {
-                    continue;
+        while let Some(update) = self.drive.as_mut().and_then(Drive::poll) {
+            match update {
+                DriveUpdate::Changed => {}
+                DriveUpdate::Document {
+                    document,
+                    foreground: true,
+                    from_sidebar,
+                } => {
+                    opened_from_drive |= from_sidebar;
+                    let drive_had_focus = self.drive_focus.is_focused(window);
+                    self.open_document(document, true, window, cx);
+                    if self.maximized == Some(Content::Terminal) {
+                        self.toggle_pane(Content::Document, window, cx);
+                    }
+                    if drive_had_focus {
+                        self.drive_focus.focus(window, cx);
+                    }
                 }
-                drive.pending = false;
-                match result {
-                    Ok(DriveResult::Directory(mut listing, append)) => {
-                        let directory = match drive.last_action.take() {
-                            Some(
-                                DriveAction::List(directory) | DriveAction::More(directory, _),
-                            ) => directory,
-                            _ => continue,
-                        };
-                        if append {
-                            if let Some(mut previous) = drive.listings.remove(&directory) {
-                                previous.append_page(listing);
-                                listing = previous;
-                            }
-                        }
-                        drive.listings.insert(directory, listing);
-                    }
-                    Ok(DriveResult::Refreshed(listings)) => {
-                        drive.last_action = None;
-                        drive
-                            .expanded
-                            .retain(|uri| listings.contains_key(&Some(uri.clone())));
-                        drive.listings = listings;
-                        if let Some(selected) = &drive.selected {
-                            if !drive
-                                .listings
-                                .values()
-                                .any(|page| page.entries.iter().any(|entry| &entry.uri == selected))
-                            {
-                                drive.selected = None;
-                            }
-                        }
-                    }
-                    Ok(DriveResult::Document(document)) => {
-                        opened_from_drive = matches!(
-                            drive.last_action.take(),
-                            Some(DriveAction::Open {
-                                from_sidebar: true,
-                                ..
-                            })
-                        );
-                        let drive_had_focus = self.drive_focus.is_focused(window);
-                        self.open_document(document, true, window, cx);
-                        if self.maximized == Some(Content::Terminal) {
-                            self.toggle_pane(Content::Document, window, cx);
-                        }
-                        if drive_had_focus {
-                            self.drive_focus.focus(window, cx);
-                        }
-                        cx.notify();
-                        break;
-                    }
-                    Err(error)
-                        if matches!(
-                            drive.last_action,
-                            Some(DriveAction::Open { .. } | DriveAction::OpenFile(..))
-                        ) =>
-                    {
-                        self.link_error = Some(error);
-                        self.active = Content::Document;
-                        self.maximized = None;
-                        self.split = false;
-                        drive.last_action = None;
-                    }
-                    Err(error) => drive.error = Some(error),
+                DriveUpdate::Document { document, .. } => {
+                    self.store_document(document, false, window, cx);
                 }
-                cx.notify();
+                DriveUpdate::OpenFailed(error) => self.show_file_error(error),
             }
+            cx.notify();
         }
         if let Some(assets) = &self.assets {
             while let Ok((generation, media)) = assets.results.try_recv() {
@@ -876,6 +998,22 @@ impl Browser {
     ) {
         self.link_error = None;
         self.split = true;
+        self.store_document(document, true, window, cx);
+        if focus {
+            self.active = Content::Document;
+            if !Self::wide(window) {
+                self.document_focus.focus(window, cx);
+            }
+        }
+    }
+
+    fn store_document(
+        &mut self,
+        document: Document,
+        select: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let mut document = document;
         let request = document.request.take();
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
@@ -883,9 +1021,13 @@ impl Browser {
         let existing = self.document_tabs.iter().position(|tab| {
             tab.document.uri == document.uri && tab.document.source_node == document.source_node
         });
-        if let Some(index) = existing
-            .filter(|&index| self.document_tabs[index].document.revision == document.revision)
-        {
+        // An earlier open can add a tab, but may have fetched an older revision
+        // of a file that the user already opened more recently.
+        if !select && existing.is_some() {
+            return;
+        }
+        let index = existing.unwrap_or(self.document_tabs.len());
+        if existing.is_some() && self.document_tabs[index].document.revision == document.revision {
             self.switch_document_tab(index, cx);
             let tab = &mut self.document_tabs[index];
             if request.is_some() {
@@ -898,7 +1040,10 @@ impl Browser {
                 }
             }
         } else {
-            self.hide_native_document(cx);
+            if select {
+                self.hide_native_document(cx);
+                self.document_index = index;
+            }
             self.document_generation = self.document_generation.wrapping_add(1);
             if document.uri.starts_with("remuda://")
                 && document.media.asset_paths().next().is_some()
@@ -934,24 +1079,16 @@ impl Browser {
                 ))]
                 native_preview,
             };
-            self.document_index = existing.unwrap_or(self.document_tabs.len());
-            if let Some(index) = existing {
+            if existing.is_some() {
                 let previous = std::mem::replace(&mut self.document_tabs[index], tab);
                 previous.document.media.release_images(window);
             } else {
                 self.document_tabs.push(tab);
             }
         }
-        if let Some(tab) = self.document_tab() {
-            if let Some(request) = &tab.pending_presentation {
-                delivery::trace_request(&request.id, format_args!("opened tab {}", tab.generation));
-            }
-        }
-        if focus {
-            self.active = Content::Document;
-            if !Self::wide(window) {
-                self.document_focus.focus(window, cx);
-            }
+        let tab = &self.document_tabs[index];
+        if let Some(request) = &tab.pending_presentation {
+            delivery::trace_request(&request.id, format_args!("opened tab {}", tab.generation));
         }
     }
 
@@ -1082,13 +1219,17 @@ impl Browser {
         }
         let error = match &self.drive {
             None => "This connection cannot read Drive documents.",
-            Some(drive) if drive.pending => "A document is already loading. Try again.",
+            Some(drive) if !drive.can_open() => "Two documents are already loading. Try again.",
             Some(_) => {
                 self.visit(uri.to_owned(), false, false);
                 return;
             }
         };
-        self.link_error = Some(error.into());
+        self.show_file_error(error.into());
+    }
+
+    fn show_file_error(&mut self, error: String) {
+        self.link_error = Some(error);
         self.active = Content::Document;
         self.maximized = None;
         self.split = false;
@@ -1096,11 +1237,11 @@ impl Browser {
 
     fn visit(&mut self, uri: String, directory: bool, from_sidebar: bool) {
         if let Some(drive) = &mut self.drive {
-            drive.selected = Some(uri.clone());
             if directory {
+                drive.selected = Some(uri.clone());
                 if !drive.expanded.remove(&uri) {
                     let key = Some(uri.clone());
-                    if !drive.listings.contains_key(&key) && drive.pending {
+                    if !drive.listings.contains_key(&key) && drive.directory_pending() {
                         return;
                     }
                     drive.expanded.insert(uri);
@@ -1108,8 +1249,13 @@ impl Browser {
                         drive.request_listing(key, None);
                     }
                 }
-            } else if !drive.pending {
-                drive.send(DriveAction::Open { uri, from_sidebar });
+            } else if drive.send(DriveAction::Open {
+                uri: uri.clone(),
+                from_sidebar,
+            }) {
+                drive.selected = Some(uri);
+            } else if !from_sidebar {
+                self.show_file_error("Drive is busy. Try again.".into());
             }
         }
     }
@@ -1340,9 +1486,8 @@ impl Browser {
                     cx.notify();
                 }))
             }))
-            .when(drive.pending, |d| d.child(div().p_2().child("Loading…")))
             .when(
-                !drive.pending && drive.error.is_none() && rows.is_empty(),
+                !drive.directory_pending() && drive.error.is_none() && rows.is_empty(),
                 |d| d.child(div().p_2().child("No documents")),
             )
             .when_some(drive.error.clone(), |d, error| {
@@ -1350,18 +1495,20 @@ impl Browser {
                     div().p_2().child(error).child(
                         action_button("drive-retry", "Retry")
                             .justify_start()
-                            .disabled(drive.pending || drive.last_action.is_none())
+                            .disabled(drive.directory_pending() || drive.retry.is_none())
                             .on_click(cx.listener(|this, event, window, cx| {
-                                let Some(drive) =
-                                    this.drive.as_mut().filter(|drive| !drive.pending)
+                                let Some(drive) = this
+                                    .drive
+                                    .as_mut()
+                                    .filter(|drive| !drive.directory_pending())
                                 else {
                                     return;
                                 };
-                                let Some(action) = drive.last_action.clone() else {
+                                let Some(action) = drive.retry.clone() else {
                                     return;
                                 };
-                                drive.send(action);
-                                if drive.pending || !matches!(event, gpui::ClickEvent::Keyboard(_))
+                                if drive.send(action)
+                                    || !matches!(event, gpui::ClickEvent::Keyboard(_))
                                 {
                                     this.drive_focus.focus(window, cx);
                                 }
@@ -1371,7 +1518,7 @@ impl Browser {
                 )
             });
         let refresh = icon_button("drive-refresh", IconName::RefreshCw, "Refresh Drive")
-            .disabled(drive.pending)
+            .disabled(drive.directory_pending())
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(drive) = &mut this.drive {
                     drive.refresh();
@@ -1391,6 +1538,48 @@ impl Browser {
                 entries,
             ))
             .into_any_element()
+    }
+
+    pub(crate) fn drive_status(
+        &self,
+        window: &Window,
+        platform: crate::platform::WorkspacePlatform,
+    ) -> Option<AnyElement> {
+        let label = match self.drive.as_ref()?.pending_action()? {
+            DriveAction::List(_) | DriveAction::More(..) => "Loading folder…",
+            DriveAction::Open { .. } | DriveAction::OpenFile(..) => "Opening document…",
+            DriveAction::Refresh(_) => "Refreshing Drive…",
+        };
+        let (right, bottom) = if platform.inset_workspace {
+            let viewport = platform.viewport(window);
+            let size = window.viewport_size();
+            (
+                size.width - viewport.right(),
+                size.height - viewport.bottom(),
+            )
+        } else {
+            (px(0.), px(0.))
+        };
+        Some(
+            gpui::deferred(
+                div()
+                    .id("drive-status")
+                    .debug_selector(|| "drive-status".into())
+                    .absolute()
+                    .right(right + px(12.))
+                    .bottom(bottom + px(52.))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(theme().border))
+                    .bg(rgb(theme().surface))
+                    .text_color(rgb(theme().fg))
+                    .text_xs()
+                    .child(label),
+            )
+            .into_any_element(),
+        )
     }
 
     pub(crate) fn terminal_link_handler(
@@ -1415,19 +1604,15 @@ impl Browser {
                             (_, FileLinkOrigin::Unavailable) | (None, _) => Some(
                                 "This connection cannot read files from the session's host.".into(),
                             ),
-                            (Some(drive), _) if drive.pending => {
-                                Some("A document is already loading. Try again.".into())
+                            (Some(drive), _) if !drive.can_open() => {
+                                Some("Two documents are already loading. Try again.".into())
                             }
-                            (Some(drive), origin) => {
-                                drive.send(DriveAction::OpenFile(url, origin));
-                                drive.error.take()
-                            }
+                            (Some(drive), origin) => (!drive
+                                .send(DriveAction::OpenFile(url, origin)))
+                            .then(|| "Drive is busy. Try again.".into()),
                         };
                         if let Some(error) = error {
-                            this.link_error = Some(error);
-                            this.active = Content::Document;
-                            this.maximized = None;
-                            this.split = false;
+                            this.show_file_error(error);
                         }
                         cx.notify();
                     });
@@ -2909,6 +3094,7 @@ impl Render for Browser {
         div()
             .flex()
             .size_full()
+            .relative()
             .when(self.platform.inset_workspace, |root| {
                 let visible = self.platform.viewport(window);
                 let top = visible.origin.y;
@@ -2940,6 +3126,9 @@ impl Render for Browser {
             })
             .child(self.sidebar(cx))
             .child(content)
+            .when_some(self.drive_status(window, self.platform), |root, status| {
+                root.child(status)
+            })
     }
 }
 
@@ -3124,6 +3313,37 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn blocked_file_reader_leaves_the_other_reader_available() {
+        let (started, slow_started) = mpsc::sync_channel(1);
+        let (release, blocked) = mpsc::channel();
+        let blocked = Arc::new(std::sync::Mutex::new(blocked));
+        let timeout = Duration::from_secs(5);
+        let mut drive = Drive::with_reader(move |action| {
+            let DriveAction::Open { uri, .. } = action else {
+                unreachable!()
+            };
+            if uri.ends_with("/slow.md") {
+                started.send(()).unwrap();
+                blocked.lock().unwrap().recv_timeout(timeout).unwrap();
+            }
+            read(|_| Ok(b"# Example".to_vec()), uri, None).map(DriveResult::Document)
+        });
+        let open = |name| DriveAction::Open {
+            uri: format!("remuda:///pilot/{name}.md"),
+            from_sidebar: true,
+        };
+        assert!(drive.send(open("slow")));
+        slow_started.recv_timeout(timeout).unwrap();
+        assert!(drive.send(open("fast")));
+        assert!(!drive.send(open("third")));
+        let (_, fast) = drive.results.recv_timeout(timeout).unwrap();
+        assert!(matches!(fast, Ok(DriveResult::Document(doc)) if doc.uri.ends_with("/fast.md")));
+        release.send(()).unwrap();
+        let (_, slow) = drive.results.recv_timeout(timeout).unwrap();
+        assert!(matches!(slow, Ok(DriveResult::Document(doc)) if doc.uri.ends_with("/slow.md")));
+    }
+
     #[gpui::test]
     fn drive_and_bus_open_the_same_reader_across_layouts(cx: &mut gpui::TestAppContext) {
         let (actions, drive_commands) = mpsc::sync_channel(2);
@@ -3147,17 +3367,11 @@ mod tests {
                 download_status: None,
                 active: Content::Terminal,
                 show_drive: false,
-                drive: Some(Drive {
-                    actions,
+                drive: Some(Drive::with_workers(
+                    actions.clone(),
+                    std::array::from_fn(|_| actions.clone()),
                     results,
-                    listings: HashMap::new(),
-                    expanded: HashSet::new(),
-                    selected: None,
-                    last_action: None,
-                    call: 0,
-                    pending: false,
-                    error: None,
-                }),
+                )),
                 assets: None,
                 #[cfg(any(
                     target_os = "macos",
@@ -3197,6 +3411,9 @@ mod tests {
         assert!(view.read_with(cx, |browser, _| browser.show_drive));
         let (listing_id, listing) = drive_commands.try_recv().unwrap();
         assert!(matches!(listing, DriveAction::List(None)));
+        let status = cx.debug_bounds("drive-status").unwrap();
+        assert!(status.left() > px(SIDEBAR_WIDTH));
+        assert!(status.bottom() > px(500.));
         send_drive_result
             .send((
                 listing_id,
@@ -3212,6 +3429,7 @@ mod tests {
             ))
             .unwrap();
         view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+        assert!(cx.debug_bounds("drive-status").is_none());
         let sessions = cx.debug_bounds("sessions-mode").unwrap();
         cx.simulate_click(sessions.center(), gpui::Modifiers::none());
         assert!(view.read_with(cx, |browser, _| !browser.show_drive));
@@ -3360,14 +3578,15 @@ mod tests {
             .unwrap();
         view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
         view.update(cx, |browser, cx| {
-            browser.drive.as_mut().unwrap().pending = true;
+            browser.drive.as_mut().unwrap().directory.pending =
+                Some((id, DriveAction::List(Some(folder.clone()))));
             cx.notify();
         });
         let retry = cx.debug_bounds("drive-retry").unwrap();
         cx.simulate_click(retry.center(), gpui::Modifiers::none());
         assert!(drive_commands.try_recv().is_err());
         view.update_in(cx, |browser, window, cx| {
-            browser.drive.as_mut().unwrap().pending = false;
+            browser.drive.as_mut().unwrap().directory.pending = None;
             browser.drive_focus.focus(window, cx);
             cx.notify();
         });
@@ -3551,17 +3770,40 @@ mod tests {
         assert_eq!(receipt.try_recv().ok(), Some((update, Outcome::Displayed)));
 
         view.update_in(cx, |browser, window, cx| {
-            let next = "remuda:///pilot/second.md";
+            let slow = "remuda:///pilot/slow.md";
+            let fast = "remuda:///pilot/fast.md";
             assert!(browser.showing_document());
-            browser.visit(next.into(), false, true);
-            let (id, action) = drive_commands.try_recv().unwrap();
-            assert!(matches!(action, DriveAction::Open { uri, from_sidebar: true } if uri == next));
-            let second = read(|_| Ok(b"# Another plan".to_vec()), next.into(), None).unwrap();
+            browser.visit(slow.into(), false, true);
+            let (slow_id, action) = drive_commands.try_recv().unwrap();
+            assert!(matches!(action, DriveAction::Open { uri, from_sidebar: true } if uri == slow));
+
+            // A second open must reach the reader while the first is still running.
+            browser.open_drive_link(fast);
+            let (fast_id, action) = drive_commands.try_recv().unwrap();
+            assert!(
+                matches!(action, DriveAction::Open { uri, from_sidebar: false } if uri == fast)
+            );
+            let fast_document =
+                read(|_| Ok(b"# Fast document".to_vec()), fast.into(), None).unwrap();
             send_drive_result
-                .send((id, Ok(DriveResult::Document(second))))
+                .send((fast_id, Ok(DriveResult::Document(fast_document))))
                 .unwrap();
-            assert!(browser.tick(window, cx));
-            assert_eq!(browser.document_tab().unwrap().document.uri, next);
+            browser.tick(window, cx);
+            assert_eq!(browser.document_tab().unwrap().document.uri, fast);
+            assert!(browser.drive_status(window, browser.platform).is_some());
+
+            let slow_document =
+                read(|_| Ok(b"# Slow document".to_vec()), slow.into(), None).unwrap();
+            send_drive_result
+                .send((slow_id, Ok(DriveResult::Document(slow_document))))
+                .unwrap();
+            assert!(!browser.tick(window, cx));
+            assert_eq!(browser.document_tab().unwrap().document.uri, fast);
+            assert!(browser
+                .document_tabs
+                .iter()
+                .any(|tab| tab.document.uri == slow));
+            assert!(browser.drive_status(window, browser.platform).is_none());
         });
     }
 }

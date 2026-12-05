@@ -34,6 +34,7 @@ pub enum VfsErrorKind {
     BadUri,
     WrongCluster,
     Unreachable,
+    TimedOut,
     Corrupt,
     TooLarge,
     /// A newer daemon took over this socket's index (`remuda reload`).
@@ -50,6 +51,7 @@ impl VfsErrorKind {
             Self::BadUri => "bad_uri",
             Self::WrongCluster => "wrong_cluster",
             Self::Unreachable => "unreachable",
+            Self::TimedOut => "timed_out",
             Self::Corrupt => "corrupt",
             Self::TooLarge => "too_large",
             Self::Superseded => "superseded",
