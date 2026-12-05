@@ -1519,7 +1519,10 @@ mod tests {
         let mut nested = cx.to_async();
         let interval = Duration::from_millis(150);
         window
-            .update(cx, |gui, _, _| {
+            .update(cx, |gui, _, cx| {
+                let focus = cx.focus_handle();
+                let documents = cx.new(|cx| browser::Browser::with_queued_drive_result(focus, cx));
+                gui.documents = Some(documents.clone());
                 let selection = Selection {
                     peer: None,
                     name: "fixture".into(),
@@ -1537,6 +1540,7 @@ mod tests {
                 executor.advance_clock(interval);
                 while executor.tick() {}
                 assert!(gui.preview.is_none());
+                assert!(!documents.read(cx).has_document());
             })
             .unwrap();
         assert!(window.update(&mut nested, |_, _, _| ()).is_ok());
@@ -1549,6 +1553,10 @@ mod tests {
                     gui.preview.as_ref().map(|screen| screen.text.as_str()),
                     Some("new terminal output"),
                     "the production ticker must drain results after one busy frame"
+                );
+                assert!(
+                    gui.documents.as_ref().unwrap().read(cx).has_document(),
+                    "the same tick must open the queued Drive document"
                 );
                 window.remove_window();
                 cx.weak_entity()

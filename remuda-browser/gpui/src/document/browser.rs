@@ -794,6 +794,37 @@ impl Browser {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_queued_drive_result(focus: FocusHandle, cx: &mut App) -> Self {
+        let mut browser = Self::new(
+            String::new(),
+            DocumentAccess::new(DeliveryConnection::Unsupported, None),
+            None,
+            Screen::default(),
+            focus,
+            cx,
+        );
+        let (actions, commands) = mpsc::sync_channel(2);
+        let (loaded, results) = mpsc::channel();
+        let mut drive = Drive::with_workers(
+            actions.clone(),
+            std::array::from_fn(|_| actions.clone()),
+            results,
+        );
+        let uri = "remuda:///fixture/document.md".to_owned();
+        assert!(drive.send(DriveAction::Open {
+            uri: uri.clone(),
+            from_sidebar: true,
+        }));
+        let (ticket, _) = commands.try_recv().unwrap();
+        let document = read(|_| Ok(b"# Opened from Drive".to_vec()), uri, None).unwrap();
+        loaded
+            .send((ticket, Ok(DriveResult::Document(document))))
+            .unwrap();
+        browser.drive = Some(drive);
+        browser
+    }
+
+    #[cfg(test)]
     pub(crate) fn seed_test_document(&mut self, window: &mut Window, cx: &mut App) {
         let uri = "remuda:///pilot/plan.md".to_owned();
         self.open_document(

@@ -5636,10 +5636,10 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             let (_socket, _) = blackhole.accept().unwrap();
             std::thread::sleep(Duration::from_millis(1200));
         });
-        let finish = WorkspaceDocumentOp::Finish {
-            instance: "ipad-window".into(),
-            request,
-            outcome: Outcome::Displayed,
+        let finish = |instance: &str, outcome| WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request: request.clone(),
+            outcome,
         };
         assert_eq!(
             remuda::cluster::operator::browser::read_workspace_open_document(
@@ -5649,8 +5649,9 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             .unwrap(),
             b"# Operator document",
         );
+        let displayed = finish("ipad-window", Outcome::Displayed);
         assert!(matches!(
-            open_request(unreachable, &finish).unwrap(),
+            open_request(unreachable, &displayed).unwrap(),
             Reply::Accepted
         ));
         blocked.join().unwrap();
@@ -5668,6 +5669,19 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
             Reply::Event(None)
         ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &displayed).unwrap(),
+            Reply::Accepted
+        ));
+        for invalid in [
+            finish("unserved-window", Outcome::Displayed),
+            finish("ipad-window", Outcome::ReadFailed),
+        ] {
+            assert!(matches!(
+                open_request(primary_invite.issuer_addr, &invalid).unwrap(),
+                Reply::Denied
+            ));
+        }
     }
     session_node.stop_daemon();
     let nodes = list(standby_listener.address, read_pin).unwrap();
