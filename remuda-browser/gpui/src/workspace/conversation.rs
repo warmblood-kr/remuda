@@ -254,7 +254,7 @@ impl WorkspaceConversation {
                             true,
                         ),
                         (Ok(Some(mut sources)), Some(selection)) => {
-                            let batch = sources.fetch(request, &*inbox, selection);
+                            let batch = sources.fetch(request, &*inbox, Some(selection));
                             ConversationReply::Sources(sources, batch)
                         }
                         _ => ConversationReply::History(
