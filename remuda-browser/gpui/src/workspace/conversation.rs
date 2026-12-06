@@ -9,16 +9,22 @@ mod presentation;
 #[cfg(test)]
 mod tests;
 
-use super::{session_tree::action_button, LocalGui, Selection};
+use super::{
+    session_tree::{action_button, action_control},
+    LocalGui, Selection,
+};
 use crate::theme::theme;
 use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, KeyBinding,
-    MouseButton, NavigationDirection, Pixels, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase,
-    Window,
+    MouseButton, NavigationDirection, Pixels, ScrollEvent, ScrollHandle, ScrollSource,
+    SharedString, TouchPhase, Window,
 };
-use gpui_kit::base::{
-    input::{Enter, TextareaState},
-    Popover, ScrollbarMode,
+use gpui_kit::{
+    assets::IconName,
+    base::{
+        input::{Enter, TextareaState},
+        Button, Popover, ScrollbarMode,
+    },
 };
 use inbox::{
     ConversationSources, Inbox, InboxSource, Message, NativeInbox, Page, Request, ScopedRequest,
@@ -1204,6 +1210,7 @@ impl LocalGui {
                             busy || !current,
                             self.documents.as_ref().map(gpui::Entity::downgrade),
                             !archive,
+                            self.platform.mobile,
                             cx,
                         ))
                     })
@@ -1226,6 +1233,7 @@ impl LocalGui {
                                 busy || !current,
                                 self.documents.as_ref().map(gpui::Entity::downgrade),
                                 !archive,
+                                self.platform.mobile,
                                 cx,
                             ))
                         },
@@ -1492,6 +1500,21 @@ impl LocalGui {
     }
 }
 
+fn message_action_button(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    label: &'static str,
+    touch: bool,
+) -> Button {
+    action_control(id, false)
+        .bg(rgb(theme().bg))
+        .text_color(rgb(theme().link))
+        .when(touch, |button| button.size(px(40.)))
+        .accessibility_label(label)
+        .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(label.into())).into())
+        .child(icon)
+}
+
 fn conversation_toolbar(
     state: &Conversation,
     disabled: bool,
@@ -1570,6 +1593,7 @@ fn conversation_messages(
     disabled: bool,
     reader: Option<gpui::WeakEntity<crate::document::browser::Browser>>,
     can_reply: bool,
+    touch: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let timeline = &state.timeline;
@@ -1679,6 +1703,7 @@ fn conversation_messages(
                             can_reply.then_some("conversation-reply".into()),
                             disabled,
                             state.unconfirmed,
+                            touch,
                             cx,
                         ))
                         .child(message_body::MessageBody {

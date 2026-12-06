@@ -276,20 +276,13 @@ enum MessageAction {
 }
 
 impl MessageAction {
-    fn button(self, id: impl Into<SharedString>) -> Button {
+    fn button(self, id: impl Into<SharedString>, touch: bool) -> Button {
         let (icon, label) = match self {
             Self::Reply => (IconName::Reply, "Reply"),
             Self::ReplyAll => (IconName::ReplyAll, "Reply all"),
             Self::Forward => (IconName::Forward, "Forward"),
         };
-        crate::workspace::session_tree::action_control(id, false)
-            .size(px(40.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .accessibility_label(label)
-            .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(label.into())).into())
-            .child(icon)
+        super::message_action_button(id, icon, label, touch)
     }
 }
 
@@ -298,6 +291,7 @@ pub(super) fn message_actions(
     reply_control_id: Option<SharedString>,
     disabled: bool,
     delivery_unconfirmed: bool,
+    touch: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let reply = message.clone();
@@ -363,16 +357,19 @@ pub(super) fn message_actions(
                     .when_some(
                         reply_control_id.filter(|_| message.can_reply()),
                         |row, id| {
-                            row.child(MessageAction::Reply.button(id).disabled(disabled).on_click(
-                                cx.listener(move |gui, _, window, cx| {
-                                    gui.choose_reply(&reply, window, cx);
-                                }),
-                            ))
+                            row.child(
+                                MessageAction::Reply
+                                    .button(id, touch)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |gui, _, window, cx| {
+                                        gui.choose_reply(&reply, window, cx);
+                                    })),
+                            )
                         },
                     )
                     .child(
                         MessageAction::Forward
-                            .button("conversation-forward")
+                            .button("conversation-forward", touch)
                             .disabled(disabled || delivery_unconfirmed)
                             .on_click(cx.listener(move |gui, _, window, cx| {
                                 gui.start_group(
@@ -387,7 +384,7 @@ pub(super) fn message_actions(
                         |row| {
                             row.child(
                                 MessageAction::ReplyAll
-                                    .button("conversation-reply-all")
+                                    .button("conversation-reply-all", touch)
                                     .disabled(disabled || delivery_unconfirmed)
                                     .on_click(cx.listener(move |gui, _, window, cx| {
                                         gui.start_group(
