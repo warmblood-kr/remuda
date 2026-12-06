@@ -5,6 +5,7 @@ mod attachments;
 mod group;
 mod history;
 mod message_body;
+pub(super) mod overview;
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -16,8 +17,7 @@ use super::{
 use crate::theme::theme;
 use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, KeyBinding,
-    MouseButton, NavigationDirection, Pixels, ScrollEvent, ScrollHandle, ScrollSource,
-    SharedString, TouchPhase, Window,
+    Pixels, ScrollEvent, ScrollHandle, ScrollSource, SharedString, TouchPhase, Window,
 };
 use gpui_kit::{
     assets::IconName,
@@ -30,8 +30,8 @@ use inbox::{
     ConversationSources, Inbox, InboxSource, Message, NativeInbox, Page, Request, ScopedRequest,
 };
 use std::{
-    cell::Cell,
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -40,22 +40,43 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ThreadKey {
+    mailbox: Option<String>,
+    id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ThreadOrigin {
+    Session(Selection),
+    Archive,
+    Overview,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ConversationOwner {
+    List(ThreadOrigin),
+    Thread(ThreadKey),
+}
+
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
     preference: Option<bool>,
-    drafts: HashMap<Selection, Conversation>,
-    archive: Option<Conversation>,
+    states: HashMap<ConversationOwner, Conversation>,
+    open_threads: HashMap<ThreadOrigin, ThreadKey>,
     pub(super) archive_visible: bool,
+    threads_visible: bool,
+    archive_from_threads: bool,
+    mailbox_peers: Vec<String>,
     mail_pending: bool,
     history_pending: bool,
+    overview_history_pending: bool,
     replies: (Sender<ResultPage>, Receiver<ResultPage>),
     pub(super) controls: Option<FocusHandle>,
 }
 
 struct ResultPage {
-    selection: Option<Selection>,
-    thread: Option<String>,
-    source: Option<InboxSource>,
+    owner: ConversationOwner,
     result: ConversationReply,
     started_at: Instant,
 }
@@ -77,7 +98,12 @@ enum ConversationReply {
         Option<ScopedRequest>,
         Result<inbox::Reply, inbox::Failure>,
     ),
-    History(history::Read, Result<history::Batch, inbox::Failure>, bool),
+    History(
+        history::Read,
+        Result<history::Batch, inbox::Failure>,
+        bool,
+        Option<String>,
+    ),
     Sources(history::Sources, Option<history::Batch>),
 }
 
@@ -89,7 +115,8 @@ struct ReadFailure {
 struct Conversation {
     editor: Entity<TextareaState>,
     timeline: Timeline,
-    behind_thread: Option<Timeline>,
+    row_focus: RefCell<HashMap<ThreadKey, FocusHandle>>,
+    return_focus: Option<FocusHandle>,
     reply_to: Option<Message>,
     group: Option<group::Composition>,
     notice: Option<String>,
@@ -104,8 +131,19 @@ struct SentMessage {
     acknowledged_at: Instant,
 }
 
+#[derive(Clone)]
+struct ThreadReadReceipt {
+    request_started: Instant,
+    acknowledged: HashSet<String>,
+    remaining: Option<usize>,
+}
+
 struct Timeline {
+    latest_history_started: Option<Instant>,
+    confirmed_reads: Option<ThreadReadReceipt>,
+    newest_first: bool,
     thread_id: Option<String>,
+    default_mailbox: Option<String>,
     source: Option<InboxSource>,
     sources: Option<history::Sources>,
     checked_routes: bool,
@@ -120,6 +158,7 @@ struct Timeline {
     latest_pull: Option<Pixels>,
     reveal_sent: Option<SentMessage>,
     next_refresh: Instant,
+    next_recent_refresh: Instant,
 }
 
 impl WorkspaceConversation {
@@ -127,11 +166,15 @@ impl WorkspaceConversation {
         Self {
             inbox: None,
             preference: None,
-            drafts: HashMap::new(),
-            archive: None,
+            states: HashMap::new(),
+            open_threads: HashMap::new(),
             archive_visible: false,
+            threads_visible: false,
+            archive_from_threads: false,
+            mailbox_peers: Vec::new(),
             mail_pending: false,
             history_pending: false,
+            overview_history_pending: false,
             replies: mpsc::channel(),
             controls: None,
         }
@@ -159,17 +202,88 @@ impl WorkspaceConversation {
     }
 
     fn is_visible(&self, selection: Option<&Selection>, compact: bool) -> bool {
-        self.archive_visible || self.preference.unwrap_or(compact) && self.supports(selection)
+        self.threads_visible
+            || self.archive_visible
+            || self.preference.unwrap_or(compact) && self.supports(selection)
     }
 
-    fn ensure(&mut self, selection: &Selection, window: &mut Window, cx: &mut App) {
-        self.drafts
-            .entry(selection.clone())
-            .or_insert_with(|| Conversation::new(window, cx));
+    pub(super) fn threads_visible(&self) -> bool {
+        self.threads_visible
     }
 
-    fn dispatch(&mut self, selection: Option<&Selection>, request: ConversationRequest) {
+    pub(super) fn overview_thread_open(&self) -> bool {
+        self.open_threads.contains_key(&ThreadOrigin::Overview)
+    }
+
+    fn origin(&self, selection: Option<&Selection>) -> Option<ThreadOrigin> {
+        if self.threads_visible {
+            Some(ThreadOrigin::Overview)
+        } else if self.archive_visible {
+            Some(ThreadOrigin::Archive)
+        } else {
+            selection.cloned().map(ThreadOrigin::Session)
+        }
+    }
+
+    fn active_owner(&self, origin: &ThreadOrigin) -> ConversationOwner {
+        self.open_threads.get(origin).cloned().map_or_else(
+            || ConversationOwner::List(origin.clone()),
+            ConversationOwner::Thread,
+        )
+    }
+
+    fn origin_state(&self, origin: &ThreadOrigin) -> Option<&Conversation> {
+        self.states.get(&ConversationOwner::List(origin.clone()))
+    }
+
+    fn show_thread(
+        &mut self,
+        origin: ThreadOrigin,
+        id: String,
+        source: Option<InboxSource>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let mailbox = source
+            .as_ref()
+            .map(|source| source.destination().to_owned())
+            .or_else(|| self.origin_state(&origin)?.timeline.default_mailbox.clone());
+        let key = ThreadKey { mailbox, id };
+        if self.open_threads.get(&origin) == Some(&key) {
+            return false;
+        }
+        let state = self
+            .states
+            .entry(ConversationOwner::Thread(key.clone()))
+            .or_insert_with(|| {
+                let mut state = Conversation::new(window, cx);
+                state.timeline.thread_id = Some(key.id.clone());
+                state.timeline.default_mailbox = key.mailbox.clone();
+                state
+            });
+        // A stable route survives entry from a list served by the default inbox.
+        if state.timeline.source.is_none() {
+            state.timeline.source = source;
+        }
+        self.open_threads.insert(origin, key);
+        true
+    }
+
+    fn dispatch(
+        &mut self,
+        owner: ConversationOwner,
+        selection: Option<&Selection>,
+        request: ConversationRequest,
+    ) {
+        let Some(timeline) = self.states.get_mut(&owner).map(|state| &mut state.timeline) else {
+            return;
+        };
         let pending = match &request {
+            ConversationRequest::History(_)
+                if owner == ConversationOwner::List(ThreadOrigin::Overview) =>
+            {
+                &mut self.overview_history_pending
+            }
             ConversationRequest::History(_) => &mut self.history_pending,
             _ => &mut self.mail_pending,
         };
@@ -185,16 +299,16 @@ impl WorkspaceConversation {
         };
         let inbox = inbox.clone();
         *pending = true;
-        let timeline = match selection {
-            Some(selection) => self.drafts.get(selection),
-            None => self.archive.as_ref(),
+        if matches!(&request, ConversationRequest::History(read) if read.is_refresh_recent()) {
+            timeline.next_recent_refresh = Instant::now() + Duration::from_secs(16);
         }
-        .map(|conversation| &conversation.timeline);
-        let thread = timeline.and_then(|timeline| timeline.thread_id.clone());
-        let source = timeline.and_then(|timeline| timeline.source.clone());
-        let sources = timeline.and_then(|timeline| timeline.sources.clone());
-        let discover =
-            thread.is_none() && timeline.is_some_and(|timeline| !timeline.checked_routes);
+        let thread = timeline.thread_id.clone();
+        let source = timeline.source.clone();
+        let sources = timeline.sources.clone();
+        let discover = thread.is_none() && !timeline.checked_routes;
+        let mailbox_peers = (discover && owner == ConversationOwner::List(ThreadOrigin::Overview))
+            .then(|| self.mailbox_peers.clone());
+        let default = timeline.default_mailbox.clone();
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
         let started_at = Instant::now();
@@ -232,57 +346,110 @@ impl WorkspaceConversation {
                     ConversationReply::Mail(request.request().clone(), Some(request), result)
                 }
                 ConversationRequest::History(request) => {
-                    let sources = match selection.as_ref().filter(|_| discover) {
-                        Some(selection) => {
-                            match ConversationSources::discover(&*inbox, selection) {
-                                Ok(sources) => Ok(sources.map(history::Sources::new)),
-                                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
-                                    Ok(None)
-                                }
-                                Err(error) => Err(error),
-                            }
-                        }
-                        None => Ok(sources),
+                    let discovery = match (selection.as_ref().filter(|_| discover), mailbox_peers) {
+                        (Some(selection), _) => ConversationSources::discover_with_default(
+                            &*inbox, selection,
+                        )
+                        .map(|(sources, default)| (sources.map(history::Sources::new), default)),
+                        (None, Some(peers)) => ConversationSources::discover_mailboxes(
+                            &*inbox, &peers,
+                        )
+                        .map(|sources| (sources.map(history::Sources::new), default.clone())),
+                        (None, None) => Ok((sources, default.clone())),
                     };
-                    match (sources, selection.as_ref()) {
-                        (Err(error), _) => ConversationReply::History(
+                    let discovery = match discovery {
+                        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                            Ok((None, default))
+                        }
+                        result => result,
+                    };
+                    match discovery {
+                        Err(error) => ConversationReply::History(
                             request,
                             Err(inbox::Failure {
                                 message: error.to_string(),
                                 uncertain: false,
                             }),
                             true,
+                            None,
                         ),
-                        (Ok(Some(mut sources)), Some(selection)) => {
-                            let batch = sources.fetch(request, &*inbox, Some(selection));
+                        Ok((Some(mut sources), _)) => {
+                            let batch = sources.fetch(request, &*inbox, selection.as_ref());
                             ConversationReply::Sources(sources, batch)
                         }
-                        _ => ConversationReply::History(
+                        Ok((None, default)) => ConversationReply::History(
                             request,
-                            match source.as_ref() {
-                                Some(source) => request.execute_at(
-                                    &*inbox,
-                                    selection.as_ref(),
-                                    thread.as_deref(),
-                                    Some(source),
-                                ),
-                                None => {
-                                    request.execute(&*inbox, selection.as_ref(), thread.as_deref())
-                                }
-                            },
+                            request.execute_at(
+                                &*inbox,
+                                selection.as_ref(),
+                                thread.as_deref(),
+                                source.as_ref(),
+                            ),
                             false,
+                            default,
                         ),
                     }
                 }
             };
             let _ = reply.send(ResultPage {
-                selection,
-                thread,
-                source,
+                owner,
                 result,
                 started_at,
             });
         });
+    }
+
+    fn update_list_reads(&mut self, key: &ThreadKey, receipt: &ThreadReadReceipt) -> bool {
+        let mut changed = false;
+        for (owner, state) in &mut self.states {
+            if !matches!(owner, ConversationOwner::List(_)) {
+                continue;
+            }
+            let timeline = &mut state.timeline;
+            let default = timeline.default_mailbox.as_deref();
+            let Some(page) = &mut timeline.page else {
+                continue;
+            };
+            let projected_after_request = timeline
+                .latest_history_started
+                .is_some_and(|started| started > receipt.request_started);
+            let remaining = receipt.remaining.filter(|_| !projected_after_request);
+            let mark_read = |message: &Message| {
+                !message.is_read
+                    && (remaining == Some(0) || receipt.acknowledged.contains(&message.message_id))
+            };
+            let mut updated = 0usize;
+            for message in &mut page.messages {
+                if message.thread_id == key.id
+                    && message.storage_node().or(default) == key.mailbox.as_deref()
+                    && mark_read(message)
+                {
+                    message.is_read = true;
+                    updated += 1;
+                }
+            }
+            for summary in &mut page.topics {
+                if summary.thread_id != key.id
+                    || summary.storage_node().or(default) != key.mailbox.as_deref()
+                {
+                    continue;
+                }
+                let root = summary.root.as_mut().filter(|message| mark_read(message));
+                let root_updated = root.is_some();
+                if let Some(root) = root {
+                    root.is_read = true;
+                }
+                let unread = remaining.or_else(|| {
+                    summary
+                        .unread_count
+                        .map(|count| count.saturating_sub(updated.max(usize::from(root_updated))))
+                });
+                changed |= unread != summary.unread_count || root_updated;
+                summary.unread_count = unread;
+            }
+            changed |= updated > 0;
+        }
+        changed
     }
 
     fn tick(
@@ -292,49 +459,131 @@ impl WorkspaceConversation {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        let origin = self.origin(selection).filter(|_| visible);
+        let active = origin.as_ref().map(|origin| self.active_owner(origin));
         let mut changed = false;
         while let Ok(response) = self.replies.1.try_recv() {
-            let selected = response
-                .selection
-                .as_ref()
-                .map_or(self.archive_visible, |target| {
-                    !self.archive_visible && Some(target) == selection
-                });
             match &response.result {
                 ConversationReply::Mail(..) => {
                     self.mail_pending = false;
                     changed |= visible;
                 }
                 ConversationReply::History(..) | ConversationReply::Sources(..) => {
-                    self.history_pending = false;
+                    if response.owner == ConversationOwner::List(ThreadOrigin::Overview) {
+                        self.overview_history_pending = false;
+                    } else {
+                        self.history_pending = false;
+                    }
                 }
             }
-            let state = match &response.selection {
-                Some(selection) => self.drafts.get_mut(selection),
-                None => self.archive.as_mut(),
+            let read_back = match (&response.owner, &response.result) {
+                (ConversationOwner::Thread(key), ConversationReply::History(_, Ok(batch), ..)) => {
+                    Some((
+                        key.clone(),
+                        ThreadReadReceipt {
+                            request_started: response.started_at,
+                            acknowledged: batch
+                                .messages
+                                .iter()
+                                .filter(|message| {
+                                    message.is_read
+                                        && message.receipt_of.is_none()
+                                        && message.from.kind.as_deref() != Some("operator")
+                                })
+                                .map(|message| message.message_id.clone())
+                                .collect(),
+                            remaining: batch.thread_unread_count,
+                        },
+                    ))
+                }
+                (
+                    ConversationOwner::Thread(key),
+                    ConversationReply::Mail(_, _, Ok(inbox::Reply::Opened(message))),
+                ) if message.is_read => Some((
+                    key.clone(),
+                    ThreadReadReceipt {
+                        request_started: response.started_at,
+                        acknowledged: HashSet::from([message.message_id.clone()]),
+                        remaining: None,
+                    },
+                )),
+                _ => None,
             };
-            if let Some(conversation) = state {
-                changed |= conversation.complete(response, window, cx) && visible && selected;
+            let refresh_after = matches!(
+                (&response.owner, &response.result),
+                (
+                    ConversationOwner::List(_),
+                    ConversationReply::History(_, Ok(_), ..)
+                        | ConversationReply::Sources(_, Some(_))
+                )
+            )
+            .then_some(response.started_at);
+            if let Some(conversation) = self.states.get_mut(&response.owner) {
+                let selected = active.as_ref() == Some(&response.owner);
+                let affects_badge =
+                    response.owner == ConversationOwner::List(ThreadOrigin::Overview);
+                changed |=
+                    conversation.complete(response, window, cx) && (selected || affects_badge);
+                if let Some((_, receipt)) = &read_back {
+                    if receipt.remaining.is_some() {
+                        conversation.timeline.confirmed_reads = Some(receipt.clone());
+                    }
+                }
+            }
+            if let Some((key, receipt)) = read_back.filter(|(_, receipt)| {
+                receipt.remaining.is_some() || !receipt.acknowledged.is_empty()
+            }) {
+                changed |= self.update_list_reads(&key, &receipt);
+            }
+            if let Some(started) = refresh_after {
+                // A list request that was already running when the thread was
+                // read can return the previous unread projection.
+                let receipts: Vec<_> = self
+                    .states
+                    .iter()
+                    .filter_map(|(owner, state)| {
+                        let ConversationOwner::Thread(key) = owner else {
+                            return None;
+                        };
+                        let receipt = state.timeline.confirmed_reads.as_ref()?;
+                        (receipt.request_started >= started).then(|| (key.clone(), receipt.clone()))
+                    })
+                    .collect();
+                for (key, receipt) in receipts {
+                    changed |= self.update_list_reads(&key, &receipt);
+                }
             }
         }
-        if self.archive_visible && visible {
-            changed |= self.archive.is_none();
-            let state = self
-                .archive
-                .get_or_insert_with(|| Conversation::new(window, cx));
+        let overview = ConversationOwner::List(ThreadOrigin::Overview);
+        let overview_in_background = active.as_ref() != Some(&overview);
+        if let (Some(origin), Some(owner)) = (origin, active) {
+            changed |= !self.states.contains_key(&owner);
+            let state = self.states.entry(owner.clone()).or_insert_with(|| {
+                let mut state = Conversation::new(window, cx);
+                state.timeline.newest_first =
+                    owner == ConversationOwner::List(ThreadOrigin::Overview);
+                state
+            });
             if let Some(request) = state.timeline.poll() {
-                self.dispatch(None, ConversationRequest::History(request));
+                let selection = match &origin {
+                    ThreadOrigin::Session(selection) => Some(selection),
+                    ThreadOrigin::Archive | ThreadOrigin::Overview => None,
+                };
+                self.dispatch(owner, selection, ConversationRequest::History(request));
             }
-            return changed;
         }
-        let Some(selection) = selection.filter(|_| visible) else {
-            return changed;
-        };
-        changed |= !self.drafts.contains_key(selection);
-        self.ensure(selection, window, cx);
-        let state = &self.drafts[selection];
-        if let Some(request) = state.timeline.poll() {
-            self.dispatch(Some(selection), ConversationRequest::History(request));
+        if overview_in_background {
+            if let Some(state) = self.states.get(&overview) {
+                let pause = if self.threads_visible {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(8)
+                };
+                if Instant::now() >= state.timeline.next_refresh + pause {
+                    let request = state.timeline.read_latest();
+                    self.dispatch(overview, None, ConversationRequest::History(request));
+                }
+            }
         }
         changed
     }
@@ -362,7 +611,8 @@ impl Conversation {
                     .submit_on_enter(false)
             }),
             timeline: Timeline::new(None),
-            behind_thread: None,
+            row_focus: RefCell::new(HashMap::new()),
+            return_focus: None,
             reply_to: None,
             group: None,
             notice: None,
@@ -373,34 +623,11 @@ impl Conversation {
         }
     }
 
-    fn show_thread(&mut self, thread_id: String, source: Option<InboxSource>) -> bool {
-        if self.timeline.is_thread(&thread_id, source.as_ref()) {
-            return false;
-        }
-        let mut timeline = Timeline::new(Some(thread_id));
-        timeline.source = source;
-        let previous = std::mem::replace(&mut self.timeline, timeline);
-        if self.behind_thread.is_none() {
-            self.behind_thread = Some(previous);
-        }
-        true
-    }
-
     fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) -> bool {
-        let same_timeline = self.timeline.thread_id == response.thread
-            && self.timeline.source.as_ref().map(InboxSource::destination)
-                == response.source.as_ref().map(InboxSource::destination);
         let (request, scoped, result) = match response.result {
-            ConversationReply::Mail(request, scoped, result) => {
-                if !same_timeline && !request.is_write() {
-                    return false;
-                }
-                (request, scoped, result)
-            }
-            ConversationReply::History(request, result, route_unavailable) => {
-                if !same_timeline {
-                    return false;
-                }
+            ConversationReply::Mail(request, scoped, result) => (request, scoped, result),
+            ConversationReply::History(request, result, route_unavailable, default_mailbox) => {
+                self.timeline.default_mailbox = default_mailbox;
                 let route_changed = self.timeline.route_unavailable != route_unavailable;
                 let route_recovered = self.timeline.route_unavailable && !route_unavailable;
                 self.timeline.checked_routes = !route_unavailable;
@@ -434,9 +661,6 @@ impl Conversation {
                 };
             }
             ConversationReply::Sources(sources, batch) => {
-                if !same_timeline {
-                    return false;
-                }
                 let mut changed = !self.timeline.checked_routes || self.timeline.route_unavailable;
                 self.timeline.checked_routes = true;
                 self.timeline.route_unavailable = false;
@@ -542,7 +766,11 @@ impl Conversation {
 impl Timeline {
     fn new(thread_id: Option<String>) -> Self {
         Self {
+            latest_history_started: None,
+            confirmed_reads: None,
+            newest_first: false,
             thread_id,
+            default_mailbox: None,
             source: None,
             sources: None,
             checked_routes: false,
@@ -557,6 +785,7 @@ impl Timeline {
             latest_pull: None,
             reveal_sent: None,
             next_refresh: Instant::now(),
+            next_recent_refresh: Instant::now() + Duration::from_secs(16),
         }
     }
 
@@ -566,21 +795,33 @@ impl Timeline {
             .sources
             .as_ref()
             .map_or_else(|| self.history.has_older(), history::Sources::has_older);
-        let near_top = has_older
+        let distance_to_older = if self.newest_first {
+            self.scroll.max_offset().y + self.scroll.offset().y
+        } else {
+            -self.scroll.offset().y
+        };
+        let near_older = has_older
             && self.scroll.bounds().size.height > px(0.)
-            && self.scroll.offset().y > -px(24.)
+            && distance_to_older < px(24.)
             && now >= self.next_older;
         // Locate a just-sent message before fetching older history.
-        if near_top && self.reveal_sent.is_none() {
+        if near_older && self.reveal_sent.is_none() {
             return Some(self.read_history(true));
         }
-        (now >= self.next_refresh).then(|| self.read_history(false))
+        (now >= self.next_refresh).then(|| self.read_latest())
     }
 
-    fn is_thread(&self, id: &str, source: Option<&InboxSource>) -> bool {
-        self.thread_id.as_deref() == Some(id)
-            && self.source.as_ref().map(InboxSource::destination)
-                == source.map(InboxSource::destination)
+    fn read_latest(&self) -> history::Read {
+        if self.newest_first && self.checked_routes && Instant::now() >= self.next_recent_refresh {
+            let recent = self.sources.as_ref().map_or_else(
+                || self.history.refresh_recent(),
+                history::Sources::refresh_recent,
+            );
+            if let Some(recent) = recent {
+                return recent;
+            }
+        }
+        self.read_history(false)
     }
 
     fn read_history(&self, near_top: bool) -> history::Read {
@@ -624,6 +865,7 @@ impl Timeline {
     }
 
     fn accept_history(&mut self, batch: history::Batch, started_at: Instant) -> bool {
+        self.latest_history_started = Some(started_at);
         let changed = self.accept(batch);
         // History requested before acknowledgment may not contain the sent message.
         if self
@@ -658,6 +900,7 @@ impl Timeline {
             next_after_seq: None,
             previous_before_seq: None,
             newest_seq: None,
+            thread_unread_count: None,
         });
         if self.sources.is_some() {
             // A provisional read before discovery can only identify the
@@ -669,7 +912,8 @@ impl Timeline {
         }
         for topic in batch.topics {
             if let Some(current) = page.topics.iter_mut().find(|current| {
-                current.thread_id == topic.thread_id && current.source == topic.source
+                current.thread_id == topic.thread_id
+                    && current.storage_node() == topic.storage_node()
             }) {
                 changed |= *current != topic;
                 *current = topic;
@@ -711,12 +955,14 @@ impl Timeline {
         let added = !added_messages.is_empty();
         match batch.direction {
             Direction::Older if added => {
-                self.anchor_extent.set(Some(self.scroll.max_offset().y));
+                if !self.newest_first {
+                    self.anchor_extent.set(Some(self.scroll.max_offset().y));
+                }
                 page.messages.splice(..0, added_messages);
             }
             _ => page.messages.extend(added_messages),
         }
-        if self.sources.is_some() {
+        if self.sources.is_some() || self.newest_first {
             page.messages.sort_by(|left, right| {
                 (
                     left.created_at.as_str(),
@@ -738,9 +984,10 @@ impl Timeline {
         if sent_visible {
             self.reveal_sent = None;
         }
-        if sent_visible
-            || matches!(batch.direction, Direction::Recent)
-            || (added && follow && matches!(batch.direction, Direction::Newer))
+        if !self.newest_first
+            && (sent_visible
+                || matches!(batch.direction, Direction::Recent)
+                || (added && follow && matches!(batch.direction, Direction::Newer)))
         {
             self.scroll.scroll_to_bottom();
         }
@@ -808,6 +1055,15 @@ impl Timeline {
 }
 
 impl LocalGui {
+    fn conversation_origin(&self) -> Option<ThreadOrigin> {
+        self.conversation.origin(self.selection.as_ref())
+    }
+
+    fn conversation_owner(&self) -> Option<ConversationOwner> {
+        self.conversation_origin()
+            .map(|origin| self.conversation.active_owner(&origin))
+    }
+
     fn open_conversation_thread(
         &mut self,
         thread_id: String,
@@ -815,9 +1071,21 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(origin) = self.conversation_origin() else {
+            return;
+        };
+        if origin != ThreadOrigin::Overview {
+            if let Some(state) = self
+                .conversation
+                .states
+                .get_mut(&ConversationOwner::List(origin.clone()))
+            {
+                state.return_focus = window.focused(cx);
+            }
+        }
         if self
-            .conversation_state_mut()
-            .is_some_and(|state| state.show_thread(thread_id, source))
+            .conversation
+            .show_thread(origin, thread_id, source, window, cx)
         {
             self.tick_conversation(window, cx);
             cx.notify();
@@ -829,31 +1097,105 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(state) = self.conversation_state_mut() else {
+        let Some(origin) = self.conversation_origin() else {
             return false;
         };
-        let Some(mut timeline) = state.behind_thread.take() else {
+        if self.conversation.open_threads.remove(&origin).is_none() {
             return false;
-        };
-        timeline.next_refresh = Instant::now();
-        state.timeline = timeline;
-        state.reply_to = None;
+        }
+        if origin == ThreadOrigin::Overview {
+            self.restore_threads_focus();
+        }
+        if let Some(state) = self
+            .conversation
+            .states
+            .get_mut(&ConversationOwner::List(origin))
+        {
+            state.timeline.next_refresh = Instant::now();
+            if let Some(focus) = state.return_focus.take() {
+                window.on_next_frame(move |window, cx| focus.focus(window, cx));
+            }
+        }
         window.dismiss_virtual_keyboard();
         cx.notify();
         true
     }
 
+    fn conversation_state(&self) -> Option<&Conversation> {
+        self.conversation.states.get(&self.conversation_owner()?)
+    }
+
     fn conversation_state_mut(&mut self) -> Option<&mut Conversation> {
-        if self.conversation.archive_visible {
-            self.conversation.archive.as_mut()
-        } else {
-            self.selection
-                .as_ref()
-                .and_then(|key| self.conversation.drafts.get_mut(key))
+        let owner = self.conversation_owner()?;
+        self.conversation.states.get_mut(&owner)
+    }
+
+    pub(super) fn thread_back_label(&self) -> Option<String> {
+        let origin = self.conversation_origin()?;
+        self.conversation.open_threads.get(&origin)?;
+        Some(match origin {
+            ThreadOrigin::Session(selection) => format!("‹ {} Conversation", selection.name),
+            ThreadOrigin::Archive => "‹ Archive".into(),
+            ThreadOrigin::Overview => "‹ Threads".into(),
+        })
+    }
+
+    pub(super) fn select_sessions_surface(&mut self) {
+        self.conversation.threads_visible = false;
+        self.conversation.archive_visible = false;
+    }
+
+    pub(super) fn select_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.threads_visible = true;
+        self.conversation.archive_visible = false;
+        self.node_details_requested = false;
+        self.stop_terminal_for_conversation();
+        self.close_sidebar_overlay(window, cx);
+        if let Some(documents) = &self.documents {
+            documents.update(cx, |docs, cx| docs.select_terminal(cx));
+        }
+        self.tick_conversation(window, cx);
+        cx.notify();
+    }
+
+    fn open_thread_from_overview(
+        &mut self,
+        thread_id: String,
+        source: Option<InboxSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation.threads_visible {
+            self.open_conversation_thread(thread_id, source, window, cx);
         }
     }
 
+    fn show_thread_in_session(
+        &mut self,
+        selection: Selection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ConversationOwner::Thread(key)) = self.conversation_owner() else {
+            return;
+        };
+        if !self.selection_current(&selection) || !self.conversation.supports(Some(&selection)) {
+            return;
+        }
+        self.select_sessions_surface();
+        if self.selection.as_ref() != Some(&selection) {
+            self.clear_preview();
+            self.selection = Some(selection.clone());
+        }
+        self.conversation
+            .open_threads
+            .insert(ThreadOrigin::Session(selection), key);
+        self.select_conversation(true, window, cx);
+    }
+
     pub(super) fn select_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.archive_from_threads = self.conversation.threads_visible;
+        self.conversation.threads_visible = false;
         self.conversation.archive_visible = true;
         self.node_details_requested = false;
         self.stop_terminal_for_conversation();
@@ -863,6 +1205,16 @@ impl LocalGui {
         }
         self.tick_conversation(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn close_archive(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.conversation.archive_visible {
+            return false;
+        }
+        self.conversation.archive_visible = false;
+        self.conversation.threads_visible = self.conversation.archive_from_threads;
+        cx.notify();
+        true
     }
 
     pub(super) fn showing_conversation(&self, window: &Window) -> bool {
@@ -885,7 +1237,7 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.conversation.archive_visible = false;
+        self.select_sessions_surface();
         let Some(selection) = self.selection.as_ref().cloned() else {
             return;
         };
@@ -913,8 +1265,83 @@ impl LocalGui {
             .selection
             .as_ref()
             .filter(|selection| !self.showing_node_details() && self.selection_current(selection));
+        if self.conversation.threads_visible {
+            let mut peers: Vec<_> = self
+                .catalog_state
+                .peers
+                .iter()
+                .filter(|peer| peer.admitted)
+                .map(|peer| peer.fingerprint.clone())
+                .collect();
+            peers.sort_unstable();
+            peers.dedup();
+            if peers != self.conversation.mailbox_peers {
+                self.conversation.mailbox_peers = peers;
+                if let Some(state) = self
+                    .conversation
+                    .states
+                    .get_mut(&ConversationOwner::List(ThreadOrigin::Overview))
+                {
+                    state.timeline.checked_routes = false;
+                    state.timeline.next_refresh = Instant::now();
+                }
+            }
+        }
         let visible = self.showing_conversation(window);
         self.conversation.tick(selection, visible, window, cx)
+    }
+
+    fn thread_session_selection(
+        &self,
+        sender: &inbox::Sender,
+        mailbox: Option<&str>,
+    ) -> Option<Selection> {
+        let selection = sender.session_selection(mailbox)?;
+        if selection.peer == self.catalog_state.primary_fingerprint {
+            self.catalog_state
+                .bind_selection(None, selection.name, selection.instance)
+        } else {
+            Some(selection)
+        }
+    }
+
+    fn overview_reply_target(&self, state: &Conversation) -> Option<Selection> {
+        let mailbox = state
+            .timeline
+            .source
+            .as_ref()
+            .map(InboxSource::destination)
+            .or(state.timeline.default_mailbox.as_deref());
+        if let Some(message) = &state.reply_to {
+            return self.thread_session_selection(&message.from, mailbox);
+        }
+        let page = state.timeline.page.as_ref()?;
+        let mut participants = page
+            .messages
+            .iter()
+            .filter(|message| message.receipt_of.is_none())
+            .flat_map(|message| {
+                std::iter::once(&message.from)
+                    .chain(message.to.iter())
+                    .chain(
+                        message
+                            .recipients
+                            .iter()
+                            .map(|recipient| &recipient.address),
+                    )
+            })
+            .filter(|sender| sender.kind.as_deref() != Some("operator"))
+            .map(|sender| self.thread_session_selection(sender, mailbox));
+        let first = participants.next()??;
+        participants
+            .all(|participant| participant.as_ref() == Some(&first))
+            .then_some(first)
+    }
+
+    fn current_overview_reply_target(&self, state: &Conversation) -> Option<Selection> {
+        self.overview_reply_target(state).filter(|selection| {
+            self.selection_current(selection) && self.conversation.supports(Some(selection))
+        })
     }
 
     fn conversation_action_at(
@@ -932,29 +1359,56 @@ impl LocalGui {
                 state.notice = None;
             }
         }
+        let overview = self.conversation.threads_visible;
+        let overview_reply = overview
+            && matches!(
+                request,
+                Request::Send {
+                    reply_to: Some(_),
+                    ..
+                }
+            );
+        let target = if overview_reply {
+            let selection = self
+                .conversation_state()
+                .and_then(|state| self.current_overview_reply_target(state));
+            let Some(selection) = selection else {
+                if let Some(state) = self.conversation_state_mut() {
+                    state.notice =
+                        Some("Choose a current session to reply to, or use Reply all.".into());
+                    cx.notify();
+                }
+                return;
+            };
+            Some(selection)
+        } else {
+            self.selection
+                .clone()
+                .filter(|_| !overview && !self.conversation.archive_visible)
+        };
         let request = match source {
             Some(source) if request.starts_thread() => {
                 ConversationRequest::NewThread(request, source)
             }
-            Some(source) => {
-                let selection = self
-                    .selection
-                    .as_ref()
-                    .filter(|_| !self.conversation.archive_visible);
-                match request.scoped(source, selection) {
-                    Ok(request) => ConversationRequest::ScopedMail(request),
-                    Err(error) => {
-                        if let Some(state) = self.conversation_state_mut() {
-                            state.notice = Some(error.message);
-                            cx.notify();
-                        }
-                        return;
+            Some(source) => match request.scoped(source, target.as_ref()) {
+                Ok(request) => ConversationRequest::ScopedMail(request),
+                Err(error) => {
+                    if let Some(state) = self.conversation_state_mut() {
+                        state.notice = Some(error.message);
+                        cx.notify();
                     }
+                    return;
                 }
-            }
+            },
             None => ConversationRequest::Mail(request),
         };
-        self.dispatch_conversation(request, window, cx);
+        if overview_reply {
+            let owner = self.conversation.active_owner(&ThreadOrigin::Overview);
+            self.conversation.dispatch(owner, target.as_ref(), request);
+            cx.notify();
+        } else {
+            self.dispatch_conversation(request, window, cx);
+        }
     }
 
     fn dispatch_conversation(
@@ -963,12 +1417,19 @@ impl LocalGui {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.conversation.archive_visible {
-            self.conversation.dispatch(None, request);
-        } else if let Some(selection) = self.selection.as_ref().filter(|selection| {
-            self.showing_conversation(window) && self.selection_current(selection)
-        }) {
-            self.conversation.dispatch(Some(selection), request);
+        if let Some(origin) = self
+            .conversation_origin()
+            .filter(|_| self.showing_conversation(window))
+        {
+            let selection = match &origin {
+                ThreadOrigin::Session(selection) if self.selection_current(selection) => {
+                    Some(selection)
+                }
+                ThreadOrigin::Session(_) => return,
+                ThreadOrigin::Archive | ThreadOrigin::Overview => None,
+            };
+            let owner = self.conversation.active_owner(&origin);
+            self.conversation.dispatch(owner, selection, request);
         }
         cx.notify();
     }
@@ -1095,11 +1556,7 @@ impl LocalGui {
     }
 
     pub(super) fn active_thread_subject(&self) -> Option<String> {
-        let state = self
-            .selection
-            .as_ref()
-            .and_then(|key| self.conversation.drafts.get(key))?;
-        let timeline = &state.timeline;
+        let timeline = &self.conversation_state()?.timeline;
         presentation::topic(timeline.page.as_ref()?, timeline.thread_id.as_deref()?)
     }
 
@@ -1136,44 +1593,46 @@ impl LocalGui {
     pub(super) fn conversation_pane(
         &self,
         title: &str,
-        use_rail: bool,
+        header: impl IntoElement,
+        document_has_priority: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let origin = self.conversation_origin();
         let archive = self.conversation.archive_visible;
-        let state = if archive {
-            self.conversation.archive.as_ref()
-        } else {
-            self.selection
-                .as_ref()
-                .and_then(|key| self.conversation.drafts.get(key))
+        let overview = self.conversation.threads_visible;
+        let state = self.conversation_state();
+        let exact_session = match &origin {
+            Some(ThreadOrigin::Session(selection)) => Some(selection.name.as_str()),
+            _ => None,
         };
-        let exact_session = self
-            .selection
-            .as_ref()
-            .map(|selection| selection.name.as_str());
         let busy = self.conversation.mail_pending;
         let loading_history = self.conversation.history_pending;
         let current = archive
+            || overview
             || self
                 .selection
                 .as_ref()
                 .is_some_and(|selection| self.selection_current(selection));
+        let toolbar = state.map(|state| {
+            conversation_toolbar(
+                state,
+                self.thread_back_label(),
+                document_has_priority,
+                busy || !current,
+                cx,
+            )
+            .into_any_element()
+        });
         div()
             .id("conversation-pane")
             .debug_selector(|| "conversation-pane".into())
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|gui, _, window, cx| {
-                    if gui.close_conversation_thread(window, cx) {
-                        cx.stop_propagation();
-                    }
-                }),
-            )
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap_2()
+            .children(toolbar)
+            .child(header)
             .when(state.is_none(), |pane| {
                 pane.child(if current {
                     if archive {
@@ -1194,7 +1653,6 @@ impl LocalGui {
                     .min_w_0()
                     .min_h_0()
                     .gap_2()
-                    .child(conversation_toolbar(state, busy || !current, cx))
                     .when(state.timeline.page.is_none() && loading_history, |pane| {
                         pane.child(
                             div()
@@ -1285,11 +1743,7 @@ impl LocalGui {
                                     action_button("conversation-new-message", "New message", false)
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(state) =
-                                                this.selection.as_ref().and_then(|key| {
-                                                    this.conversation.drafts.get_mut(key)
-                                                })
-                                            {
+                                            if let Some(state) = this.conversation_state_mut() {
                                                 state.reply_to = None;
                                                 cx.notify();
                                             }
@@ -1345,22 +1799,7 @@ impl LocalGui {
                     .when(!archive || state.group.is_some(), |pane| {
                         pane.child(self.conversation_composer(state, title, busy || !current, cx))
                     });
-                pane.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .gap_4()
-                        .child(main)
-                        .when(use_rail && in_thread && !archive, |layout| {
-                            layout.children(presentation::context_panel(
-                                state,
-                                busy || !current,
-                                cx,
-                            ))
-                        }),
-                )
+                pane.child(main)
             })
     }
 
@@ -1372,14 +1811,32 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let group = state.group.as_ref();
-        let may_send = state
-            .editor
-            .read(cx)
-            .text()
-            .chars()
-            .any(|c| !c.is_whitespace())
-            || !state.attachments.is_empty()
-            || group.is_some_and(group::Composition::allows_empty_body);
+        let overview = self.conversation.threads_visible;
+        let target = if overview && group.is_none() {
+            self.current_overview_reply_target(state)
+        } else {
+            None
+        };
+        let has_target = !overview || group.is_some() || target.is_some();
+        let recipient_label = if overview && group.is_none() {
+            Some(target.map_or_else(
+                || "Choose a message to reply to".into(),
+                |target| format!("To · {}", target.name),
+            ))
+        } else if !overview && group.is_some() {
+            Some(format!("To · {title}"))
+        } else {
+            None
+        };
+        let may_send = has_target
+            && (state
+                .editor
+                .read(cx)
+                .text()
+                .chars()
+                .any(|c| !c.is_whitespace())
+                || !state.attachments.is_empty()
+                || group.is_some_and(group::Composition::allows_empty_body));
         let send = if let Some(group) = group {
             action_button("conversation-send", group.button_label(), true)
         } else {
@@ -1432,7 +1889,7 @@ impl LocalGui {
             .pt_2()
             .border_t_1()
             .border_color(rgb(theme().border))
-            .when(group.is_some(), |composer| {
+            .when_some(recipient_label, |composer, label| {
                 composer.child(
                     div()
                         .id("conversation-composer-recipient")
@@ -1440,7 +1897,7 @@ impl LocalGui {
                         .text_xs()
                         .truncate()
                         .text_color(rgb(theme().muted))
-                        .child(format!("To · {title}")),
+                        .child(label),
                 )
             })
             .when(!state.attachments.is_empty(), |composer| {
@@ -1517,6 +1974,8 @@ fn message_action_button(
 
 fn conversation_toolbar(
     state: &Conversation,
+    back_label: Option<String>,
+    document_has_priority: bool,
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -1527,14 +1986,21 @@ fn conversation_toolbar(
         .flex()
         .gap_2()
         .justify_between()
-        .when(state.behind_thread.is_some(), |toolbar| {
+        .when_some(back_label, |toolbar, label| {
+            if document_has_priority {
+                return toolbar.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme().muted))
+                        .child(label.trim_start_matches("‹ ").to_owned()),
+                );
+            }
             toolbar.child(
-                action_button("conversation-back-from-thread", "‹ All topics", false)
+                action_button("conversation-back-from-thread", label, false)
                     .bg(rgb(theme().bg))
                     .text_color(rgb(theme().link))
-                    .disabled(disabled)
                     .on_click(cx.listener(|gui, _, window, cx| {
-                        gui.close_conversation_thread(window, cx);
+                        gui.navigate_back(window, cx);
                     })),
             )
         })

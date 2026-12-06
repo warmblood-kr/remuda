@@ -4,7 +4,7 @@ use crate::theme::{sidebar_theme, Theme};
 use crate::widgets::FullName;
 use crate::workspace::worker::STALE_HELPER;
 use cluster_status::Reachability;
-use gpui::{AnyElement, MouseButton};
+use gpui::{AnyElement, MouseButton, NavigationDirection};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, SelectableText, Tab, Tabs, Toggle};
 
@@ -142,6 +142,31 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 }
 
 impl LocalGui {
+    pub(super) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ime = window.insets().ime;
+        if self.platform.mobile
+            && [ime.top, ime.right, ime.bottom, ime.left]
+                .iter()
+                .any(|edge| *edge > px(0.))
+        {
+            window.dismiss_virtual_keyboard();
+            return true;
+        }
+        if self.close_sidebar_overlay(window, cx) {
+            return true;
+        }
+        if self.documents.as_ref().is_some_and(|docs| {
+            docs.update(cx, |docs, cx| docs.dismiss_workspace_document(window, cx))
+        }) {
+            cx.notify();
+            return true;
+        }
+        if self.showing_conversation(window) && self.close_conversation_thread(window, cx) {
+            return true;
+        }
+        self.close_archive(cx)
+    }
+
     pub(super) fn close_sidebar_overlay(
         &mut self,
         window: &mut Window,
@@ -310,7 +335,7 @@ impl LocalGui {
         } else if open {
             ("session-drawer-toggle", IconName::Menu, "Hide Sidebar")
         } else {
-            ("session-drawer-toggle", IconName::Menu, "Sessions & Drive")
+            ("session-drawer-toggle", IconName::Menu, "Open navigation")
         };
         let mut button = browser::icon_button(id, icon, label)
             .min_h(px(36.))
@@ -467,6 +492,7 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) {
         if self.drive_selected
+            || self.conversation.threads_visible()
             || self
                 .sidebar_tabs_focus
                 .as_ref()
@@ -1222,24 +1248,36 @@ impl Render for LocalGui {
         let open_terminal_link = docs.as_ref().map(|docs| {
             browser::Browser::terminal_link_handler(docs.downgrade(), self.selection.as_ref())
         });
-        let workspace_wide =
-            !self.platform.defaults_to_conversation(window) && browser::Browser::wide(window);
+        let workspace_wide = browser::Browser::wide(window);
+        let showing_threads = self.conversation.threads_visible();
+        let overview_thread = showing_threads && self.conversation.overview_thread_open();
+        let showing_sessions = !showing_threads && !self.drive_selected;
         let document_selected = docs
             .as_ref()
             .is_some_and(|docs| docs.read(cx).showing_document());
         let split = workspace_wide
-            && self.selection.is_some()
+            && ((showing_sessions && self.selection.is_some()) || overview_thread)
             && docs.as_ref().is_some_and(|docs| {
                 let docs = docs.read(cx);
                 docs.has_document() && docs.split_requested()
             });
-        let drive = if self.drive_selected {
+        let drive = if self.drive_selected && (docked || !document_selected) {
             docs.as_ref()
                 .map(|docs| docs.update(cx, |docs, cx| docs.drive_listing(cx)))
         } else {
             None
         };
-        let layout_controls = self.selection.is_some()
+        let (drive_sidebar, drive_main) = if docked { (drive, None) } else { (None, drive) };
+        let overview = (showing_threads && (docked || (!overview_thread && !document_selected)))
+            .then(|| self.threads_overview(docked, window, cx));
+        let (overview_sidebar, overview_main) = if docked {
+            (overview, None)
+        } else {
+            (None, overview)
+        };
+        let unread_threads = self.overview_unread_badge();
+        let layout_controls = (self.selection.is_some() || overview_thread)
+            && !self.drive_selected
             && docs.as_ref().is_some_and(|docs| {
                 let docs = docs.read(cx);
                 docs.has_document() && workspace_wide
@@ -1255,7 +1293,7 @@ impl Render for LocalGui {
             self.document_split.stop();
             (pane_width, pane_width)
         };
-        let node_panel = (!self.drive_selected && !document_selected)
+        let node_panel = (showing_sessions && !document_selected)
             .then(|| self.selected_node_panel(width < 360., cx))
             .flatten();
         let showing_node = node_panel.is_some();
@@ -1276,6 +1314,7 @@ impl Render for LocalGui {
             }
             None
         };
+        let has_visible_document = document.is_some();
         let sidebar_tabs_focus = self
             .sidebar_tabs_focus
             .get_or_insert_with(|| cx.focus_handle())
@@ -1285,20 +1324,24 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let showing_conversation = self.showing_conversation(window);
-        let showing_session_pane = !showing_node && (split || !document_selected);
+        let showing_session_pane =
+            (showing_sessions || overview_thread) && !showing_node && (split || !document_selected);
         self.update_terminal_visibility(showing_session_pane && !showing_conversation);
         let showing_archive = self.conversation.archive_visible;
         let conversation_available = self.conversation.supports(self.selection.as_ref());
         let header_docs = docs
             .as_ref()
-            .filter(|_| !workspace_wide || self.platform.mobile);
-        let session_mode = (!showing_archive && conversation_available && header_docs.is_none())
-            .then(|| {
-                self.conversation
-                    .controls
-                    .get_or_insert_with(|| cx.focus_handle())
-                    .clone()
-            });
+            .filter(|_| showing_sessions && (!workspace_wide || self.platform.mobile));
+        let session_mode = (showing_sessions
+            && !showing_archive
+            && conversation_available
+            && header_docs.is_none())
+        .then(|| {
+            self.conversation
+                .controls
+                .get_or_insert_with(|| cx.focus_handle())
+                .clone()
+        });
         let content_tabs = header_docs.map(|docs| {
             let unread = docs.read(cx).unseen_document();
             div().flex().gap_2().px_3().py_1().child(
@@ -1430,6 +1473,14 @@ impl Render for LocalGui {
             .on_key_down(|event, window, cx| {
                 crate::widgets::workspace_tab_navigation(event, window, cx, false)
             })
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    if this.navigate_back(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                 if this.document_split.mouse_move(event, pane_width) {
                     cx.notify();
@@ -1453,7 +1504,7 @@ impl Render for LocalGui {
                 }),
             )
             .when(drawer_visible, |root| root.child(sidebar_frame(
-                tree.when(docs.is_some(), |tree| {
+                tree.when(docs.is_some() || self.conversation.has_inbox(), |tree| {
                     tree.child(
                         Tabs::new("local-sidebar-tabs")
                             .track_focus(&sidebar_tabs_focus)
@@ -1461,28 +1512,51 @@ impl Render for LocalGui {
                             .gap_2()
                             .pb_2()
                             .child(
-                                tab("local-sessions-tab", "Sessions", !self.drive_selected, gpui_kit::assets::IconName::MessageSquare, sidebar_theme())
+                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, IconName::Monitor, sidebar_theme())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.drive_selected = false;
+                                        this.select_sessions_surface();
                                         if let Some(focus) = &this.tree_focus { focus.focus(window, cx); }
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                tab("local-drive-tab", "Drive", self.drive_selected, gpui_kit::assets::IconName::Database, sidebar_theme()).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.drive_selected = true;
-                                        if let Some(docs) = &this.documents {
-                                            docs.update(cx, |docs, cx| docs.select_drive(window, cx));
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
+                            .when(self.conversation.has_inbox(), |tabs| {
+                                tabs.child(
+                                    tab("local-threads-tab", "Threads", showing_threads || showing_archive, IconName::MessagesSquare, sidebar_theme())
+                                        .when_some(unread_threads, |tab, count| {
+                                            tab.child(super::conversation::overview::unread_badge(count, true))
+                                        })
+                                        .tooltip(|_, cx| cx.new(|_| FullName("Threads · badge counts unread threads in loaded history".into())).into())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.drive_selected = false;
+                                            this.select_threads(window, cx);
+                                            this.restore_threads_focus();
+                                        })),
+                                )
+                            })
+                            .when(docs.is_some(), |tabs| {
+                                tabs.child(
+                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, sidebar_theme()).on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.drive_selected = true;
+                                            this.select_sessions_surface();
+                                            this.close_sidebar_overlay(window, cx);
+                                            if let Some(docs) = &this.documents {
+                                                docs.update(cx, |docs, cx| {
+                                                    docs.select_terminal(cx);
+                                                    docs.select_drive(window, cx);
+                                                });
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                            }),
                     )
                 })
-                .when_some(drive, |tree, drive| tree.child(drive))
-                .when(!self.drive_selected, |tree| {
+                .when_some(drive_sidebar, |tree, drive| tree.child(drive))
+                .when_some(overview_sidebar, |tree, overview| tree.child(overview))
+                .when(showing_sessions, |tree| {
                     tree.child(
                         div()
                             .flex()
@@ -1514,12 +1588,6 @@ impl Render for LocalGui {
                                         )
                                     }),
                             )
-                            .when(self.conversation.has_inbox(), |header| {
-                                header.child(action_button("mailbox-archive", "Archive", showing_archive)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.select_archive(window, cx);
-                                    })))
-                            })
                             .child(
                                 browser::icon_button(
                                     "refresh",
@@ -1726,6 +1794,24 @@ impl Render for LocalGui {
                         .min_h(px(42.)).px_3()
                         .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
                         .children(content_tabs))
+                    .when(document_selected && !split, |body| {
+                        let destination = if self.drive_selected {
+                            "‹ Drive"
+                        } else if self.thread_back_label().is_some() {
+                            "‹ Thread"
+                        } else if showing_conversation {
+                            "‹ Conversation"
+                        } else {
+                            "‹ Terminal"
+                        };
+                        body.child(
+                            action_button("workspace-document-back", destination, false)
+                                .self_start()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate_back(window, cx);
+                                })),
+                        )
+                    })
                     .when_some(self.ssh_startup_failure.as_ref(), |d, (destination, failure)| {
                         d.child(
                             div()
@@ -1738,7 +1824,19 @@ impl Render for LocalGui {
                         )
                     })
                     .when_some(node_panel, |d, panel| d.child(panel))
-                    .child(
+                    .when_some(drive_main, |d, drive| {
+                        d.child(div().flex().flex_col().flex_1().min_h_0().px_3().pb_3()
+                            .child(div().pb_2().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Drive"))
+                            .child(drive))
+                    })
+                    .when_some(overview_main, |d, overview| d.child(overview))
+                    .when(docked && showing_threads && !overview_thread && !document_selected, |d| {
+                        d.child(div().px_4().text_sm().text_color(rgb(theme().muted)).child("Select a thread"))
+                    })
+                    .when(docked && self.drive_selected && !document_selected, |d| {
+                        d.child(div().px_4().text_sm().text_color(rgb(theme().muted)).child("Select a file in Drive"))
+                    })
+                    .when(showing_session_pane || has_visible_document, |body| body.child(
                         div()
                             .flex()
                             .flex_1()
@@ -1782,19 +1880,19 @@ impl Render for LocalGui {
                                         })
                                         .when(showing_conversation, |pane| {
                                             let thread = self.active_thread_subject();
-                                            pane.child(div().flex().items_start().justify_between().gap_2().py_1()
+                                            let heading = div().flex().items_start().justify_between().gap_2().py_1()
                                                 .child(div().flex().flex_col().min_w_0()
                                                     .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).truncate()
-                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else { title.clone() })))
-                                                    .when(thread.is_some(), |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
-                                                .when(showing_archive, |header| header.child(
-                                                    action_button("archive-back", "Back", false)
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.conversation.archive_visible = false;
-                                                            cx.notify();
+                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else if overview_thread { "Thread".into() } else { title.clone() })))
+                                                    .when(thread.is_some() && !overview_thread, |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
+                                                .when(overview_thread, |header| header.child(self.thread_session_action(cx)))
+                                                .when(showing_archive && thread.is_none(), |header| header.child(
+                                                    action_button("archive-back", "‹ Threads", false)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.navigate_back(window, cx);
                                                         })),
-                                                )))
-                                                .child(self.conversation_pane(&title, width >= 1200. && !split, cx))
+                                                ));
+                                            pane.child(self.conversation_pane(&title, heading, split, cx))
                                         })
                                         .when(!showing_conversation, |pane| {
                                             pane.child(
@@ -2007,7 +2105,7 @@ impl Render for LocalGui {
                                 ))
                             })
                             .when_some(document, |d, doc| d.child(doc)),
-                    ),
+                    )),
             )
             .when(edge_swipe, |root| {
                 root.child(gpui::deferred(

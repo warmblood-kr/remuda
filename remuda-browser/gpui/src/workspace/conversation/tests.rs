@@ -65,7 +65,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 fn state(gui: &LocalGui) -> &Conversation {
-    &gui.conversation.drafts[gui.selection.as_ref().unwrap()]
+    gui.conversation_state().unwrap()
 }
 
 fn wait_for(
@@ -823,13 +823,12 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
 
     set_draft(&view, cx, "Keep this draft");
     view.update_in(cx, |gui, window, cx| {
+        let owner = gui.conversation_owner().unwrap();
         let state = gui.conversation_state_mut().unwrap();
         state.notice = Some("Saved to inbox".into());
         state.complete(
             ResultPage {
-                selection: None,
-                thread: Some("latest-topic".into()),
-                source: None,
+                owner,
                 started_at: Instant::now(),
                 result: ConversationReply::History(
                     state.timeline.history.read(false),
@@ -838,6 +837,7 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
                         uncertain: false,
                     }),
                     false,
+                    None,
                 ),
             },
             window,
@@ -878,18 +878,17 @@ fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
         gui
     });
     cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "local-threads-tab");
     click(cx, "mailbox-archive");
     wait_for(&view, cx, |gui| {
         gui.conversation
-            .archive
-            .as_ref()
+            .origin_state(&super::ThreadOrigin::Archive)
             .is_some_and(|state| state.timeline.page.is_some())
     });
     click(cx, "conversation-open-archived");
     wait_for(&view, cx, |gui| {
         gui.conversation
-            .archive
-            .as_ref()
+            .origin_state(&super::ThreadOrigin::Archive)
             .and_then(|state| state.timeline.opened.as_ref())
             .is_some_and(|message| message.is_read)
     });
@@ -897,21 +896,24 @@ fn archive_opens_a_message_without_a_live_session(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("conversation-reply").is_none());
     click(cx, "conversation-show-thread");
     wait_for(&view, cx, |gui| {
-        let timeline = &gui.conversation.archive.as_ref().unwrap().timeline;
+        let timeline = &state(gui).timeline;
         timeline.thread_id.as_deref() == Some("archived") && timeline.page.is_some()
     });
     click(cx, "conversation-back-from-thread");
     assert!(view.read_with(cx, |gui, _| {
-        let timeline = &gui.conversation.archive.as_ref().unwrap().timeline;
+        let timeline = &gui
+            .conversation
+            .origin_state(&super::ThreadOrigin::Archive)
+            .unwrap()
+            .timeline;
         timeline.thread_id.is_none() && timeline.opened.is_some()
     }));
     click(cx, "archive-back");
     assert!(cx.debug_bounds("conversation-pane").is_none());
     assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
-    assert!(matches!(
-        requests.lock().unwrap().as_slice(),
-        [InboxOp::History { .. }, InboxOp::Open { .. }, InboxOp::History { thread_id: Some(id), .. }, ..] if id == "archived"
-    ));
+    assert!(requests.lock().unwrap().iter().any(|request| {
+        matches!(request, InboxOp::History { thread_id: Some(id), .. } if id == "archived")
+    }));
 }
 
 #[gpui::test]
@@ -943,11 +945,11 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
         gui
     });
     cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "local-threads-tab");
     click(cx, "mailbox-archive");
     wait_for(&view, cx, |gui| {
         gui.conversation
-            .archive
-            .as_ref()
+            .origin_state(&super::ThreadOrigin::Archive)
             .unwrap()
             .timeline
             .page
@@ -956,8 +958,7 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
     click(cx, "conversation-open-archived");
     wait_for(&view, cx, |gui| {
         gui.conversation
-            .archive
-            .as_ref()
+            .origin_state(&super::ThreadOrigin::Archive)
             .unwrap()
             .timeline
             .opened
@@ -982,7 +983,11 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
     click(cx, "group-recipient-0-To");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        gui.conversation.archive.as_ref().unwrap().group.is_none()
+        gui.conversation
+            .origin_state(&super::ThreadOrigin::Archive)
+            .unwrap()
+            .group
+            .is_none()
     });
     assert!(view.read_with(cx, |gui, _| gui.selection.is_none()));
     assert!(requests
@@ -2083,10 +2088,213 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
     cx.simulate_mouse_up(position, back, Modifiers::none());
     view.read_with(cx, |gui, app| {
         assert!(state(gui).timeline.thread_id.is_none());
+        assert!(state(gui).editor.read(app).value().is_empty());
+    });
+    click(cx, "topic-recent");
+    view.read_with(cx, |gui, app| {
         assert_eq!(
             state(gui).editor.read(app).value().as_ref(),
             "Keep this draft"
         );
+    });
+
+    // The same exact thread shares one editor with the global list; leaving
+    // that thread must reveal the global list and keep the session origin.
+    view.update_in(cx, |gui, window, cx| {
+        let local_owner = gui.conversation_owner().unwrap();
+        gui.select_threads(window, cx);
+        gui.open_thread_from_overview("recent".into(), None, window, cx);
+        assert_eq!(gui.conversation_owner().unwrap(), local_owner);
+        assert_eq!(gui.thread_back_label().as_deref(), Some("‹ Threads"));
+        assert_eq!(
+            state(gui).editor.read(cx).value().as_ref(),
+            "Keep this draft"
+        );
+        assert!(gui.close_conversation_thread(window, cx));
+        assert!(!gui.conversation.overview_thread_open());
+        gui.select_conversation(true, window, cx);
+        assert_eq!(gui.conversation_owner().unwrap(), local_owner);
+        assert_eq!(
+            gui.thread_back_label().as_deref(),
+            Some("‹ agent Conversation")
+        );
+    });
+}
+
+#[gpui::test]
+fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct NavigationInbox(AtomicBool);
+
+    impl Inbox for NavigationInbox {
+        fn supports(&self, selection: &Selection) -> bool {
+            selection.peer.is_none()
+        }
+
+        fn request(&self, request: InboxOp) -> io::Result<Response> {
+            let InboxOp::History {
+                thread_id,
+                after_seq,
+                ..
+            } = request
+            else {
+                panic!("unexpected navigation request: {request:?}");
+            };
+            let message = |id: &str, time: &str, read: bool| {
+                json!({
+                    "message_id": id, "thread_id": id,
+                    "from": {"alias": "design-review", "kind": "agent", "host": "local",
+                             "session": "design-review", "instance_id": "exact-session"},
+                    "subject": id, "created_at": time,
+                    "text": "Shared thread", "is_read": read,
+                })
+            };
+            let response = if let Some(thread) = thread_id {
+                if thread == "design" {
+                    self.0.store(true, Ordering::SeqCst);
+                } else {
+                    assert_eq!(thread, "next");
+                }
+                json!({
+                    "messages": [message(&thread, "2026-12-06T14:00:00Z", true)],
+                    "newest_seq": 14,
+                    "thread_unread_count": 0,
+                })
+            } else if after_seq.is_some() {
+                json!({"messages": [], "newest_seq": 14})
+            } else {
+                let read = self.0.load(Ordering::SeqCst);
+                let design = message("design", "2026-12-06T14:00:00Z", read);
+                json!({
+                    "messages": [message("next", "2026-12-06T13:00:00Z", false), design.clone()],
+                    "newest_seq": 14,
+                    "topics": [{
+                        "thread_id": "design", "root": design,
+                        "reply_count": 12, "unread_count": if read { 0 } else { 13 },
+                    }],
+                })
+            };
+            Ok(Response::Value(response.to_string()))
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "design-review".into(),
+                instance_id: Some("exact-session".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.platform.mobile = true;
+        let focus = cx.focus_handle();
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        gui.conversation =
+            WorkspaceConversation::with_inbox(NavigationInbox(AtomicBool::new(false)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    click(cx, "session-drawer-toggle");
+    advance_sidebar_motion(cx, Duration::from_millis(250));
+    click(cx, "local-threads-tab");
+    advance_sidebar_motion(cx, Duration::from_millis(250));
+    wait_for_layout(&view, cx, "overview-thread-default-design");
+    click(cx, "threads-unread");
+    view.read_with(cx, |gui, _| {
+        let overview = gui
+            .conversation
+            .origin_state(&ThreadOrigin::Overview)
+            .unwrap();
+        assert_eq!(
+            overview.timeline.page.as_ref().unwrap().topics[0].unread_count,
+            Some(13)
+        );
+    });
+    click(cx, "overview-thread-default-design");
+    wait_for_layout(&view, cx, "overview-view-session");
+    let initial = view.read_with(cx, |gui, _| gui.conversation_owner().unwrap());
+
+    click(cx, "conversation-draft");
+    cx.simulate_keystrokes("d r a f t");
+    assert!(
+        view.read_with(cx, |gui, app| state(gui).editor.read(app).value().as_ref()
+            == "draft")
+    );
+
+    view.update_in(cx, |gui, window, cx| {
+        gui.documents
+            .as_ref()
+            .unwrap()
+            .update(cx, |docs, cx| docs.seed_test_document(window, cx));
+        cx.notify();
+    });
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    click(cx, "workspace-document-back");
+    assert!(cx.debug_bounds("browser-document-body").is_none());
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.thread_back_label().as_deref(), Some("‹ Threads"));
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
+    });
+
+    click(cx, "overview-view-session");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.conversation_owner().unwrap(), initial);
+        assert_eq!(
+            gui.thread_back_label().as_deref(),
+            Some("‹ design-review Conversation")
+        );
+        assert_eq!(gui.selection.as_ref().unwrap().instance, "exact-session");
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
+        assert!(gui.live.is_none());
+    });
+    click(cx, "conversation-back-from-thread");
+    wait_for_layout(&view, cx, "topic-design");
+    assert!(view.read_with(cx, |gui, _| state(gui).timeline.thread_id.is_none()));
+
+    click(cx, "session-drawer-toggle");
+    advance_sidebar_motion(cx, Duration::from_millis(250));
+    click(cx, "local-threads-tab");
+    advance_sidebar_motion(cx, Duration::from_millis(250));
+    assert!(view.read_with(cx, |gui, _| gui.conversation_owner().unwrap() == initial));
+    // This is the same action the Android system Back adapter invokes.
+    view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
+    wait_for_layout(&view, cx, "overview-thread-default-next");
+    assert!(cx.debug_bounds("overview-thread-default-design").is_none());
+    assert_eq!(
+        view.read_with(cx, |gui, _| gui.overview_unread_badge())
+            .as_deref(),
+        Some("1")
+    );
+    cx.update(|window, app| {
+        window.simulate_next_frame(app);
+        window.draw(app).clear(app);
+    });
+    let keystroke = cx
+        .update(|_, app| gpui::Keystroke::parse_with_os("enter", app.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert!(view.read_with(cx, |gui, _| {
+        matches!(gui.conversation_owner(), Some(ConversationOwner::Thread(key)) if key.id == "next")
+    }));
+    view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
+    click(cx, "threads-all");
+    click(cx, "overview-thread-default-design");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.conversation_owner().unwrap(), initial);
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
     });
 }
 

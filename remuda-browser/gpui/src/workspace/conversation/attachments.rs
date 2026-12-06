@@ -132,10 +132,9 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) {
         let inbox = self.conversation.inbox.clone();
-        let selection = self
-            .selection
-            .clone()
-            .filter(|_| !self.conversation.archive_visible);
+        let Some(owner) = self.conversation_owner() else {
+            return;
+        };
         let Some(state) = self.conversation_state_mut() else {
             return;
         };
@@ -168,11 +167,7 @@ impl LocalGui {
                 result => result.map(|_| None),
             };
             let _ = view.update_in(cx, |gui, _, cx| {
-                let state = match selection.as_ref() {
-                    Some(selection) => gui.conversation.drafts.get_mut(selection),
-                    None => gui.conversation.archive.as_mut(),
-                };
-                if let Some(state) = state {
+                if let Some(state) = gui.conversation.states.get_mut(&owner) {
                     state.attachment_pending = false;
                     state.notice = match result {
                         Ok(Some(attachment)) => {

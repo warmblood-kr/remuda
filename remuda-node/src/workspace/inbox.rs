@@ -312,6 +312,8 @@ pub struct Page {
     pub previous_before_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_unread_count: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
