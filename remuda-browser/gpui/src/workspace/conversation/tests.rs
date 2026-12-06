@@ -963,10 +963,18 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
             .opened
             .is_some()
     });
-    for width in [402., 1100.] {
+    for (width, touch) in [(402., true), (1100., false)] {
+        view.update(cx, |gui, cx| {
+            gui.platform.mobile = touch;
+            cx.notify();
+        });
         cx.simulate_resize(gpui::size(px(width), px(700.)));
         let forward = cx.debug_bounds("conversation-forward").unwrap();
-        assert_eq!(forward.size, gpui::size(px(40.), px(40.)));
+        if touch {
+            assert_eq!(forward.size, gpui::size(px(40.), px(40.)));
+        } else {
+            assert!(forward.size.width < px(40.) && forward.size.height < px(40.));
+        }
         assert!(cx.debug_bounds("conversation-reply").is_none());
         assert!(cx.debug_bounds("conversation-reply-all").is_none());
     }
@@ -1961,6 +1969,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                     ..
                 } => {
                     let mut original = message("recent", thread, "Recent topic");
+                    original["is_read"] = json!(false);
                     original["recipients"] = json!([
                         {"role":"to", "address":{"alias":"operator","kind":"operator"}},
                         {"role":"cc", "address":{"alias":"reviewer","kind":"agent"}}
@@ -2032,8 +2041,18 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         state(gui).timeline.thread_id.as_deref() == Some("recent")
             && state(gui).timeline.page.is_some()
     });
-    for width in [402., 1100.] {
+    for (width, touch) in [(402., true), (1100., false)] {
+        view.update(cx, |gui, cx| {
+            gui.platform.mobile = touch;
+            cx.notify();
+        });
         cx.simulate_resize(gpui::size(px(width), px(600.)));
+        let mark_read = cx.debug_bounds("conversation-open-recent").unwrap().size;
+        if touch {
+            assert_eq!(mark_read, gpui::size(px(40.), px(40.)));
+        } else {
+            assert!(mark_read.width < px(40.) && mark_read.height < px(40.));
+        }
         for action in [
             "thread-reply-recent",
             "conversation-forward",
@@ -2042,7 +2061,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             let button = cx
                 .debug_bounds(action)
                 .unwrap_or_else(|| panic!("missing {action}"));
-            assert_eq!(button.size, gpui::size(px(40.), px(40.)));
+            assert_eq!(button.size, mark_read);
         }
     }
     set_draft(&view, cx, "In this thread");
@@ -2186,6 +2205,7 @@ fn conversation_icons_are_included_in_the_workspace_assets() {
     use gpui::AssetSource as _;
     use gpui_kit::assets::IconName;
     for icon in [
+        IconName::Check,
         IconName::Reply,
         IconName::ReplyAll,
         IconName::Forward,
