@@ -481,6 +481,9 @@ pub(super) fn topic_list(
                             .child(block)
                             .when(!disabled, |row| {
                                 row.on_click(cx.listener(move |gui, _, window, cx| {
+                                    if gpui_kit::base::TextSelection::has_selection(window, cx) {
+                                        return;
+                                    }
                                     gui.open_conversation_thread(
                                         open_thread.clone(),
                                         open_source.clone(),

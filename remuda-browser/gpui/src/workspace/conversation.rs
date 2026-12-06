@@ -12,10 +12,14 @@ mod tests;
 use super::{session_tree::action_button, LocalGui, Selection};
 use crate::theme::theme;
 use gpui::{
-    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, Pixels,
-    ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, Window,
+    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, KeyBinding,
+    MouseButton, NavigationDirection, Pixels, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase,
+    Window,
 };
-use gpui_kit::base::{input::TextareaState, Popover, ScrollbarMode};
+use gpui_kit::base::{
+    input::{Enter, TextareaState},
+    Popover, ScrollbarMode,
+};
 use inbox::{
     ConversationSources, Inbox, InboxSource, Message, NativeInbox, Page, Request, ScopedRequest,
 };
@@ -49,6 +53,9 @@ struct ResultPage {
     result: ConversationReply,
     started_at: Instant,
 }
+
+struct ComposerKeymap;
+impl gpui::Global for ComposerKeymap {}
 
 #[derive(Clone)]
 enum ConversationRequest {
@@ -330,6 +337,17 @@ impl WorkspaceConversation {
 impl Conversation {
     fn new(window: &mut Window, cx: &mut App) -> Self {
         crate::widgets::init_kit(cx);
+        if !cx.has_global::<ComposerKeymap>() {
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-enter",
+                Enter {
+                    secondary: true,
+                    shift: false,
+                },
+                Some("ConversationComposer > Input"),
+            )]);
+            cx.set_global(ComposerKeymap);
+        }
         Self {
             editor: cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -1137,6 +1155,14 @@ impl LocalGui {
         div()
             .id("conversation-pane")
             .debug_selector(|| "conversation-pane".into())
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|gui, _, window, cx| {
+                    if gui.close_conversation_thread(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .flex_1()
@@ -1427,6 +1453,7 @@ impl LocalGui {
                     .child(
                         div()
                             .id("conversation-draft")
+                            .key_context("ConversationComposer")
                             .debug_selector(|| "conversation-draft".into())
                             .flex_1()
                             .min_w_0()
@@ -1439,6 +1466,14 @@ impl LocalGui {
                             .border_color(rgb(theme().border))
                             .on_click(cx.listener(|gui, _, window, _| {
                                 gui.platform.request_keyboard(window);
+                            }))
+                            .capture_action(cx.listener(move |gui, enter: &Enter, window, cx| {
+                                if enter.secondary {
+                                    if !disabled {
+                                        gui.send_conversation(window, cx);
+                                    }
+                                    cx.stop_propagation();
+                                }
                             }))
                             .capture_action(cx.listener(
                                 |gui, _: &gpui_kit::base::input::Paste, window, cx| {

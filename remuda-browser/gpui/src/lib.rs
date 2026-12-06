@@ -94,6 +94,16 @@ pub fn run() {
         platform::tray::invite_window();
         return;
     }
+    #[cfg(any(target_os = "macos", windows))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tray-about")) {
+        if let Some(details) = std::env::args_os()
+            .nth(2)
+            .and_then(|value| value.into_string().ok())
+        {
+            platform::tray::about_window(details);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tray")) {
         #[cfg(any(target_os = "macos", windows))]
         std::process::exit(platform::tray::main());

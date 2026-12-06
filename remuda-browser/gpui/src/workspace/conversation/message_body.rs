@@ -4,8 +4,8 @@ use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Context, ImageSource, RenderImage, SharedString,
     Task, WeakEntity, Window,
 };
-use gpui_kit::base::TextView;
-use remuda::document::web::{markdown_html, MarkdownHtml};
+use gpui_kit::base::{SelectableText, TextView};
+use remuda::document::web::{conversation_html, MarkdownHtml};
 use remuda::terminal::links::Target;
 use std::{
     collections::{hash_map::DefaultHasher, HashMap},
@@ -40,7 +40,7 @@ impl Preview {
             body,
             formatted,
             images,
-        } = markdown_html(text);
+        } = conversation_html(text);
         let load = reader.filter(|_| !images.is_empty()).map(|read| {
             cx.on_release_in(window, |preview, window, _| {
                 for image in preview.images.values() {
@@ -94,7 +94,7 @@ impl RenderOnce for MessageBody {
         let drive_links = has_reader
             .then(|| remuda::document::links::in_message(&self.text))
             .unwrap_or_default();
-        let mut content = div()
+        let content = div()
             .id(key.clone())
             .flex()
             .flex_col()
@@ -104,30 +104,24 @@ impl RenderOnce for MessageBody {
             .line_height(px(22.))
             .whitespace_normal()
             .text_left();
-        if preview.formatted {
-            content = content
+        let content = if preview.formatted {
+            content
                 .debug_selector(|| "conversation-markdown-body".into())
                 .child(rich_text(
                     key,
                     preview.html.clone(),
                     preview.images.clone(),
                     self.reader.clone(),
-                ));
+                ))
         } else {
-            let plain = if has_reader {
-                super::presentation::remove_links(&self.text, &drive_links)
-                    .trim()
-                    .to_owned()
-            } else {
-                self.text
-            };
-            content = content.child(plain);
-        }
+            crate::widgets::selectable_text_region(content)
+                .debug_selector(|| "conversation-plain-body".into())
+                .child(SelectableText::new(key, self.text))
+        };
         let links = drive_links.into_iter().filter(|uri| {
-            !preview.formatted
-                || !preview
-                    .html
-                    .contains(&format!("href=\"{}\"", uri.replace('&', "&amp;")))
+            !preview
+                .html
+                .contains(&format!("href=\"{}\"", uri.replace('&', "&amp;")))
         });
         content.when_some(self.reader, |body, reader| {
             body.child(drive_link_buttons(links, reader))
@@ -200,6 +194,33 @@ fn open_drive(reader: &WeakEntity<Browser>, uri: &str, window: &mut Window, cx: 
         reader.open_drive_link(uri);
         cx.notify();
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn plain_web_url_opens_from_the_message_body(cx: &mut gpui::TestAppContext) {
+    struct TestView;
+    impl Render for TestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(400.))
+                .child(gpui_kit::base::TextSelectionLayer)
+                .child(MessageBody {
+                    key: "web-link".into(),
+                    text: "https://example.org/guide".into(),
+                    reader: None,
+                })
+        }
+    }
+    cx.update(crate::widgets::init_kit);
+    let (_, cx) = cx.add_window_view(|_, _| TestView);
+    let bounds = cx.debug_bounds("conversation-markdown-body").unwrap();
+    let position = gpui::point(bounds.left() + px(10.), bounds.top() + px(10.));
+    cx.simulate_click(position, gpui::Modifiers::none());
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.org/guide")
+    );
 }
 
 #[cfg(test)]

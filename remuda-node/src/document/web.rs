@@ -2,7 +2,7 @@
 
 use crate::drive::store::MAX_BLOB_BYTES;
 use percent_encoding::percent_decode_str;
-use pulldown_cmark::{html, CowStr, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CowStr, Event, LinkType, Parser, Tag, TagEnd, TextMergeStream};
 use remuda_core::drive::{validate_path, VfsUri};
 use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
@@ -178,13 +178,75 @@ pub struct MarkdownHtml {
 /// Generate inert markup for document and conversation views.
 pub fn markdown_html(source: &str) -> MarkdownHtml {
     let source = super::markdown::pipe_tables(source);
+    render_markdown(Parser::new_ext(&source, super::markdown::options()), false)
+}
+
+/// Render chat Markdown with line breaks and bare conversation links.
+pub fn conversation_html(source: &str) -> MarkdownHtml {
+    let source = super::markdown::pipe_tables(source);
+    let parser = Parser::new_ext(&source, super::markdown::options());
+    let mut protected = 0;
+    let events = TextMergeStream::new(parser).flat_map(|event| match event {
+        Event::Start(
+            Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_) | Tag::MetadataBlock(_),
+        ) => {
+            protected += 1;
+            vec![event]
+        }
+        Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => {
+            protected -= 1;
+            vec![event]
+        }
+        Event::Text(text) if protected == 0 => linkify_text(text),
+        _ => vec![event],
+    });
+    render_markdown(events, true)
+}
+
+fn linkify_text(text: CowStr<'_>) -> Vec<Event<'_>> {
+    if !text.contains("://") {
+        return vec![Event::Text(text)];
+    }
+    let mut events = Vec::new();
+    let mut end_of_link = 0;
+    for range in super::links::in_plain_text(&text) {
+        if end_of_link < range.start {
+            events.push(Event::Text(
+                text[end_of_link..range.start].to_owned().into(),
+            ));
+        }
+        let uri = &text[range.clone()];
+        events.push(Event::Start(Tag::Link {
+            link_type: LinkType::Autolink,
+            dest_url: uri.to_owned().into(),
+            title: "".into(),
+            id: "".into(),
+        }));
+        events.push(Event::Text(uri.to_owned().into()));
+        events.push(Event::End(TagEnd::Link));
+        end_of_link = range.end;
+    }
+    if events.is_empty() {
+        return vec![Event::Text(text)];
+    }
+    if end_of_link < text.len() {
+        events.push(Event::Text(text[end_of_link..].to_owned().into()));
+    }
+    events
+}
+
+fn render_markdown<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+    keep_line_breaks: bool,
+) -> MarkdownHtml {
     let mut body = String::new();
     let mut formatted = false;
     let mut images = Vec::new();
     html::push_html(
         &mut body,
-        Parser::new_ext(&source, super::markdown::options()).map(|event| match event {
+        events.map(|event| match event {
             Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
+            Event::SoftBreak if keep_line_breaks => Event::HardBreak,
             Event::Start(Tag::MetadataBlock(_)) => {
                 formatted = true;
                 Event::Html(CowStr::Borrowed("<pre class=\"metadata\">"))
@@ -440,6 +502,29 @@ mod tests {
         assert!(!content.body.contains("<script>"));
         assert_eq!(content.images, ["remuda:///preview.png"]);
         assert!(!markdown_html("Plain message\nwith a line break.").formatted);
+    }
+
+    #[test]
+    fn chat_links_bare_uris_without_linkifying_code_or_nested_labels() {
+        let html = conversation_html(
+            "See (https://example.org/wiki/Topic_(guide)?a=1&b=2), http://example.org.\n\
+             Read **remuda:///notes/my_plan.md**! `remuda:///literal`\n\n\
+             [https://example.org/label](https://example.org/actual)\n\n\
+             ```text\nhttps://example.org/sample\n```\n\n\
+             file:///private.txt remuda:///../escape",
+        )
+        .body;
+        for href in [
+            "https://example.org/wiki/Topic_(guide)?a=1&amp;b=2",
+            "http://example.org",
+            "remuda:///notes/my_plan.md",
+            "https://example.org/actual",
+        ] {
+            assert!(html.contains(&format!("href=\"{href}\"")), "{html}");
+        }
+        assert_eq!(html.matches("<a ").count(), 4, "{html}");
+        assert!(html.contains("<br"), "{html}");
+        assert!(html.contains("<code>remuda:///literal</code>"), "{html}");
     }
 
     #[test]
