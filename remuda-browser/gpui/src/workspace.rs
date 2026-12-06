@@ -675,7 +675,7 @@ impl LocalGui {
         let upload = cx.background_executor().spawn(async move {
             let (name, bytes) = clipboard_image::image_attachment(&image)?;
             remuda::drive::attachment::store(name, &bytes)
-                .map_err(|_| "Could not upload image · draft retained")
+                .map_err(|_| "Could not share the image on Drive · draft retained")
         });
         cx.spawn_in(window, async move |view, cx| {
             let result = upload.await;

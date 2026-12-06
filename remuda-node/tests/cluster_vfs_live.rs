@@ -1189,6 +1189,108 @@ fn put_min_copies(node: &Node, uri: &str, min: u8) -> String {
     said
 }
 
+const ATTACHMENT_FIXTURE: &[u8] = b"attachment from a different node";
+// A one-pixel PNG fixture.
+const ATTACHMENT_IMAGE: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x7e, 0x9b,
+    0x55, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x68, 0x00, 0x00, 0x00,
+    0x82, 0x00, 0x81, 0x77, 0xcd, 0x72, 0xb6, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+];
+
+#[test]
+#[ignore = "subprocess entry point: runs with the publishing node's isolated state"]
+fn attachment_publisher_child() {
+    let Ok(name) = std::env::var("REMUDA_TEST_ATTACHMENT_NAME") else {
+        return;
+    };
+    let bytes = match name.as_str() {
+        "artifact.bin" => ATTACHMENT_FIXTURE,
+        "clipboard-image.png" => ATTACHMENT_IMAGE,
+        _ => panic!("unknown attachment fixture"),
+    };
+    let uri = remuda::drive::attachment::store(&name, bytes).expect("share attachment");
+    println!("ATTACHMENT_URI={uri}");
+}
+
+fn publish_attachment(node: &Node, name: &str) -> Output {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    node.env(&mut command);
+    command
+        .env("REMUDA_TEST_ATTACHMENT_NAME", name)
+        .args([
+            "--exact",
+            "attachment_publisher_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn attachment_success_requires_a_copy_outside_the_writer() {
+    let _serial = live_test_guard();
+    let mut writer = Node::start();
+    let reader = Node::start();
+    join(&reader, &writer);
+    wait_until(
+        "both nodes know both endpoints",
+        Duration::from_secs(10),
+        || registry_endpoints(&writer) == 2 && registry_endpoints(&reader) == 2,
+    );
+
+    // The writer process can publish metadata out to the cluster, but no
+    // listener is present for the reader to fetch the attachment bytes.
+    writer.kill();
+    let output = publish_attachment(&writer, "artifact.bin");
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("No other Drive node confirmed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let hash = sha256_hex(ATTACHMENT_FIXTURE);
+    let uri = format!("remuda:///conversation-attachments/{hash}/artifact.bin");
+    assert!(
+        reader.stat_json(&uri).is_some(),
+        "metadata did reach the reader"
+    );
+    assert!(!reader.has_blob(&hash), "only the writer has the bytes");
+
+    // Retrying the upload with a functioning listener yields the same URI.
+    writer.spawn_daemon();
+    writer.enable_listener();
+    let output = successful(publish_attachment(&writer, "artifact.bin"), "attach file");
+    assert!(output
+        .lines()
+        .any(|line| line == format!("ATTACHMENT_URI={uri}")));
+    let output = successful(
+        publish_attachment(&writer, "clipboard-image.png"),
+        "attach image",
+    );
+    let image_uri = output
+        .lines()
+        .find_map(|line| line.strip_prefix("ATTACHMENT_URI="))
+        .unwrap();
+
+    writer.kill();
+    for (link, bytes) in [(&*uri, ATTACHMENT_FIXTURE), (image_uri, ATTACHMENT_IMAGE)] {
+        let result = reader.run(&["vfs", "get", link, "--local"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, bytes);
+    }
+}
+
 fn wait_for_body(node: &Node, uri: &str, body: &[u8]) {
     wait_until("content reaches peer", Duration::from_secs(20), || {
         node.stat_json(uri)
