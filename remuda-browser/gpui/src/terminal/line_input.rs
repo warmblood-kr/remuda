@@ -1,7 +1,8 @@
 use crate::platform::ComposerControls;
-use gpui::{App, AppContext, Entity, EntityInputHandler, KeyBinding, Window};
+use gpui::{App, AppContext, Entity, EntityInputHandler, KeyBinding, NoAction, Window};
 use gpui_kit::base::input::{
-    BufferPoint, MoveLeft, MoveRight, MoveToEnd, MoveToStart, Paste, RopeExt, TextareaState,
+    BufferPoint, MoveLeft, MoveRight, MoveToEnd, MoveToStart, Paste, RopeExt, SelectAll,
+    TextareaState,
 };
 use remuda::session::input::MAX_BATCH;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -12,7 +13,7 @@ pub(crate) mod dictation;
 const HISTORY_LIMIT: usize = 100;
 pub(crate) type LineHistory = Rc<RefCell<VecDeque<String>>>;
 
-gpui::actions!(composer, [LogicalHome, LogicalEnd, KillLine]);
+gpui::actions!(composer, [KillLine]);
 
 struct Initialized;
 impl gpui::Global for Initialized {}
@@ -22,11 +23,14 @@ fn init(cx: &mut App) {
         return;
     }
     crate::widgets::init_kit(cx);
+    // Keep Kit's Home/End and Command shortcuts. Override the macOS Ctrl+A/E
+    // defaults only inside the terminal's editor.
+    let terminal_input = Some("TerminalComposer > Input");
     cx.bind_keys([
-        KeyBinding::new("home", MoveToStart, Some("Input")),
-        KeyBinding::new("end", MoveToEnd, Some("Input")),
-        KeyBinding::new("ctrl-a", LogicalHome, Some("Input")),
-        KeyBinding::new("ctrl-e", LogicalEnd, Some("Input")),
+        KeyBinding::new("ctrl-a", SelectAll, terminal_input),
+        KeyBinding::new("ctrl-e", NoAction, terminal_input),
+        KeyBinding::new("ctrl-home", MoveToStart, terminal_input),
+        KeyBinding::new("ctrl-end", MoveToEnd, terminal_input),
         KeyBinding::new("ctrl-f", MoveRight, Some("Input")),
         KeyBinding::new("ctrl-b", MoveLeft, Some("Input")),
         KeyBinding::new("ctrl-k", KillLine, Some("Input")),
@@ -234,43 +238,30 @@ impl LineInput {
         true
     }
 
-    pub(crate) fn logical_edit(&self, edit: LogicalEdit, window: &mut Window, cx: &mut App) {
+    pub(crate) fn kill_line(&self, window: &mut Window, cx: &mut App) {
         self.state.update(cx, |state, cx| {
             if state.marked_text_range(window, cx).is_some() {
                 return;
             }
             let text = state.value();
             let cursor = state.cursor();
-            let start = text[..cursor].rfind('\n').map_or(0, |offset| offset + 1);
             let end = text[cursor..]
                 .find('\n')
                 .map_or(text.len(), |offset| cursor + offset);
-            match edit {
-                LogicalEdit::Home => state.set_selected_range(start..start, cx),
-                LogicalEdit::End => state.set_selected_range(end..end, cx),
-                LogicalEdit::Kill => {
-                    let end = if cursor == end {
-                        (end + 1).min(text.len())
-                    } else {
-                        end
-                    };
-                    let start_utf16 = text[..cursor].encode_utf16().count();
-                    let end_utf16 = text[..end].encode_utf16().count();
-                    state.replace_text_in_range(Some(start_utf16..end_utf16), "", window, cx);
-                }
-            }
+            let end = if cursor == end {
+                (end + 1).min(text.len())
+            } else {
+                end
+            };
+            let start_utf16 = text[..cursor].encode_utf16().count();
+            let end_utf16 = text[..end].encode_utf16().count();
+            state.replace_text_in_range(Some(start_utf16..end_utf16), "", window, cx);
         });
     }
 
     pub(crate) fn submit_on_enter(&self) -> bool {
         self.controls.submit_on_enter()
     }
-}
-
-pub(crate) enum LogicalEdit {
-    Home,
-    End,
-    Kill,
 }
 
 fn allowed(ch: char) -> bool {
