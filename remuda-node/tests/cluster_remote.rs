@@ -5308,107 +5308,12 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
 }
 
 #[cfg(target_os = "macos")]
-struct PairedInlineProvider {
-    root: PathBuf,
-    child: Child,
-}
-
-#[cfg(target_os = "macos")]
-impl PairedInlineProvider {
-    fn start() -> Self {
-        let script =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/inline_provider.py");
-        let root = Path::new("/private/tmp").join(format!(
-            "rpi-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        let child = match Command::new("python3")
-            .arg(script)
-            .arg(&root)
-            .stdin(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = fs::remove_dir(&root);
-                panic!("cannot start the loopback response fixture: {error}");
-            }
-        };
-        Self { root, child }
-    }
-
-    fn configure(&self, project: &Path) {
-        let port_file = self.root.join("provider-port");
-        wait_for("loopback provider port", Duration::from_secs(5), || {
-            fs::read_to_string(&port_file).is_ok_and(|port| port.parse::<u16>().is_ok())
-        });
-        let port: u16 = fs::read_to_string(port_file).unwrap().parse().unwrap();
-        let project = serde_json::to_string(project.to_str().unwrap()).unwrap();
-        fs::write(
-            self.root.join("config.toml"),
-            format!(
-                r#"model = "inline-fixture"
-model_provider = "fixture"
-approval_policy = "never"
-sandbox_mode = "read-only"
-[projects.{project}]
-trust_level = "trusted"
-[model_providers.fixture]
-name = "Local Fixture"
-base_url = "http://127.0.0.1:{port}/v1"
-env_key = "REMUDA_INLINE_FIXTURE_KEY"
-wire_api = "responses"
-request_max_retries = 0
-stream_max_retries = 0
-"#
-            ),
-        )
-        .unwrap();
-    }
-
-    fn count_user_input(&self, body: &str, suffix: &str) -> usize {
-        let log = fs::read_to_string(self.root.join("requests.ndjson")).unwrap_or_default();
-        log.lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|request| {
-                request["input"]
-                    .as_array()
-                    .and_then(|inputs| inputs.iter().rfind(|item| item["role"] == "user"))
-                    .and_then(|item| item["content"].as_array())
-                    .is_some_and(|parts| {
-                        parts.iter().any(|part| {
-                            part["text"].as_str().is_some_and(|text| {
-                                if suffix.is_empty() {
-                                    text.contains(body)
-                                } else {
-                                    text.split_once("\n\nmessage from user at ").is_some_and(
-                                        |(actual, footer)| {
-                                            actual == body && footer.ends_with(suffix)
-                                        },
-                                    )
-                                }
-                            })
-                        })
-                    })
-            })
-            .count()
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for PairedInlineProvider {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
+#[path = "fixtures/codex/inline_provider.rs"]
+mod inline_provider;
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "requires real Codex, Python 3, and the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[ignore = "requires real Codex and the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // One real recipient exercises both routes and replay.
 fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
     use remuda::workspace::inbox::{Inbox, PairedInbox};
@@ -5416,7 +5321,11 @@ fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
     use serde_json::Value;
 
     let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
-    let provider = PairedInlineProvider::start();
+    let provider = inline_provider::Provider::start(Path::new("/private/tmp").join(format!(
+        "rpi-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
     let remuda_binary = Path::new(env!("CARGO_BIN_EXE_remuda"));
     let path = std::env::join_paths(
         [remuda_binary.parent().unwrap().to_path_buf()]
