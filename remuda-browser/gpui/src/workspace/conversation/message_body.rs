@@ -4,7 +4,7 @@ use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Context, ImageSource, RenderImage, SharedString,
     Task, WeakEntity, Window,
 };
-use gpui_kit::base::{input::Copy, SelectableText, TextSelection, TextView};
+use gpui_kit::base::{SelectableText, TextView};
 use remuda::document::web::{conversation_html, MarkdownHtml};
 use remuda::terminal::links::Target;
 use std::{
@@ -114,18 +114,8 @@ impl RenderOnce for MessageBody {
                     self.reader.clone(),
                 ))
         } else {
-            content
+            crate::widgets::selectable_text_region(content)
                 .debug_selector(|| "conversation-plain-body".into())
-                .key_context("TextView")
-                .focusable()
-                .on_action(|_: &Copy, window, cx| {
-                    let text = TextSelection::selected_text(window, cx);
-                    if text.is_empty() {
-                        cx.propagate();
-                    } else {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    }
-                })
                 .child(SelectableText::new(key, self.text))
         };
         let links = drive_links.into_iter().filter(|uri| {

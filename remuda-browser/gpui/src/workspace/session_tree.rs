@@ -6,7 +6,7 @@ use crate::workspace::worker::STALE_HELPER;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Button, Tab, Tabs, Toggle};
+use gpui_kit::base::{Button, SelectableText, Tab, Tabs, Toggle};
 
 fn render_node_metric(
     metric: remuda::daemon::status::Metric,
@@ -43,13 +43,19 @@ fn render_node_metric(
                     .bg(rgb(color)),
             )
         });
-    let label = div().flex_none().child(metric.label);
+    let label = div().flex_none().child(SelectableText::new(
+        format!("node-metric-label-{}", metric.label),
+        metric.label,
+    ));
     let value = div()
         .flex_none()
         .whitespace_nowrap()
         .text_color(rgb(theme().muted))
         .debug_selector(|| format!("node-metric-value-{}", metric.label))
-        .child(value);
+        .child(SelectableText::new(
+            format!("node-metric-value-{}", metric.label),
+            value,
+        ));
     let row = div().flex().py_1().text_sm();
     if compact {
         row.flex_col()
@@ -686,15 +692,18 @@ impl LocalGui {
                 })
         });
         Some(
-            div()
-                .id("selected-node-status")
+            crate::widgets::selectable_text_region(div().id("selected-node-status"))
                 .debug_selector(|| "selected-node-status".into())
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
                 .overflow_y_scroll()
                 .p_4()
-                .child(div().text_lg().child(name))
+                .child(
+                    div()
+                        .text_lg()
+                        .child(SelectableText::new("node-name", name)),
+                )
                 .child(
                     div()
                         .text_sm()
@@ -704,7 +713,7 @@ impl LocalGui {
                         } else {
                             reachability_color
                         }))
-                        .child(status),
+                        .child(SelectableText::new("node-health", status)),
                 )
                 .child(
                     div()
@@ -723,12 +732,14 @@ impl LocalGui {
                         .version_lines()
                         .into_iter()
                         .chain(details.storage_lines())
-                        .map(|line| {
+                        .enumerate()
+                        .map(|(index, line)| {
                             div()
+                                .debug_selector(move || format!("node-detail-text-{index}"))
                                 .text_sm()
                                 .text_color(rgb(theme().muted))
                                 .py_1()
-                                .child(line)
+                                .child(SelectableText::new(("node-detail", index), line))
                         }),
                 )
                 .child(div().pt_3().pb_1().child("Sessions"))
@@ -1029,6 +1040,7 @@ pub(super) fn display_label(value: &str) -> String {
 
 impl Render for LocalGui {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::widgets::init_kit(cx);
         let focus = self
             .tree_focus
             .get_or_insert_with(|| cx.focus_handle())

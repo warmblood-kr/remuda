@@ -1,7 +1,8 @@
 //! Shared rendering and focus helpers for workspace and document views.
 use crate::theme::theme;
 pub(crate) mod editing;
-use gpui::{div, prelude::*, px, rgb, App, Context, Window};
+use gpui::{div, prelude::*, px, rgb, App, ClipboardItem, Context, Div, Stateful, Window};
+use gpui_kit::base::{input::Copy, TextSelection};
 
 struct KitInitialized;
 impl gpui::Global for KitInitialized {}
@@ -27,6 +28,21 @@ pub(crate) fn sync_input_palette(cx: &mut App) {
             .colors
             .foreground = foreground;
     }
+}
+
+/// Keyboard access for a region containing Kit's selectable text runs.
+pub(crate) fn selectable_text_region(region: Stateful<Div>) -> Stateful<Div> {
+    region
+        .key_context("TextView")
+        .focusable()
+        .on_action(|_: &Copy, window, cx| {
+            let text = TextSelection::selected_text(window, cx);
+            if text.is_empty() {
+                cx.propagate();
+            } else {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        })
 }
 
 pub(crate) fn workspace_tab_navigation(
