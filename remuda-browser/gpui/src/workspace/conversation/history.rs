@@ -561,8 +561,8 @@ mod tests {
     fn mailbox_history_uses_independent_cursors_and_keeps_partial_results() {
         use crate::workspace::conversation::inbox::InboxRoutes;
         use std::sync::{
-            Mutex,
             atomic::{AtomicBool, Ordering},
+            Mutex,
         };
 
         #[derive(Default)]

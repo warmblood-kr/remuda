@@ -1071,20 +1071,16 @@ mod tests {
             .unwrap();
         let endpoints: Vec<_> = discovery.all.iter().map(InboxSource::destination).collect();
         assert_eq!(endpoints, ["home", "legacy", "remote"]);
-        assert!(
-            discovery
-                .all
-                .iter()
-                .all(|source| source.remote_node.is_none())
-        );
+        assert!(discovery
+            .all
+            .iter()
+            .all(|source| source.remote_node.is_none()));
         assert!(discovery.preferred.is_none());
 
         let empty = RoutedFixture(InboxRoutes::default());
-        assert!(
-            ConversationSources::discover_mailboxes(&empty, &[])
-                .unwrap()
-                .is_none()
-        );
+        assert!(ConversationSources::discover_mailboxes(&empty, &[])
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1121,12 +1117,10 @@ mod tests {
             }),
         );
         let mut wire = serde_json::json!({"thread_id": "topic", "reply_count": 1});
-        assert!(
-            serde_json::from_value::<TopicSummary>(wire.clone())
-                .unwrap()
-                .unread_count
-                .is_none()
-        );
+        assert!(serde_json::from_value::<TopicSummary>(wire.clone())
+            .unwrap()
+            .unread_count
+            .is_none());
         wire["unread_count"] = 0.into();
         assert_eq!(
             serde_json::from_value::<TopicSummary>(wire)
