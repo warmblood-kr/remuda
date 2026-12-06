@@ -4951,13 +4951,18 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
         ),
         format!("{id} {id}")
     );
-    assert_eq!(
+    let notice_ids = || {
         eval_node(
             &fixture.home,
-            "return table.concat(remuda._test_paired_notice_ids, ' ' )"
-        ),
-        id
+            "return table.concat(remuda._test_paired_notice_ids, ' ' )",
+        )
+    };
+    wait_for(
+        "recipient notice after mail commit",
+        Duration::from_secs(8),
+        || !notice_ids().is_empty(),
     );
+    assert_eq!(notice_ids(), id);
     assert!(
         matches!(normal.inbox_request(&home, &operation("different"), Some(&key)).unwrap(),
         Response::Error(error) if error.contains("request ID already has different content"))
@@ -5032,6 +5037,13 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
         .unwrap();
     assert_eq!(follow_up["thread_id"], id);
     assert_eq!(follow_up["in_reply_to"], reply_id);
+    assert_eq!(
+        notice_ids()
+            .split_whitespace()
+            .filter(|notice| *notice == id)
+            .count(),
+        1
+    );
 }
 
 fn paired_inline_mail_fixture(receiver: Node) -> PairedInboxFixture {
