@@ -76,12 +76,16 @@ gpui_kit::assets::icon_assets!(
         FileImage,
         FileText,
         Folder,
+        Forward,
         Keyboard,
         Maximize,
         Menu,
         MessageSquare,
         Minimize,
+        Paperclip,
         RefreshCw,
+        Reply,
+        ReplyAll,
         Search,
         SunMoon,
         Terminal,
@@ -2444,6 +2448,28 @@ mod tests {
         cx.simulate_click(peer.center(), gpui::Modifiers::none());
         assert!(cx.read(|app| view.read(app).showing_node_details()));
         assert!(cx.debug_bounds("selected-node-status").is_some());
+        let daemon = cx.debug_bounds("node-detail-text-0").unwrap();
+        let cli = cx.debug_bounds("node-detail-text-1").unwrap();
+        let start = gpui::point(daemon.left() + px(1.), daemon.center().y);
+        let end = gpui::point(cli.left() + px(250.), cli.center().y);
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+        let copy = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        };
+        cx.simulate_keystrokes(copy);
+        cx.update(|_, app| {
+            let copied = app
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap();
+            assert!(copied.contains("Daemon"), "{copied}");
+            assert!(copied.contains("CLI"), "{copied}");
+        });
         let session = cx.debug_bounds("session-0").unwrap();
         cx.simulate_click(session.center(), gpui::Modifiers::none());
         assert!(cx.read(|app| {

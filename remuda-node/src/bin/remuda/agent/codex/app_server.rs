@@ -334,26 +334,30 @@ fn peer_uid_pid(stream: &std::os::unix::net::UnixStream) -> Option<(u32, u32)> {
 }
 
 #[cfg(unix)]
-fn socket_stat(path: &Path) -> Option<(u64, u64, u32)> {
+fn socket_stat(path: &Path) -> Result<(u64, u64, u32), &'static str> {
+    use std::io::ErrorKind;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     // Codex publishes `app.sock` as a symlink to the daemon's real socket, so
     // follow it here; the resolved inode and the connected-FD peer are pinned.
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => "socket_path_missing",
+        _ => "endpoint_unverified",
+    })?;
     if !metadata.file_type().is_socket() {
-        return None;
+        return Err("endpoint_unverified");
     }
     // These sockets live outside the pinned manifest directory, so owner and
     // mode are the checks here; replacement is caught by the (dev, ino) pin.
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-        return None;
+        return Err("endpoint_unverified");
     }
-    Some((metadata.dev(), metadata.ino(), metadata.mode()))
+    Ok((metadata.dev(), metadata.ino(), metadata.mode()))
 }
 
 /// Observe the declared socket's `(dev, ino)` without opening it.
 #[cfg(unix)]
 pub(crate) fn socket_fingerprint(path: &Path) -> Option<(u64, u64)> {
-    socket_stat(path).map(|(dev, ino, _mode)| (dev, ino))
+    socket_stat(path).ok().map(|(dev, ino, _mode)| (dev, ino))
 }
 
 /// Observe the accepted connection and the declared socket path. `None` means
@@ -363,7 +367,7 @@ pub(crate) fn socket_identity(
     stream: &std::os::unix::net::UnixStream,
     path: &Path,
 ) -> Option<LiveIdentity> {
-    let (dev, ino, _mode) = socket_stat(path)?;
+    let (dev, ino, _mode) = socket_stat(path).ok()?;
     let (uid, pid) = peer_uid_pid(stream)?;
     if uid != unsafe { libc::geteuid() } {
         return None;
@@ -636,12 +640,18 @@ const fn platform_supported() -> bool {
 fn connect_endpoint(
     socket: &Path,
 ) -> Result<(std::os::unix::net::UnixStream, LiveIdentity), &'static str> {
-    let before = socket_fingerprint(socket).ok_or("endpoint_unverified")?;
-    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|_| "dead_socket")?;
+    use std::io::ErrorKind;
+    let (dev, ino, _) = socket_stat(socket)?;
+    let stream =
+        std::os::unix::net::UnixStream::connect(socket).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => "socket_path_missing",
+            ErrorKind::ConnectionRefused => "dead_socket",
+            _ => "endpoint_unverified",
+        })?;
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let live = socket_identity(&stream, socket).ok_or("endpoint_unverified")?;
-    if (live.dev, live.ino) != before {
+    if (live.dev, live.ino) != (dev, ino) {
         return Err("endpoint_unverified");
     }
     Ok((stream, live))
@@ -1302,6 +1312,38 @@ mod tests {
         assert!(socket_identity(&stream, &not_socket).is_none());
         drop(listener);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn before_writing_distinguish_missing_refused_and_unverified_endpoints() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        // Keep the fixture path below macOS's Unix socket address limit.
+        let dir = Path::new("/tmp").join(format!("remuda-codex-path-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.join("server.sock");
+        let published = dir.join("app.sock");
+        symlink(&socket, &published).unwrap();
+        assert_eq!(
+            connect_endpoint(&published).err(),
+            Some("socket_path_missing")
+        );
+
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            connect_endpoint(&published).err(),
+            Some("endpoint_unverified")
+        );
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        drop(listener);
+        assert_eq!(connect_endpoint(&published).err(), Some("dead_socket"));
+
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_file(&published).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     fn sample_socket() -> String {

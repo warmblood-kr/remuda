@@ -2046,7 +2046,8 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         }
     }
     set_draft(&view, cx, "In this thread");
-    click(cx, "conversation-send");
+    click(cx, "conversation-draft");
+    cx.simulate_keystrokes("ctrl-enter");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.page.as_ref().is_some_and(|page| {
             page.messages
@@ -2057,9 +2058,10 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
     assert!(requests.lock().unwrap().iter().any(|op| matches!(op,
         InboxOp::Reply { message_id, text, .. } if message_id == "recent" && text == "In this thread")));
     set_draft(&view, cx, "Keep this draft");
-    view.update_in(cx, |gui, window, cx| {
-        assert!(gui.close_conversation_thread(window, cx))
-    });
+    let position = cx.debug_bounds("conversation-pane").unwrap().center();
+    let back = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
+    cx.simulate_mouse_down(position, back, Modifiers::none());
+    cx.simulate_mouse_up(position, back, Modifiers::none());
     view.read_with(cx, |gui, app| {
         assert!(state(gui).timeline.thread_id.is_none());
         assert_eq!(
@@ -2112,4 +2114,85 @@ fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
             && state(gui).timeline.page.is_some()
     });
     assert!(cx.debug_bounds("conversation-markdown-body").is_some());
+}
+
+#[gpui::test]
+fn conversation_selects_plain_topic_text_and_pastes_it_into_the_draft(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Default::default(),
+            message: json!({
+                "message_id": "plain",
+                "thread_id": "plain",
+                "from": {"alias": "agent", "kind": "agent"},
+                "subject": "Clipboard test",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": "Copy this text",
+                "is_read": true,
+            }),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "session-mode-conversation");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    let bounds = cx.debug_bounds("conversation-plain-body").unwrap();
+    let start = gpui::point(bounds.left() + px(1.), bounds.center().y);
+    let end = gpui::point(bounds.left() + px(120.), bounds.center().y);
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    let (copy, paste) = if cfg!(target_os = "macos") {
+        ("cmd-c", "cmd-v")
+    } else {
+        ("ctrl-c", "ctrl-v")
+    };
+    cx.simulate_keystrokes(copy);
+    cx.update(|_, app| {
+        assert_eq!(
+            app.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("Copy this text")
+        );
+    });
+    click(cx, "conversation-draft");
+    cx.simulate_keystrokes(paste);
+    view.read_with(cx, |gui, app| {
+        assert!(state(gui).timeline.thread_id.is_none());
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Copy this text"
+        );
+    });
+}
+
+#[test]
+fn conversation_icons_are_included_in_the_workspace_assets() {
+    use gpui::AssetSource as _;
+    use gpui_kit::assets::IconName;
+    for icon in [
+        IconName::Reply,
+        IconName::ReplyAll,
+        IconName::Forward,
+        IconName::Paperclip,
+    ] {
+        let path = icon.path();
+        let bytes = crate::workspace::WorkspaceIcons.load(&path).unwrap();
+        assert!(bytes.is_some(), "missing {path}");
+    }
 }

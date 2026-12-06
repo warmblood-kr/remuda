@@ -5,6 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod about;
 mod invitation;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -18,6 +19,10 @@ pub fn pick_browser() {
 
 pub fn invite_window() {
     invitation::open();
+}
+
+pub fn about_window(details: String) {
+    about::open(details);
 }
 
 pub fn main() -> i32 {
@@ -175,7 +180,7 @@ fn about() {
     {
         details.push_str("\n\nThe tray and CLI builds differ.");
     }
-    show_dialog("About Remuda", &details, false);
+    launch(&["--tray-about", &details]);
 }
 
 fn report_upgrade_error(message: &str) {
