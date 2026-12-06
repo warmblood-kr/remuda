@@ -1390,6 +1390,7 @@ impl Render for LocalGui {
         };
         div()
             .size_full()
+            .child(gpui_kit::base::TextSelectionLayer)
             .when(self.platform.inset_workspace, |root| {
                 root.pt(top).pb(bottom).pl(left).pr(right)
             })
