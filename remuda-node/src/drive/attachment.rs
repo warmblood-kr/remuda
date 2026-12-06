@@ -4,29 +4,59 @@ use super::{
     replication,
     store::{sha256_hex, VfsError, VfsStore},
 };
-use remuda_core::drive::{VfsEntry, VfsUri, ATTACHMENT_DIRECTORY};
+use crate::document::delivery::wire::{decode_reply, Reply};
+use remuda_core::{
+    drive::{VfsEntry, VfsUri, ATTACHMENT_DIRECTORY},
+    protocol::{Request, WorkspaceDocumentOp},
+};
+use std::time::{Duration, Instant};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+const SHARE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn store(name: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_BYTES {
         return Err("Attachments can be at most 16 MiB.".into());
     }
     let store = VfsStore::open_default().map_err(|error| error.to_string())?;
-    let (identity, _) = crate::cluster::membership::nodes::load()
-        .map_err(|error| error.to_string())?
-        .ok_or("Join a cluster to attach files.")?;
+    let members = replication::members().map_err(|error| error.to_string())?;
     let settings = store.settings().map_err(|error| error.to_string())?;
+    let minimum_copies = if members.admitted.len() > 1 { 2 } else { 1 };
     let (entry, uri) = persist(
         &store,
         name,
         bytes,
-        settings.default_replicas,
-        &identity.node_fp,
+        settings.default_replicas.max(minimum_copies),
+        &members.self_fp,
     )
     .map_err(|error| error.to_string())?;
-    replication::push_entries(&[entry]);
+    let notified = replication::push_entries(std::slice::from_ref(&entry));
+    if minimum_copies > 1 && !confirm_shared_copy(&entry, &uri, &notified) {
+        return Err("No other Drive node confirmed a copy. Try attaching again when another node can read from this device.".into());
+    }
     Ok(uri)
+}
+
+/// Read the first chunk on another node. A cold read fetches and verifies the
+/// full blob there before returning, independently of background replication.
+fn confirm_shared_copy(entry: &VfsEntry, uri: &str, notified: &[replication::PushResult]) -> bool {
+    let deadline = Instant::now() + SHARE_TIMEOUT;
+    let request = Request::WorkspaceDocument(WorkspaceDocumentOp::ReadChunk {
+        uri: uri.to_owned(),
+        offset: 0,
+        revision: Some(entry.sha256.clone()),
+    });
+    let placement = replication::placement_for(entry);
+    let mut peers: Vec<_> = notified.iter().filter(|peer| peer.reached).collect();
+    peers.sort_by_key(|peer| !placement.contains(&peer.peer_fp));
+    peers.into_iter().any(|peer| {
+        matches!(
+            replication::request_peer_until(&peer.peer_fp, &request, Some(deadline))
+                .ok()
+                .and_then(|response| decode_reply(response).ok()),
+            Some(Reply::Chunk(chunk)) if chunk.revision == entry.sha256 && chunk.size == entry.size
+        )
+    })
 }
 
 fn persist(

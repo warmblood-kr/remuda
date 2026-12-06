@@ -372,7 +372,7 @@ pub(super) fn request_peer(peer_fp: &str, request: &Request) -> Result<Response,
     request_peer_until(peer_fp, request, None)
 }
 
-fn request_peer_until(
+pub(super) fn request_peer_until(
     peer_fp: &str,
     request: &Request,
     deadline: Option<Instant>,
