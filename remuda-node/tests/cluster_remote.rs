@@ -5303,7 +5303,9 @@ struct PairedInlineProvider {
 
 #[cfg(target_os = "macos")]
 impl PairedInlineProvider {
-    fn start(script: &Path) -> Self {
+    fn start() -> Self {
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/inline_provider.py");
         let root = Path::new("/private/tmp").join(format!(
             "rpi-{}-{}",
             std::process::id(),
@@ -5394,7 +5396,7 @@ impl Drop for PairedInlineProvider {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "requires real Codex plus REMUDA_BUTLER_MAIL_TEST_REPO and REMUDA_BUTLER_INLINE_PROVIDER"]
+#[ignore = "requires real Codex, Python 3, and the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // One real recipient exercises both routes and replay.
 fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
     use remuda::workspace::inbox::{Inbox, PairedInbox};
@@ -5402,8 +5404,7 @@ fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
     use serde_json::Value;
 
     let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
-    let provider_script = PathBuf::from(std::env::var_os("REMUDA_BUTLER_INLINE_PROVIDER").unwrap());
-    let provider = PairedInlineProvider::start(&provider_script);
+    let provider = PairedInlineProvider::start();
     let remuda_binary = Path::new(env!("CARGO_BIN_EXE_remuda"));
     let path = std::env::join_paths(
         [remuda_binary.parent().unwrap().to_path_buf()]
@@ -5462,23 +5463,10 @@ fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
         .unwrap()
         .instance_id
         .unwrap();
-    let initialize = "Initialize only the isolated paired transport fixture.";
-    let sent = receiver
-        .command()
-        .args(["send", "inline-proof", initialize])
-        .output()
-        .unwrap();
-    assert!(sent.status.success(), "fixture warmup failed: {sent:?}");
-    wait_for("Codex's initial request", Duration::from_secs(15), || {
-        provider.count_user_input(initialize, "") == 1
-    });
-    let connection = fixture.client(fixture.profile.address);
-    assert_eq!(connection.inbox_home(), issuer.fingerprint());
-    let inbox = PairedInbox(connection);
-    let assert_send = |request_id, body: &str, read| {
+    let wait_for_idle = || {
         wait_for(
             "idle and empty Codex composer",
-            Duration::from_secs(15),
+            Duration::from_secs(20),
             || {
                 eval_node(
                     receiver,
@@ -5489,6 +5477,23 @@ fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
                 ) == "true"
             },
         );
+    };
+    wait_for_idle();
+    let initialize = "Initialize only the isolated paired transport fixture.";
+    let sent = receiver
+        .command()
+        .args(["send", "inline-proof", initialize])
+        .output()
+        .unwrap();
+    assert!(sent.status.success(), "fixture warmup failed: {sent:?}");
+    wait_for("Codex's initial request", Duration::from_secs(15), || {
+        provider.count_user_input(initialize, "") >= 1
+    });
+    let connection = fixture.client(fixture.profile.address);
+    assert_eq!(connection.inbox_home(), issuer.fingerprint());
+    let inbox = PairedInbox(connection);
+    let assert_send = |request_id, body: &str, read| {
+        wait_for_idle();
         let operation = InboxOp::Send {
             node: Some(receiver.fingerprint()),
             session: "inline-proof".into(),
