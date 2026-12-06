@@ -2133,7 +2133,12 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
         }
 
         fn request(&self, request: InboxOp) -> io::Result<Response> {
-            let InboxOp::History { thread_id, .. } = request else {
+            let InboxOp::History {
+                thread_id,
+                after_seq,
+                ..
+            } = request
+            else {
                 panic!("unexpected navigation request: {request:?}");
             };
             let message = |id: &str, time: &str, read: bool| {
@@ -2145,21 +2150,32 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
                     "text": "Shared thread", "is_read": read,
                 })
             };
-            let messages = if let Some(thread) = thread_id {
-                assert_eq!(thread, "design");
-                self.0.store(true, Ordering::SeqCst);
-                vec![message("design", "2026-12-06T14:00:00Z", true)]
+            let response = if let Some(thread) = thread_id {
+                if thread == "design" {
+                    self.0.store(true, Ordering::SeqCst);
+                } else {
+                    assert_eq!(thread, "next");
+                }
+                json!({
+                    "messages": [message(&thread, "2026-12-06T14:00:00Z", true)],
+                    "newest_seq": 14,
+                    "thread_unread_count": 0,
+                })
+            } else if after_seq.is_some() {
+                json!({"messages": [], "newest_seq": 14})
             } else {
-                vec![
-                    message("next", "2026-12-06T13:00:00Z", false),
-                    message(
-                        "design",
-                        "2026-12-06T14:00:00Z",
-                        self.0.load(Ordering::SeqCst),
-                    ),
-                ]
+                let read = self.0.load(Ordering::SeqCst);
+                let design = message("design", "2026-12-06T14:00:00Z", read);
+                json!({
+                    "messages": [message("next", "2026-12-06T13:00:00Z", false), design.clone()],
+                    "newest_seq": 14,
+                    "topics": [{
+                        "thread_id": "design", "root": design,
+                        "reply_count": 12, "unread_count": if read { 0 } else { 13 },
+                    }],
+                })
             };
-            Ok(Response::Value(json!({"messages": messages}).to_string()))
+            Ok(Response::Value(response.to_string()))
         }
     }
 
@@ -2193,6 +2209,16 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
     advance_sidebar_motion(cx, Duration::from_millis(250));
     wait_for_layout(&view, cx, "overview-thread-default-design");
     click(cx, "threads-unread");
+    view.read_with(cx, |gui, _| {
+        let overview = gui
+            .conversation
+            .origin_state(&ThreadOrigin::Overview)
+            .unwrap();
+        assert_eq!(
+            overview.timeline.page.as_ref().unwrap().topics[0].unread_count,
+            Some(13)
+        );
+    });
     click(cx, "overview-thread-default-design");
     wait_for_layout(&view, cx, "overview-view-session");
     let initial = view.read_with(cx, |gui, _| gui.conversation_owner().unwrap());
@@ -2243,6 +2269,27 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
     view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
     wait_for_layout(&view, cx, "overview-thread-default-next");
     assert!(cx.debug_bounds("overview-thread-default-design").is_none());
+    assert_eq!(
+        view.read_with(cx, |gui, _| gui.overview_unread_badge())
+            .as_deref(),
+        Some("1")
+    );
+    cx.update(|window, app| {
+        window.simulate_next_frame(app);
+        window.draw(app).clear(app);
+    });
+    let keystroke = cx
+        .update(|_, app| gpui::Keystroke::parse_with_os("enter", app.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert!(view.read_with(cx, |gui, _| {
+        matches!(gui.conversation_owner(), Some(ConversationOwner::Thread(key)) if key.id == "next")
+    }));
+    view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
     click(cx, "threads-all");
     click(cx, "overview-thread-default-design");
     view.read_with(cx, |gui, app| {

@@ -6,7 +6,7 @@ use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, WeakEntity};
+use gpui::{div, prelude::*, px, relative, rgb, Context, WeakEntity};
 
 pub(super) fn time(message: &inbox::Message) -> &str {
     message

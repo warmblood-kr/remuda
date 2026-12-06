@@ -1512,7 +1512,7 @@ impl Render for LocalGui {
                             .gap_2()
                             .pb_2()
                             .child(
-                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, gpui_kit::assets::IconName::MessageSquare, sidebar_theme())
+                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, IconName::Monitor, sidebar_theme())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.drive_selected = false;
                                         this.select_sessions_surface();
@@ -1522,9 +1522,9 @@ impl Render for LocalGui {
                             )
                             .when(self.conversation.has_inbox(), |tabs| {
                                 tabs.child(
-                                    tab("local-threads-tab", "Threads", showing_threads || showing_archive, IconName::MessageSquare, sidebar_theme())
+                                    tab("local-threads-tab", "Threads", showing_threads || showing_archive, IconName::MessagesSquare, sidebar_theme())
                                         .when_some(unread_threads, |tab, count| {
-                                            tab.child(super::conversation::overview::unread_badge(count))
+                                            tab.child(super::conversation::overview::unread_badge(count, true))
                                         })
                                         .tooltip(|_, cx| cx.new(|_| FullName("Threads · badge counts unread threads in loaded history".into())).into())
                                         .on_click(cx.listener(|this, _, window, cx| {

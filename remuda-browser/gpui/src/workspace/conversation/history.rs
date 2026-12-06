@@ -7,6 +7,7 @@ use super::inbox::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Recent,
+    RefreshRecent,
     Older,
     Newer,
 }
@@ -45,6 +46,7 @@ pub(super) struct Batch {
     pub(super) direction: Direction,
     pub(super) messages: Vec<Message>,
     pub(super) topics: Vec<TopicSummary>,
+    pub(super) thread_unread_count: Option<usize>,
     cursor: Cursor,
     more_newer: bool,
 }
@@ -94,6 +96,16 @@ impl Cursor {
         Read { direction, query }
     }
 
+    pub(super) fn refresh_recent(&self) -> Option<Read> {
+        matches!(self, Self::Seek { .. }).then_some(Read {
+            direction: Direction::RefreshRecent,
+            query: Query::Seek {
+                before: None,
+                after: None,
+            },
+        })
+    }
+
     pub(super) fn has_older(&self) -> bool {
         match self {
             Self::Unloaded => false,
@@ -105,6 +117,7 @@ impl Cursor {
     pub(super) fn accept(&mut self, batch: &mut Batch) -> bool {
         let result = std::mem::replace(&mut batch.cursor, Self::Unloaded);
         match (batch.direction, self, result) {
+            (Direction::RefreshRecent, _, _) => {}
             (
                 Direction::Older,
                 Self::Seek { before, .. },
@@ -146,6 +159,10 @@ impl Read {
         Cursor::Unloaded.read(false)
     }
 
+    pub(super) fn is_refresh_recent(self) -> bool {
+        self.direction == Direction::RefreshRecent
+    }
+
     #[cfg(test)]
     pub(super) fn execute(
         self,
@@ -182,6 +199,7 @@ impl Read {
                         more_newer: after.is_some() && page.next_after_seq.is_some(),
                         messages: page.messages,
                         topics: page.topics,
+                        thread_unread_count: page.thread_unread_count,
                     }),
                     Err(error)
                         if matches!(self.direction, Direction::Recent)
@@ -245,7 +263,7 @@ fn read_forward(
                 messages.extend(page.messages);
                 topics.extend(page.topics);
             }
-            Direction::Recent | Direction::Older => {
+            Direction::Recent | Direction::RefreshRecent | Direction::Older => {
                 messages = page.messages;
                 topics = page.topics;
             }
@@ -268,6 +286,7 @@ fn read_forward(
                 direction,
                 messages,
                 topics,
+                thread_unread_count: None,
                 cursor: Cursor::Forward { older, tail: after },
                 more_newer: false,
             });
@@ -417,6 +436,12 @@ impl Sources {
         self.stores.iter().any(|store| store.cursor.has_older())
     }
 
+    pub(super) fn refresh_recent(&self) -> Option<Read> {
+        self.stores
+            .iter()
+            .find_map(|store| store.cursor.refresh_recent())
+    }
+
     pub(super) fn read(&self, near_top: bool) -> Read {
         Read {
             direction: if near_top {
@@ -445,6 +470,7 @@ impl Sources {
                 .filter_map(|(index, store)| {
                     let read = match read.direction {
                         Direction::Recent => Read::recent(),
+                        Direction::RefreshRecent => store.cursor.refresh_recent()?,
                         Direction::Older if store.cursor.has_older() => store.cursor.read(true),
                         Direction::Older => return None,
                         Direction::Newer => store.cursor.read(false),
@@ -473,7 +499,9 @@ impl Sources {
         let mut messages = Vec::new();
         let mut topics = Vec::new();
         let mut any_available = false;
-        self.more_newer = false;
+        if !read.is_refresh_recent() {
+            self.more_newer = false;
+        }
         for (index, result) in outcomes {
             let store = &mut self.stores[index];
             match result {
@@ -491,6 +519,7 @@ impl Sources {
             direction: read.direction,
             messages,
             topics,
+            thread_unread_count: None,
             cursor: Cursor::Unloaded,
             more_newer: self.more_newer,
         })
@@ -665,6 +694,48 @@ mod tests {
     }
 
     #[test]
+    fn refreshing_the_recent_page_keeps_both_existing_cursor_boundaries() {
+        let mut cursor = Cursor::Seek {
+            before: Some(7),
+            newest: Some(30),
+        };
+        let refresh = cursor.refresh_recent().unwrap();
+        assert!(refresh.is_refresh_recent());
+        let mut batch = Batch {
+            direction: refresh.direction,
+            messages: Vec::new(),
+            topics: Vec::new(),
+            thread_unread_count: None,
+            cursor: Cursor::Seek {
+                before: Some(22),
+                newest: Some(41),
+            },
+            more_newer: false,
+        };
+        assert!(!cursor.accept(&mut batch));
+        assert!(matches!(
+            cursor.read(true).query,
+            Query::Seek {
+                before: Some(7),
+                after: None
+            }
+        ));
+        assert!(matches!(
+            cursor.read(false).query,
+            Query::Seek {
+                before: None,
+                after: Some(30)
+            }
+        ));
+        assert!(Cursor::Forward {
+            older: vec![],
+            tail: Some(30)
+        }
+        .refresh_recent()
+        .is_none());
+    }
+
+    #[test]
     fn timeline_redraws_for_changed_topic_metadata_only() {
         use super::super::Timeline;
 
@@ -679,6 +750,7 @@ mod tests {
                 unread_count: None,
                 source: None,
             }],
+            thread_unread_count: None,
             cursor: Cursor::Unloaded,
             more_newer: false,
         };

@@ -82,6 +82,8 @@ gpui_kit::assets::icon_assets!(
         Maximize,
         Menu,
         MessageSquare,
+        MessagesSquare,
+        Monitor,
         Minimize,
         Paperclip,
         RefreshCw,

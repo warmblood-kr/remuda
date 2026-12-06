@@ -283,14 +283,7 @@ impl LocalGui {
             let people = author.map_or("Conversation", |from| from.alias.as_str());
             let context =
                 node.map_or_else(|| people.to_owned(), |node| format!("{people} · {node}"));
-            let preview: String = message
-                .text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(180)
-                .collect();
+            let preview: String = presentation::excerpt(message).chars().take(180).collect();
             let timestamp = presentation::compact_timestamp(
                 topic.last_reply_at.unwrap_or(&topic.latest.created_at),
             );
@@ -350,7 +343,7 @@ impl LocalGui {
                                     .child(context),
                             )
                             .when(topic.unread > 0, |row| {
-                                row.child(unread_badge(topic.unread.to_string()))
+                                row.child(unread_badge(topic.unread.to_string(), false))
                             }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -488,12 +481,18 @@ impl LocalGui {
     }
 }
 
-pub(in crate::workspace) fn unread_badge(label: String) -> gpui::Div {
+pub(in crate::workspace) fn unread_badge(label: String, primary: bool) -> gpui::Div {
+    let colors = theme();
+    let (background, foreground) = if primary {
+        (colors.primary, colors.on_primary)
+    } else {
+        (colors.selected, colors.fg)
+    };
     div()
         .px_1()
         .rounded_sm()
-        .bg(rgb(theme().selected))
-        .text_color(rgb(theme().fg))
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
         .text_xs()
         .child(label)
 }
