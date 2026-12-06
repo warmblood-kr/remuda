@@ -41,6 +41,12 @@ pub trait Inbox: Send + Sync {
         self.routes()
     }
 
+    /// Candidate destinations for an operator-wide view. A scoped request
+    /// must still authenticate its destination before any mailbox is exposed.
+    fn mailbox_routes(&self, _admitted_peers: &[String]) -> io::Result<InboxRoutes> {
+        self.routes()
+    }
+
     /// Submit one operation to its stable mailbox destination. Write retries
     /// reuse the original destination, command and request ID.
     fn request_at(
@@ -95,6 +101,14 @@ impl Inbox for NativeInbox {
 
     fn routes(&self) -> io::Result<InboxRoutes> {
         decode_routes(self.local_request(&DaemonRequest::LocalOperatorInboxRoutes)?)
+    }
+
+    fn mailbox_routes(&self, admitted_peers: &[String]) -> io::Result<InboxRoutes> {
+        let mut routes = self.routes()?;
+        // Native cluster members can discover an inbox by contacting a
+        // catalog peer. The relay enforces both ends' configured grants.
+        routes.destinations.extend_from_slice(admitted_peers);
+        Ok(routes)
     }
 
     fn routes_for(&self, selection: &Selection) -> io::Result<InboxRoutes> {
@@ -307,13 +321,19 @@ pub struct TopicSummary {
     pub reply_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_count: Option<usize>,
     #[serde(skip)]
     pub source: Option<InboxSource>,
 }
 
 impl TopicSummary {
     pub fn matches(&self, message: &Message) -> bool {
-        self.thread_id == message.thread_id && self.source == message.source
+        self.thread_id == message.thread_id && self.storage_node() == message.storage_node()
+    }
+
+    pub fn storage_node(&self) -> Option<&str> {
+        self.source.as_ref().map(InboxSource::destination)
     }
 }
 
@@ -323,6 +343,8 @@ pub struct Message {
     pub thread_id: String,
     in_reply_to: Option<String>,
     pub from: Sender,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Sender>,
     pub subject: String,
     pub created_at: String,
     pub text: String,
@@ -349,6 +371,42 @@ pub struct Sender {
     pub alias: String,
     pub kind: Option<String>,
     pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+}
+
+impl Sender {
+    /// Resolve a message address relative to the authenticated mailbox that
+    /// supplied it. Legacy aliases without an instance cannot select a session.
+    pub fn session_selection(&self, storage_node: Option<&str>) -> Option<Selection> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| !session.is_empty())?;
+        let instance = self
+            .instance_id
+            .as_ref()
+            .filter(|instance| !instance.is_empty())?;
+        if self.kind.as_deref() == Some("operator") {
+            return None;
+        }
+        let peer = match self.host.as_deref()? {
+            "local" => storage_node.map(str::to_owned),
+            qualified => {
+                let node = qualified
+                    .strip_prefix("cluster:")
+                    .filter(|node| !node.is_empty())?;
+                Some(node.to_owned())
+            }
+        };
+        Some(Selection {
+            peer,
+            name: session.clone(),
+            instance: instance.clone(),
+        })
+    }
 }
 
 impl Message {
@@ -403,19 +461,64 @@ pub struct ConversationSources {
 }
 
 impl ConversationSources {
+    /// Discover the destinations of unfiltered operator history independently
+    /// of which sessions happen to be running or selected.
+    pub fn discover_mailboxes(
+        inbox: &dyn Inbox,
+        admitted_peers: &[String],
+    ) -> io::Result<Option<Self>> {
+        let mut routes = inbox.mailbox_routes(admitted_peers)?;
+        let default_home = inbox.default_mailbox(&routes).map(str::to_owned);
+        routes.destinations.extend(routes.local_home);
+        routes.destinations.extend(routes.legacy_home);
+        routes.destinations.extend(default_home.iter().cloned());
+        routes
+            .destinations
+            .retain(|destination| !destination.is_empty());
+        routes.destinations.sort_unstable();
+        routes.destinations.dedup();
+        let all: Vec<_> = routes
+            .destinations
+            .into_iter()
+            .map(|destination| InboxSource {
+                destination,
+                remote_node: None,
+                default_home: default_home.clone(),
+            })
+            .collect();
+        Ok((!all.is_empty()).then_some(Self {
+            preferred: None,
+            all,
+        }))
+    }
+
     pub fn discover(inbox: &dyn Inbox, selection: &Selection) -> io::Result<Option<Self>> {
+        Self::discover_with_default(inbox, selection).map(|(sources, _)| sources)
+    }
+
+    /// Return the verified identity even when a session uses the ordinary
+    /// inbox port. It is also the destination used by a scoped thread view.
+    pub fn discover_with_default(
+        inbox: &dyn Inbox,
+        selection: &Selection,
+    ) -> io::Result<(Option<Self>, Option<String>)> {
         let routes = inbox.routes_for(selection)?;
-        let Some(counterpart) = selection.peer.as_ref().or(routes.local_home.as_ref()) else {
-            return Ok(None);
-        };
-        let Some(legacy) = routes.legacy_home.as_ref() else {
-            return Ok(None);
-        };
+        let default_home = inbox.default_mailbox(&routes);
+        let sources = Self::for_selection(&routes, selection, default_home);
+        Ok((sources, default_home.map(str::to_owned)))
+    }
+
+    fn for_selection(
+        routes: &InboxRoutes,
+        selection: &Selection,
+        default_home: Option<&str>,
+    ) -> Option<Self> {
+        let counterpart = selection.peer.as_ref().or(routes.local_home.as_ref())?;
+        let legacy = routes.legacy_home.as_ref()?;
         let current = routes.destinations.contains(counterpart);
         // Ordinary local/paired usage can keep using its existing Inbox port.
-        let default_home = inbox.default_mailbox(&routes);
         if default_home == Some(legacy.as_str()) && (legacy == counterpart || !current) {
-            return Ok(None);
+            return None;
         }
         let source = |destination: &String| InboxSource {
             destination: destination.clone(),
@@ -428,7 +531,7 @@ impl ConversationSources {
             all.push(current.clone());
         }
         let preferred = current.filter(|_| routes.prefer_node_inbox);
-        Ok(Some(Self { preferred, all }))
+        Some(Self { preferred, all })
     }
 
     pub fn new_thread_source(&self) -> Option<&InboxSource> {
@@ -654,7 +757,7 @@ impl Request {
                 return Err(Failure {
                     message: "Choose a session to send a message.".into(),
                     uncertain: false,
-                })
+                });
             }
         })
     }
@@ -704,7 +807,18 @@ impl Request {
         selection: Option<&Selection>,
     ) -> Result<InboxOp, Failure> {
         let mut operation = match selection {
-            Some(selection) => self.selected_operation(selection, source.remote_node.clone()),
+            Some(selection) => {
+                // The operation's target is relative to the storage node,
+                // independent of the list that supplied this thread source.
+                let node = selection
+                    .peer
+                    .as_deref()
+                    .or(source.default_home.as_deref())
+                    .or(source.remote_node.as_deref())
+                    .filter(|node| *node != source.destination)
+                    .map(str::to_owned);
+                self.selected_operation(selection, node)
+            }
             None => self.archive_operation(),
         }?;
         // The group composer expresses addresses relative to the default
@@ -885,6 +999,35 @@ mod tests {
         same_row.source.as_mut().unwrap().remote_node = Some("other context".into());
         assert!(same_row.same_message(&page.messages[0]));
         assert!(same_row.same_thread(&page.messages[0]));
+        let topic = TopicSummary {
+            thread_id: same_row.thread_id.clone(),
+            source: same_row.source.clone(),
+            root: None,
+            reply_count: 0,
+            last_reply_at: None,
+            unread_count: None,
+        };
+        assert!(topic.matches(&page.messages[0]));
+
+        let overview = ConversationSources::discover_mailboxes(&fixture, &[])
+            .unwrap()
+            .unwrap();
+        let source_at_m2 = overview
+            .all
+            .into_iter()
+            .find(|source| source.destination() == "m2")
+            .unwrap();
+        let reply = Request::Send {
+            text: "scoped reply".into(),
+            reply_to: Some("message".into()),
+            subject: None,
+        }
+        .scoped(source_at_m2, Some(&selection))
+        .unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(matches!(
+            reply.operation,
+            InboxOp::Reply { node: Some(node), .. } if node == "m1"
+        ));
         let recipient = |node: Option<&str>| GroupRecipient {
             session: "agent".into(),
             instance_id: "instance".into(),
@@ -915,6 +1058,85 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_discovery_deduplicates_routes_and_respects_the_transport_boundary() {
+        let fixture = RoutedFixture(InboxRoutes {
+            local_home: Some("home".into()),
+            legacy_home: Some("legacy".into()),
+            destinations: vec!["home".into(), "remote".into(), "remote".into()],
+            prefer_node_inbox: true,
+        });
+
+        let discovery = ConversationSources::discover_mailboxes(&fixture, &["other-peer".into()])
+            .unwrap()
+            .unwrap();
+        let endpoints: Vec<_> = discovery.all.iter().map(InboxSource::destination).collect();
+        assert_eq!(endpoints, ["home", "legacy", "remote"]);
+        assert!(
+            discovery
+                .all
+                .iter()
+                .all(|source| source.remote_node.is_none())
+        );
+        assert!(discovery.preferred.is_none());
+
+        let empty = RoutedFixture(InboxRoutes::default());
+        assert!(
+            ConversationSources::discover_mailboxes(&empty, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn optional_participant_and_unread_metadata_preserve_legacy_compatibility() {
+        let mut message = serde_json::json!({
+            "message_id": "topic",
+            "thread_id": "topic",
+            "from": {"alias": "operator", "kind": "operator", "host": "local"},
+            "to": {"alias": "member", "host": "cluster:m1", "session": "agent", "instance_id": "one"},
+            "subject": "Topic",
+            "created_at": "2026-12-05T00:00:00Z",
+            "text": "Body",
+            "is_read": false,
+        });
+        let receipt = serde_json::from_value::<Message>(message.clone()).unwrap();
+        assert!(receipt.from.session_selection(Some("m2")).is_none());
+        let to = receipt.to.unwrap().session_selection(Some("m2")).unwrap();
+        assert_eq!(to.peer.as_deref(), Some("m1"));
+        assert_eq!(to.name, "agent");
+        assert_eq!(to.instance, "one");
+        message.as_object_mut().unwrap().remove("to");
+        message["from"]["host"] = "local".into();
+        message["from"]["kind"] = "codex".into();
+        message["from"]["session"] = "agent".into();
+        message["from"]["instance_id"] = "two".into();
+        let receipt = serde_json::from_value::<Message>(message).unwrap();
+        assert!(receipt.to.is_none());
+        assert_eq!(
+            receipt.from.session_selection(Some("m2")),
+            Some(Selection {
+                peer: Some("m2".into()),
+                name: "agent".into(),
+                instance: "two".into(),
+            }),
+        );
+        let mut wire = serde_json::json!({"thread_id": "topic", "reply_count": 1});
+        assert!(
+            serde_json::from_value::<TopicSummary>(wire.clone())
+                .unwrap()
+                .unread_count
+                .is_none()
+        );
+        wire["unread_count"] = 0.into();
+        assert_eq!(
+            serde_json::from_value::<TopicSummary>(wire)
+                .unwrap()
+                .unread_count,
+            Some(0),
+        );
+    }
+
+    #[test]
     fn scope_discovery_keeps_the_existing_port_when_the_target_is_not_provisioned() {
         let selection = Selection {
             name: "agent".into(),
@@ -927,9 +1149,10 @@ mod tests {
             destinations: vec!["home".into()],
             prefer_node_inbox: true,
         });
-        assert!(ConversationSources::discover(&fixture, &selection)
-            .unwrap()
-            .is_none());
+        let (sources, default) =
+            ConversationSources::discover_with_default(&fixture, &selection).unwrap();
+        assert!(sources.is_none());
+        assert_eq!(default.as_deref(), Some("home"));
         fixture.0.legacy_home = Some("m2".into());
         fixture.0.destinations.push("m2".into());
         let sources = ConversationSources::discover(&fixture, &selection)

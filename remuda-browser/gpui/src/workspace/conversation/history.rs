@@ -287,6 +287,7 @@ fn legacy_topic(
         root: None,
         reply_count: 0,
         last_reply_at: None,
+        unread_count: None,
         source: source.cloned(),
     };
     let mut after = None;
@@ -323,8 +324,8 @@ fn legacy_topic(
     }
 }
 
-/// The selected session can have a legacy conversation history and new topics
-/// on its own node. Each mailbox keeps its own cursor and availability.
+/// A conversation or operator-wide history can span multiple mailboxes.
+/// Each mailbox keeps its own cursor and availability.
 #[derive(Clone)]
 pub(super) struct Sources {
     preferred: Option<InboxSource>,
@@ -405,7 +406,7 @@ impl Sources {
                     .unwrap_or_else(|| "Conversation sources unavailable.".into()),
             ),
             _ => Some(
-                "One conversation source is unavailable. Showing available and cached messages."
+                "Some conversation sources are unavailable. Showing available and cached messages."
                     .into(),
             ),
         }
@@ -433,7 +434,7 @@ impl Sources {
         &mut self,
         read: Read,
         inbox: &dyn Inbox,
-        selection: &Selection,
+        selection: Option<&Selection>,
     ) -> Option<Batch> {
         let outcomes = std::thread::scope(|scope| {
             let handles: Vec<_> = self
@@ -450,7 +451,7 @@ impl Sources {
                     Some((
                         index,
                         scope.spawn(move || {
-                            read.execute_at(inbox, Some(selection), None, Some(&store.source))
+                            read.execute_at(inbox, selection, None, Some(&store.source))
                         }),
                     ))
                 })
@@ -557,6 +558,112 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_history_uses_independent_cursors_and_keeps_partial_results() {
+        use crate::workspace::conversation::inbox::InboxRoutes;
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        #[derive(Default)]
+        struct Mailboxes {
+            offline: AtomicBool,
+            reads: Mutex<Vec<(String, Option<u64>)>>,
+        }
+
+        impl Inbox for Mailboxes {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+
+            fn request(&self, _: InboxOp) -> std::io::Result<Response> {
+                panic!("a scoped mailbox lookup fell back to the default port")
+            }
+
+            fn routes(&self) -> std::io::Result<InboxRoutes> {
+                Ok(InboxRoutes {
+                    local_home: Some("m1".into()),
+                    destinations: vec!["m1".into(), "m2".into()],
+                    ..InboxRoutes::default()
+                })
+            }
+
+            fn request_at(
+                &self,
+                target: &str,
+                operation: InboxOp,
+                request_id: Option<&str>,
+            ) -> std::io::Result<Response> {
+                let InboxOp::History {
+                    session: None,
+                    instance_id: None,
+                    node: None,
+                    thread_id: None,
+                    before_seq: None,
+                    after_seq,
+                } = operation
+                else {
+                    panic!("mailbox history was accidentally narrowed to a session");
+                };
+                assert!(request_id.is_none());
+                self.reads.lock().unwrap().push((target.into(), after_seq));
+                if target == "m2" && self.offline.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::other("mailbox disconnected"));
+                }
+                Ok(Response::Value(
+                    serde_json::json!({
+                        "messages": [{
+                            "message_id": "same-id", "thread_id": "same-id",
+                            "from": {"alias": "agent"},
+                            "subject": "Topic", "created_at": "2026-12-05T00:00:00Z",
+                            "text": "Body", "is_read": false,
+                        }],
+                        "newest_seq": if target == "m1" { 10 } else { 30 },
+                    })
+                    .to_string(),
+                ))
+            }
+        }
+
+        let inbox = Mailboxes::default();
+        let mut sources = Sources::new(
+            ConversationSources::discover_mailboxes(&inbox, &[])
+                .unwrap()
+                .unwrap(),
+        );
+        let initial = sources.fetch(Read::recent(), &inbox, None).unwrap();
+        let [left, right] = &initial.messages[..] else {
+            panic!("one row expected from each mailbox");
+        };
+        assert_eq!(left.thread_id, right.thread_id);
+        assert!(!left.same_thread(right));
+        assert_eq!(left.storage_node(), Some("m1"));
+        assert_eq!(right.storage_node(), Some("m2"));
+        assert!(sources.failure_status().is_none());
+
+        inbox.offline.store(true, Ordering::Relaxed);
+        let partial = sources.fetch(sources.read(false), &inbox, None).unwrap();
+        assert_eq!(partial.messages.len(), 1);
+        assert_eq!(partial.messages[0].storage_node(), Some("m1"));
+        assert!(sources.failure_status().is_some());
+
+        inbox.offline.store(false, Ordering::Relaxed);
+        let recovered = sources.fetch(sources.read(false), &inbox, None).unwrap();
+        assert_eq!(recovered.messages.len(), 2);
+        assert!(sources.failure_status().is_none());
+        let reads = inbox.reads.into_inner().unwrap();
+        for (node, cursor) in [("m1", Some(10)), ("m2", Some(30))] {
+            assert_eq!(
+                reads
+                    .iter()
+                    .filter(|(target, after)| target == node && *after == cursor)
+                    .count(),
+                2,
+            );
+        }
+    }
+
+    #[test]
     fn timeline_redraws_for_changed_topic_metadata_only() {
         use super::super::Timeline;
 
@@ -568,6 +675,7 @@ mod tests {
                 root: None,
                 reply_count,
                 last_reply_at: None,
+                unread_count: None,
                 source: None,
             }],
             cursor: Cursor::Unloaded,
