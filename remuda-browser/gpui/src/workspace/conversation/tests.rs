@@ -1181,15 +1181,18 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
         state(gui).timeline.thread_id.as_deref() == Some(original.as_str())
             && state(gui).timeline.page.is_some()
     });
-    click(
-        cx,
-        Box::leak(format!("conversation-open-{reply}").into_boxed_str()),
-    );
     wait_for(&view, cx, |gui| {
-        state(gui).timeline.opened.as_ref().is_some_and(|message| {
-            message.is_read && message.text.contains("registered session answer")
+        state(gui).timeline.page.as_ref().is_some_and(|page| {
+            page.messages.iter().any(|message| {
+                message.message_id == reply && message.is_read && message.text == answer
+            })
         })
     });
+    assert!(cx
+        .debug_bounds(Box::leak(
+            format!("conversation-open-{reply}").into_boxed_str()
+        ))
+        .is_none());
     click(
         cx,
         Box::leak(format!("thread-reply-{reply}").into_boxed_str()),
