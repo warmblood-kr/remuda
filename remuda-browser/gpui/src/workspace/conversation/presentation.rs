@@ -1,12 +1,12 @@
 use super::{
     action_button, group, inbox, message_action_button, message_body::MessageBody, Conversation,
-    LocalGui,
+    LocalGui, ThreadKey,
 };
 use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, WeakEntity};
+use gpui::{div, prelude::*, px, relative, rgb, Context, WeakEntity};
 
 pub(super) fn time(message: &inbox::Message) -> &str {
     message
@@ -58,7 +58,7 @@ fn mine(message: &inbox::Message) -> bool {
     message.from.kind.as_deref() == Some("operator")
 }
 
-fn compact_timestamp(timestamp: &str) -> String {
+pub(super) fn compact_timestamp(timestamp: &str) -> String {
     match timestamp.split_once(['T', ' ']) {
         Some((date, time)) if time.get(..5).is_some() => format!("{date} {}", &time[..5]),
         _ => timestamp.to_owned(),
@@ -98,7 +98,7 @@ fn message_block(outbound: bool) -> gpui::Div {
         .max_w(px(520.))
 }
 
-fn subject(message: &inbox::Message) -> Option<&str> {
+pub(super) fn subject(message: &inbox::Message) -> Option<&str> {
     let subject = message.subject.trim_start_matches("Re: ");
     (!subject.is_empty() && subject != "Message from operator").then_some(subject)
 }
@@ -122,7 +122,7 @@ pub(super) fn remove_links(text: &str, links: &[String]) -> String {
         .fold(text.to_owned(), |text, uri| text.replace(uri, ""))
 }
 
-fn excerpt(message: &inbox::Message) -> String {
+pub(super) fn excerpt(message: &inbox::Message) -> String {
     let links = remuda::document::links::in_message(&message.text);
     let text = remove_links(&message.text, &links);
     let snippet = text
@@ -267,8 +267,9 @@ pub(super) fn thread_messages(
                                             .child(group::message_actions(
                                                 message,
                                                 (can_reply
-                                                    && reply_to_session
-                                                        == Some(message.from.alias.as_str()))
+                                                    && (reply_to_session.is_none()
+                                                        || reply_to_session
+                                                            == Some(message.from.alias.as_str())))
                                                 .then(|| {
                                                     format!("thread-reply-{}", message.message_id)
                                                         .into()
@@ -295,17 +296,17 @@ pub(super) fn thread_messages(
     )
 }
 
-struct Topic<'a> {
-    id: &'a str,
-    root: Option<&'a inbox::Message>,
-    latest: &'a inbox::Message,
-    unread: usize,
-    reply_count: usize,
-    last_reply_at: Option<&'a str>,
+pub(super) struct Topic<'a> {
+    pub(super) id: &'a str,
+    pub(super) root: Option<&'a inbox::Message>,
+    pub(super) latest: &'a inbox::Message,
+    pub(super) unread: usize,
+    pub(super) reply_count: usize,
+    pub(super) last_reply_at: Option<&'a str>,
     last_index: usize,
 }
 
-fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
+pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
     let mut topics: Vec<Topic<'_>> = Vec::new();
     for (index, message) in page
         .messages
@@ -350,6 +351,7 @@ fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
                 .as_ref()
                 .filter(|root| root.message_id == topic.id && root.same_thread(topic.latest))
                 .or(topic.root);
+            topic.unread = summary.unread_count.unwrap_or(topic.unread);
             topic.reply_count = summary.reply_count;
             topic.last_reply_at = summary.last_reply_at.as_deref().or(topic.last_reply_at);
         }
@@ -400,6 +402,21 @@ pub(super) fn topic_list(
                     .children(topics.into_iter().map(|topic| {
                         let thread = topic.id.to_owned();
                         let source = topic.latest.source.clone();
+                        let key = ThreadKey {
+                            mailbox: topic
+                                .latest
+                                .storage_node()
+                                .map(str::to_owned)
+                                .or_else(|| state.timeline.default_mailbox.clone()),
+                            id: thread.clone(),
+                        };
+                        let focus = state
+                            .row_focus
+                            .borrow_mut()
+                            .entry(key)
+                            .or_insert_with(|| cx.focus_handle())
+                            .clone();
+                        let reply_focus = focus.clone();
                         let selector = format!("topic-{thread}");
                         let element = source.as_ref().map_or_else(
                             || selector.clone(),
@@ -440,12 +457,14 @@ pub(super) fn topic_list(
                                     .child(
                                         action_button(reply_selector.clone(), count, false)
                                             .debug_selector(move || reply_selector.clone())
+                                            .track_focus(&reply_focus)
                                             .self_start()
                                             .text_xs()
                                             .text_color(rgb(colors.link))
                                             .disabled(disabled)
                                             .on_click(cx.listener(move |gui, _, window, cx| {
                                                 cx.stop_propagation();
+                                                reply_focus.focus(window, cx);
                                                 gui.open_conversation_thread(
                                                     thread.clone(),
                                                     source.clone(),
@@ -479,6 +498,7 @@ pub(super) fn topic_list(
                                     if gpui_kit::base::TextSelection::has_selection(window, cx) {
                                         return;
                                     }
+                                    focus.focus(window, cx);
                                     gui.open_conversation_thread(
                                         open_thread.clone(),
                                         open_source.clone(),
@@ -493,71 +513,5 @@ pub(super) fn topic_list(
     state.timeline.keep_scroll_position(
         crate::widgets::scroll_area(scroll, ScrollbarMode::Scrolling, colors, list),
         cx,
-    )
-}
-
-pub(super) fn context_panel(
-    state: &Conversation,
-    disabled: bool,
-    cx: &mut Context<LocalGui>,
-) -> Option<impl IntoElement> {
-    let colors = theme();
-    let related = state
-        .behind_thread
-        .as_ref()
-        .and_then(|timeline| timeline.page.as_ref())
-        .map(topics)
-        .unwrap_or_default();
-    if !related.iter().any(|topic| {
-        !state
-            .timeline
-            .is_thread(topic.id, topic.latest.source.as_ref())
-    }) {
-        return None;
-    }
-    Some(
-        div()
-            .id("conversation-related-topics")
-            .debug_selector(|| "conversation-related-topics".into())
-            .w(px(224.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .border_l_1()
-            .border_color(rgb(colors.border))
-            .bg(rgb(colors.panel))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Topics"),
-            )
-            .children(related.into_iter().map(|topic| {
-                let source = topic.latest.source.clone();
-                let active = state.timeline.is_thread(topic.id, source.as_ref());
-                let id = topic.id.to_owned();
-                let element = source.as_ref().map_or_else(
-                    || format!("related-topic-{id}"),
-                    |source| format!("related-topic-{id}-{}", source.destination()),
-                );
-                action_button(
-                    element,
-                    topic.root.and_then(subject).map_or_else(
-                        || excerpt(topic.root.unwrap_or(topic.latest)),
-                        str::to_owned,
-                    ),
-                    active,
-                )
-                .w_full()
-                .justify_start()
-                .p_2()
-                .rounded_md()
-                .disabled(disabled || active)
-                .on_click(cx.listener(move |gui, _, window, cx| {
-                    gui.open_conversation_thread(id.clone(), source.clone(), window, cx);
-                }))
-            })),
     )
 }

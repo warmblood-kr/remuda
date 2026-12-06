@@ -631,6 +631,7 @@ pub(crate) struct Browser {
     viewport: Viewport,
     focus: FocusHandle,
     document_focus: FocusHandle,
+    workspace_document_origin: Option<FocusHandle>,
     drive_focus: FocusHandle,
     split: bool,
     maximized: Option<Content>,
@@ -758,6 +759,7 @@ impl Browser {
             viewport: Default::default(),
             focus,
             document_focus: cx.focus_handle(),
+            workspace_document_origin: None,
             drive_focus: cx.focus_handle(),
             split: false,
             maximized: None,
@@ -882,6 +884,28 @@ impl Browser {
         self.maximized = None;
         self.hide_native_document(cx);
     }
+    pub(crate) fn dismiss_workspace_document(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        if !self.showing_document()
+            && !(self.has_document()
+                && self.split_requested()
+                && self.owns_document_focus(window, cx))
+        {
+            return false;
+        }
+        self.select_terminal(cx);
+        self.split = false;
+        if let Some(origin) = self.workspace_document_origin.take() {
+            origin.focus(window, cx);
+        }
+        true
+    }
+
+    fn remember_document_origin(&mut self, window: &Window, cx: &App) {
+        if !self.showing_document() {
+            self.workspace_document_origin = window.focused(cx);
+        }
+    }
+
     pub(crate) fn focus_terminal_for_input(&mut self, window: &Window, cx: &App) {
         self.active = Content::Terminal;
         if self.maximized.is_some() {
@@ -893,6 +917,7 @@ impl Browser {
     }
 
     pub(crate) fn select_document(&mut self, window: &mut Window, cx: &mut App) {
+        self.remember_document_origin(window, cx);
         self.active = Content::Document;
         self.maximized = None;
         self.document_focus.focus(window, cx);
@@ -1061,6 +1086,7 @@ impl Browser {
         self.split = true;
         self.store_document(document, true, window, cx);
         if focus {
+            self.remember_document_origin(window, cx);
             self.active = Content::Document;
             if !Self::wide(window) {
                 self.document_focus.focus(window, cx);
@@ -3467,6 +3493,7 @@ mod tests {
                 viewport: Default::default(),
                 focus,
                 document_focus: cx.focus_handle(),
+                workspace_document_origin: None,
                 drive_focus: cx.focus_handle(),
                 split: false,
                 maximized: None,

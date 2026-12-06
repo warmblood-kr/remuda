@@ -82,6 +82,8 @@ gpui_kit::assets::icon_assets!(
         Maximize,
         Menu,
         MessageSquare,
+        MessagesSquare,
+        Monitor,
         Minimize,
         Paperclip,
         RefreshCw,
@@ -137,6 +139,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
+    threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
     sidebar_menu_focus: Option<gpui::FocusHandle>,
     node_operations: Option<Arc<dyn NodeOperations>>,
@@ -233,6 +236,7 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
+            threads_view: Default::default(),
             sidebar: sidebar::SidebarNavigation::default(),
             sidebar_menu_focus: None,
             node_operations,
@@ -375,7 +379,7 @@ impl LocalGui {
             }
             return;
         }
-        self.conversation.archive_visible = false;
+        self.select_sessions_surface();
         if self.selection.as_ref() == Some(&s) {
             return;
         }
@@ -675,7 +679,7 @@ impl LocalGui {
         let upload = cx.background_executor().spawn(async move {
             let (name, bytes) = clipboard_image::image_attachment(&image)?;
             remuda::drive::attachment::store(name, &bytes)
-                .map_err(|_| "Could not upload image · draft retained")
+                .map_err(|_| "Could not share the image on Drive · draft retained")
         });
         cx.spawn_in(window, async move |view, cx| {
             let result = upload.await;

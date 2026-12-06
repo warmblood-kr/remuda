@@ -92,8 +92,10 @@ ID.
 
 Open Remuda on a cluster desktop can paste an image into the conversation
 composer or attach a file with the paperclip. The selected file is copied
-to the cluster Drive when attached. The draft shows the attachment before
-you send the message. The recipient can open its Drive link and use Download,
+to the cluster Drive when attached. In a multi-node cluster, another node must
+confirm it can read the file before the draft shows the attachment. If the
+check fails, you can attach the file again once the nodes can communicate.
+The recipient can open its Drive link and use Download,
 including for files that have no preview.
 
 Attachments are limited to 16 MiB per file. The Drive URL includes the content

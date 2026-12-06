@@ -256,13 +256,16 @@ thread_local! {
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
 }
 
-pub(crate) fn theme() -> &'static Theme {
-    let dark = match preference() {
+pub(crate) fn is_dark() -> bool {
+    match preference() {
         Preference::System => SYSTEM_DARK.get(),
         Preference::Light => false,
         Preference::Dark => true,
-    };
-    if dark {
+    }
+}
+
+pub(crate) fn theme() -> &'static Theme {
+    if is_dark() {
         &DARK
     } else {
         &LIGHT
