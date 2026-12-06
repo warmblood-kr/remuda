@@ -5034,15 +5034,8 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
     assert_eq!(follow_up["in_reply_to"], reply_id);
 }
 
-#[test]
-#[ignore = "requires the Butler checkout with inline delivery in REMUDA_BUTLER_MAIL_TEST_REPO"]
-#[allow(clippy::too_many_lines)] // One paired conversation shares the same two mailboxes and receiver.
-fn paired_inbox_presents_remote_send_reply_and_forward() {
-    use remuda::workspace::inbox::{Inbox, PairedInbox};
-    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
-    use serde_json::{json, Value};
-
-    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+fn paired_inline_mail_fixture(receiver: Node) -> PairedInboxFixture {
+    use serde_json::json;
     let issuer = Node::start_with_env(
         "inline-issuer",
         vec![(
@@ -5050,7 +5043,7 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
             INBOX_TEST_OWNER.into(),
         )],
     );
-    let fixture = PairedInboxFixture::start_with_issuer(Node::start("inline-recipient"), issuer);
+    let fixture = PairedInboxFixture::start_with_issuer(receiver, issuer);
     let issuer = &fixture.primary;
     let receiver = &fixture.home;
     point_client_at(
@@ -5071,25 +5064,43 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
         }))
         .unwrap(),
     );
-    let boot = |node: &Node, script: &str| {
-        install_butler_mod(node, &repo);
-        eval_node(
-            node,
-            &format!(
-                "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; remuda.exec('butler')",
-                serde_json::to_string(script).unwrap()
-            ),
-        );
-    };
-    boot(issuer, "sleep 100");
+    fixture
+}
+
+fn boot_paired_inline_butler(node: &Node, repo: &Path, script: &str) {
+    install_butler_mod(node, repo);
+    eval_node(
+        node,
+        &format!(
+            "remuda._butler_argv={{'sh','-c',{}}}; remuda._butler_skip_relay=true; \
+             remuda.exec('butler'); remuda._butler_argv=nil",
+            serde_json::to_string(script).unwrap()
+        ),
+    );
+}
+
+#[test]
+#[ignore = "requires the Butler checkout with inline delivery in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // One paired conversation shares the same two mailboxes and receiver.
+fn paired_inbox_presents_remote_send_reply_and_forward() {
+    use remuda::workspace::inbox::{Inbox, PairedInbox};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+    use serde_json::Value;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let fixture = paired_inline_mail_fixture(Node::start("inline-recipient"));
+    let issuer = &fixture.primary;
+    let receiver = &fixture.home;
+    boot_paired_inline_butler(issuer, &repo, "sleep 100");
     let command = format!(
         r#"'{}' -s '{}' butler"#,
         receiver.binary.display(),
         receiver.name
     );
     let reply_path = receiver.root.join("inline-reply");
-    boot(
+    boot_paired_inline_butler(
         receiver,
+        &repo,
         &format!(
             r#"while IFS= read -r line; do
               case "$line" in
@@ -5107,13 +5118,15 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
         local agent = assert(config.bus.agents.butler)
         local presentations, notices = {}, {}
         config.receiver = {
-          ready = function(alias, target) return alias == agent.alias and target == agent end,
-          present = function(_, id, text)
+          offer = function(alias, target, id, render, reserve)
+            if alias ~= agent.alias or target ~= agent then return 'definitely_not_written' end
+            local text, mode = render(2048)
+            assert(reserve(text, mode), 'inline presentation requires a durable reservation')
             local row = assert(config.mail.operator_message(agent.id,id))
             local history = presentations[id] or remuda.json.array({})
             history[#history+1] = {text=text, unread=row.is_read==0, instance=agent.instance_id}
             presentations[id] = history
-            return 'presented'
+            return 'presented', mode
           end,
         }
         local notify = remuda._butler_notify
@@ -5137,7 +5150,7 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
         .unwrap();
     let target = receiver.fingerprint();
     let connection = fixture.client(fixture.profile.address);
-    assert_eq!(connection.inbox_home(), issuer_key);
+    assert_eq!(connection.inbox_home(), issuer.fingerprint());
     let inbox = PairedInbox(connection);
     let unpack = |outcome| {
         let Ok(Response::Value(value)) = outcome else {
@@ -5279,6 +5292,280 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
     assert_eq!(
         forward["recipients"][0]["address"]["host"],
         format!("cluster:{target}")
+    );
+}
+
+#[cfg(target_os = "macos")]
+struct PairedInlineProvider {
+    root: PathBuf,
+    child: Child,
+}
+
+#[cfg(target_os = "macos")]
+impl PairedInlineProvider {
+    fn start(script: &Path) -> Self {
+        let root = Path::new("/private/tmp").join(format!(
+            "rpi-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let child = match Command::new("python3")
+            .arg(script)
+            .arg(&root)
+            .stdin(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = fs::remove_dir(&root);
+                panic!("cannot start the loopback response fixture: {error}");
+            }
+        };
+        Self { root, child }
+    }
+
+    fn configure(&self, project: &Path) {
+        let port_file = self.root.join("provider-port");
+        wait_for("loopback provider port", Duration::from_secs(5), || {
+            fs::read_to_string(&port_file).is_ok_and(|port| port.parse::<u16>().is_ok())
+        });
+        let port: u16 = fs::read_to_string(port_file).unwrap().parse().unwrap();
+        let project = serde_json::to_string(project.to_str().unwrap()).unwrap();
+        fs::write(
+            self.root.join("config.toml"),
+            format!(
+                r#"model = "inline-fixture"
+model_provider = "fixture"
+approval_policy = "never"
+sandbox_mode = "read-only"
+[projects.{project}]
+trust_level = "trusted"
+[model_providers.fixture]
+name = "Local Fixture"
+base_url = "http://127.0.0.1:{port}/v1"
+env_key = "REMUDA_INLINE_FIXTURE_KEY"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+"#
+            ),
+        )
+        .unwrap();
+    }
+
+    fn count_user_input(&self, body: &str, suffix: &str) -> usize {
+        let log = fs::read_to_string(self.root.join("requests.ndjson")).unwrap_or_default();
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|request| {
+                request["input"]
+                    .as_array()
+                    .and_then(|inputs| inputs.iter().rfind(|item| item["role"] == "user"))
+                    .and_then(|item| item["content"].as_array())
+                    .is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part["text"].as_str().is_some_and(|text| {
+                                if suffix.is_empty() {
+                                    text.contains(body)
+                                } else {
+                                    text.split_once("\n\nmessage from user at ").is_some_and(
+                                        |(actual, footer)| {
+                                            actual == body && footer.ends_with(suffix)
+                                        },
+                                    )
+                                }
+                            })
+                        })
+                    })
+            })
+            .count()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PairedInlineProvider {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Codex plus REMUDA_BUTLER_MAIL_TEST_REPO and REMUDA_BUTLER_INLINE_PROVIDER"]
+#[allow(clippy::too_many_lines)] // One real recipient exercises both routes and replay.
+fn paired_inbox_offers_body_to_real_codex_once_after_route_loss() {
+    use remuda::workspace::inbox::{Inbox, PairedInbox};
+    use remuda_core::workspace::inbox::InboxOp;
+    use serde_json::Value;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let provider_script = PathBuf::from(std::env::var_os("REMUDA_BUTLER_INLINE_PROVIDER").unwrap());
+    let provider = PairedInlineProvider::start(&provider_script);
+    let remuda_binary = Path::new(env!("CARGO_BIN_EXE_remuda"));
+    let path = std::env::join_paths(
+        [remuda_binary.parent().unwrap().to_path_buf()]
+            .into_iter()
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let receiver = Node::start_with_env(
+        "real-inline-recipient",
+        vec![
+            ("CODEX_HOME".into(), provider.root.display().to_string()),
+            ("REMUDA_INLINE_FIXTURE_KEY".into(), "local-only".into()),
+            ("PATH".into(), path.into_string().unwrap()),
+        ],
+    );
+    let work = receiver
+        .root
+        .join("data/remuda/butler/sessions/inline-proof");
+    provider.configure(&work);
+    let config_dir = receiver.root.join("config/remuda/butler");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("native.json"),
+        r#"{"version":1,"codex":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let fixture = paired_inline_mail_fixture(receiver);
+    let issuer = &fixture.primary;
+    let receiver = &fixture.home;
+    boot_paired_inline_butler(issuer, &repo, "sleep 100");
+    boot_paired_inline_butler(receiver, &repo, "sleep 100");
+    let launch = receiver
+        .command()
+        .args([
+            "butler",
+            "launch",
+            "codex",
+            "inline-proof",
+            "--model",
+            "inline-fixture",
+        ])
+        .output()
+        .unwrap();
+    assert!(launch.status.success(), "fixture launch failed: {launch:?}");
+    wait_for("fixture native binding", Duration::from_secs(20), || {
+        eval_node(
+            receiver,
+            r#"local a=remuda._butler_bus.agents['inline-proof']
+               return tostring(a and a.native and a.native.mode=='native')"#,
+        ) == "true"
+    });
+    let socket = remuda::daemon::socket_path_in(&receiver.runtime, &receiver.name);
+    let instance = local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "inline-proof")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let initialize = "Initialize only the isolated paired transport fixture.";
+    let sent = receiver
+        .command()
+        .args(["send", "inline-proof", initialize])
+        .output()
+        .unwrap();
+    assert!(sent.status.success(), "fixture warmup failed: {sent:?}");
+    wait_for("Codex's initial request", Duration::from_secs(15), || {
+        provider.count_user_input(initialize, "") == 1
+    });
+    let connection = fixture.client(fixture.profile.address);
+    assert_eq!(connection.inbox_home(), issuer.fingerprint());
+    let inbox = PairedInbox(connection);
+    let assert_send = |request_id, body: &str, read| {
+        wait_for(
+            "idle and empty Codex composer",
+            Duration::from_secs(15),
+            || {
+                eval_node(
+                    receiver,
+                    r#"local s=remuda.session('inline-proof')
+                   local screen=remuda.capture('inline-proof')
+                   return tostring(s.is_busy==false and
+                     remuda._butler_composer_decision('codex','inline-proof',screen)=='EMPTY')"#,
+                ) == "true"
+            },
+        );
+        let operation = InboxOp::Send {
+            node: Some(receiver.fingerprint()),
+            session: "inline-proof".into(),
+            instance_id: instance.clone(),
+            text: body.into(),
+            subject: None,
+        };
+        let submission = inbox.with_request_id(request_id);
+        let id_from = |response| {
+            let Ok(Response::Value(value)) = response else {
+                panic!("unexpected isolated paired response: {response:?}");
+            };
+            serde_json::from_str::<Value>(&value).unwrap()["message_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let id = id_from(submission.request(operation.clone()));
+        let footer = format!(" · reply to {id}");
+        wait_for("exact Codex user input", Duration::from_secs(15), || {
+            provider.count_user_input(body, &footer) >= 1
+        });
+        let snapshot = format!(
+            "local cfg=remuda._butler_inline_mail_config; local a=cfg.bus.agents['inline-proof']; \
+             local row=cfg.mail.operator_message(a.id,{}); return row and tostring(row.is_read) or ''",
+            serde_json::to_string(&id).unwrap()
+        );
+        wait_for(
+            "recipient mailbox delivery result",
+            Duration::from_secs(15),
+            || eval_node(receiver, &snapshot) == if read { "1" } else { "0" },
+        );
+        assert_eq!(id_from(submission.request(operation)), id);
+        wait_for(
+            "paired client can read the sent row",
+            Duration::from_secs(15),
+            || {
+                let operation = InboxOp::List {
+                    node: Some(receiver.fingerprint()),
+                    session: "inline-proof".into(),
+                    instance_id: instance.clone(),
+                    after_seq: None,
+                };
+                let Ok(Response::Value(value)) = inbox.request(operation) else {
+                    return false;
+                };
+                serde_json::from_str::<Value>(&value).unwrap()["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["message_id"] == id)
+                    .count()
+                    == 1
+            },
+        );
+        assert_eq!(provider.count_user_input(body, &footer), 1);
+        assert_eq!(
+            provider.count_user_input(&format!("Butler message {id} arrived."), ""),
+            0
+        );
+    };
+    assert_send(
+        "real-paired-native",
+        "실제 네이티브 대화의 격리 요청.",
+        true,
+    );
+    let manifest = PathBuf::from(eval_node(
+        receiver,
+        "return assert(remuda._butler_bus.agents['inline-proof'].native.path)",
+    ));
+    assert!(manifest.starts_with(receiver.root.join("data/remuda/butler/bindings")));
+    assert!(manifest.is_file());
+    fs::rename(manifest, receiver.root.join("removed-inline-manifest.json")).unwrap();
+    assert_send(
+        "real-paired-fallback",
+        "연결이 끊어진 뒤 같은 세션으로 보내는 요청.",
+        false,
     );
 }
 
