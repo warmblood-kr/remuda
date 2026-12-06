@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import dev.gpui.mobile.GpuiInputActivity;
@@ -22,6 +23,7 @@ public final class MainActivity extends GpuiInputActivity {
     private byte[] pendingSave;
     private PairingStore credentials;
     private OnBackInvokedCallback backCallback;
+    private boolean keyboardVisible;
     private final Map<Long, DocumentWebView> documents = new HashMap<>();
 
     @Override protected void onCreate(Bundle state) {
@@ -34,7 +36,7 @@ public final class MainActivity extends GpuiInputActivity {
         });
         decor.requestApplyInsets();
         if (Build.VERSION.SDK_INT >= 33) {
-            backCallback = MainActivity::nativeBack;
+            backCallback = this::handleBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
@@ -46,6 +48,7 @@ public final class MainActivity extends GpuiInputActivity {
         if (Build.VERSION.SDK_INT >= 30) {
             android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            keyboardVisible = insets.isVisible(WindowInsets.Type.ime());
             int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
             // Use the full window's bottom as the origin for the inset. The rendering
             // surface may already have resized, depending on the Android version.
@@ -56,7 +59,8 @@ public final class MainActivity extends GpuiInputActivity {
                     bars.right / density, bars.bottom / density, keyboardTop);
         } else {
             float keyboardTop = -1;
-            if (insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom()) {
+            keyboardVisible = insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom();
+            if (keyboardVisible) {
                 Rect visible = new Rect();
                 decor.getWindowVisibleDisplayFrame(visible);
                 int[] origin = new int[2];
@@ -177,6 +181,22 @@ public final class MainActivity extends GpuiInputActivity {
     }
 
     @Override public void onBackPressed() {
+        handleBack();
+    }
+
+    private void handleBack() {
+        View decor = getWindow().getDecorView();
+        if (keyboardVisible) {
+            if (Build.VERSION.SDK_INT >= 30 && decor.getWindowInsetsController() != null) {
+                decor.getWindowInsetsController().hide(WindowInsets.Type.ime());
+            } else {
+                InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+                if (keyboard != null) {
+                    keyboard.hideSoftInputFromWindow(decor.getWindowToken(), 0);
+                }
+            }
+            return;
+        }
         nativeBack();
     }
 

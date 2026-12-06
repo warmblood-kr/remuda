@@ -146,6 +146,7 @@ impl Read {
         Cursor::Unloaded.read(false)
     }
 
+    #[cfg(test)]
     pub(super) fn execute(
         self,
         inbox: &dyn Inbox,

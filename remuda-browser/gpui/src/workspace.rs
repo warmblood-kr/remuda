@@ -137,6 +137,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
+    threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
     sidebar_menu_focus: Option<gpui::FocusHandle>,
     node_operations: Option<Arc<dyn NodeOperations>>,
@@ -233,6 +234,7 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
+            threads_view: Default::default(),
             sidebar: sidebar::SidebarNavigation::default(),
             sidebar_menu_focus: None,
             node_operations,
@@ -375,7 +377,7 @@ impl LocalGui {
             }
             return;
         }
-        self.conversation.archive_visible = false;
+        self.select_sessions_surface();
         if self.selection.as_ref() == Some(&s) {
             return;
         }

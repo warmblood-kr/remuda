@@ -220,21 +220,7 @@ impl Pairing {
                     return;
                 }
                 if let Some(workspace) = &self.workspace {
-                    workspace.update(cx, |workspace, cx| {
-                        if workspace.close_sidebar_overlay(_window, cx) {
-                            return;
-                        }
-                        if let Some(documents) = &workspace.documents {
-                            if documents.read(cx).showing_document() {
-                                documents.update(cx, |docs, cx| docs.select_terminal(cx));
-                                cx.notify();
-                                return;
-                            }
-                        }
-                        if workspace.showing_conversation(_window) {
-                            workspace.close_conversation_thread(_window, cx);
-                        }
-                    });
+                    workspace.update(cx, |workspace, cx| workspace.navigate_back(_window, cx));
                     return;
                 }
                 self.invite = None;
