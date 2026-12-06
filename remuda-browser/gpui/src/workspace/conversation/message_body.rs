@@ -1,8 +1,8 @@
 use crate::document::browser::{Browser, ReadInlineImage};
-use crate::theme::theme;
+use crate::theme::{is_dark, theme};
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, Context, ImageSource, RenderImage, SharedString,
-    Task, WeakEntity, Window,
+    div, prelude::*, px, rgb, AnyElement, App, Context, HighlightStyle, ImageSource, RenderImage,
+    SharedString, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_kit::base::{SelectableText, TextView, TextViewStyle};
 use remuda::document::web::{conversation_html, MarkdownHtml};
@@ -112,7 +112,6 @@ impl RenderOnce for MessageBody {
                     preview.html.clone(),
                     preview.images.clone(),
                     self.reader.clone(),
-                    cx,
                 ))
         } else {
             crate::widgets::selectable_text_region(content)
@@ -135,13 +134,10 @@ fn rich_text(
     markup: SharedString,
     images: InlineImages,
     reader: Option<WeakEntity<Browser>>,
-    cx: &App,
 ) -> TextView {
     let has_reader = reader.is_some();
-    let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
-        .with_link(rgb(theme().link).into());
     TextView::html(key, markup)
-        .style(style)
+        .style(markdown_style())
         .link(move |link, _| match Target::parse(link.url.as_ref()) {
             Some(Target::Drive(_)) if has_reader => Some(link.clone()),
             Some(Target::Web(_)) => Some(link.clone()),
@@ -165,6 +161,28 @@ fn rich_text(
                 ImageSource::from,
             )
         })
+}
+
+fn markdown_style() -> TextViewStyle {
+    let palette = theme();
+    let secondary_surface = rgb(palette.doc_quote);
+    // Kit starts from a light palette. Bind both text and block surfaces to
+    // the workspace theme so nested blocks use the same colors as a quote.
+    TextViewStyle::default()
+        .with_dark(is_dark())
+        .with_foreground(rgb(palette.fg).into())
+        .with_muted_foreground(rgb(palette.muted).into())
+        .with_link(rgb(palette.link).into())
+        .with_selection(rgb(palette.selection).opacity(0.8).into())
+        .with_code_background(rgb(palette.doc_code).into())
+        .with_inline_code(HighlightStyle::default())
+        .with_border(rgb(palette.doc_rule).into())
+        .with_table(StyleRefinement::default().bg(secondary_surface))
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .bg(secondary_surface)
+                .border_color(rgb(palette.accent)),
+        )
 }
 
 fn drive_link_buttons(
@@ -285,4 +303,89 @@ fn previews_read_only_explicit_drive_images(cx: &mut gpui::TestAppContext) {
         assert!(view.0.read(cx).images.contains_key("remuda:///preview.png"));
         assert_eq!(*requests.lock().unwrap(), ["remuda:///preview.png"]);
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn conversation_markdown_surfaces_follow_the_workspace_palette(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{self, Preference};
+
+    struct TestView;
+    impl Render for TestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(440.)).bg(rgb(theme().bg)).child(MessageBody {
+                key: "markdown-palette".into(),
+                text: concat!(
+                    "> Quoted `inline code` and [a link](https://example.org).\n",
+                    ">\n> | Name | Value |\n> | --- | --- |\n> | Thread | Read |\n\n",
+                    "```text\nA fenced example\n```",
+                )
+                .into(),
+                reader: None,
+            })
+        }
+    }
+
+    cx.update(crate::widgets::init_kit);
+    let (_, cx) = cx.add_window_view(|_, _| TestView);
+    let old = theme::preference();
+    for choice in [Preference::Dark, Preference::Light] {
+        theme::set_preference(choice);
+        let palette = theme();
+        let quote_fill: gpui::Background = rgb(palette.doc_quote).into();
+        let code_fill: gpui::Background = rgb(palette.doc_code).into();
+        let quote_bar: gpui::Background = rgb(palette.accent).into();
+        let (quads, underlines) = cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            (window.painted_quads(), window.painted_underlines())
+        });
+        assert!(
+            quads.iter().any(|quad| quad.background == quote_bar),
+            "missing themed quote rail for {choice:?}"
+        );
+        assert!(
+            quads
+                .iter()
+                .filter(|quad| quad.background == quote_fill)
+                .count()
+                >= 2,
+            "the table body should follow the quote surface palette"
+        );
+        assert!(
+            quads
+                .iter()
+                .filter(|quad| quad.background == code_fill)
+                .count()
+                >= 3,
+            "the table header, inline code and fence should use the neutral code surface"
+        );
+        let link_color: gpui::Hsla = rgb(palette.link).into();
+        assert!(underlines
+            .iter()
+            .any(|line| line.color == link_color.opacity(0.4)));
+        assert!(!quads
+            .iter()
+            .any(|quad| quad.background == gpui::white().into()));
+
+        for (text, background) in [
+            (palette.fg, palette.bg),
+            (palette.fg, palette.doc_code),
+            (palette.muted, palette.doc_quote),
+            (palette.muted, palette.doc_code),
+            (palette.link, palette.doc_quote),
+            (palette.link, palette.doc_code),
+        ] {
+            assert!(theme::contrast(text, background) >= 4.5);
+        }
+        assert!(theme::contrast(palette.accent, palette.doc_quote) >= 3.);
+        let selection = markdown_style().selection().to_rgb();
+        for surface in [palette.bg, palette.doc_quote, palette.doc_code] {
+            let selected = u32::from(rgb(surface).blend(selection)) >> 8;
+            for foreground in [palette.fg, palette.muted, palette.link] {
+                assert!(theme::contrast(foreground, selected) >= 4.5);
+            }
+        }
+    }
+    theme::set_preference(old);
 }
