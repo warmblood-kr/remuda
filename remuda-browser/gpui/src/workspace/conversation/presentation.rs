@@ -1,7 +1,10 @@
-use super::{action_button, group, inbox, message_body::MessageBody, Conversation, LocalGui};
+use super::{
+    action_button, group, inbox, message_action_button, message_body::MessageBody, Conversation,
+    LocalGui,
+};
 use crate::document::browser::Browser;
 use crate::theme::theme;
-use gpui_kit::base::ScrollbarMode;
+use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
 use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, WeakEntity};
 
@@ -140,6 +143,7 @@ pub(super) fn thread_messages(
     disabled: bool,
     reader: Option<WeakEntity<Browser>>,
     can_reply: bool,
+    touch: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let timeline = &state.timeline;
@@ -236,25 +240,15 @@ pub(super) fn thread_messages(
                                             })
                                             .when(!outbound && !message.is_read, |bar| {
                                                 bar.child(
-                                                    action_button(
+                                                    message_action_button(
                                                         format!(
                                                             "conversation-open-{}",
                                                             message.message_id
                                                         ),
-                                                        "✓",
-                                                        false,
+                                                        IconName::Check,
+                                                        "Mark read",
+                                                        touch,
                                                     )
-                                                    .accessibility_label("Mark read")
-                                                    .tooltip(|_, cx| {
-                                                        cx.new(|_| {
-                                                            crate::widgets::FullName(
-                                                                "Mark read".into(),
-                                                            )
-                                                        })
-                                                        .into()
-                                                    })
-                                                    .bg(rgb(colors.bg))
-                                                    .text_color(rgb(colors.link))
                                                     .disabled(disabled)
                                                     .on_click(cx.listener(
                                                         move |gui, _, window, cx| {
@@ -281,6 +275,7 @@ pub(super) fn thread_messages(
                                                 }),
                                                 disabled,
                                                 state.unconfirmed,
+                                                touch,
                                                 cx,
                                             )),
                                     );

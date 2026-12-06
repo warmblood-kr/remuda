@@ -4,7 +4,7 @@ use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Context, ImageSource, RenderImage, SharedString,
     Task, WeakEntity, Window,
 };
-use gpui_kit::base::{SelectableText, TextView};
+use gpui_kit::base::{SelectableText, TextView, TextViewStyle};
 use remuda::document::web::{conversation_html, MarkdownHtml};
 use remuda::terminal::links::Target;
 use std::{
@@ -112,6 +112,7 @@ impl RenderOnce for MessageBody {
                     preview.html.clone(),
                     preview.images.clone(),
                     self.reader.clone(),
+                    cx,
                 ))
         } else {
             crate::widgets::selectable_text_region(content)
@@ -134,9 +135,13 @@ fn rich_text(
     markup: SharedString,
     images: InlineImages,
     reader: Option<WeakEntity<Browser>>,
+    cx: &App,
 ) -> TextView {
     let has_reader = reader.is_some();
+    let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
+        .with_link(rgb(theme().link).into());
     TextView::html(key, markup)
+        .style(style)
         .link(move |link, _| match Target::parse(link.url.as_ref()) {
             Some(Target::Drive(_)) if has_reader => Some(link.clone()),
             Some(Target::Web(_)) => Some(link.clone()),
@@ -179,7 +184,7 @@ fn drive_link_buttons(
                 false,
             )
             .accessibility_label(format!("Open {name}"))
-            .text_color(rgb(theme().fg))
+            .text_color(rgb(theme().link))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open_drive(&reader, &uri, window, cx);
@@ -198,8 +203,10 @@ fn open_drive(reader: &WeakEntity<Browser>, uri: &str, window: &mut Window, cx: 
 
 #[cfg(test)]
 #[gpui::test]
-fn plain_web_url_opens_from_the_message_body(cx: &mut gpui::TestAppContext) {
-    struct TestView;
+fn conversation_links_use_the_theme_color_and_web_urls_open(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{self, Preference};
+
+    struct TestView(gpui::Entity<Browser>);
     impl Render for TestView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -207,13 +214,31 @@ fn plain_web_url_opens_from_the_message_body(cx: &mut gpui::TestAppContext) {
                 .child(gpui_kit::base::TextSelectionLayer)
                 .child(MessageBody {
                     key: "web-link".into(),
-                    text: "https://example.org/guide".into(),
-                    reader: None,
+                    text: "https://example.org/guide\n\n[Drive](remuda:///guide.md)".into(),
+                    reader: Some(self.0.downgrade()),
                 })
         }
     }
     cx.update(crate::widgets::init_kit);
-    let (_, cx) = cx.add_window_view(|_, _| TestView);
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let focus = cx.focus_handle();
+        TestView(cx.new(|cx| Browser::local(None, focus, cx)))
+    });
+    let preference = theme::preference();
+    for choice in [Preference::Dark, Preference::Light] {
+        theme::set_preference(choice);
+        let link_color: gpui::Hsla = rgb(theme().link).into();
+        let underlines = cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            window.painted_underlines()
+        });
+        assert_eq!(underlines.len(), 2);
+        assert!(underlines
+            .iter()
+            .all(|underline| underline.color == link_color.opacity(0.4)));
+    }
+    theme::set_preference(preference);
     let bounds = cx.debug_bounds("conversation-markdown-body").unwrap();
     let position = gpui::point(bounds.left() + px(10.), bounds.top() + px(10.));
     cx.simulate_click(position, gpui::Modifiers::none());

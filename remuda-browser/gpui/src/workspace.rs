@@ -64,6 +64,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUp,
         Mic,
         Square,
+        Check,
         ChevronDown,
         ChevronRight,
         CircleAlert,
