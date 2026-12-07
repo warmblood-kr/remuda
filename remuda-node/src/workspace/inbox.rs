@@ -457,6 +457,10 @@ impl InboxSource {
     pub fn destination(&self) -> &str {
         &self.destination
     }
+
+    pub fn default_mailbox(&self) -> Option<&str> {
+        self.default_home.as_deref()
+    }
 }
 
 pub struct ConversationSources {
@@ -862,8 +866,10 @@ impl Request {
             None => self.archive_operation(),
         }?;
         // The group composer expresses addresses relative to the default
-        // mailbox. Forward reads the original message at its pinned source.
-        if let InboxOp::Forward { recipients, .. } = &mut operation {
+        // mailbox. A pinned submission can use another mailbox.
+        if let InboxOp::Forward { recipients, .. } | InboxOp::SendMany { recipients, .. } =
+            &mut operation
+        {
             for recipient in recipients {
                 let absolute = recipient
                     .node

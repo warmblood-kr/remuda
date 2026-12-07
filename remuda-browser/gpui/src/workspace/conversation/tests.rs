@@ -2627,6 +2627,166 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn new_topic_reuses_the_scoped_root_without_consuming_the_reply_draft(cx: &mut TestAppContext) {
+    type Writes = Arc<Mutex<Vec<(String, InboxOp)>>>;
+    struct TopicInbox(Writes);
+    impl Inbox for TopicInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("the topic needs an authenticated mailbox")
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("home".into()),
+                destinations: vec!["origin".into()],
+                ..Default::default()
+            })
+        }
+
+        fn supports_attachments(&self) -> bool {
+            true
+        }
+
+        fn store_attachment(&self, _: &str, _: &[u8]) -> Result<String, String> {
+            Ok("remuda:///conversation-attachments/hash/retained.png".into())
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            request: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            let sender = json!({"alias": "butler", "kind": "session", "host": "local",
+                "session": "butler", "instance_id": "origin-butler"});
+            let peer = json!({"alias": "butler", "kind": "session", "host": "cluster:peer",
+                "session": "butler", "instance_id": "peer-butler"});
+            let operator = json!({"alias": "operator", "kind": "operator", "host": "local"});
+            let root = json!({"message_id": "original", "thread_id": "original", "from": sender,
+                "subject": "Original topic", "created_at": "2026-12-07T00:00:01Z", "text": "root",
+                "is_read": true, "recipients": [{"role": "to", "address": operator},
+                {"role": "cc", "address": peer}]});
+            let narrow = json!({"message_id": "narrow", "thread_id": "original", "from": operator,
+                "in_reply_to": "original", "subject": "Original topic", "created_at": "2026-12-07T00:00:02Z",
+                "text": "private", "is_read": true, "recipients": [{"role": "to", "address": sender}]});
+            let body = match request {
+                InboxOp::History { .. } if target == "home" => json!({"messages": []}),
+                InboxOp::History {
+                    thread_id: None, ..
+                } if self.0.lock().unwrap().len() == 2 => {
+                    let next = json!({"message_id": "new-topic", "thread_id": "new-topic", "from": operator,
+                        "subject": "second", "created_at": "2026-12-07T00:00:03Z",
+                        "text": "separate discussion", "is_read": true});
+                    json!({"messages": [next], "newest_seq": 3})
+                }
+                InboxOp::History {
+                    after_seq: Some(_), ..
+                } => json!({"messages": []}),
+                InboxOp::History {
+                    thread_id: None, ..
+                } => json!({"messages": [narrow],
+                    "topics": [{"thread_id": "original", "root": root, "reply_count": 1}], "newest_seq": 2}),
+                InboxOp::History { .. } => json!({"messages": [narrow], "newest_seq": 2}),
+                InboxOp::SendMany { .. } => {
+                    assert_eq!(target, "origin");
+                    let mut writes = self.0.lock().unwrap();
+                    writes.push((request_id.unwrap().into(), request));
+                    if writes.len() == 1 {
+                        return Ok(Response::Uncertain);
+                    }
+                    json!({"message_id": "new-topic"})
+                }
+                _ => panic!("unexpected group topic request: {request:?}"),
+            };
+            Ok(Response::Value(body.to_string()))
+        }
+    }
+
+    let writes = Writes::default();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(TopicInbox(writes.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-origin-original");
+    click(cx, "overview-thread-origin-original");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    set_draft(&view, cx, "keep this reply");
+    view.update_in(cx, |gui, window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            b"\x89PNG\r\n\x1a\nfixture".to_vec(),
+        )));
+        assert!(gui.paste_conversation_image(window, cx));
+    });
+    wait_for(&view, cx, |gui| state(gui).attachments.len() == 1);
+
+    let open_topic = |cx: &mut VisualTestContext| {
+        click(cx, "conversation-more");
+        wait_for_layout(&view, cx, "conversation-new-topic");
+        click(cx, "conversation-new-topic");
+        wait_for_layout(&view, cx, "conversation-subject");
+    };
+    let verify_original_draft = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |gui, app| {
+            let original = state(gui);
+            assert_eq!(original.timeline.thread_id.as_deref(), Some("original"));
+            assert_eq!(
+                original.editor.read(app).value().as_ref(),
+                "keep this reply"
+            );
+            assert_eq!(original.attachments.len(), 1);
+            assert!(original.timeline.reveal_sent.is_none() && !original.unconfirmed);
+            assert!(original.group.is_none());
+        });
+    };
+    open_topic(cx);
+    assert!(view.read_with(cx, |gui, app| {
+        state(gui).editor.read(app).value().is_empty() && state(gui).attachments.is_empty()
+    }));
+    click(cx, "conversation-cancel-group");
+    verify_original_draft(cx);
+
+    open_topic(cx);
+    set_draft(&view, cx, "separate discussion");
+    click(cx, "conversation-send");
+    assert!(!view.read_with(cx, |gui, _| gui.conversation.mail_pending));
+    click(cx, "conversation-subject");
+    cx.simulate_keystrokes("s e c o n d");
+    click(cx, "conversation-send");
+    wait_for_layout(&view, cx, "conversation-retry-send");
+    view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
+    verify_original_draft(cx);
+    open_topic(cx);
+    click(cx, "conversation-retry-send");
+    wait_for_layout(&view, cx, "conversation-topic-done");
+    click(cx, "conversation-topic-done");
+    verify_original_draft(cx);
+    click(cx, "conversation-back-from-thread");
+    wait_for_layout(&view, cx, "overview-thread-origin-new-topic");
+    wait_for_layout(&view, cx, "overview-thread-origin-original");
+
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0], writes[1]);
+    assert_eq!(
+        serde_json::to_value(&writes[0].1).unwrap(),
+        json!({"kind": "send_many",
+            "recipients": [
+                {"session": "butler", "instance_id": "origin-butler", "role": "to"},
+                {"session": "butler", "instance_id": "peer-butler", "node": "peer", "role": "cc"},
+            ],
+            "text": "separate discussion", "subject": "second"})
+    );
+}
+
+#[gpui::test]
 fn session_history_includes_threads_stored_in_the_operator_default_mailbox(
     cx: &mut TestAppContext,
 ) {
