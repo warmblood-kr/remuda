@@ -119,9 +119,10 @@ impl RenderOnce for MessageBody {
                 .child(SelectableText::new(key, self.text))
         };
         let links = drive_links.into_iter().filter(|uri| {
-            !preview
-                .html
-                .contains(&format!("href=\"{}\"", uri.replace('&', "&amp;")))
+            let escaped = uri.replace('&', "&amp;");
+            !preview.html.contains(&format!("href=\"{escaped}\""))
+                || (!preview.images.contains_key(uri)
+                    && preview.html.contains(&format!("src=\"{escaped}\"")))
         });
         content.when_some(self.reader, |body, reader| {
             body.child(drive_link_buttons(links, reader))

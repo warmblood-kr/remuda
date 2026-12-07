@@ -510,6 +510,42 @@ impl ConversationSources {
         Ok((sources, default_home.map(str::to_owned)))
     }
 
+    /// A session's history can include messages saved under a prior gateway.
+    /// Keep the writing route first, and query other authorized mailboxes
+    /// with the same exact session filter.
+    pub fn discover_session_history(
+        inbox: &dyn Inbox,
+        selection: &Selection,
+    ) -> io::Result<(Option<Self>, Option<String>)> {
+        let routes = inbox.routes_for(selection)?;
+        let default_home = inbox.default_mailbox(&routes);
+        let mut sources = Self::for_selection(&routes, selection, default_home);
+        if let Some(sources) = &mut sources {
+            let counterpart = selection.peer.as_deref().or(routes.local_home.as_deref());
+            for destination in default_home
+                .into_iter()
+                .chain(routes.destinations.iter().map(String::as_str))
+            {
+                if destination.is_empty()
+                    || sources
+                        .all
+                        .iter()
+                        .any(|source| source.destination == destination)
+                {
+                    continue;
+                }
+                sources.all.push(InboxSource {
+                    destination: destination.to_owned(),
+                    remote_node: counterpart
+                        .filter(|node| *node != destination)
+                        .map(str::to_owned),
+                    default_home: default_home.map(str::to_owned),
+                });
+            }
+        }
+        Ok((sources, default_home.map(str::to_owned)))
+    }
+
     fn for_selection(
         routes: &InboxRoutes,
         selection: &Selection,

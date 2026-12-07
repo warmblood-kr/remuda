@@ -38,15 +38,16 @@ impl AndroidDocumentHost for WebViews {
         let opened = with_activity(|env, host| {
             let url = env.new_string(document.url())?;
             let policy = env.new_string(document.content_policy())?;
+            let interactions = env.new_string(document.interaction_script())?;
             env.call_method(
                 host,
                 jni_str!("openDocument"),
-                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Z)V"),
+                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
                 &[
                     JValue::Long(id),
                     JValue::Object(&url),
                     JValue::Object(&policy),
-                    JValue::Bool(document.script_enabled()),
+                    JValue::Object(&interactions),
                 ],
             )?;
             Ok(())

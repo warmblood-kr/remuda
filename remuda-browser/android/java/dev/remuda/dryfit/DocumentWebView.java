@@ -22,7 +22,7 @@ final class DocumentWebView extends WebView {
     private final Map<String, String> headers = new HashMap<>();
     private boolean failed;
 
-    DocumentWebView(Activity activity, long id, String page, String policy, boolean script) {
+    DocumentWebView(Activity activity, long id, String page, String policy, String interactions) {
         super(activity);
         this.id = id;
         this.page = page;
@@ -34,7 +34,9 @@ final class DocumentWebView extends WebView {
         setBackgroundColor(Color.TRANSPARENT);
         getSettings().setAllowFileAccess(false);
         getSettings().setAllowContentAccess(false);
-        getSettings().setJavaScriptEnabled(script);
+        // The response CSP governs document scripts. The viewer injects its own
+        // interactions even for script-free Markdown.
+        getSettings().setJavaScriptEnabled(true);
         getSettings().setDomStorageEnabled(false);
         getSettings().setJavaScriptCanOpenWindowsAutomatically(false);
         getSettings().setBuiltInZoomControls(true);
@@ -60,7 +62,10 @@ final class DocumentWebView extends WebView {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (!failed && page.equals(url)) nativeLoaded(id, url);
+                if (!failed && page.equals(url)) {
+                    view.evaluateJavascript(interactions, null);
+                    nativeLoaded(id, url);
+                }
             }
         });
     }

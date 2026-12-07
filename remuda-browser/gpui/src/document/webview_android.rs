@@ -32,8 +32,8 @@ impl AndroidDocument {
         self.origin.policy(self.page.script)
     }
 
-    pub fn script_enabled(&self) -> bool {
-        self.page.script
+    pub fn interaction_script(&self) -> String {
+        super::preview_protocol::interaction_script("null", !self.page.is_image())
     }
 
     pub fn resource(&self, url: &str) -> Option<(&'static str, Vec<u8>)> {
