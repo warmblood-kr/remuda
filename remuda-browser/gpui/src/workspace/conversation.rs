@@ -115,6 +115,28 @@ struct ReadFailure {
     retry: ConversationRequest,
 }
 
+const PREPARATION_RETRY_INTERVAL: Duration = Duration::from_millis(600);
+const PREPARATION_RETRY_WINDOW: Duration = Duration::from_secs(10);
+const PREPARATION_EXPIRED: &str = "Thread preparation is taking longer than expected. Draft kept.";
+
+struct PreparingSend {
+    request: ScopedRequest,
+    retry_at: Option<Instant>,
+    deadline: Instant,
+}
+
+fn is_thread_preparation(error: &inbox::Failure) -> bool {
+    let reason = error.message.lines().next().unwrap_or_default();
+    !error.uncertain
+        && reason.strip_prefix("runtime error: ").unwrap_or(reason)
+            == "thread participation is being prepared; try again shortly"
+}
+
+fn preparation_retry_at(now: Instant, deadline: Instant) -> Option<Instant> {
+    let retry_at = now + PREPARATION_RETRY_INTERVAL;
+    (retry_at < deadline).then_some(retry_at)
+}
+
 struct Conversation {
     editor: Entity<TextareaState>,
     timeline: Timeline,
@@ -126,6 +148,7 @@ struct Conversation {
     notice: Option<String>,
     unconfirmed: bool,
     pending_write: Option<ScopedRequest>,
+    preparing_send: Option<PreparingSend>,
     attachments: Vec<attachments::Attachment>,
     attachment_pending: bool,
 }
@@ -615,7 +638,13 @@ impl WorkspaceConversation {
                     owner == ConversationOwner::List(ThreadOrigin::Overview);
                 state
             });
-            let roster = (!self.mail_pending)
+            let (prepared, expired) = if self.mail_pending {
+                (None, false)
+            } else {
+                state.poll_preparing_send(Instant::now())
+            };
+            changed |= expired;
+            let roster = (!self.mail_pending && state.preparing_send.is_none())
                 .then(|| roster::refresh_request(state))
                 .flatten();
             let history = state.timeline.poll();
@@ -623,7 +652,7 @@ impl WorkspaceConversation {
                 ThreadOrigin::Session(selection) => Some(selection),
                 ThreadOrigin::Archive | ThreadOrigin::Overview => None,
             };
-            if let Some(request) = roster {
+            if let Some(request) = prepared.or(roster) {
                 self.dispatch(
                     owner.clone(),
                     selection,
@@ -682,9 +711,26 @@ impl Conversation {
             notice: None,
             unconfirmed: false,
             pending_write: None,
+            preparing_send: None,
             attachments: Vec::new(),
             attachment_pending: false,
         }
+    }
+
+    fn poll_preparing_send(&mut self, now: Instant) -> (Option<ScopedRequest>, bool) {
+        let Some(preparing) = self.preparing_send.as_mut() else {
+            return (None, false);
+        };
+        if now >= preparing.deadline {
+            self.preparing_send = None;
+            self.notice = Some(PREPARATION_EXPIRED.into());
+            return (None, true);
+        }
+        if preparing.retry_at.is_some_and(|due| now >= due) {
+            preparing.retry_at = None;
+            return (Some(preparing.request.clone()), false);
+        }
+        (None, false)
     }
 
     fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) -> bool {
@@ -757,9 +803,36 @@ impl Conversation {
                 return changed;
             }
         };
+        if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+            let preparing = self.preparing_send.take();
+            if let (Err(error), Some(scoped)) = (&result, scoped.as_ref()) {
+                if !self.unconfirmed && is_thread_preparation(error) {
+                    let deadline = preparing.map_or(
+                        response.started_at + PREPARATION_RETRY_WINDOW,
+                        |preparing| preparing.deadline,
+                    );
+                    if let Some(retry_at) = preparation_retry_at(Instant::now(), deadline) {
+                        self.preparing_send = Some(PreparingSend {
+                            request: scoped.clone(),
+                            retry_at: Some(retry_at),
+                            deadline,
+                        });
+                        self.notice = Some("Preparing thread participants…".into());
+                    } else {
+                        self.notice = Some(PREPARATION_EXPIRED.into());
+                    }
+                    return true;
+                }
+            }
+        }
         match result {
             Ok(inbox::Reply::Page(_)) => return false,
             Ok(inbox::Reply::ThreadRoster(roster)) => {
+                if request.is_write() {
+                    self.pending_write = None;
+                    self.unconfirmed = false;
+                    self.notice = None;
+                }
                 self.roster.accept(roster);
             }
             Ok(inbox::Reply::Opened(message)) => {
@@ -796,6 +869,9 @@ impl Conversation {
                 }
                 self.reply_to = None;
                 self.group = None;
+                if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+                    self.roster.refresh = true;
+                }
                 self.notice = Some(if queued {
                     "Message queued for delivery".into()
                 } else {
@@ -814,12 +890,19 @@ impl Conversation {
                 self.roster.fail(error);
             }
             Err(error) if request.is_write() => {
-                if !self.unconfirmed {
+                let rejected_removal =
+                    matches!(request, Request::Group(InboxOp::ThreadRemove { .. }))
+                        && !error.uncertain;
+                if !self.unconfirmed || rejected_removal {
                     self.notice = Some(error.message);
                 }
                 self.unconfirmed |= error.uncertain;
                 if error.uncertain {
                     self.pending_write = scoped;
+                } else if rejected_removal {
+                    self.pending_write = None;
+                    self.unconfirmed = false;
+                    self.roster.refresh = true;
                 }
             }
             Err(error) => {
@@ -1477,6 +1560,12 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) {
         if request.is_write() {
+            if self
+                .conversation_state()
+                .is_some_and(|state| state.preparing_send.is_some())
+            {
+                return;
+            }
             if let Some(state) = self
                 .conversation_state_mut()
                 .filter(|state| !state.unconfirmed)
@@ -1643,6 +1732,7 @@ impl LocalGui {
         let text =
             attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
+            || state.preparing_send.is_some()
             || state.attachment_pending
             || (new_topic && state.group.is_none())
             || (state.timeline.thread_id.is_some()
@@ -1806,7 +1896,8 @@ impl LocalGui {
             Some(ThreadOrigin::Session(selection)) => Some(selection.name.as_str()),
             _ => None,
         };
-        let busy = self.conversation.mail_pending;
+        let busy = self.conversation.mail_pending
+            || state.is_some_and(|state| state.preparing_send.is_some());
         let loading_history = !new_topic && self.conversation.history_pending;
         let current = archive
             || overview
@@ -2071,7 +2162,9 @@ impl LocalGui {
             target
                 .as_ref()
                 .map(|(_, target)| format!("To · {}", target.name))
-        } else if !overview && group.is_some_and(|group| !group.is_new_topic()) {
+        } else if !overview
+            && group.is_some_and(|group| !group.is_new_topic() && !group.manages_recipients())
+        {
             Some(format!("To · {title}"))
         } else {
             None
