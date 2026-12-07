@@ -1,5 +1,6 @@
 //! Workspace inbox operations shared by views and transports.
 
+use super::schedule::ScheduleOp;
 use serde::{Deserialize, Serialize};
 
 /// Maximum body or preview bytes the native Codex inbox helper accepts.
@@ -78,6 +79,22 @@ pub enum InboxOp {
         message_id: String,
         text: String,
     },
+    ThreadRoster {
+        message_id: String,
+    },
+    ThreadSend {
+        message_id: String,
+        text: String,
+        recipients: Vec<GroupRecipient>,
+    },
+    ThreadRemove {
+        message_id: String,
+        recipient: GroupRecipient,
+        revision: u64,
+    },
+    ScheduledMail {
+        operation: ScheduleOp,
+    },
     Forward {
         message_id: String,
         recipients: Vec<GroupRecipient>,
@@ -103,12 +120,35 @@ pub enum RecipientRole {
     Cc,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ThreadRoster {
+    pub revision: u64,
+    pub can_manage: bool,
+    pub members: Vec<ThreadMember>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ThreadMember {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub pending: bool,
+}
+
 impl InboxOp {
     pub fn is_write(&self) -> bool {
-        !matches!(
-            self,
-            Self::List { .. } | Self::Archive { .. } | Self::History { .. } | Self::Open { .. }
-        )
+        match self {
+            Self::List { .. }
+            | Self::Archive { .. }
+            | Self::History { .. }
+            | Self::Open { .. }
+            | Self::ThreadRoster { .. } => false,
+            Self::ScheduledMail { operation } => operation.is_write(),
+            _ => true,
+        }
     }
 }
 
@@ -124,6 +164,10 @@ impl std::fmt::Debug for InboxOp {
             Self::Reply { .. } => "InboxOp::Reply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
+            Self::ThreadRoster { .. } => "InboxOp::ThreadRoster",
+            Self::ThreadSend { .. } => "InboxOp::ThreadSend",
+            Self::ThreadRemove { .. } => "InboxOp::ThreadRemove",
+            Self::ScheduledMail { .. } => "InboxOp::ScheduledMail",
             Self::Forward { .. } => "InboxOp::Forward",
         })
     }

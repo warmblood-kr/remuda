@@ -3,7 +3,7 @@
 use crate::{cluster::operator::pairing::PairedConnection, connection};
 use remuda_core::{
     protocol::{Request as DaemonRequest, Response},
-    workspace::inbox::InboxOp,
+    workspace::{inbox::InboxOp, schedule::ScheduleOp},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,7 +13,9 @@ use std::{
 };
 
 pub use remuda_core::workspace::catalog::Selection;
-pub use remuda_core::workspace::inbox::{GroupRecipient, InboxRoutes, RecipientRole};
+pub use remuda_core::workspace::inbox::{
+    GroupRecipient, InboxRoutes, RecipientRole, ThreadMember, ThreadRoster,
+};
 
 pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
@@ -198,10 +200,12 @@ impl Inbox for PairedInbox {
     }
 
     fn request(&self, command: InboxOp) -> io::Result<Response> {
-        let request_id = if command.is_write() {
-            Some(PairedConnection::new_inbox_request_id()?)
-        } else {
-            None
+        let request_id = match &command {
+            InboxOp::ScheduledMail {
+                operation: ScheduleOp::Create { creation_id, .. },
+            } => Some(creation_id.clone()),
+            _ if command.is_write() => Some(PairedConnection::new_inbox_request_id()?),
+            _ => None,
         };
         self.0
             .inbox_request(self.0.inbox_home(), &command, request_id.as_deref())
@@ -320,6 +324,8 @@ pub struct Page {
 pub struct TopicSummary {
     pub thread_id: String,
     pub root: Option<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_visible: Option<Message>,
     pub reply_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply_at: Option<String>,
@@ -441,6 +447,7 @@ pub enum Reply {
     Page(Page),
     Opened(Box<Message>),
     Sent { message_id: String, queued: bool },
+    ThreadRoster(ThreadRoster),
 }
 
 /// A single authorized Inbox endpoint and its view of the selected counterpart.
@@ -454,6 +461,10 @@ pub struct InboxSource {
 impl InboxSource {
     pub fn destination(&self) -> &str {
         &self.destination
+    }
+
+    pub fn default_mailbox(&self) -> Option<&str> {
+        self.default_home.as_deref()
     }
 }
 
@@ -678,9 +689,11 @@ impl Request {
     pub fn sent_text(&self) -> Option<&str> {
         match self {
             Self::Send { text, .. }
-            | Self::Group(InboxOp::SendMany { text, .. } | InboxOp::ReplyAll { text, .. }) => {
-                Some(text)
-            }
+            | Self::Group(
+                InboxOp::SendMany { text, .. }
+                | InboxOp::ReplyAll { text, .. }
+                | InboxOp::ThreadSend { text, .. },
+            ) => Some(text),
             Self::Group(InboxOp::Forward { text, .. }) => Some(text.as_deref().unwrap_or("")),
             _ => None,
         }
@@ -860,15 +873,20 @@ impl Request {
             None => self.archive_operation(),
         }?;
         // The group composer expresses addresses relative to the default
-        // mailbox. Forward reads the original message at its pinned source.
-        if let InboxOp::Forward { recipients, .. } = &mut operation {
-            for recipient in recipients {
-                let absolute = recipient
-                    .node
-                    .take()
-                    .or_else(|| source.default_home.clone());
-                recipient.node = absolute.filter(|node| node != &source.destination);
-            }
+        // mailbox. A pinned submission can use another mailbox.
+        let recipients = match &mut operation {
+            InboxOp::Forward { recipients, .. }
+            | InboxOp::SendMany { recipients, .. }
+            | InboxOp::ThreadSend { recipients, .. } => recipients.as_mut_slice(),
+            InboxOp::ThreadRemove { recipient, .. } => std::slice::from_mut(recipient),
+            _ => &mut [],
+        };
+        for recipient in recipients {
+            let absolute = recipient
+                .node
+                .take()
+                .or_else(|| source.default_home.clone());
+            recipient.node = absolute.filter(|node| node != &source.destination);
         }
         Ok(operation)
     }
@@ -893,13 +911,13 @@ impl Request {
                 }
                 for topic in &mut page.topics {
                     topic.source = Some(source.clone());
-                    if let Some(root) = &mut topic.root {
-                        root.source = Some(source.clone());
+                    for message in topic.root.iter_mut().chain(&mut topic.first_visible) {
+                        message.source = Some(source.clone());
                     }
                 }
             }
             Reply::Opened(message) => message.source = Some(source.clone()),
-            Reply::Sent { .. } => {}
+            Reply::Sent { .. } | Reply::ThreadRoster(_) => {}
         }
         Ok(reply)
     }
@@ -942,6 +960,9 @@ impl Request {
                 .ok()
                 .filter(|message| &message.message_id == id)
                 .map(Reply::Opened),
+            Self::Group(InboxOp::ThreadRoster { .. } | InboxOp::ThreadRemove { .. }) => {
+                serde_json::from_str(json).ok().map(Reply::ThreadRoster)
+            }
             Self::Send { .. } | Self::Group(_) => serde_json::from_str::<Sent>(json)
                 .ok()
                 .filter(|receipt| !receipt.message_id.is_empty())
@@ -959,6 +980,58 @@ mod tests {
     use std::sync::Mutex;
 
     struct RoutedFixture(InboxRoutes);
+
+    #[test]
+    fn scoped_thread_membership_preserves_destination_and_decodes_roster() {
+        let source = InboxSource {
+            destination: "writer".into(),
+            remote_node: None,
+            default_home: Some("home".into()),
+        };
+        let recipient = GroupRecipient {
+            session: "agent".into(),
+            instance_id: "current".into(),
+            node: None,
+            role: RecipientRole::Cc,
+        };
+        let send = Request::Group(InboxOp::ThreadSend {
+            message_id: "root".into(),
+            text: "copy".into(),
+            recipients: vec![recipient.clone()],
+        });
+        let InboxOp::ThreadSend { recipients, .. } = send
+            .operation_at(&source, None)
+            .unwrap_or_else(|_| panic!("invalid scoped send"))
+        else {
+            panic!("lost thread send");
+        };
+        assert_eq!(recipients[0].node.as_deref(), Some("home"));
+        assert_eq!(recipients[0].role, RecipientRole::Cc);
+
+        let remove = Request::Group(InboxOp::ThreadRemove {
+            message_id: "root".into(),
+            revision: 2,
+            recipient: GroupRecipient {
+                node: Some("writer".into()),
+                role: RecipientRole::To,
+                ..recipient
+            },
+        });
+        let InboxOp::ThreadRemove { recipient, .. } = remove
+            .operation_at(&source, None)
+            .unwrap_or_else(|_| panic!("invalid scoped removal"))
+        else {
+            panic!("lost thread removal");
+        };
+        assert!(recipient.node.is_none());
+        let Some(Reply::ThreadRoster(roster)) =
+            remove.decode(r#"{"revision":3,"can_manage":true,"members":[]}"#)
+        else {
+            panic!("incompatible roster response");
+        };
+        assert_eq!(roster.revision, 3);
+        assert!(remove.sent_text().is_none());
+    }
 
     impl Inbox for RoutedFixture {
         fn supports(&self, _: &Selection) -> bool {
@@ -1041,6 +1114,7 @@ mod tests {
             thread_id: same_row.thread_id.clone(),
             source: same_row.source.clone(),
             root: None,
+            first_visible: None,
             reply_count: 0,
             last_reply_at: None,
             unread_count: None,

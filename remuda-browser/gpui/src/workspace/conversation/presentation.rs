@@ -1,12 +1,15 @@
 use super::{
-    action_button, group, inbox, message_action_button, message_body::MessageBody, Conversation,
-    LocalGui, ThreadKey,
+    action_button, group, inbox, message_action_button, message_body::MessageBody,
+    timestamp::LocalTimestamp, Conversation, LocalGui, ThreadKey,
 };
 use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, Div, FontWeight, WeakEntity};
+use gpui::{
+    div, prelude::*, px, relative, rgb, Context, Div, FontWeight, SharedString, Stateful,
+    WeakEntity,
+};
 
 pub(super) const CONVERSATION_MAX_WIDTH: f32 = 912.;
 const MESSAGE_MAX_WIDTH: f32 = 812.;
@@ -105,23 +108,14 @@ fn initials(alias: &str) -> String {
     }
 }
 
-pub(super) fn time(message: &inbox::Message) -> &str {
-    message
-        .created_at
-        .split_once(['T', ' '])
-        .and_then(|(_, time)| time.get(..5))
-        .filter(|time| time.as_bytes()[2] == b':')
-        .unwrap_or("")
-}
-
-pub(super) fn meta_label(id: &str, label: String, shown: &str) -> impl IntoElement {
+pub(super) fn meta_label(id: &str, label: String, shown: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(format!("message-time-{id}"))
         .aria_label(label.clone())
         .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(label.clone())).into())
         .text_xs()
         .text_color(rgb(theme().muted))
-        .child(shown.to_owned())
+        .child(shown.into())
 }
 
 pub(super) fn unread_dot(id: String, label: String) -> impl IntoElement {
@@ -155,19 +149,12 @@ fn mine(message: &inbox::Message) -> bool {
     message.from.kind.as_deref() == Some("operator")
 }
 
-pub(super) fn compact_timestamp(timestamp: &str) -> String {
-    match timestamp.split_once(['T', ' ']) {
-        Some((date, time)) if time.get(..5).is_some() => format!("{date} {}", &time[..5]),
-        _ => timestamp.to_owned(),
-    }
-}
-
 fn message_byline(
     message: &inbox::Message,
     unread: usize,
     layout: MessageLayout,
 ) -> impl IntoElement {
-    let timestamp = compact_timestamp(&message.created_at);
+    let timestamp = LocalTimestamp::new(&message.created_at);
     div()
         .flex()
         .flex_wrap()
@@ -179,8 +166,8 @@ fn message_byline(
         .child(author(message))
         .child(meta_label(
             &message.message_id,
-            message.created_at.clone(),
-            &timestamp,
+            timestamp.full(),
+            timestamp.compact(),
         ))
         .when(unread > 0, |line| {
             line.child(unread_dot(
@@ -386,12 +373,19 @@ pub(super) fn thread_messages(
 
 pub(super) struct Topic<'a> {
     pub(super) id: &'a str,
-    pub(super) root: Option<&'a inbox::Message>,
+    root: Option<&'a inbox::Message>,
+    first_visible: Option<&'a inbox::Message>,
     pub(super) latest: &'a inbox::Message,
     pub(super) unread: usize,
     pub(super) reply_count: usize,
     pub(super) last_reply_at: Option<&'a str>,
     last_index: usize,
+}
+
+impl<'a> Topic<'a> {
+    pub(super) fn preview(&self) -> Option<&'a inbox::Message> {
+        self.root.or(self.first_visible)
+    }
 }
 
 pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
@@ -420,6 +414,7 @@ pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
             topics.push(Topic {
                 id: &message.thread_id,
                 root,
+                first_visible: None,
                 latest: message,
                 unread,
                 reply_count: reply,
@@ -439,6 +434,9 @@ pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
                 .as_ref()
                 .filter(|root| root.message_id == topic.id && root.same_thread(topic.latest))
                 .or(topic.root);
+            topic.first_visible = summary.first_visible.as_ref().filter(|message| {
+                message.receipt_of.is_none() && message.same_thread(topic.latest)
+            });
             topic.unread = summary.unread_count.unwrap_or(topic.unread);
             topic.reply_count = summary.reply_count;
             topic.last_reply_at = summary.last_reply_at.as_deref().or(topic.last_reply_at);
@@ -519,7 +517,7 @@ pub(super) fn topic_list(
                         let open_thread = thread.clone();
                         let open_source = source.clone();
                         let block = message_block()
-                            .when_some(topic.root, |block, message| {
+                            .when_some(topic.preview(), |block, message| {
                                 block
                                     .child(message_byline(message, topic.unread, layout))
                                     .child(MessageBody {
@@ -528,7 +526,7 @@ pub(super) fn topic_list(
                                         reader: reader.clone(),
                                     })
                             })
-                            .when(topic.root.is_none(), |block| {
+                            .when(topic.preview().is_none(), |block| {
                                 block.child(
                                     div()
                                         .text_sm()
@@ -562,19 +560,19 @@ pub(super) fn topic_list(
                                             })),
                                     )
                                     .when_some(topic.last_reply_at, |footer, timestamp| {
-                                        let label =
-                                            format!("Last reply {}", compact_timestamp(timestamp));
+                                        let timestamp = LocalTimestamp::new(timestamp);
                                         footer.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(colors.muted))
-                                                .debug_selector(|| "conversation-last-reply".into())
-                                                .child(label),
+                                            meta_label(
+                                                &format!("{element}-last-reply"),
+                                                format!("Last reply {}", timestamp.full()),
+                                                format!("Last reply {}", timestamp.compact()),
+                                            )
+                                            .debug_selector(|| "conversation-last-reply".into()),
                                         )
                                     }),
                             );
                         layout
-                            .row(topic.root, block)
+                            .row(topic.preview(), block)
                             .id(element)
                             .debug_selector(move || selector.clone())
                             .when(!disabled, |row| {

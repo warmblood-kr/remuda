@@ -491,7 +491,7 @@ pub(crate) fn bind_with_security(
                 .unwrap_or_else(|error| Response::error(error.to_string()));
             return serde_json::to_vec(&response).map_err(io::Error::other);
         }
-        for channel in [peer_inbox::PEER, peer_inbox::GROUP] {
+        for channel in peer_inbox::CHANNELS {
             if let Some(delivery) = payload.strip_prefix(channel) {
                 return peer_inbox::receive(
                     inboxes.peer_receiver.as_ref(),
@@ -2673,9 +2673,10 @@ fn handle_admitted_request(
     // remote-control front must refuse. Decode and authorize them here,
     // after the member check above, instead of using that front's combined
     // decode-and-authorize boundary.
-    let inbox_delivery = [inbox::RELAY, peer_inbox::PEER, peer_inbox::GROUP]
-        .iter()
-        .any(|prefix| opened.payload.starts_with(prefix));
+    let inbox_delivery = opened.payload.starts_with(inbox::RELAY)
+        || peer_inbox::CHANNELS
+            .iter()
+            .any(|prefix| opened.payload.starts_with(prefix));
     let request = if inbox_delivery {
         // Inbox frames stay on the authenticated listener and use its member limits.
         None

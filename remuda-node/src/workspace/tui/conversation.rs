@@ -192,6 +192,7 @@ impl Conversation {
                 }
                 .into();
             }
+            Ok(Reply::ThreadRoster(_)) => {}
             Err(failure) => {
                 self.unconfirmed |= failure.uncertain;
                 self.notice = failure.message;

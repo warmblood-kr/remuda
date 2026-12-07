@@ -1,12 +1,17 @@
 function remudaImagePan(image, viewport, fitHeight) {
     let zoom = 1;
     let pan;
+    function updateCursor() {
+        const cursor = pan ? 'grabbing' : zoom > 1 ? 'grab' : 'auto';
+        viewport.style.cursor = cursor;
+        image.style.cursor = cursor;
+    }
     function fit() {
         if (!image.naturalWidth) return;
         let scale = Math.min(1, viewport.clientWidth / image.naturalWidth);
         if (fitHeight) scale = Math.min(scale, viewport.clientHeight / image.naturalHeight);
         image.style.width = (image.naturalWidth * scale * zoom) + 'px';
-        image.style.cursor = zoom > 1 ? 'grab' : 'auto';
+        updateCursor();
     }
     function setZoom(value) {
         zoom = Math.max(0.25, Math.min(8, value));
@@ -20,7 +25,7 @@ function remudaImagePan(image, viewport, fitHeight) {
         if (event.button !== 0 || event.pointerType !== 'mouse' || zoom <= 1) return;
         image.setPointerCapture(event.pointerId);
         pan = {x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop};
-        image.style.cursor = 'grabbing';
+        updateCursor();
         event.preventDefault();
     });
     image.addEventListener('pointermove', event => {
@@ -28,7 +33,7 @@ function remudaImagePan(image, viewport, fitHeight) {
     });
     image.addEventListener('lostpointercapture', () => {
         pan = undefined;
-        image.style.cursor = zoom > 1 ? 'grab' : 'auto';
+        updateCursor();
     });
     fit();
     return {setZoom, scaleBy: factor => setZoom(zoom * factor), close: () => resize.disconnect()};

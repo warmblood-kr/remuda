@@ -1,6 +1,6 @@
 //! Workspace-wide thread navigation over the same mailbox history as Sessions.
 
-use super::{presentation, LocalGui, ThreadKey, ThreadOrigin};
+use super::{presentation, timestamp::LocalTimestamp, LocalGui, ThreadKey, ThreadOrigin};
 use crate::{theme::theme, widgets::FullName};
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, FocusHandle, Window};
 use gpui_kit::base::ScrollbarMode;
@@ -246,7 +246,7 @@ impl LocalGui {
                 key.id
             );
             let is_active = active == Some(&key);
-            let message = topic.root.unwrap_or(topic.latest);
+            let message = topic.preview().unwrap_or(topic.latest);
             let subject = message.subject.trim();
             let show_subject =
                 !subject.is_empty() && subject != format!("Message from {}", message.from.alias);
@@ -288,10 +288,13 @@ impl LocalGui {
             let context =
                 node.map_or_else(|| people.to_owned(), |node| format!("{people} · {node}"));
             let preview: String = presentation::excerpt(message).chars().take(180).collect();
-            let timestamp = presentation::compact_timestamp(
-                topic.last_reply_at.unwrap_or(&topic.latest.created_at),
+            let timestamp =
+                LocalTimestamp::new(topic.last_reply_at.unwrap_or(&topic.latest.created_at));
+            let tooltip = format!(
+                "{context}\n{subject}\n{}\n{} unread messages",
+                timestamp.full(),
+                topic.unread,
             );
-            let tooltip = format!("{context}\n{subject}\n{} unread messages", topic.unread);
             let badge = (topic.unread > 0).then(|| unread_badge(topic.unread.to_string(), false));
             list = list.child(
                 super::action_control(id, is_active)
@@ -323,7 +326,7 @@ impl LocalGui {
                                 div()
                                     .flex_none()
                                     .text_color(rgb(theme().muted))
-                                    .child(timestamp),
+                                    .child(timestamp.compact()),
                             )
                             .children(badge),
                     )

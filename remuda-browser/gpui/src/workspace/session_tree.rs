@@ -155,6 +155,9 @@ impl LocalGui {
         if self.close_sidebar_overlay(window, cx) {
             return true;
         }
+        if self.close_schedules(window, cx) {
+            return true;
+        }
         if self.documents.as_ref().is_some_and(|docs| {
             docs.update(cx, |docs, cx| docs.dismiss_workspace_document(window, cx))
         }) {
@@ -240,6 +243,48 @@ impl LocalGui {
             _ => return,
         }
         cx.notify();
+    }
+
+    fn capture_sidebar_resize(viewport_width: f32, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                // The sidebar occludes its parent hitbox. Continue an active drag
+                // in the window's capture phase when the pointer crosses the tree.
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, app| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let _ = moved.update(app, |this, cx| {
+                        let Some((origin, width)) = this.resize_start else {
+                            return;
+                        };
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.resize_start = None;
+                            return;
+                        }
+                        let width = (width + f32::from(event.position.x) - origin)
+                            .clamp(208., (viewport_width - 385.).max(208.));
+                        if this.sidebar_width != width {
+                            this.sidebar_width = width;
+                            cx.notify();
+                        }
+                    });
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, app| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        let _ = released.update(app, |this, _| {
+                            this.resize_start = None;
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     fn sidebar_dismiss_grip(panel_width: f32, cx: &Context<Self>) -> impl IntoElement {
@@ -610,6 +655,7 @@ impl LocalGui {
     }
 
     fn open_node_details(&mut self, cx: &mut Context<Self>) {
+        self.schedules.clear();
         self.conversation.archive_visible = false;
         self.node_details_requested = true;
         if let Some(documents) = &self.documents {
@@ -727,8 +773,21 @@ impl LocalGui {
                 .p_4()
                 .child(
                     div()
-                        .text_lg()
-                        .child(SelectableText::new("node-name", name)),
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_lg()
+                                .truncate()
+                                .child(SelectableText::new("node-name", name.clone())),
+                        )
+                        .children(self.catalog_state.bind_node(peer.as_deref()).and_then(
+                            |destination| {
+                                self.schedule_action(destination, name, None, compact, cx)
+                            },
+                        )),
                 )
                 .child(
                     div()
@@ -1255,7 +1314,9 @@ impl Render for LocalGui {
         let document_selected = docs
             .as_ref()
             .is_some_and(|docs| docs.read(cx).showing_document());
-        let split = workspace_wide
+        let showing_schedule = self.schedules.active();
+        let split = !showing_schedule
+            && workspace_wide
             && ((showing_sessions && self.selection.is_some()) || overview_thread)
             && docs.as_ref().is_some_and(|docs| {
                 let docs = docs.read(cx);
@@ -1293,11 +1354,11 @@ impl Render for LocalGui {
             self.document_split.stop();
             (pane_width, pane_width)
         };
-        let node_panel = (showing_sessions && !document_selected)
+        let node_panel = (showing_sessions && !document_selected && !showing_schedule)
             .then(|| self.selected_node_panel(width < 360., cx))
             .flatten();
         let showing_node = node_panel.is_some();
-        let document = if split || document_selected {
+        let document = if !showing_schedule && (split || document_selected) {
             docs.as_ref().map(|docs| {
                 docs.update(cx, |docs, cx| {
                     docs.document_panel(
@@ -1324,9 +1385,13 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let showing_conversation = self.showing_conversation(window);
-        let showing_session_pane =
-            (showing_sessions || overview_thread) && !showing_node && (split || !document_selected);
-        self.update_terminal_visibility(showing_session_pane && !showing_conversation);
+        let showing_session_pane = !showing_schedule
+            && (showing_sessions || overview_thread)
+            && !showing_node
+            && (split || !document_selected);
+        if !showing_schedule {
+            self.update_terminal_visibility(showing_session_pane && !showing_conversation);
+        }
         let showing_archive = self.conversation.archive_visible;
         let conversation_available = self.conversation.supports(self.selection.as_ref());
         let header_docs = docs
@@ -1489,6 +1554,10 @@ impl Render for LocalGui {
                         cx.notify();
                         return;
                     }
+                    if this.schedules.active() && this.navigate_back(window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if overlay && !this.show_help && this.search.is_none() {
                         this.set_sidebar_open(false, window, cx);
                         cx.stop_propagation();
@@ -1512,20 +1581,11 @@ impl Render for LocalGui {
                 if this.document_split.mouse_move(event, pane_width) {
                     cx.notify();
                 }
-                if let Some((origin, width)) = this.resize_start {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        this.sidebar_width = width + f32::from(event.position.x) - origin;
-                    } else {
-                        this.resize_start = None;
-                    }
-                    cx.notify();
-                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    let document_drag = this.document_split.stop();
-                    if this.resize_start.take().is_some() || document_drag {
+                    if this.document_split.stop() {
                         cx.notify();
                     }
                 }),
@@ -1776,6 +1836,9 @@ impl Render for LocalGui {
                     })
                 }),
             )))
+            .when(docked || self.resize_start.is_some(), |root| {
+                root.child(Self::capture_sidebar_resize(width, cx))
+            })
             .when(docked, |root| {
                 root.child(
                     div()
@@ -1820,9 +1883,9 @@ impl Render for LocalGui {
                     .child(div().flex().items_center().flex_none()
                         .min_h(px(42.)).px_3()
                         .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
-                        .children(content_tabs)
-                        .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout))))
-                    .when(document_selected && !split, |body| {
+                        .when(!showing_schedule, |bar| bar.children(content_tabs)
+                            .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout)))))
+                    .when(document_selected && !split && !showing_schedule, |body| {
                         let destination = if self.drive_selected {
                             "‹ Drive"
                         } else if self.thread_back_label().is_some() {
@@ -1851,6 +1914,7 @@ impl Render for LocalGui {
                                 .child(format!("Could not connect to {}. {failure}", display_label(destination)))
                         )
                     })
+                    .children(self.schedule_panel(cx))
                     .when_some(node_panel, |d, panel| d.child(panel))
                     .when_some(drive_main, |d, drive| {
                         d.child(div().flex().flex_col().flex_1().min_h_0().px_3().pb_3()
@@ -1928,6 +1992,9 @@ impl Render for LocalGui {
                                                         .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else if overview_thread { "Thread".into() } else { title.clone() })))
                                                     .when(thread.is_some() && !overview_thread, |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
                                                 .when(overview_thread, |header| header.child(self.thread_session_action(cx)))
+                                                .when(!overview_thread && !showing_archive && thread.is_none(), |header| {
+                                                    header.children(self.selected_session_schedule_action(terminal_width < 480., cx))
+                                                })
                                                 .when(showing_archive && thread.is_none(), |header| header.child(
                                                     action_button("archive-back", "‹ Threads", false)
                                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1996,6 +2063,7 @@ impl Render for LocalGui {
                                                             )
                                                         }),
                                                 )
+                                                .children(self.selected_session_schedule_action(terminal_width < 480., cx))
                                                 .when(live, |d| {
                                                     d.child(
                                                         action_button("detach-session", "Detach", true)

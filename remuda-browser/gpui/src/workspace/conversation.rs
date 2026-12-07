@@ -7,8 +7,10 @@ mod history;
 mod message_body;
 pub(super) mod overview;
 mod presentation;
+mod roster;
 #[cfg(test)]
 mod tests;
+mod timestamp;
 
 use super::{
     session_tree::{action_button, action_control},
@@ -26,9 +28,8 @@ use gpui_kit::{
         Button, Popover, ScrollbarMode,
     },
 };
-use inbox::{
-    ConversationSources, Inbox, InboxSource, Message, NativeInbox, Page, Request, ScopedRequest,
-};
+use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
+use remuda_core::workspace::inbox::InboxOp;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -57,6 +58,7 @@ enum ThreadOrigin {
 enum ConversationOwner {
     List(ThreadOrigin),
     Thread(ThreadKey),
+    NewTopic(ThreadKey),
 }
 
 pub(super) struct WorkspaceConversation {
@@ -64,6 +66,7 @@ pub(super) struct WorkspaceConversation {
     preference: Option<bool>,
     states: HashMap<ConversationOwner, Conversation>,
     open_threads: HashMap<ThreadOrigin, ThreadKey>,
+    new_topic: Option<ThreadKey>,
     pub(super) archive_visible: bool,
     threads_visible: bool,
     archive_from_threads: bool,
@@ -112,6 +115,28 @@ struct ReadFailure {
     retry: ConversationRequest,
 }
 
+const PREPARATION_RETRY_INTERVAL: Duration = Duration::from_millis(600);
+const PREPARATION_RETRY_WINDOW: Duration = Duration::from_secs(10);
+const PREPARATION_EXPIRED: &str = "Thread preparation is taking longer than expected. Draft kept.";
+
+struct PreparingSend {
+    request: ScopedRequest,
+    retry_at: Option<Instant>,
+    deadline: Instant,
+}
+
+fn is_thread_preparation(error: &inbox::Failure) -> bool {
+    let reason = error.message.lines().next().unwrap_or_default();
+    !error.uncertain
+        && reason.strip_prefix("runtime error: ").unwrap_or(reason)
+            == "thread participation is being prepared; try again shortly"
+}
+
+fn preparation_retry_at(now: Instant, deadline: Instant) -> Option<Instant> {
+    let retry_at = now + PREPARATION_RETRY_INTERVAL;
+    (retry_at < deadline).then_some(retry_at)
+}
+
 struct Conversation {
     editor: Entity<TextareaState>,
     timeline: Timeline,
@@ -119,9 +144,11 @@ struct Conversation {
     return_focus: Option<FocusHandle>,
     reply_to: Option<ReplyTo>,
     group: Option<group::Composition>,
+    roster: roster::Participants,
     notice: Option<String>,
     unconfirmed: bool,
     pending_write: Option<ScopedRequest>,
+    preparing_send: Option<PreparingSend>,
     attachments: Vec<attachments::Attachment>,
     attachment_pending: bool,
 }
@@ -174,6 +201,7 @@ impl WorkspaceConversation {
             preference: None,
             states: HashMap::new(),
             open_threads: HashMap::new(),
+            new_topic: None,
             archive_visible: false,
             threads_visible: false,
             archive_from_threads: false,
@@ -186,15 +214,16 @@ impl WorkspaceConversation {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn with_inbox(inbox: impl Inbox + 'static) -> Self {
-        Self {
-            inbox: Some(Arc::new(inbox)),
-            ..Self::unavailable()
-        }
+        Self::with_client(Arc::new(inbox))
     }
 
-    pub(super) fn native() -> Self {
-        Self::with_inbox(NativeInbox::new(&remuda::daemon::socket_path("default")))
+    fn with_client(inbox: Arc<dyn Inbox>) -> Self {
+        Self {
+            inbox: Some(inbox),
+            ..Self::unavailable()
+        }
     }
 
     pub(super) fn supports(&self, selection: Option<&Selection>) -> bool {
@@ -236,6 +265,15 @@ impl WorkspaceConversation {
             || ConversationOwner::List(origin.clone()),
             ConversationOwner::Thread,
         )
+    }
+
+    fn visible_owner(&self, origin: &ThreadOrigin) -> ConversationOwner {
+        match self.active_owner(origin) {
+            ConversationOwner::Thread(key) if self.new_topic.as_ref() == Some(&key) => {
+                ConversationOwner::NewTopic(key)
+            }
+            owner => owner,
+        }
     }
 
     fn origin_state(&self, origin: &ThreadOrigin) -> Option<&Conversation> {
@@ -540,6 +578,20 @@ impl WorkspaceConversation {
                 )
             )
             .then_some(response.started_at);
+            if matches!(response.owner, ConversationOwner::NewTopic(_))
+                && matches!(
+                    &response.result,
+                    ConversationReply::Mail(_, _, Ok(inbox::Reply::Sent { .. }))
+                )
+            {
+                let now = Instant::now();
+                for (owner, state) in &mut self.states {
+                    if matches!(owner, ConversationOwner::List(_)) {
+                        state.timeline.next_refresh = now;
+                        state.timeline.next_recent_refresh = now;
+                    }
+                }
+            }
             if let Some(conversation) = self.states.get_mut(&response.owner) {
                 let selected = active.as_ref() == Some(&response.owner);
                 let affects_badge =
@@ -586,11 +638,28 @@ impl WorkspaceConversation {
                     owner == ConversationOwner::List(ThreadOrigin::Overview);
                 state
             });
-            if let Some(request) = state.timeline.poll() {
-                let selection = match &origin {
-                    ThreadOrigin::Session(selection) => Some(selection),
-                    ThreadOrigin::Archive | ThreadOrigin::Overview => None,
-                };
+            let (prepared, expired) = if self.mail_pending {
+                (None, false)
+            } else {
+                state.poll_preparing_send(Instant::now())
+            };
+            changed |= expired;
+            let roster = (!self.mail_pending && state.preparing_send.is_none())
+                .then(|| roster::refresh_request(state))
+                .flatten();
+            let history = state.timeline.poll();
+            let selection = match &origin {
+                ThreadOrigin::Session(selection) => Some(selection),
+                ThreadOrigin::Archive | ThreadOrigin::Overview => None,
+            };
+            if let Some(request) = prepared.or(roster) {
+                self.dispatch(
+                    owner.clone(),
+                    selection,
+                    ConversationRequest::ScopedMail(request),
+                );
+            }
+            if let Some(request) = history {
                 self.dispatch(owner, selection, ConversationRequest::History(request));
             }
         }
@@ -638,15 +707,34 @@ impl Conversation {
             return_focus: None,
             reply_to: None,
             group: None,
+            roster: roster::Participants::default(),
             notice: None,
             unconfirmed: false,
             pending_write: None,
+            preparing_send: None,
             attachments: Vec::new(),
             attachment_pending: false,
         }
     }
 
+    fn poll_preparing_send(&mut self, now: Instant) -> (Option<ScopedRequest>, bool) {
+        let Some(preparing) = self.preparing_send.as_mut() else {
+            return (None, false);
+        };
+        if now >= preparing.deadline {
+            self.preparing_send = None;
+            self.notice = Some(PREPARATION_EXPIRED.into());
+            return (None, true);
+        }
+        if preparing.retry_at.is_some_and(|due| now >= due) {
+            preparing.retry_at = None;
+            return (Some(preparing.request.clone()), false);
+        }
+        (None, false)
+    }
+
     fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) -> bool {
+        let new_topic = matches!(response.owner, ConversationOwner::NewTopic(_));
         let (request, scoped, result) = match response.result {
             ConversationReply::Mail(request, scoped, result) => (request, scoped, result),
             ConversationReply::History(request, result, route_unavailable, default_mailbox) => {
@@ -715,8 +803,38 @@ impl Conversation {
                 return changed;
             }
         };
+        if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+            let preparing = self.preparing_send.take();
+            if let (Err(error), Some(scoped)) = (&result, scoped.as_ref()) {
+                if !self.unconfirmed && is_thread_preparation(error) {
+                    let deadline = preparing.map_or(
+                        response.started_at + PREPARATION_RETRY_WINDOW,
+                        |preparing| preparing.deadline,
+                    );
+                    if let Some(retry_at) = preparation_retry_at(Instant::now(), deadline) {
+                        self.preparing_send = Some(PreparingSend {
+                            request: scoped.clone(),
+                            retry_at: Some(retry_at),
+                            deadline,
+                        });
+                        self.notice = Some("Preparing thread participants…".into());
+                    } else {
+                        self.notice = Some(PREPARATION_EXPIRED.into());
+                    }
+                    return true;
+                }
+            }
+        }
         match result {
             Ok(inbox::Reply::Page(_)) => return false,
+            Ok(inbox::Reply::ThreadRoster(roster)) => {
+                if request.is_write() {
+                    self.pending_write = None;
+                    self.unconfirmed = false;
+                    self.notice = None;
+                }
+                self.roster.accept(roster);
+            }
             Ok(inbox::Reply::Opened(message)) => {
                 if self.timeline.read_failure.as_ref().is_some_and(|failure| {
                     matches!(
@@ -751,25 +869,40 @@ impl Conversation {
                 }
                 self.reply_to = None;
                 self.group = None;
+                if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+                    self.roster.refresh = true;
+                }
                 self.notice = Some(if queued {
                     "Message queued for delivery".into()
                 } else {
                     "Saved to inbox".into()
                 });
-                let now = Instant::now();
-                self.timeline.reveal_sent = Some(SentMessage {
-                    id: message_id,
-                    acknowledged_at: now,
-                });
-                self.timeline.next_refresh = now;
+                if !new_topic {
+                    let now = Instant::now();
+                    self.timeline.reveal_sent = Some(SentMessage {
+                        id: message_id,
+                        acknowledged_at: now,
+                    });
+                    self.timeline.next_refresh = now;
+                }
+            }
+            Err(error) if matches!(request, Request::Group(InboxOp::ThreadRoster { .. })) => {
+                self.roster.fail(error);
             }
             Err(error) if request.is_write() => {
-                if !self.unconfirmed {
+                let rejected_removal =
+                    matches!(request, Request::Group(InboxOp::ThreadRemove { .. }))
+                        && !error.uncertain;
+                if !self.unconfirmed || rejected_removal {
                     self.notice = Some(error.message);
                 }
                 self.unconfirmed |= error.uncertain;
                 if error.uncertain {
                     self.pending_write = scoped;
+                } else if rejected_removal {
+                    self.pending_write = None;
+                    self.unconfirmed = false;
+                    self.roster.refresh = true;
                 }
             }
             Err(error) => {
@@ -1089,13 +1222,19 @@ impl Timeline {
 }
 
 impl LocalGui {
+    pub(super) fn configure_operator_inbox(&mut self, inbox: impl Inbox + 'static) {
+        let client: Arc<dyn Inbox> = Arc::new(inbox);
+        self.schedules.set_client(client.clone());
+        self.conversation = WorkspaceConversation::with_client(client);
+    }
+
     fn conversation_origin(&self) -> Option<ThreadOrigin> {
         self.conversation.origin(self.selection.as_ref())
     }
 
     fn conversation_owner(&self) -> Option<ConversationOwner> {
         self.conversation_origin()
-            .map(|origin| self.conversation.active_owner(&origin))
+            .map(|origin| self.conversation.visible_owner(&origin))
     }
 
     fn open_conversation_thread(
@@ -1131,6 +1270,9 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.close_new_topic(false, window, cx) {
+            return true;
+        }
         let Some(origin) = self.conversation_origin() else {
             return false;
         };
@@ -1175,11 +1317,13 @@ impl LocalGui {
     }
 
     pub(super) fn select_sessions_surface(&mut self) {
+        self.schedules.clear();
         self.conversation.threads_visible = false;
         self.conversation.archive_visible = false;
     }
 
     pub(super) fn select_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedules.clear();
         self.conversation.threads_visible = true;
         self.conversation.archive_visible = false;
         self.node_details_requested = false;
@@ -1416,6 +1560,12 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) {
         if request.is_write() {
+            if self
+                .conversation_state()
+                .is_some_and(|state| state.preparing_send.is_some())
+            {
+                return;
+            }
             if let Some(state) = self
                 .conversation_state_mut()
                 .filter(|state| !state.unconfirmed)
@@ -1424,6 +1574,10 @@ impl LocalGui {
             }
         }
         let overview = self.conversation.threads_visible;
+        let new_topic = matches!(
+            self.conversation_owner(),
+            Some(ConversationOwner::NewTopic(_))
+        );
         let explicit_recipient = self
             .conversation_state()
             .and_then(|state| state.reply_to.as_ref())
@@ -1454,7 +1608,7 @@ impl LocalGui {
         } else {
             self.selection
                 .clone()
-                .filter(|_| !overview && !self.conversation.archive_visible)
+                .filter(|_| !overview && !self.conversation.archive_visible && !new_topic)
         };
         let request = match source {
             Some(source) if request.starts_thread() => {
@@ -1493,6 +1647,14 @@ impl LocalGui {
             .conversation_origin()
             .filter(|_| self.showing_conversation(window))
         {
+            if let owner @ ConversationOwner::NewTopic(_) = self.conversation.visible_owner(&origin)
+            {
+                if matches!(request, ConversationRequest::ScopedMail(_)) {
+                    self.conversation.dispatch(owner, None, request);
+                }
+                cx.notify();
+                return;
+            }
             let selection = match &origin {
                 ThreadOrigin::Session(selection) if self.selection_current(selection) => {
                     Some(selection)
@@ -1508,6 +1670,7 @@ impl LocalGui {
 
     fn refresh_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.conversation_state_mut() {
+            state.roster.refresh = state.roster.visible;
             let timeline = &mut state.timeline;
             let request = if timeline.source.is_some() || timeline.sources.is_some() {
                 history::Read::recent()
@@ -1559,13 +1722,19 @@ impl LocalGui {
     }
 
     fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new_topic = matches!(
+            self.conversation_owner(),
+            Some(ConversationOwner::NewTopic(_))
+        );
         let Some(state) = self.conversation_state_mut() else {
             return;
         };
         let text =
             attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
+            || state.preparing_send.is_some()
             || state.attachment_pending
+            || (new_topic && state.group.is_none())
             || (state.timeline.thread_id.is_some()
                 && state.timeline.page.is_none()
                 && state.group.is_none()
@@ -1717,23 +1886,35 @@ impl LocalGui {
         let origin = self.conversation_origin();
         let archive = self.conversation.archive_visible;
         let overview = self.conversation.threads_visible;
+        let new_topic = matches!(
+            self.conversation_owner(),
+            Some(ConversationOwner::NewTopic(_))
+        );
         let state = self.conversation_state();
         let layout = presentation::MessageLayout::for_pane(pane_width);
         let exact_session = match &origin {
             Some(ThreadOrigin::Session(selection)) => Some(selection.name.as_str()),
             _ => None,
         };
-        let busy = self.conversation.mail_pending;
-        let loading_history = self.conversation.history_pending;
+        let busy = self.conversation.mail_pending
+            || state.is_some_and(|state| state.preparing_send.is_some());
+        let loading_history = !new_topic && self.conversation.history_pending;
         let current = archive
             || overview
+            || new_topic
             || self
                 .selection
                 .as_ref()
                 .is_some_and(|selection| self.selection_current(selection));
-        let toolbar = state.map(|state| {
-            conversation_toolbar(state, self.thread_back_label(), busy || !current, cx)
-                .into_any_element()
+        let toolbar = state.filter(|_| !new_topic).map(|state| {
+            conversation_toolbar(
+                state,
+                self.thread_back_label(),
+                !archive && self.new_topic_seed().is_some(),
+                busy || !current,
+                cx,
+            )
+            .into_any_element()
         });
         div()
             .id("conversation-pane")
@@ -1745,6 +1926,23 @@ impl LocalGui {
             .gap_2()
             .children(toolbar)
             .child(header)
+            .when_some(
+                state.filter(|state| state.roster.visible && state.group.is_none()),
+                |pane, state| {
+                    pane.child(roster::panel(
+                        state,
+                        busy || !current || state.unconfirmed,
+                        |node| {
+                            self.catalog_state
+                                .peers
+                                .iter()
+                                .find(|peer| peer.fingerprint == node)
+                                .map_or_else(|| node.to_owned(), |peer| peer.label.clone())
+                        },
+                        cx,
+                    ))
+                },
+            )
             .when(state.is_none(), |pane| {
                 pane.child(if current {
                     if archive {
@@ -1792,7 +1990,7 @@ impl LocalGui {
                         ))
                     })
                     .when(
-                        !in_thread && state.timeline.opened.is_none() && !archive,
+                        !new_topic && !in_thread && state.timeline.opened.is_none() && !archive,
                         |pane| {
                             pane.child(presentation::topic_list(
                                 state,
@@ -1804,7 +2002,7 @@ impl LocalGui {
                         },
                     )
                     .when(
-                        !in_thread && (state.timeline.opened.is_some() || archive),
+                        !new_topic && !in_thread && (state.timeline.opened.is_some() || archive),
                         |pane| {
                             pane.child(conversation_messages(
                                 state,
@@ -1921,7 +2119,16 @@ impl LocalGui {
                             })),
                         )
                     })
-                    .when(!archive || state.group.is_some(), |pane| {
+                    .when(new_topic && state.group.is_none(), |pane| {
+                        pane.child(
+                            action_button("conversation-topic-done", "Done", false).on_click(
+                                cx.listener(|gui, _, window, cx| {
+                                    gui.close_new_topic(true, window, cx);
+                                }),
+                            ),
+                        )
+                    })
+                    .when((!archive && !new_topic) || state.group.is_some(), |pane| {
                         pane.child(self.conversation_composer(state, title, busy || !current, cx))
                     });
                 pane.child(main)
@@ -1955,7 +2162,9 @@ impl LocalGui {
             target
                 .as_ref()
                 .map(|(_, target)| format!("To · {}", target.name))
-        } else if !overview && group.is_some() {
+        } else if !overview
+            && group.is_some_and(|group| !group.is_new_topic() && !group.manages_recipients())
+        {
             Some(format!("To · {title}"))
         } else {
             None
@@ -2005,7 +2214,7 @@ impl LocalGui {
                     || disabled
                     || state.unconfirmed
                     || state.attachment_pending
-                    || group.is_some_and(|group| !group.has_targets()),
+                    || group.is_some_and(|group| !group.ready(cx)),
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
 
@@ -2156,11 +2365,14 @@ fn message_action_button(
 fn conversation_toolbar(
     state: &Conversation,
     back_label: Option<String>,
+    new_topic: bool,
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let add_recipients = state.group.is_none() && state.timeline.thread_id.is_none();
     let can_add_recipients = add_recipients && !disabled && !state.unconfirmed;
+    let can_start_topic = !disabled && !state.unconfirmed;
+    let can_view_participants = state.group.is_none() && roster::anchor(state).is_some();
     let view = cx.weak_entity();
     div()
         .flex()
@@ -2187,6 +2399,8 @@ fn conversation_toolbar(
                 )
                 .content(move |_, _, popover_cx| {
                     let refresh_view = view.clone();
+                    let topic_view = view.clone();
+                    let participants_view = view.clone();
                     div()
                         .flex()
                         .flex_col()
@@ -2217,7 +2431,37 @@ fn conversation_toolbar(
                                 .on_click(popover_cx.listener(move |popover, _, window, cx| {
                                     popover.dismiss(window, cx);
                                     let _ = view.update(cx, |gui, cx| {
-                                        gui.start_group(group::Kind::New, window, cx);
+                                        gui.start_group(group::Kind::New(None), window, cx);
+                                    });
+                                })),
+                            )
+                        })
+                        .when(can_view_participants, |menu| {
+                            menu.child(
+                                action_button("conversation-participants", "Participants…", false)
+                                    .disabled(!can_start_topic)
+                                    .on_click(popover_cx.listener(
+                                        move |popover, _, window, cx| {
+                                            popover.dismiss(window, cx);
+                                            let _ = participants_view.update(cx, |gui, cx| {
+                                                gui.open_participants(cx);
+                                            });
+                                        },
+                                    )),
+                            )
+                        })
+                        .when(new_topic, |menu| {
+                            menu.child(
+                                action_button(
+                                    "conversation-new-topic",
+                                    "New topic with these recipients",
+                                    false,
+                                )
+                                .disabled(!can_start_topic)
+                                .on_click(popover_cx.listener(move |popover, _, window, cx| {
+                                    popover.dismiss(window, cx);
+                                    let _ = topic_view.update(cx, |gui, cx| {
+                                        gui.start_new_topic(window, cx);
                                     });
                                 })),
                             )
@@ -2255,6 +2499,7 @@ fn conversation_messages(
             .children(page.messages.iter().map(|message| {
                 let id = message.message_id.clone();
                 let source = message.source.clone();
+                let timestamp = timestamp::LocalTimestamp::new(&message.created_at);
                 let opened = timeline
                     .opened
                     .as_ref()
@@ -2292,8 +2537,8 @@ fn conversation_messages(
                                             )
                                             .child(presentation::meta_label(
                                                 &message.message_id,
-                                                message.created_at.clone(),
-                                                presentation::time(message),
+                                                timestamp.full(),
+                                                timestamp.minute(),
                                             ))
                                             .when(!message.is_read, |metadata| {
                                                 metadata.child(presentation::unread_dot(
