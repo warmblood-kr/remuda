@@ -2943,7 +2943,7 @@ fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
                     writes.push((request_id.unwrap().to_owned(), op.clone()));
                     if writes.len() == 1 {
                         return Ok(Response::error(
-                            "thread participation is being prepared; try again shortly",
+                            "runtime error: thread participation is being prepared; try again shortly\nstack traceback:",
                         ));
                     }
                     if writes.len() == 2 {
@@ -2998,15 +2998,25 @@ fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
     click(cx, "group-recipient-2-CC");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref()
-            == Some("thread participation is being prepared; try again shortly")
+        state(gui).notice.as_deref() == Some("Preparing thread participants…")
     });
     assert!(
         view.read_with(cx, |gui, app| state(gui).editor.read(app).value().as_ref()
             == "start sharing here")
     );
-    click(cx, "conversation-send");
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    view.update_in(cx, |gui, window, cx| {
+        gui.conversation_state_mut()
+            .unwrap()
+            .preparing_send
+            .as_mut()
+            .unwrap()
+            .retry_at = Some(Instant::now());
+        gui.tick_conversation(window, cx);
+    });
     wait_for_layout(&view, cx, "conversation-retry-send");
+    assert!(view.read_with(cx, |gui, _| state(gui).preparing_send.is_none()));
+    assert_eq!(writes.lock().unwrap().len(), 2);
     click(cx, "conversation-retry-send");
     wait_for_layout(&view, cx, "thread-remove-participant-2");
 
@@ -3029,6 +3039,7 @@ fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
     });
 
     let writes = writes.lock().unwrap();
+    assert_eq!(writes[0], writes[1]);
     assert_eq!(writes[1], writes[2]);
     assert_eq!(
         serde_json::to_value(&writes[0].1).unwrap(),
@@ -3050,6 +3061,37 @@ fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
             text: "keep this reply".into()
         }
     );
+}
+
+#[test]
+fn thread_preparation_retry_has_an_exact_reason_and_deadline() {
+    let failure = |reason: &str, uncertain| inbox::Failure {
+        message: reason.into(),
+        uncertain,
+    };
+    let preparation = "thread participation is being prepared; try again shortly";
+    assert!(is_thread_preparation(&failure(preparation, false)));
+    assert!(!is_thread_preparation(&failure(preparation, true)));
+    assert!(!is_thread_preparation(&failure(
+        "thread participant change requires supported peers",
+        false
+    )));
+    assert!(!is_thread_preparation(&failure(
+        "access denied: thread participation is being prepared; try again shortly",
+        false,
+    )));
+
+    let now = Instant::now();
+    let deadline = now + PREPARATION_RETRY_WINDOW;
+    assert_eq!(
+        preparation_retry_at(now, deadline),
+        Some(now + PREPARATION_RETRY_INTERVAL)
+    );
+    assert_eq!(
+        preparation_retry_at(deadline - PREPARATION_RETRY_INTERVAL, deadline),
+        None
+    );
+    assert_eq!(preparation_retry_at(deadline, deadline), None);
 }
 
 #[test]
