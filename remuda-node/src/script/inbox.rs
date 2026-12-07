@@ -37,25 +37,38 @@ fn valid_history_scope(
     }
 }
 
+fn valid_cursor(cursor: u64) -> bool {
+    i64::try_from(cursor).is_ok()
+}
+
+fn valid_body(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= BODY_LIMIT
+}
+
+fn valid_subject(subject: &str) -> bool {
+    !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
+}
+
+fn valid_recipient(recipient: &GroupRecipient) -> bool {
+    valid_target(
+        &recipient.session,
+        &recipient.instance_id,
+        recipient.node.as_deref(),
+    )
+}
+
+fn valid_explicit_recipients(recipients: &[GroupRecipient]) -> bool {
+    !recipients.is_empty() && recipients.len() <= 64 && recipients.iter().all(valid_recipient)
+}
+
+fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
+    valid_explicit_recipients(recipients)
+        && recipients
+            .iter()
+            .any(|recipient| recipient.role == RecipientRole::To)
+}
+
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
-    let valid_cursor = |cursor| i64::try_from(cursor).is_ok();
-    let valid_body = |text: &str| !text.trim().is_empty() && text.len() <= BODY_LIMIT;
-    let valid_subject = |subject: &str| {
-        !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
-    };
-    let valid_recipients = |recipients: &[GroupRecipient]| {
-        recipients.len() <= 64
-            && recipients
-                .iter()
-                .any(|recipient| recipient.role == RecipientRole::To)
-            && recipients.iter().all(|recipient| {
-                valid_target(
-                    &recipient.session,
-                    &recipient.instance_id,
-                    recipient.node.as_deref(),
-                )
-            })
-    };
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
         InboxOp::List {
@@ -101,7 +114,9 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && valid_body(text)
                 && subject.as_deref().is_none_or(valid_subject)
         }
-        InboxOp::Open { message_id } => valid_identity(message_id),
+        InboxOp::Open { message_id } | InboxOp::ThreadRoster { message_id } => {
+            valid_identity(message_id)
+        }
         InboxOp::Reply {
             session,
             instance_id,
@@ -118,26 +133,41 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             text,
             subject,
         } => {
-            valid_recipients(recipients)
+            valid_group_recipients(recipients)
                 && valid_body(text)
                 && subject.as_deref().is_none_or(valid_subject)
         }
         InboxOp::ReplyAll { message_id, text } => valid_identity(message_id) && valid_body(text),
+        InboxOp::ThreadSend {
+            message_id,
+            text,
+            recipients,
+        } => {
+            valid_identity(message_id) && valid_body(text) && valid_explicit_recipients(recipients)
+        }
+        InboxOp::ThreadRemove {
+            message_id,
+            recipient,
+            revision,
+        } => {
+            valid_identity(message_id)
+                && valid_recipient(recipient)
+                && recipient.role == RecipientRole::To
+                && valid_cursor(*revision)
+        }
         InboxOp::Forward {
             message_id,
             recipients,
             text,
         } => {
             valid_identity(message_id)
-                && valid_recipients(recipients)
+                && valid_group_recipients(recipients)
                 && text.as_deref().is_none_or(valid_body)
         }
     };
-    if valid {
-        Ok(())
-    } else {
-        Err("invalid inbox request fields".to_owned())
-    }
+    valid
+        .then_some(())
+        .ok_or_else(|| "invalid inbox request fields".to_owned())
 }
 
 pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Result<(), String> {
@@ -170,6 +200,17 @@ pub(super) fn run(
     paired: Option<(&str, Option<&str>)>,
 ) -> mlua::Result<String> {
     let remuda: Table = lua.globals().get("remuda")?;
+    if matches!(
+        operation,
+        InboxOp::ThreadRoster { .. } | InboxOp::ThreadSend { .. } | InboxOp::ThreadRemove { .. }
+    ) && remuda
+        .get::<Option<Table>>("_butler_managed_threads")?
+        .is_none()
+    {
+        return Err(mlua::Error::runtime(
+            "Butler managed threads are unavailable",
+        ));
+    }
     let name = if matches!(operation, InboxOp::ScheduledMail { .. }) {
         "_butler_workspace_schedule"
     } else if paired.is_some() {
@@ -221,6 +262,52 @@ pub(super) fn receive_peer(lua: &Lua, payload: &str, source: &str) -> mlua::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_membership_uses_explicit_pins_and_a_supporting_butler() {
+        let recipient = GroupRecipient {
+            session: "agent".into(),
+            instance_id: "instance".into(),
+            node: None,
+            role: RecipientRole::Cc,
+        };
+        let roster = InboxOp::ThreadRoster {
+            message_id: "root".into(),
+        };
+        let send = InboxOp::ThreadSend {
+            message_id: "root".into(),
+            text: "one-time copy".into(),
+            recipients: vec![recipient.clone()],
+        };
+        let remove = InboxOp::ThreadRemove {
+            message_id: "root".into(),
+            revision: 1,
+            recipient: GroupRecipient {
+                role: RecipientRole::To,
+                ..recipient.clone()
+            },
+        };
+        assert!(validate(&roster).is_ok());
+        assert!(validate(&send).is_ok());
+        assert!(validate(&remove).is_ok());
+        assert!(validate(&InboxOp::ThreadRemove {
+            message_id: "root".into(),
+            recipient,
+            revision: 1,
+        })
+        .is_err());
+        assert!(validate_paired_id(&roster, None).is_ok());
+        assert!(validate_paired_id(&send, None).is_err());
+        assert!(validate_paired_id(&remove, None).is_err());
+
+        let lua = Lua::new();
+        lua.load("remuda = {}").exec().unwrap();
+        let error = run(&lua, &roster, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "runtime error: Butler managed threads are unavailable"
+        );
+    }
 
     #[test]
     fn history_rejects_partial_scopes_and_conflicting_cursors() {
