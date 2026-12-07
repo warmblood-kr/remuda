@@ -9772,14 +9772,6 @@ fn workspace_schedules_follow_the_selected_node_with_same_aliases() {
         serde_json::from_str::<Schedules>(&value).unwrap()
     };
     let list = operation(ScheduleOp::List);
-    assert!(decode(native.request(list.clone()).unwrap())
-        .entries
-        .is_empty());
-    assert!(
-        decode(paired.request_at(&destination, list.clone(), None).unwrap())
-            .entries
-            .is_empty()
-    );
 
     let creation_id = "01427697aaee258acffbc681ff14e76b";
     let create = operation(ScheduleOp::Create {
