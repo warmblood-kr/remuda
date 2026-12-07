@@ -6,7 +6,104 @@ use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, WeakEntity};
+use gpui::{div, prelude::*, px, relative, rgb, Context, Div, FontWeight, WeakEntity};
+
+pub(super) const CONVERSATION_MAX_WIDTH: f32 = 912.;
+const MESSAGE_MAX_WIDTH: f32 = 812.;
+const MESSAGE_ROW_GAP: f32 = 16.;
+
+#[derive(Clone, Copy)]
+pub(super) struct MessageLayout {
+    avatar_size: f32,
+    column_gap: f32,
+    outbound_inset: f32,
+}
+
+impl MessageLayout {
+    pub(super) fn for_pane(pane_width: f32) -> Self {
+        if pane_width < 600. {
+            Self {
+                avatar_size: 22.,
+                column_gap: 8.,
+                outbound_inset: 18.,
+            }
+        } else {
+            Self {
+                avatar_size: 24.,
+                column_gap: 12.,
+                outbound_inset: 24.,
+            }
+        }
+    }
+
+    fn row(self, message: Option<&inbox::Message>, block: impl IntoElement) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .when(message.is_some_and(mine), |row| {
+                row.justify_end().pl(px(self.outbound_inset))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .min_w_0()
+                    .w_full()
+                    .max_w(px(MESSAGE_MAX_WIDTH + self.avatar_size + self.column_gap))
+                    .gap(px(self.column_gap))
+                    .child(self.avatar(message))
+                    .child(block),
+            )
+    }
+
+    fn avatar(self, message: Option<&inbox::Message>) -> Div {
+        div()
+            .size(px(self.avatar_size))
+            .flex_none()
+            .when_some(message, |avatar, message| {
+                let outbound = mine(message);
+                let alias = message.from.alias.as_str();
+                let palette_index = if outbound {
+                    0
+                } else {
+                    1 + alias.bytes().fold(0, u8::wrapping_add) as usize % 2
+                };
+                let (background, foreground) = theme().conversation_avatars[palette_index];
+                let initials = if outbound {
+                    "Y".into()
+                } else {
+                    initials(alias)
+                };
+                let selector = format!("conversation-avatar-{}", message.message_id);
+                avatar
+                    .debug_selector(move || selector.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(background))
+                    .text_color(rgb(foreground))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(initials)
+            })
+    }
+}
+
+fn initials(alias: &str) -> String {
+    let initials = alias
+        .split(|character: char| !character.is_alphanumeric())
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .filter_map(|letter| letter.to_uppercase().next())
+        .collect::<String>();
+    if initials.is_empty() {
+        "?".into()
+    } else {
+        initials
+    }
+}
 
 pub(super) fn time(message: &inbox::Message) -> &str {
     message
@@ -65,12 +162,17 @@ pub(super) fn compact_timestamp(timestamp: &str) -> String {
     }
 }
 
-fn message_byline(message: &inbox::Message, unread: usize) -> impl IntoElement {
+fn message_byline(
+    message: &inbox::Message,
+    unread: usize,
+    layout: MessageLayout,
+) -> impl IntoElement {
     let timestamp = compact_timestamp(&message.created_at);
     div()
         .flex()
         .flex_wrap()
         .items_center()
+        .min_h(px(layout.avatar_size))
         .gap_2()
         .text_xs()
         .text_color(rgb(theme().muted))
@@ -88,14 +190,8 @@ fn message_byline(message: &inbox::Message, unread: usize) -> impl IntoElement {
         })
 }
 
-fn message_block(outbound: bool) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .min_w_0()
-        .w(relative(if outbound { 0.82 } else { 1. }))
-        .max_w(px(520.))
+fn message_block() -> Div {
+    div().flex().flex_col().flex_1().gap_1().min_w_0()
 }
 
 pub(super) fn subject(message: &inbox::Message) -> Option<&str> {
@@ -143,6 +239,7 @@ pub(super) fn thread_messages(
     reader: Option<WeakEntity<Browser>>,
     can_reply: impl Fn(&inbox::Message) -> bool,
     touch: bool,
+    layout: MessageLayout,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let timeline = &state.timeline;
@@ -166,13 +263,13 @@ pub(super) fn thread_messages(
                     .flex_none()
                     .justify_end()
                     .min_h(relative(1.))
-                    .max_w(px(770.))
+                    .max_w(px(CONVERSATION_MAX_WIDTH))
                     .w_full()
                     .mx_auto()
                     .px_3()
                     .pt_2()
                     .pb_3()
-                    .gap_3()
+                    .gap(px(MESSAGE_ROW_GAP))
                     .children(
                         messages
                             .iter()
@@ -193,12 +290,13 @@ pub(super) fn thread_messages(
                                 let open_id = message.message_id.clone();
                                 let source = message.source.clone();
                                 let selector = format!("conversation-message-{open_id}");
-                                let block = message_block(outbound)
+                                let block = message_block()
                                     .id(selector.clone())
                                     .debug_selector(move || selector.clone())
                                     .child(message_byline(
                                         message,
                                         usize::from(!outbound && !message.is_read),
+                                        layout,
                                     ))
                                     .when_some(quote, |block, quote| {
                                         block.child(
@@ -275,12 +373,7 @@ pub(super) fn thread_messages(
                                                 cx,
                                             )),
                                     );
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .min_w_0()
-                                    .when(outbound, |row| row.justify_end())
-                                    .child(block)
+                                layout.row(Some(message), block)
                             }),
                     ),
             )
@@ -359,6 +452,7 @@ pub(super) fn topic_list(
     state: &Conversation,
     disabled: bool,
     reader: Option<WeakEntity<Browser>>,
+    layout: MessageLayout,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let colors = theme();
@@ -377,8 +471,8 @@ pub(super) fn topic_list(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .max_w(px(770.))
+                    .gap(px(MESSAGE_ROW_GAP))
+                    .max_w(px(CONVERSATION_MAX_WIDTH))
                     .w_full()
                     .mx_auto()
                     .px_3()
@@ -417,7 +511,6 @@ pub(super) fn topic_list(
                             || selector.clone(),
                             |source| format!("{selector}-{}", source.destination()),
                         );
-                        let outbound = topic.root.is_some_and(mine);
                         let count = match topic.reply_count {
                             1 => "1 reply".to_owned(),
                             count => format!("{count} replies"),
@@ -425,15 +518,15 @@ pub(super) fn topic_list(
                         let reply_selector = format!("{element}-replies");
                         let open_thread = thread.clone();
                         let open_source = source.clone();
-                        let block = message_block(outbound)
+                        let block = message_block()
                             .when_some(topic.root, |block, message| {
-                                block.child(message_byline(message, topic.unread)).child(
-                                    MessageBody {
+                                block
+                                    .child(message_byline(message, topic.unread, layout))
+                                    .child(MessageBody {
                                         key: format!("{element}-root"),
                                         text: message.text.clone(),
                                         reader: reader.clone(),
-                                    },
-                                )
+                                    })
                             })
                             .when(topic.root.is_none(), |block| {
                                 block.child(
@@ -480,14 +573,10 @@ pub(super) fn topic_list(
                                         )
                                     }),
                             );
-                        div()
+                        layout
+                            .row(topic.root, block)
                             .id(element)
                             .debug_selector(move || selector.clone())
-                            .flex()
-                            .flex_none()
-                            .min_w_0()
-                            .when(outbound, |row| row.justify_end())
-                            .child(block)
                             .when(!disabled, |row| {
                                 row.on_click(cx.listener(move |gui, _, window, cx| {
                                     if gpui_kit::base::TextSelection::has_selection(window, cx) {
