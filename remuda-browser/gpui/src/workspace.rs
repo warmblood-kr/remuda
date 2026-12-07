@@ -94,6 +94,7 @@ gpui_kit::assets::icon_assets!(
         Terminal,
         Image,
         ZoomIn,
+        ZoomOut,
     ]
 );
 
