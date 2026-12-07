@@ -1,6 +1,9 @@
 //! Addressing and actions for composed group mail in the workspace.
 
-use super::{action_button, inbox, theme, Conversation, LocalGui, Message, Request, Selection};
+use super::{
+    action_button, inbox, theme, Conversation, ConversationOwner, LocalGui, Message, Request,
+    Selection,
+};
 use gpui::{div, prelude::*, px, rgb, App, Context, Entity, SharedString, Window};
 use gpui_kit::{
     assets::IconName,
@@ -11,7 +14,7 @@ use remuda_core::workspace::inbox::InboxOp;
 use inbox::{GroupRecipient, RecipientRole};
 
 pub(super) enum Kind {
-    New,
+    New(Option<inbox::InboxSource>),
     ReplyAll(String, Option<inbox::InboxSource>),
     Forward(String, Option<inbox::InboxSource>),
 }
@@ -23,21 +26,32 @@ pub(super) struct Composition {
 }
 
 impl Composition {
+    pub(super) fn is_new_topic(&self) -> bool {
+        matches!(self.kind, Kind::New(Some(_)))
+    }
+
     pub(super) fn allows_empty_body(&self) -> bool {
         matches!(self.kind, Kind::Forward(..))
     }
 
-    pub(super) fn has_targets(&self) -> bool {
+    pub(super) fn ready(&self, cx: &App) -> bool {
         matches!(self.kind, Kind::ReplyAll(..))
-            || self
+            || (self
                 .recipients
                 .iter()
                 .any(|entry| entry.role == RecipientRole::To)
+                && (!self.is_new_topic() || self.subject(cx).is_some()))
+    }
+
+    fn subject(&self, cx: &App) -> Option<String> {
+        let value = self.subject.as_ref()?.read(cx).value();
+        (!value.trim().is_empty()).then(|| value.trim().to_owned())
     }
 
     pub(super) fn button_label(&self) -> &'static str {
         match self.kind {
-            Kind::New => "Send group",
+            Kind::New(Some(_)) => "Send topic",
+            Kind::New(None) => "Send group",
             Kind::ReplyAll(..) => "Reply all",
             Kind::Forward(..) => "Forward",
         }
@@ -45,23 +59,21 @@ impl Composition {
 
     pub(super) fn source(&self) -> Option<&inbox::InboxSource> {
         match &self.kind {
-            Kind::New => None,
-            Kind::ReplyAll(_, source) | Kind::Forward(_, source) => source.as_ref(),
+            Kind::New(source) | Kind::ReplyAll(_, source) | Kind::Forward(_, source) => {
+                source.as_ref()
+            }
         }
     }
 
     pub(super) fn request(&self, text: &str, cx: &App) -> Option<Request> {
-        if !self.has_targets() {
+        if !self.ready(cx) {
             return None;
         }
         let body = (!text.trim().is_empty()).then(|| text.to_owned());
         Some(Request::Group(match &self.kind {
-            Kind::New => InboxOp::SendMany {
+            Kind::New(_) => InboxOp::SendMany {
                 recipients: self.recipients.clone(),
-                subject: self.subject.as_ref().and_then(|field| {
-                    let value = field.read(cx).value();
-                    (!value.trim().is_empty()).then(|| value.trim().to_owned())
-                }),
+                subject: self.subject(cx),
                 text: body?,
             },
             Kind::ReplyAll(message_id, _) => InboxOp::ReplyAll {
@@ -99,6 +111,36 @@ impl Composition {
     }
 }
 
+fn root_recipients(root: &Message, source: &inbox::InboxSource) -> Option<Vec<GroupRecipient>> {
+    let mut recipients = Vec::new();
+    for (address, role) in std::iter::once((&root.from, RecipientRole::To)).chain(
+        root.recipients
+            .iter()
+            .map(|recipient| (&recipient.address, recipient.role)),
+    ) {
+        if address.kind.as_deref() == Some("operator") {
+            continue;
+        }
+        let selection = address.session_selection(Some(source.destination()))?;
+        let recipient = GroupRecipient {
+            session: selection.name,
+            instance_id: selection.instance,
+            node: selection.peer,
+            role,
+        };
+        if !recipients
+            .iter()
+            .any(|entry| same_address(entry, &recipient))
+        {
+            recipients.push(recipient);
+        }
+    }
+    recipients
+        .iter()
+        .any(|recipient| recipient.role == RecipientRole::To)
+        .then_some(recipients)
+}
+
 fn same_address(left: &GroupRecipient, right: &GroupRecipient) -> bool {
     left.node == right.node
         && left.session == right.session
@@ -106,6 +148,92 @@ fn same_address(left: &GroupRecipient, right: &GroupRecipient) -> bool {
 }
 
 impl LocalGui {
+    pub(super) fn new_topic_seed(&self) -> Option<(inbox::InboxSource, Vec<GroupRecipient>)> {
+        let ConversationOwner::Thread(key) = self.conversation_owner()? else {
+            return None;
+        };
+        let timeline = &self.conversation_state()?.timeline;
+        let root = timeline
+            .group_reply_parent
+            .iter()
+            .chain(timeline.page.iter().flat_map(|page| {
+                page.topics
+                    .iter()
+                    .filter_map(|topic| topic.root.as_ref())
+                    .chain(page.messages.iter())
+            }))
+            .find(|message| {
+                message.message_id == key.id
+                    && message.thread_id == key.id
+                    && message.in_reply_to_id().is_none()
+                    && message.storage_node() == key.mailbox.as_deref()
+                    && can_reply_all(message)
+            })?;
+        let source = root.source.as_ref()?;
+        Some((source.clone(), root_recipients(root, source)?))
+    }
+
+    pub(super) fn start_new_topic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ConversationOwner::Thread(key)) = self.conversation_owner() else {
+            return;
+        };
+        let Some((source, recipients)) = self.new_topic_seed() else {
+            return;
+        };
+        let state = self
+            .conversation
+            .states
+            .entry(ConversationOwner::NewTopic(key.clone()))
+            .or_insert_with(|| {
+                let mut state = Conversation::new(window, cx);
+                state.group = Some(Composition {
+                    kind: Kind::New(Some(source)),
+                    subject: Some(cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("Topic subject (required)")
+                    })),
+                    recipients,
+                });
+                state
+            });
+        self.conversation.new_topic = Some(key);
+        let subject = state
+            .group
+            .as_ref()
+            .and_then(|group| group.subject.as_ref());
+        if let Some(subject) = subject {
+            subject.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_new_topic(
+        &mut self,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(owner @ ConversationOwner::NewTopic(_)) = self.conversation_owner() else {
+            return false;
+        };
+        if let Some(state) = self.conversation.states.get(&owner) {
+            if discard
+                && (state.unconfirmed || state.attachment_pending || self.conversation.mail_pending)
+            {
+                return true;
+            }
+            if discard || state.group.is_none() {
+                self.conversation.states.remove(&owner);
+            }
+        }
+        self.conversation.new_topic = None;
+        window.dismiss_virtual_keyboard();
+        if let Some(editor) = self.conversation_state().map(|state| &state.editor) {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn start_group(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self
             .conversation_state_mut()
@@ -113,7 +241,7 @@ impl LocalGui {
         else {
             return;
         };
-        let subject = matches!(kind, Kind::New)
+        let subject = matches!(kind, Kind::New(_))
             .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Subject")));
         state.reply_to = None;
         state.notice = None;
@@ -306,6 +434,40 @@ impl LocalGui {
         candidates
     }
 
+    fn group_fields_candidates(&self, composition: &Composition) -> Vec<(String, GroupRecipient)> {
+        let mut candidates = self.group_candidates();
+        let Kind::New(Some(source)) = &composition.kind else {
+            return candidates;
+        };
+        candidates.retain_mut(|(_, recipient)| {
+            if recipient.node.is_none() {
+                recipient.node = source.default_mailbox().map(str::to_owned);
+            }
+            recipient.node.is_some()
+        });
+        for recipient in &composition.recipients {
+            if candidates
+                .iter()
+                .any(|(_, target)| same_address(target, recipient))
+            {
+                continue;
+            }
+            let node = recipient.node.as_deref().unwrap_or(source.destination());
+            let label = self
+                .catalog_state
+                .peers
+                .iter()
+                .find(|peer| peer.fingerprint == node)
+                .map_or(node, |peer| peer.label.as_str());
+            candidates.push((
+                format!("{label} / {} (recorded)", recipient.session),
+                recipient.clone(),
+            ));
+        }
+        candidates.sort_by(|left, right| left.0.cmp(&right.0));
+        candidates
+    }
+
     pub(super) fn group_fields(
         &self,
         composition: &Composition,
@@ -321,11 +483,18 @@ impl LocalGui {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(composition.button_label())
+                    .child(if composition.is_new_topic() {
+                        "New topic"
+                    } else {
+                        composition.button_label()
+                    })
                     .child(
                         action_button("conversation-cancel-group", "Cancel", false)
                             .disabled(disabled)
-                            .on_click(cx.listener(|gui, _, _, cx| {
+                            .on_click(cx.listener(|gui, _, window, cx| {
+                                if gui.close_new_topic(true, window, cx) {
+                                    return;
+                                }
                                 if let Some(state) = gui.conversation_state_mut() {
                                     state.group = None;
                                 }
@@ -337,6 +506,7 @@ impl LocalGui {
                 pane.child(
                     div()
                         .id("conversation-subject")
+                        .debug_selector(|| "conversation-subject".into())
                         .on_click(cx.listener(|gui, _, window, _| {
                             gui.platform.request_keyboard(window);
                         }))
@@ -347,12 +517,13 @@ impl LocalGui {
                 )
             })
             .when(!matches!(composition.kind, Kind::ReplyAll(..)), |pane| {
+                let candidates = self.group_fields_candidates(composition);
                 pane.child(
                     div()
                         .id("conversation-recipients")
                         .max_h(px(132.))
                         .overflow_y_scroll()
-                        .children(self.group_candidates().into_iter().enumerate().map(
+                        .children(candidates.into_iter().enumerate().map(
                             |(index, (label, target))| {
                                 let current = composition.role(&target);
                                 div()
