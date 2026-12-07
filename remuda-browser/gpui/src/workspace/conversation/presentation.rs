@@ -1,12 +1,15 @@
 use super::{
-    action_button, group, inbox, message_action_button, message_body::MessageBody, Conversation,
-    LocalGui, ThreadKey,
+    action_button, group, inbox, message_action_button, message_body::MessageBody,
+    timestamp::LocalTimestamp, Conversation, LocalGui, ThreadKey,
 };
 use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, Div, FontWeight, WeakEntity};
+use gpui::{
+    div, prelude::*, px, relative, rgb, Context, Div, FontWeight, SharedString, Stateful,
+    WeakEntity,
+};
 
 pub(super) const CONVERSATION_MAX_WIDTH: f32 = 912.;
 const MESSAGE_MAX_WIDTH: f32 = 812.;
@@ -105,23 +108,14 @@ fn initials(alias: &str) -> String {
     }
 }
 
-pub(super) fn time(message: &inbox::Message) -> &str {
-    message
-        .created_at
-        .split_once(['T', ' '])
-        .and_then(|(_, time)| time.get(..5))
-        .filter(|time| time.as_bytes()[2] == b':')
-        .unwrap_or("")
-}
-
-pub(super) fn meta_label(id: &str, label: String, shown: &str) -> impl IntoElement {
+pub(super) fn meta_label(id: &str, label: String, shown: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(format!("message-time-{id}"))
         .aria_label(label.clone())
         .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(label.clone())).into())
         .text_xs()
         .text_color(rgb(theme().muted))
-        .child(shown.to_owned())
+        .child(shown.into())
 }
 
 pub(super) fn unread_dot(id: String, label: String) -> impl IntoElement {
@@ -155,19 +149,12 @@ fn mine(message: &inbox::Message) -> bool {
     message.from.kind.as_deref() == Some("operator")
 }
 
-pub(super) fn compact_timestamp(timestamp: &str) -> String {
-    match timestamp.split_once(['T', ' ']) {
-        Some((date, time)) if time.get(..5).is_some() => format!("{date} {}", &time[..5]),
-        _ => timestamp.to_owned(),
-    }
-}
-
 fn message_byline(
     message: &inbox::Message,
     unread: usize,
     layout: MessageLayout,
 ) -> impl IntoElement {
-    let timestamp = compact_timestamp(&message.created_at);
+    let timestamp = LocalTimestamp::new(&message.created_at);
     div()
         .flex()
         .flex_wrap()
@@ -179,8 +166,8 @@ fn message_byline(
         .child(author(message))
         .child(meta_label(
             &message.message_id,
-            message.created_at.clone(),
-            &timestamp,
+            timestamp.full(),
+            timestamp.compact(),
         ))
         .when(unread > 0, |line| {
             line.child(unread_dot(
@@ -562,14 +549,14 @@ pub(super) fn topic_list(
                                             })),
                                     )
                                     .when_some(topic.last_reply_at, |footer, timestamp| {
-                                        let label =
-                                            format!("Last reply {}", compact_timestamp(timestamp));
+                                        let timestamp = LocalTimestamp::new(timestamp);
                                         footer.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(colors.muted))
-                                                .debug_selector(|| "conversation-last-reply".into())
-                                                .child(label),
+                                            meta_label(
+                                                &format!("{element}-last-reply"),
+                                                format!("Last reply {}", timestamp.full()),
+                                                format!("Last reply {}", timestamp.compact()),
+                                            )
+                                            .debug_selector(|| "conversation-last-reply".into()),
                                         )
                                     }),
                             );
