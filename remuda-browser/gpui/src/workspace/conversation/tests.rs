@@ -377,6 +377,12 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
         }
 
         fn request_at(&self, target: &str, op: InboxOp, _: Option<&str>) -> io::Result<Response> {
+            if target == "home" {
+                assert!(
+                    matches!(op, InboxOp::History { node, .. } if node.as_deref() == Some("m2"))
+                );
+                return Ok(Response::Value(json!({ "messages": [] }).to_string()));
+            }
             assert_eq!(target, "m2");
             assert!(matches!(op, InboxOp::History { node: None, .. }));
             if self.0.history_denied.load(Relaxed) {
@@ -439,7 +445,10 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
     inbox.history_denied.store(true, Relaxed);
     view.update_in(cx, |gui, window, cx| gui.refresh_conversation(window, cx));
     wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_some());
-    assert_failure(cx, "M2 inbox access was revoked.");
+    assert_failure(
+        cx,
+        "Some conversation sources are unavailable. Showing available and cached messages.",
+    );
 
     inbox.history_denied.store(false, Relaxed);
     click(cx, "conversation-retry-read");
@@ -1193,10 +1202,6 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             format!("conversation-open-{reply}").into_boxed_str()
         ))
         .is_none());
-    click(
-        cx,
-        Box::leak(format!("thread-reply-{reply}").into_boxed_str()),
-    );
     set_draft(&view, cx, "확인했습니다");
     click(cx, "session-mode-terminal");
     assert!(cx.debug_bounds("line-composer").is_some());
@@ -1208,6 +1213,31 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             b"terminal draft\r"
         );
     });
+    click(cx, "local-threads-tab");
+    let overview_topic = |gui: &LocalGui| {
+        let timeline = &gui
+            .conversation
+            .origin_state(&ThreadOrigin::Overview)?
+            .timeline;
+        let page = timeline.page.as_ref()?;
+        let row = page
+            .messages
+            .iter()
+            .find(|message| message.message_id == reply)?;
+        let mailbox = row
+            .storage_node()
+            .or(timeline.default_mailbox.as_deref())
+            .unwrap_or("default");
+        Some(format!("overview-thread-{mailbox}-{original}"))
+    };
+    wait_for(&view, cx, |gui| overview_topic(gui).is_some());
+    let row = view.read_with(cx, |gui, _| overview_topic(gui).unwrap());
+    click(cx, Box::leak(row.into_boxed_str()));
+    wait_for_layout(&view, cx, "conversation-composer-recipient");
+    assert!(view.read_with(cx, |gui, app| {
+        state(gui).reply_to.is_none()
+            && state(gui).editor.read(app).value().as_ref() == "확인했습니다"
+    }));
     click(cx, "conversation-send");
     let follow_up = "확인했습니다";
     wait_for(&view, cx, |gui| {
@@ -1933,6 +1963,8 @@ fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector
 
 #[gpui::test]
 fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
     struct HistoryInbox(Arc<Mutex<Vec<InboxOp>>>);
     impl Inbox for HistoryInbox {
         fn supports(&self, _: &Selection) -> bool {
@@ -1944,7 +1976,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                 json!({
                     "message_id": id,
                     "thread_id": thread,
-                    "from": {"alias": "agent", "kind": "session"},
+                    "from": {"alias": "agent", "kind": "session", "host": "local", "session": "agent", "instance_id": "test-instance"},
                     "subject": id,
                     "created_at": "2026-12-04T12:00:00Z",
                     "text": body,
@@ -1992,7 +2024,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                     json!({"messages":[message("sent-in-thread", thread, "In this thread")], "newest_seq":21})
                 }
                 InboxOp::History { .. } => json!({"messages":[]}),
-                InboxOp::Reply { .. } => json!({"message_id":"sent-in-thread"}),
+                InboxOp::ReplyAll { .. } => json!({"message_id":"sent-in-thread"}),
                 _ => return Ok(Response::Error("unexpected request".into())),
             };
             self.0.lock().unwrap().push(request);
@@ -2072,9 +2104,29 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             assert_eq!(button.size, mark_read);
         }
     }
-    set_draft(&view, cx, "In this thread");
+    set_draft(&view, cx, "");
     click(cx, "conversation-draft");
-    cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_keystrokes("shift-enter");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "\n")
+    });
+    assert!(!requests.lock().unwrap().iter().any(|op| op.is_write()));
+
+    set_draft(&view, cx, "In this thread");
+    view.update_in(cx, |gui, window, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), window, cx);
+        })
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(!requests.lock().unwrap().iter().any(|op| op.is_write()));
+    view.update_in(cx, |gui, window, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            editor.unmark_text(window, cx);
+            editor.set_value("In this thread", window, cx);
+        })
+    });
+    cx.simulate_keystrokes("enter");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.page.as_ref().is_some_and(|page| {
             page.messages
@@ -2083,7 +2135,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         })
     });
     assert!(requests.lock().unwrap().iter().any(|op| matches!(op,
-        InboxOp::Reply { message_id, text, .. } if message_id == "recent" && text == "In this thread")));
+        InboxOp::ReplyAll { message_id, text } if message_id == "recent" && text == "In this thread")));
     set_draft(&view, cx, "Keep this draft");
     let position = cx.debug_bounds("conversation-pane").unwrap().center();
     let back = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
@@ -2298,6 +2350,329 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
     view.read_with(cx, |gui, app| {
         assert_eq!(gui.conversation_owner().unwrap(), initial);
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
+    });
+}
+
+#[gpui::test]
+fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) {
+    struct ReplyInbox {
+        writes: Arc<Mutex<Vec<InboxOp>>>,
+    }
+
+    impl Inbox for ReplyInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("the thread operations must stay pinned to their mailbox");
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("mailbox".into()),
+                ..Default::default()
+            })
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            op: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            assert_eq!(target, "mailbox");
+            let operator = json!({"alias": "operator", "kind": "operator", "host": "local"});
+            let remote = json!({"alias": "remote-agent", "kind": "session",
+                "host": "cluster:peer", "session": "remote-agent", "instance_id": "original-instance"});
+            let local = json!({"alias": "local-agent", "kind": "session",
+                "host": "local", "session": "local-agent", "instance_id": "local-instance"});
+            let message = |id: &str, thread: &str, from: &_, to: &_, time: &str| {
+                json!({"message_id": id, "thread_id": thread, "from": from, "to": to,
+                    "subject": thread, "created_at": time, "text": id, "is_read": true})
+            };
+            let root = message(
+                "direct",
+                "direct",
+                &operator,
+                &remote,
+                "2026-12-07T00:00:01Z",
+            );
+            let answer = message(
+                "answer",
+                "direct",
+                &remote,
+                &operator,
+                "2026-12-07T00:00:02Z",
+            );
+            let mut group = message("group", "group", &local, &operator, "2026-12-07T00:00:03Z");
+            group["recipients"] = json!([
+                {"role": "to", "address": operator},
+                {"role": "cc", "address": remote}
+            ]);
+            let mut private = message("narrow", "group", &operator, &local, "2026-12-07T00:00:04Z");
+            private["recipients"] = json!([{"role": "to", "address": local}]);
+            let response = match op {
+                InboxOp::History {
+                    thread_id,
+                    after_seq,
+                    ..
+                } => {
+                    if thread_id.is_none() && after_seq.is_none() {
+                        json!({"messages": [root, answer, private], "newest_seq": 4,
+                            "topics": [{"thread_id": "group", "root": group, "reply_count": 1}]})
+                    } else {
+                        let messages = match thread_id.as_deref() {
+                            _ if after_seq.is_some() => vec![],
+                            Some("direct") => vec![root, answer],
+                            Some("group") => vec![private],
+                            _ => panic!("unexpected thread"),
+                        };
+                        json!({"messages": messages, "newest_seq": 4})
+                    }
+                }
+                InboxOp::Reply { .. } | InboxOp::ReplyAll { .. } => {
+                    assert!(request_id.is_some());
+                    self.writes.lock().unwrap().push(op);
+                    json!({"message_id": "sent"})
+                }
+                _ => panic!("unexpected overview request: {op:?}"),
+            };
+            Ok(Response::Value(response.to_string()))
+        }
+    }
+
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(ReplyInbox {
+            writes: writes.clone(),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-mailbox-direct");
+    click(cx, "overview-thread-mailbox-direct");
+    wait_for_layout(&view, cx, "conversation-composer-recipient");
+    assert!(cx.debug_bounds("overview-reply-to-sender").is_none());
+    set_draft(&view, cx, "direct reply");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap().as_slice(),
+        &[InboxOp::Reply {
+            session: "remote-agent".into(),
+            instance_id: "original-instance".into(),
+            node: Some("peer".into()),
+            message_id: "answer".into(),
+            text: "direct reply".into(),
+        }]
+    );
+
+    click(cx, "conversation-back-from-thread");
+    click(cx, "overview-thread-mailbox-group");
+    wait_for_layout(&view, cx, "group-reply-all");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    set_draft(&view, cx, "group reply");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap()[1],
+        InboxOp::ReplyAll {
+            message_id: "group".into(),
+            text: "group reply".into(),
+        }
+    );
+
+    set_draft(&view, cx, "private reply");
+    click(cx, "group-reply-to");
+    wait_for_layout(&view, cx, "group-reply-recipient-1");
+    click(cx, "group-reply-recipient-1");
+    view.read_with(cx, |gui, app| {
+        let conversation = state(gui);
+        assert_eq!(
+            conversation.editor.read(app).value().as_ref(),
+            "private reply"
+        );
+        let recipient = conversation
+            .reply_to
+            .as_ref()
+            .unwrap()
+            .selected_recipient
+            .as_ref()
+            .unwrap();
+        assert_eq!(recipient.name, "remote-agent");
+    });
+
+    click(cx, "group-reply-all");
+    assert!(view.read_with(cx, |gui, app| {
+        state(gui).reply_to.is_none()
+            && state(gui).editor.read(app).value().as_ref() == "private reply"
+    }));
+    click(cx, "group-reply-to");
+    wait_for_layout(&view, cx, "group-reply-recipient-1");
+    click(cx, "group-reply-recipient-1");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap()[2],
+        InboxOp::Reply {
+            session: "remote-agent".into(),
+            instance_id: "original-instance".into(),
+            node: Some("peer".into()),
+            message_id: "group".into(),
+            text: "private reply".into(),
+        }
+    );
+}
+
+#[gpui::test]
+fn session_history_includes_threads_stored_in_the_operator_default_mailbox(
+    cx: &mut TestAppContext,
+) {
+    use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
+    use remuda::connection::gateway::WorkspacePeerInfo;
+
+    struct CrossMailbox;
+
+    impl Inbox for CrossMailbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("gateway".into()),
+                legacy_home: Some("gateway".into()),
+                destinations: vec!["x600".into()],
+                prefer_node_inbox: true,
+            })
+        }
+
+        fn routes_for(&self, selection: &Selection) -> io::Result<inbox::InboxRoutes> {
+            assert_eq!(selection.peer.as_deref(), Some("x600"));
+            let mut routes = self.routes()?;
+            routes.legacy_home = Some("x600".into());
+            Ok(routes)
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("test threads are read from their recorded mailbox");
+        }
+
+        fn request_at(
+            &self,
+            mailbox: &str,
+            op: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            if let InboxOp::Send {
+                session,
+                instance_id,
+                node,
+                ..
+            } = &op
+            {
+                assert_eq!(mailbox, "x600");
+                assert_eq!(session, "security-codex");
+                assert_eq!(instance_id, "original-instance");
+                assert!(node.is_none() && request_id.is_some());
+                return Ok(Response::Value(json!({"message_id": "sent"}).to_string()));
+            }
+            let InboxOp::History {
+                session,
+                instance_id,
+                node,
+                thread_id,
+                ..
+            } = op
+            else {
+                panic!("unexpected inbox operation: {op:?}");
+            };
+            if session.is_some() {
+                assert_eq!(session.as_deref(), Some("security-codex"));
+                assert_eq!(instance_id.as_deref(), Some("original-instance"));
+                assert_eq!(node.as_deref(), (mailbox == "gateway").then_some("x600"));
+            }
+            let message = json!({
+                "message_id": "stored", "thread_id": "stored",
+                "from": {"alias": "operator", "kind": "operator", "host": "local"},
+                "to": {"alias": "security-codex", "kind": "session", "host": "cluster:x600",
+                       "session": "security-codex", "instance_id": "original-instance"},
+                "subject": "Message from operator", "created_at": "2026-12-07T00:00:01Z",
+                "text": "Review the design", "is_read": true,
+            });
+            let messages = if mailbox == "gateway" {
+                assert!(thread_id.as_deref().is_none_or(|id| id == "stored"));
+                vec![message]
+            } else {
+                assert_eq!(mailbox, "x600");
+                vec![]
+            };
+            Ok(Response::Value(
+                json!({"messages": messages, "newest_seq": 1}).to_string(),
+            ))
+        }
+    }
+
+    let row = Session {
+        name: "security-codex".into(),
+        instance_id: Some("original-instance".into()),
+        alive: true,
+        unavailable: false,
+        mouse_tracking: false,
+        decoration: None,
+        leader: None,
+        remote_leader: None,
+    };
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(CrossMailbox);
+        gui.catalog_state.apply_batch(CatalogBatch {
+            primary_fingerprint: None,
+            nodes: vec![CatalogNodeObservation::Peer {
+                peer: WorkspacePeerInfo {
+                    fingerprint: "x600".into(),
+                    label: "x600".into(),
+                    admitted: true,
+                },
+                rows: Some(vec![row.clone()]),
+                unreachable: false,
+            }],
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-gateway-stored");
+    assert!(cx.debug_bounds("overview-thread-subject").is_none());
+
+    click(cx, "local-sessions-tab");
+    view.update_in(cx, |gui, window, cx| {
+        gui.select_session(Some("x600".into()), row);
+        gui.select_conversation(true, window, cx);
+    });
+    wait_for_layout(&view, cx, "topic-stored");
+    click(cx, "topic-stored");
+    assert_eq!(
+        view.read_with(cx, |gui, _| gui.conversation_owner()),
+        Some(ConversationOwner::Thread(ThreadKey {
+            mailbox: Some("gateway".into()),
+            id: "stored".into(),
+        }))
+    );
+    click(cx, "conversation-back-from-thread");
+    set_draft(&view, cx, "new conversation");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
     });
 }
 

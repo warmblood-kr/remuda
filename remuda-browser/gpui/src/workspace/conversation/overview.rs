@@ -247,11 +247,9 @@ impl LocalGui {
             );
             let is_active = active == Some(&key);
             let message = topic.root.unwrap_or(topic.latest);
-            let title = if message.subject.trim().is_empty() {
-                "Conversation"
-            } else {
-                message.subject.trim()
-            };
+            let subject = message.subject.trim();
+            let show_subject =
+                !subject.is_empty() && subject != format!("Message from {}", message.from.alias);
             let author = if message.from.kind.as_deref() == Some("operator") {
                 message
                     .to
@@ -261,10 +259,10 @@ impl LocalGui {
                 Some(&message.from)
             };
             let node = author
-                .and_then(|from| from.session_selection(mailbox))
-                .and_then(|selection| selection.peer)
-                .or_else(|| mailbox.map(str::to_owned));
-            let node = node.as_deref().map(|node| {
+                .and_then(|address| address.host.as_deref()?.strip_prefix("cluster:"))
+                .filter(|node| !node.is_empty())
+                .or(mailbox);
+            let node = node.map(|node| {
                 self.catalog_state
                     .peers
                     .iter()
@@ -280,14 +278,21 @@ impl LocalGui {
                         |peer| peer.label.clone(),
                     )
             });
-            let people = author.map_or("Conversation", |from| from.alias.as_str());
+            let people = author.map_or("Conversation", |address| {
+                address
+                    .session
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&address.alias)
+            });
             let context =
                 node.map_or_else(|| people.to_owned(), |node| format!("{people} · {node}"));
             let preview: String = presentation::excerpt(message).chars().take(180).collect();
             let timestamp = presentation::compact_timestamp(
                 topic.last_reply_at.unwrap_or(&topic.latest.created_at),
             );
-            let tooltip = format!("{title}\n{context}\n{} unread messages", topic.unread);
+            let tooltip = format!("{context}\n{subject}\n{} unread messages", topic.unread);
+            let badge = (topic.unread > 0).then(|| unread_badge(topic.unread.to_string(), false));
             list = list.child(
                 super::action_control(id, is_active)
                     .track_focus(&focus)
@@ -312,14 +317,15 @@ impl LocalGui {
                                     .flex_1()
                                     .truncate()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(title.to_owned()),
+                                    .child(context),
                             )
                             .child(
                                 div()
                                     .flex_none()
                                     .text_color(rgb(theme().muted))
                                     .child(timestamp),
-                            ),
+                            )
+                            .children(badge),
                     )
                     .child(
                         div()
@@ -328,24 +334,17 @@ impl LocalGui {
                             .text_color(rgb(theme().muted))
                             .child(preview),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_color(rgb(theme().muted))
-                                    .child(context),
-                            )
-                            .when(topic.unread > 0, |row| {
-                                row.child(unread_badge(topic.unread.to_string(), false))
-                            }),
-                    )
+                    .when(show_subject, |row| {
+                        row.child(
+                            div()
+                                .id("overview-thread-subject")
+                                .debug_selector(|| "overview-thread-subject".into())
+                                .w_full()
+                                .truncate()
+                                .text_color(rgb(theme().muted))
+                                .child(subject.to_owned()),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.threads_view.opened = Some((key.clone(), index));
                         this.open_thread_from_overview(key.id.clone(), source.clone(), window, cx);

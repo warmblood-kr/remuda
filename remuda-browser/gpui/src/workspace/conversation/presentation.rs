@@ -139,10 +139,9 @@ pub(super) fn excerpt(message: &inbox::Message) -> String {
 
 pub(super) fn thread_messages(
     state: &Conversation,
-    reply_to_session: Option<&str>,
     disabled: bool,
     reader: Option<WeakEntity<Browser>>,
-    can_reply: bool,
+    can_reply: impl Fn(&inbox::Message) -> bool,
     touch: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -266,11 +265,7 @@ pub(super) fn thread_messages(
                                             })
                                             .child(group::message_actions(
                                                 message,
-                                                (can_reply
-                                                    && (reply_to_session.is_none()
-                                                        || reply_to_session
-                                                            == Some(message.from.alias.as_str())))
-                                                .then(|| {
+                                                can_reply(message).then(|| {
                                                     format!("thread-reply-{}", message.message_id)
                                                         .into()
                                                 }),
