@@ -760,6 +760,11 @@ impl Conversation {
         match result {
             Ok(inbox::Reply::Page(_)) => return false,
             Ok(inbox::Reply::ThreadRoster(roster)) => {
+                if request.is_write() {
+                    self.pending_write = None;
+                    self.unconfirmed = false;
+                    self.notice = None;
+                }
                 self.roster.accept(roster);
             }
             Ok(inbox::Reply::Opened(message)) => {
@@ -796,6 +801,9 @@ impl Conversation {
                 }
                 self.reply_to = None;
                 self.group = None;
+                if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+                    self.roster.refresh = true;
+                }
                 self.notice = Some(if queued {
                     "Message queued for delivery".into()
                 } else {
@@ -814,12 +822,19 @@ impl Conversation {
                 self.roster.fail(error);
             }
             Err(error) if request.is_write() => {
-                if !self.unconfirmed {
+                let rejected_removal =
+                    matches!(request, Request::Group(InboxOp::ThreadRemove { .. }))
+                        && !error.uncertain;
+                if !self.unconfirmed || rejected_removal {
                     self.notice = Some(error.message);
                 }
                 self.unconfirmed |= error.uncertain;
                 if error.uncertain {
                     self.pending_write = scoped;
+                } else if rejected_removal {
+                    self.pending_write = None;
+                    self.unconfirmed = false;
+                    self.roster.refresh = true;
                 }
             }
             Err(error) => {
@@ -2071,7 +2086,9 @@ impl LocalGui {
             target
                 .as_ref()
                 .map(|(_, target)| format!("To · {}", target.name))
-        } else if !overview && group.is_some_and(|group| !group.is_new_topic()) {
+        } else if !overview
+            && group.is_some_and(|group| !group.is_new_topic() && !group.manages_recipients())
+        {
             Some(format!("To · {title}"))
         } else {
             None

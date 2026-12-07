@@ -2876,6 +2876,182 @@ fn reading_thread_participants_keeps_the_existing_reply_draft(cx: &mut TestAppCo
     assert!(cx.debug_bounds("group-reply-all").is_some());
 }
 
+#[gpui::test]
+fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
+    cx: &mut TestAppContext,
+) {
+    type Writes = Arc<Mutex<Vec<(String, InboxOp)>>>;
+    struct ManagedInbox(Writes);
+
+    impl Inbox for ManagedInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("home".into()),
+                destinations: vec!["writer".into()],
+                ..Default::default()
+            })
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("thread must use its recorded mailbox")
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            op: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            let root = json!({"message_id": "root", "thread_id": "root", "subject": "Managed topic",
+                "created_at": "2026-12-07T00:01:00Z", "text": "first message", "is_read": true,
+                "from": {"alias": "operator", "kind": "operator", "host": "local"},
+                "recipients": [{"role": "to", "address": {"alias": "active", "kind": "session",
+                    "host": "cluster:home", "session": "active", "instance_id": "active-instance"}}]});
+            let roster = |revision| {
+                let mut members = vec![
+                    json!({"session": "operator"}),
+                    json!({"session": "active", "node": "home", "instance_id": "active-instance"}),
+                ];
+                if revision == 2 {
+                    members.push(json!({"session": "invite", "node": "home", "instance_id": "invite-instance"}));
+                }
+                json!({"revision": revision, "can_manage": true, "members": members})
+            };
+            let body = match &op {
+                InboxOp::History { .. } if target == "home" => json!({"messages": []}),
+                InboxOp::History { .. } => json!({"messages": [root], "newest_seq": 1}),
+                InboxOp::ThreadRoster { message_id } => {
+                    assert_eq!(
+                        (target, message_id.as_str(), request_id),
+                        ("writer", "root", None)
+                    );
+                    roster(if self.0.lock().unwrap().is_empty() {
+                        1
+                    } else {
+                        2
+                    })
+                }
+                InboxOp::ThreadSend { .. }
+                | InboxOp::ThreadRemove { .. }
+                | InboxOp::ReplyAll { .. } => {
+                    assert_eq!(target, "writer");
+                    let mut writes = self.0.lock().unwrap();
+                    writes.push((request_id.unwrap().to_owned(), op.clone()));
+                    if writes.len() == 1 {
+                        return Ok(Response::error(
+                            "thread participation is being prepared; try again shortly",
+                        ));
+                    }
+                    if writes.len() == 2 {
+                        return Ok(Response::Uncertain);
+                    }
+                    if matches!(op, InboxOp::ThreadRemove { .. }) {
+                        roster(3)
+                    } else {
+                        json!({"message_id": "sent"})
+                    }
+                }
+                _ => panic!("unexpected managed inbox operation: {op:?}"),
+            };
+            Ok(Response::Value(body.to_string()))
+        }
+    }
+
+    let writes = Writes::default();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.sessions.replace(
+            ["active", "invite", "observer"]
+                .into_iter()
+                .map(|name| Session {
+                    name: name.into(),
+                    instance_id: Some(format!("{name}-instance")),
+                    alive: true,
+                    unavailable: false,
+                    mouse_tracking: false,
+                    decoration: None,
+                    leader: None,
+                    remote_leader: None,
+                })
+                .collect(),
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(ManagedInbox(writes.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(820.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-writer-root");
+    click(cx, "overview-thread-writer-root");
+    wait_for_layout(&view, cx, "group-reply-all");
+    set_draft(&view, cx, "start sharing here");
+    click(cx, "conversation-more");
+    wait_for_layout(&view, cx, "conversation-participants");
+    click(cx, "conversation-participants");
+    wait_for_layout(&view, cx, "thread-choose-recipients");
+    click(cx, "thread-choose-recipients");
+    wait_for_layout(&view, cx, "group-recipient-1-To");
+    click(cx, "group-recipient-1-To");
+    click(cx, "group-recipient-2-CC");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref()
+            == Some("thread participation is being prepared; try again shortly")
+    });
+    assert!(
+        view.read_with(cx, |gui, app| state(gui).editor.read(app).value().as_ref()
+            == "start sharing here")
+    );
+    click(cx, "conversation-send");
+    wait_for_layout(&view, cx, "conversation-retry-send");
+    click(cx, "conversation-retry-send");
+    wait_for_layout(&view, cx, "thread-remove-participant-2");
+
+    set_draft(&view, cx, "keep this reply");
+    click(cx, "thread-remove-participant-2");
+    wait_for_layout(&view, cx, "thread-remove-confirm");
+    assert_eq!(writes.lock().unwrap().len(), 3);
+    click(cx, "thread-remove-confirm");
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.mail_pending && writes.lock().unwrap().len() == 4
+    });
+    assert!(
+        view.read_with(cx, |gui, app| state(gui).editor.read(app).value().as_ref()
+            == "keep this reply")
+    );
+    click(cx, "thread-participants-close");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.mail_pending && writes.lock().unwrap().len() == 5
+    });
+
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes[1], writes[2]);
+    assert_eq!(
+        serde_json::to_value(&writes[0].1).unwrap(),
+        json!({"kind": "thread_send", "message_id": "root",
+        "text": "start sharing here", "recipients": [
+            {"session": "invite", "instance_id": "invite-instance", "node": "home", "role": "to"},
+            {"session": "observer", "instance_id": "observer-instance", "node": "home", "role": "cc"},
+        ]})
+    );
+    assert_eq!(
+        serde_json::to_value(&writes[3].1).unwrap(),
+        json!({"kind": "thread_remove", "message_id": "root", "revision": 2,
+        "recipient": {"session": "invite", "instance_id": "invite-instance", "node": "home", "role": "to"}})
+    );
+    assert_eq!(
+        writes[4].1,
+        InboxOp::ReplyAll {
+            message_id: "root".into(),
+            text: "keep this reply".into()
+        }
+    );
+}
+
 #[test]
 fn a_thread_with_no_delivered_root_previews_the_first_visible_message() {
     let message = |message_id, text| {

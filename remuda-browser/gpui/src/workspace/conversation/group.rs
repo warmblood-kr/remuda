@@ -16,6 +16,7 @@ use inbox::{GroupRecipient, RecipientRole};
 pub(super) enum Kind {
     New(Option<inbox::InboxSource>),
     ReplyAll(String, Option<inbox::InboxSource>),
+    ThreadRecipients(String, inbox::InboxSource),
     Forward(String, Option<inbox::InboxSource>),
 }
 
@@ -34,13 +35,21 @@ impl Composition {
         matches!(self.kind, Kind::Forward(..))
     }
 
+    pub(super) fn manages_recipients(&self) -> bool {
+        matches!(self.kind, Kind::ThreadRecipients(..))
+    }
+
     pub(super) fn ready(&self, cx: &App) -> bool {
-        matches!(self.kind, Kind::ReplyAll(..))
-            || (self
-                .recipients
-                .iter()
-                .any(|entry| entry.role == RecipientRole::To)
-                && (!self.is_new_topic() || self.subject(cx).is_some()))
+        match self.kind {
+            Kind::ReplyAll(..) => true,
+            Kind::ThreadRecipients(..) => !self.recipients.is_empty(),
+            _ => {
+                self.recipients
+                    .iter()
+                    .any(|entry| entry.role == RecipientRole::To)
+                    && (!self.is_new_topic() || self.subject(cx).is_some())
+            }
+        }
     }
 
     fn subject(&self, cx: &App) -> Option<String> {
@@ -53,6 +62,7 @@ impl Composition {
             Kind::New(Some(_)) => "Send topic",
             Kind::New(None) => "Send group",
             Kind::ReplyAll(..) => "Reply all",
+            Kind::ThreadRecipients(..) => "Send reply",
             Kind::Forward(..) => "Forward",
         }
     }
@@ -62,6 +72,7 @@ impl Composition {
             Kind::New(source) | Kind::ReplyAll(_, source) | Kind::Forward(_, source) => {
                 source.as_ref()
             }
+            Kind::ThreadRecipients(_, source) => Some(source),
         }
     }
 
@@ -79,6 +90,11 @@ impl Composition {
             Kind::ReplyAll(message_id, _) => InboxOp::ReplyAll {
                 message_id: message_id.clone(),
                 text: body?,
+            },
+            Kind::ThreadRecipients(message_id, _) => InboxOp::ThreadSend {
+                message_id: message_id.clone(),
+                text: body?,
+                recipients: self.recipients.clone(),
             },
             Kind::Forward(message_id, _) => InboxOp::Forward {
                 message_id: message_id.clone(),
@@ -436,8 +452,9 @@ impl LocalGui {
 
     fn group_fields_candidates(&self, composition: &Composition) -> Vec<(String, GroupRecipient)> {
         let mut candidates = self.group_candidates();
-        let Kind::New(Some(source)) = &composition.kind else {
-            return candidates;
+        let source = match &composition.kind {
+            Kind::New(Some(source)) | Kind::ThreadRecipients(_, source) => source,
+            _ => return candidates,
         };
         candidates.retain_mut(|(_, recipient)| {
             if recipient.node.is_none() {
@@ -485,6 +502,8 @@ impl LocalGui {
                     .items_center()
                     .child(if composition.is_new_topic() {
                         "New topic"
+                    } else if composition.manages_recipients() {
+                        "Reply recipients"
                     } else {
                         composition.button_label()
                     })
@@ -516,6 +535,14 @@ impl LocalGui {
                         )),
                 )
             })
+            .when(composition.manages_recipients(), |pane| {
+                pane.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme().muted))
+                        .child("To adds new participants when sent. CC shares this message only."),
+                )
+            })
             .when(!matches!(composition.kind, Kind::ReplyAll(..)), |pane| {
                 let candidates = self.group_fields_candidates(composition);
                 pane.child(
@@ -526,14 +553,26 @@ impl LocalGui {
                         .children(candidates.into_iter().enumerate().map(
                             |(index, (label, target))| {
                                 let current = composition.role(&target);
+                                let adds_member = current == Some(RecipientRole::To)
+                                    && composition.manages_recipients()
+                                    && !self
+                                        .conversation_state()
+                                        .zip(composition.source())
+                                        .is_some_and(|(state, source)| {
+                                            state.roster.contains(&target, source)
+                                        });
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
                                     .pb_1()
-                                    .child(
-                                        div().flex_1().min_w_0().truncate().text_sm().child(label),
-                                    )
+                                    .child(div().flex_1().min_w_0().truncate().text_sm().child(
+                                        if adds_member {
+                                            format!("{label} · joins on send")
+                                        } else {
+                                            label
+                                        },
+                                    ))
                                     .children(
                                         [(RecipientRole::To, "To"), (RecipientRole::Cc, "CC")]
                                             .into_iter()

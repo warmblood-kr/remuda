@@ -1,8 +1,8 @@
 //! Current thread participants, observed from the authenticated inbox.
 
-use super::{action_button, inbox, theme, Conversation, InboxOp, LocalGui, Request};
-use gpui::{div, prelude::*, px, rgb, Context};
-use inbox::{InboxSource, ThreadRoster};
+use super::{action_button, group, inbox, theme, Conversation, InboxOp, LocalGui, Request};
+use gpui::{div, prelude::*, px, rgb, Context, Window};
+use inbox::{GroupRecipient, InboxSource, RecipientRole, ThreadMember, ThreadRoster};
 
 #[derive(Default)]
 pub(super) struct Participants {
@@ -10,6 +10,7 @@ pub(super) struct Participants {
     pub(super) refresh: bool,
     roster: Option<ThreadRoster>,
     problem: Option<String>,
+    confirming: Option<(ThreadMember, u64)>,
 }
 
 impl Participants {
@@ -20,6 +21,7 @@ impl Participants {
             .is_none_or(|seen| roster.revision >= seen.revision)
         {
             self.roster = Some(roster);
+            self.confirming = None;
             self.problem = None;
         }
     }
@@ -34,6 +36,25 @@ impl Participants {
         } else {
             reason.to_owned()
         });
+    }
+
+    pub(super) fn contains(&self, recipient: &GroupRecipient, source: &InboxSource) -> bool {
+        self.roster.as_ref().is_some_and(|roster| {
+            roster.members.iter().any(|member| {
+                member.session == recipient.session
+                    && member.instance_id.as_deref() == Some(recipient.instance_id.as_str())
+                    && member.node.as_deref().unwrap_or(source.destination())
+                        == recipient
+                            .node
+                            .as_deref()
+                            .or(source.default_mailbox())
+                            .unwrap_or(source.destination())
+            })
+        })
+    }
+
+    fn can_manage(&self) -> bool {
+        self.problem.is_none() && self.roster.as_ref().is_some_and(|roster| roster.can_manage)
     }
 }
 
@@ -66,8 +87,64 @@ impl LocalGui {
         {
             state.roster.visible = true;
             state.roster.refresh = true;
+            state.roster.confirming = None;
             cx.notify();
         }
+    }
+
+    fn compose_for_participants(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((message_id, source)) = self
+            .conversation_state()
+            .filter(|state| state.roster.can_manage())
+            .and_then(anchor)
+        else {
+            return;
+        };
+        self.start_group(
+            group::Kind::ThreadRecipients(message_id.to_owned(), source.clone()),
+            window,
+            cx,
+        );
+    }
+
+    fn remove_thread_participant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .conversation_state()
+            .filter(|state| state.roster.can_manage())
+        else {
+            return;
+        };
+        let Some((message_id, source)) = anchor(state) else {
+            return;
+        };
+        let Some((member, revision)) = &state.roster.confirming else {
+            return;
+        };
+        let Some(instance_id) = member.instance_id.clone() else {
+            return;
+        };
+        let recipient = GroupRecipient {
+            session: member.session.clone(),
+            instance_id,
+            node: Some(
+                member
+                    .node
+                    .as_deref()
+                    .unwrap_or(source.destination())
+                    .to_owned(),
+            ),
+            role: RecipientRole::To,
+        };
+        self.conversation_action_at(
+            Request::Group(InboxOp::ThreadRemove {
+                message_id: message_id.to_owned(),
+                recipient,
+                revision: *revision,
+            }),
+            Some(source.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -78,6 +155,7 @@ pub(super) fn panel(
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let participants = &state.roster;
+    let can_manage = participants.can_manage() && !disabled;
     div()
         .flex()
         .flex_col()
@@ -101,6 +179,7 @@ pub(super) fn panel(
                         cx.listener(|gui, _, _, cx| {
                             if let Some(state) = gui.conversation_state_mut() {
                                 state.roster.visible = false;
+                                state.roster.confirming = None;
                                 cx.notify();
                             }
                         }),
@@ -125,7 +204,9 @@ pub(super) fn panel(
                     .id("thread-participant-list")
                     .max_h(px(140.))
                     .overflow_y_scroll()
-                    .children(roster.members.iter().map(|member| {
+                    .children(roster.members.iter().enumerate().map(|(index, member)| {
+                        let member = member.clone();
+                        let revision = roster.revision;
                         let mut label = member.node.as_ref().map_or_else(
                             || member.session.clone(),
                             |node| format!("{} · {}", member.session, node_label(node)),
@@ -138,7 +219,71 @@ pub(super) fn panel(
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().truncate().text_sm().child(label))
+                            .when(can_manage && member.instance_id.is_some(), |row| {
+                                row.child(
+                                    action_button(
+                                        format!("thread-remove-participant-{index}"),
+                                        "Remove…",
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |gui, _, _, cx| {
+                                            if let Some(state) = gui.conversation_state_mut() {
+                                                state.roster.confirming =
+                                                    Some((member.clone(), revision));
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                )
+                            })
                     })),
             )
         })
+        .when_some(participants.confirming.as_ref(), |panel, (member, _)| {
+            panel.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(format!("Remove {} from future replies?", member.session))
+                    .child(
+                        action_button("thread-remove-cancel", "Cancel", false).on_click(
+                            cx.listener(|gui, _, _, cx| {
+                                if let Some(state) = gui.conversation_state_mut() {
+                                    state.roster.confirming = None;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        action_button("thread-remove-confirm", "Remove", false)
+                            .disabled(!can_manage)
+                            .on_click(cx.listener(|gui, _, window, cx| {
+                                gui.remove_thread_participant(window, cx)
+                            })),
+                    ),
+            )
+        })
+        .when(
+            participants
+                .roster
+                .as_ref()
+                .is_some_and(|roster| roster.can_manage),
+            |panel| {
+                panel.child(
+                    action_button(
+                        "thread-choose-recipients",
+                        "Choose reply recipients…",
+                        false,
+                    )
+                    .disabled(!can_manage)
+                    .on_click(
+                        cx.listener(|gui, _, window, cx| gui.compose_for_participants(window, cx)),
+                    ),
+                )
+            },
+        )
 }
