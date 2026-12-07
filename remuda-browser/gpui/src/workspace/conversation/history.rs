@@ -305,6 +305,7 @@ fn legacy_topic(
     let mut summary = TopicSummary {
         thread_id: thread_id.to_owned(),
         root: None,
+        first_visible: None,
         reply_count: 0,
         last_reply_at: None,
         unread_count: None,
@@ -745,6 +746,7 @@ mod tests {
             topics: vec![TopicSummary {
                 thread_id: "topic".into(),
                 root: None,
+                first_visible: None,
                 reply_count,
                 last_reply_at: None,
                 unread_count: None,

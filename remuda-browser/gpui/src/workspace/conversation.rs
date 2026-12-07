@@ -743,7 +743,7 @@ impl Conversation {
             }
         };
         match result {
-            Ok(inbox::Reply::Page(_)) => return false,
+            Ok(inbox::Reply::Page(_) | inbox::Reply::ThreadRoster(_)) => return false,
             Ok(inbox::Reply::Opened(message)) => {
                 if self.timeline.read_failure.as_ref().is_some_and(|failure| {
                     matches!(

@@ -373,12 +373,19 @@ pub(super) fn thread_messages(
 
 pub(super) struct Topic<'a> {
     pub(super) id: &'a str,
-    pub(super) root: Option<&'a inbox::Message>,
+    root: Option<&'a inbox::Message>,
+    first_visible: Option<&'a inbox::Message>,
     pub(super) latest: &'a inbox::Message,
     pub(super) unread: usize,
     pub(super) reply_count: usize,
     pub(super) last_reply_at: Option<&'a str>,
     last_index: usize,
+}
+
+impl<'a> Topic<'a> {
+    pub(super) fn preview(&self) -> Option<&'a inbox::Message> {
+        self.root.or(self.first_visible)
+    }
 }
 
 pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
@@ -407,6 +414,7 @@ pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
             topics.push(Topic {
                 id: &message.thread_id,
                 root,
+                first_visible: None,
                 latest: message,
                 unread,
                 reply_count: reply,
@@ -426,6 +434,9 @@ pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
                 .as_ref()
                 .filter(|root| root.message_id == topic.id && root.same_thread(topic.latest))
                 .or(topic.root);
+            topic.first_visible = summary.first_visible.as_ref().filter(|message| {
+                message.receipt_of.is_none() && message.same_thread(topic.latest)
+            });
             topic.unread = summary.unread_count.unwrap_or(topic.unread);
             topic.reply_count = summary.reply_count;
             topic.last_reply_at = summary.last_reply_at.as_deref().or(topic.last_reply_at);
@@ -506,7 +517,7 @@ pub(super) fn topic_list(
                         let open_thread = thread.clone();
                         let open_source = source.clone();
                         let block = message_block()
-                            .when_some(topic.root, |block, message| {
+                            .when_some(topic.preview(), |block, message| {
                                 block
                                     .child(message_byline(message, topic.unread, layout))
                                     .child(MessageBody {
@@ -515,7 +526,7 @@ pub(super) fn topic_list(
                                         reader: reader.clone(),
                                     })
                             })
-                            .when(topic.root.is_none(), |block| {
+                            .when(topic.preview().is_none(), |block| {
                                 block.child(
                                     div()
                                         .text_sm()
@@ -561,7 +572,7 @@ pub(super) fn topic_list(
                                     }),
                             );
                         layout
-                            .row(topic.root, block)
+                            .row(topic.preview(), block)
                             .id(element)
                             .debug_selector(move || selector.clone())
                             .when(!disabled, |row| {

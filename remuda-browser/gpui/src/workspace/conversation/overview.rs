@@ -246,7 +246,7 @@ impl LocalGui {
                 key.id
             );
             let is_active = active == Some(&key);
-            let message = topic.root.unwrap_or(topic.latest);
+            let message = topic.preview().unwrap_or(topic.latest);
             let subject = message.subject.trim();
             let show_subject =
                 !subject.is_empty() && subject != format!("Message from {}", message.from.alias);

@@ -32,6 +32,9 @@ impl Inbox for Fixture {
             }
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
+            InboxOp::ThreadRoster { .. } | InboxOp::ThreadSend { .. } | InboxOp::ThreadRemove { .. } => {
+                panic!("unexpected managed thread request")
+            }
             InboxOp::Send { .. }
             | InboxOp::SendMany { .. }
             | InboxOp::ReplyAll { .. }
