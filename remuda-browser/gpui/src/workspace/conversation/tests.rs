@@ -32,7 +32,9 @@ impl Inbox for Fixture {
             }
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
-            InboxOp::ThreadRoster { .. } | InboxOp::ThreadSend { .. } | InboxOp::ThreadRemove { .. } => {
+            InboxOp::ThreadRoster { .. }
+            | InboxOp::ThreadSend { .. }
+            | InboxOp::ThreadRemove { .. } => {
                 panic!("unexpected managed thread request")
             }
             InboxOp::Send { .. }
@@ -2787,6 +2789,111 @@ fn new_topic_reuses_the_scoped_root_without_consuming_the_reply_draft(cx: &mut T
             ],
             "text": "separate discussion", "subject": "second"})
     );
+}
+
+#[gpui::test]
+fn reading_thread_participants_keeps_the_existing_reply_draft(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RosterInbox(Arc<AtomicUsize>);
+
+    impl Inbox for RosterInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("home".into()),
+                destinations: vec!["writer".into()],
+                ..Default::default()
+            })
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("thread must use its recorded mailbox")
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            operation: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            let body = match operation {
+                InboxOp::History { .. } if target == "home" => json!({"messages": []}),
+                InboxOp::History { .. } => json!({"newest_seq": 1, "messages": [{
+                    "message_id": "root", "thread_id": "root", "subject": "Managed topic",
+                    "created_at": "2026-12-07T00:01:00Z", "text": "first message", "is_read": true,
+                    "from": {"alias": "operator", "kind": "operator", "host": "local"},
+                    "recipients": [{"role": "to", "address": {"alias": "agent", "kind": "session",
+                        "host": "cluster:home", "session": "agent", "instance_id": "current"}}],
+                }]}),
+                InboxOp::ThreadRoster { message_id } => {
+                    assert_eq!(
+                        (target, message_id.as_str(), request_id),
+                        ("writer", "root", None)
+                    );
+                    if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+                        return Ok(Response::error("Butler managed threads are unavailable"));
+                    }
+                    json!({"revision": 1, "can_manage": false, "members": [{"session": "operator"}]})
+                }
+                _ => panic!("opening participants must not write: {operation:?}"),
+            };
+            Ok(Response::Value(body.to_string()))
+        }
+    }
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(RosterInbox(reads.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(820.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-writer-root");
+    click(cx, "overview-thread-writer-root");
+    wait_for_layout(&view, cx, "group-reply-all");
+    set_draft(&view, cx, "keep this draft");
+    click(cx, "conversation-more");
+    wait_for_layout(&view, cx, "conversation-participants");
+    click(cx, "conversation-participants");
+    for count in 1..=3 {
+        wait_for(&view, cx, |gui| {
+            !gui.conversation.mail_pending && reads.load(Ordering::SeqCst) == count
+        });
+        assert!(
+            view.read_with(cx, |gui, app| state(gui).editor.read(app).value().as_ref()
+                == "keep this draft")
+        );
+        if count < 3 {
+            click(cx, "thread-participants-refresh");
+        }
+    }
+    click(cx, "thread-participants-close");
+    assert!(cx.debug_bounds("group-reply-all").is_some());
+}
+
+#[test]
+fn a_thread_with_no_delivered_root_previews_the_first_visible_message() {
+    let message = |message_id, text| {
+        json!({
+            "message_id": message_id, "thread_id": "origin/root", "subject": "Managed topic",
+            "created_at": "2026-12-07T00:01:00Z", "text": text, "is_read": true,
+            "from": {"alias": "operator", "kind": "operator", "host": "local"},
+        })
+    };
+    let page: Page = serde_json::from_value(json!({
+        "messages": [message("later", "later reply")],
+        "topics": [{"thread_id": "origin/root", "root": null,
+            "first_visible": message("first-visible", "your first message"), "reply_count": 2}],
+    }))
+    .unwrap();
+    let topics = presentation::topics(&page);
+    assert_eq!(topics[0].preview().unwrap().text, "your first message");
+    assert!(page.topics[0].root.is_none());
 }
 
 #[gpui::test]
