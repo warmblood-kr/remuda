@@ -1892,7 +1892,7 @@ impl Render for LocalGui {
                                                             this.navigate_back(window, cx);
                                                         })),
                                                 ));
-                                            pane.child(self.conversation_pane(&title, heading, split, cx))
+                                            pane.child(self.conversation_pane(&title, heading, cx))
                                         })
                                         .when(!showing_conversation, |pane| {
                                             pane.child(

@@ -1711,7 +1711,6 @@ impl LocalGui {
         &self,
         title: &str,
         header: impl IntoElement,
-        document_has_priority: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let origin = self.conversation_origin();
@@ -1731,14 +1730,8 @@ impl LocalGui {
                 .as_ref()
                 .is_some_and(|selection| self.selection_current(selection));
         let toolbar = state.map(|state| {
-            conversation_toolbar(
-                state,
-                self.thread_back_label(),
-                document_has_priority,
-                busy || !current,
-                cx,
-            )
-            .into_any_element()
+            conversation_toolbar(state, self.thread_back_label(), busy || !current, cx)
+                .into_any_element()
         });
         div()
             .id("conversation-pane")
@@ -2158,7 +2151,6 @@ fn message_action_button(
 fn conversation_toolbar(
     state: &Conversation,
     back_label: Option<String>,
-    document_has_priority: bool,
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -2170,20 +2162,12 @@ fn conversation_toolbar(
         .gap_2()
         .justify_between()
         .when_some(back_label, |toolbar, label| {
-            if document_has_priority {
-                return toolbar.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(theme().muted))
-                        .child(label.trim_start_matches("‹ ").to_owned()),
-                );
-            }
             toolbar.child(
                 action_button("conversation-back-from-thread", label, false)
                     .bg(rgb(theme().bg))
                     .text_color(rgb(theme().link))
                     .on_click(cx.listener(|gui, _, window, cx| {
-                        gui.navigate_back(window, cx);
+                        gui.close_conversation_thread(window, cx);
                     })),
             )
         })
