@@ -1963,6 +1963,8 @@ fn wait_for_layout(view: &Entity<LocalGui>, cx: &mut VisualTestContext, selector
 
 #[gpui::test]
 fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
     struct HistoryInbox(Arc<Mutex<Vec<InboxOp>>>);
     impl Inbox for HistoryInbox {
         fn supports(&self, _: &Selection) -> bool {
@@ -2102,9 +2104,29 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             assert_eq!(button.size, mark_read);
         }
     }
-    set_draft(&view, cx, "In this thread");
+    set_draft(&view, cx, "");
     click(cx, "conversation-draft");
-    cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_keystrokes("shift-enter");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "\n")
+    });
+    assert!(!requests.lock().unwrap().iter().any(|op| op.is_write()));
+
+    set_draft(&view, cx, "In this thread");
+    view.update_in(cx, |gui, window, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), window, cx);
+        })
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(!requests.lock().unwrap().iter().any(|op| op.is_write()));
+    view.update_in(cx, |gui, window, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            editor.unmark_text(window, cx);
+            editor.set_value("In this thread", window, cx);
+        })
+    });
+    cx.simulate_keystrokes("enter");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.page.as_ref().is_some_and(|page| {
             page.messages

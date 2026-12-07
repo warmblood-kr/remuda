@@ -630,7 +630,8 @@ impl Conversation {
                 TextareaState::new(window, cx)
                     .auto_grow(1, 2)
                     .placeholder("Write a message")
-                    .submit_on_enter(false)
+                    .submit_on_enter(true)
+                    .input_action(gpui::TextInputAction::Send)
             }),
             timeline: Timeline::new(None),
             row_focus: RefCell::new(HashMap::new()),
@@ -2074,7 +2075,7 @@ impl LocalGui {
                                 gui.platform.request_keyboard(window);
                             }))
                             .capture_action(cx.listener(move |gui, enter: &Enter, window, cx| {
-                                if enter.secondary {
+                                if !enter.shift {
                                     if !disabled {
                                         gui.send_conversation(window, cx);
                                     }
