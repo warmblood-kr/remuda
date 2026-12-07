@@ -550,14 +550,12 @@ struct NativeDocument {
     opening: bool,
     preview: Option<native_document::Preview>,
     receipt_deadline: Option<Instant>,
-    external_link: Option<url::Url>,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 impl NativeDocument {
     fn hide(&mut self, cx: &App) {
         self.opening = false;
-        self.external_link = None;
         if let Some(preview) = &mut self.preview {
             preview.hide(cx);
         }
@@ -974,12 +972,7 @@ impl Browser {
                     self.open_drive_link(&uri);
                     cx.notify();
                 }
-                Navigation::External(url) => {
-                    if let Some(tab) = self.document_tab_mut() {
-                        tab.native_preview.external_link = Some(url);
-                    }
-                    cx.notify();
-                }
+                Navigation::External(url) => cx.open_url(url.as_str()),
                 Navigation::Page | Navigation::Deny => {}
             }
         }
@@ -2171,41 +2164,6 @@ impl Browser {
         };
         let document = &tab.document;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-        let pending_external = tab.native_preview.external_link.as_ref().map(|url| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .child(div().flex_1().truncate().child(url.as_str().to_owned()))
-                .child(
-                    action_button("open-external-document-link", "Open in browser").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(url) = this
-                                .document_tab_mut()
-                                .and_then(|tab| tab.native_preview.external_link.take())
-                            {
-                                cx.open_url(url.as_str());
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                )
-                .child(
-                    icon_button("dismiss-external-link", IconName::X, "Dismiss").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(tab) = this.document_tab_mut() {
-                                tab.native_preview.external_link = None;
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                )
-        });
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
-        let pending_external = None::<AnyElement>;
-        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let is_image = document.media.is_image()
             || (tab.native_preview.selected
                 && document
@@ -2345,7 +2303,6 @@ impl Browser {
             .relative()
             .track_focus(&self.document_focus)
             .child(self.document_tab_bar(layout_controls, cx))
-            .children(pending_external)
             .when_some(self.download_status.clone(), |pane, status| {
                 pane.child(div().px_2().py_1().text_sm().truncate().child(status))
             })
@@ -2358,6 +2315,19 @@ impl Browser {
                         .p_2()
                         .bg(rgb(theme().doc_bar))
                         .justify_end()
+                        .child(
+                            icon_button("zoom-out", IconName::ZoomOut, "Zoom out").on_click(
+                                cx.listener(|this, event, window, cx| {
+                                    if let Some(tab) = this.document_tab_mut() {
+                                        tab.zoom = (tab.zoom / 1.25).max(0.25);
+                                    }
+                                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                        this.document_focus.focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                         .child(
                             icon_button("zoom-in", IconName::ZoomIn, "Zoom in").on_click(
                                 cx.listener(|this, event, window, cx| {

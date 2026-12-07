@@ -10,52 +10,42 @@ use url::Url;
 const MAX_MARKDOWN_BYTES: u64 = 1024 * 1024;
 const HTML: &str = "text/html; charset=utf-8";
 const IMAGE_QUERY: &str = "remuda-image";
+const INLINE_IMAGE_QUERY: &str = "remuda-inline-image=";
+pub const IMAGE_PAN_SCRIPT: &str = include_str!("image_pan.js");
 const IMAGE_VIEWER: &str = r#"<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>:root{color-scheme:light dark}body{margin:0}img{display:block;height:auto;margin:0 auto;user-select:none}</style>
-<img src="?remuda-image" alt="" draggable="false">
-<script>
-const image = document.querySelector('img');
-let zoom = 1, pan;
-function fit() {
-    const width = Math.min(image.naturalWidth, document.documentElement.clientWidth);
-    if (width) image.style.width = (width * zoom) + 'px';
-    image.style.cursor = zoom > 1 ? 'grab' : 'auto';
+<style>
+:root{color-scheme:light dark}body{margin:0}main{height:100vh;overflow:auto}
+img{display:block;height:auto;margin:0 auto;user-select:none}
+</style>
+<main><img src="?remuda-image" alt="" draggable="false"></main>"#;
+
+fn image_viewer() -> Vec<u8> {
+    format!("{IMAGE_VIEWER}<script>{IMAGE_PAN_SCRIPT}
+window.remudaImageZoom = remudaImagePan(document.querySelector('img'), document.querySelector('main'), false).setZoom;</script>").into_bytes()
 }
-window.remudaImageZoom = value => {
-    zoom = value;
-    fit();
-    if (zoom === 1) window.scrollTo(0, 0);
-};
-image.addEventListener('load', fit);
-window.addEventListener('resize', fit);
-image.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.pointerType !== 'mouse' || zoom <= 1) return;
-    image.setPointerCapture(event.pointerId);
-    pan = {x: event.clientX, y: event.clientY, left: window.scrollX, top: window.scrollY};
-    image.style.cursor = 'grabbing';
-    event.preventDefault();
-});
-image.addEventListener('pointermove', event => {
-    if (pan) window.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
-});
-image.addEventListener('lostpointercapture', () => {
-    pan = undefined;
-    image.style.cursor = zoom > 1 ? 'grab' : 'auto';
-});
-fit();
-</script>"#;
 
 pub struct Page {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
     pub script: bool,
     image: Option<(&'static str, Vec<u8>)>,
+    inline_images: Vec<String>,
 }
 
 impl Page {
     pub fn is_image(&self) -> bool {
         self.image.is_some()
+    }
+
+    pub fn inline_image(&self, url: &str) -> Option<&str> {
+        let url = Url::parse(url).ok()?;
+        let index = url
+            .query()?
+            .strip_prefix(INLINE_IMAGE_QUERY)?
+            .parse::<usize>()
+            .ok()?;
+        self.inline_images.get(index).map(String::as_str)
     }
 
     pub fn response(&self, url: &str) -> (&'static str, &[u8]) {
@@ -110,9 +100,10 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
     if let Some(mime) = asset_type(path).filter(|mime| mime.starts_with("image/")) {
         return Ok(Page {
             mime: HTML,
-            bytes: IMAGE_VIEWER.as_bytes().to_vec(),
+            bytes: image_viewer(),
             script: true,
             image: Some((mime, original.to_vec())),
+            inline_images: Vec::new(),
         });
     }
     let ext = extension(path);
@@ -140,12 +131,65 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
             )
         }
     };
+    let (bytes, inline_images) = project_inline_images(bytes);
     Ok(Page {
         mime,
         bytes,
         script,
         image: None,
+        inline_images,
     })
+}
+
+// Project only statically declared Drive image sources into the document's
+// origin. Other requests still go through the existing same-directory rules.
+fn project_inline_images(bytes: Vec<u8>) -> (Vec<u8>, Vec<String>) {
+    use scraper::{Html, Node, Selector};
+
+    let source = std::str::from_utf8(&bytes).expect("prepared UTF-8 document");
+    if !source.contains("remuda:") {
+        return (bytes, Vec::new());
+    }
+    let mut document = Html::parse_document(source);
+    let images = Selector::parse("img[src]").expect("static image selector");
+    let sources: Vec<_> = document
+        .select(&images)
+        .filter_map(|image| {
+            let uri = image.attr("src")?;
+            let Some(crate::terminal::links::Target::Drive(target)) =
+                crate::terminal::links::Target::parse(uri)
+            else {
+                return None;
+            };
+            asset_type(&target.path).filter(|mime| mime.starts_with("image/"))?;
+            Some((image.id(), uri.to_owned()))
+        })
+        .take(super::html::MAX_IMAGES)
+        .collect();
+    if sources.is_empty() {
+        return (bytes, Vec::new());
+    }
+    let mut uris = Vec::new();
+    for (id, uri) in sources {
+        let index = uris
+            .iter()
+            .position(|entry| entry == &uri)
+            .unwrap_or_else(|| {
+                uris.push(uri);
+                uris.len() - 1
+            });
+        let mut node = document.tree.get_mut(id).expect("selected image");
+        if let Node::Element(element) = node.value() {
+            if let Some((_, src)) = element
+                .attrs
+                .iter_mut()
+                .find(|(name, _)| name.local.as_str() == "src")
+            {
+                *src = format!("?{INLINE_IMAGE_QUERY}{index}").as_str().into();
+            }
+        }
+    }
+    (document.html().into_bytes(), uris)
 }
 
 fn escape(text: &str) -> String {
@@ -198,6 +242,41 @@ pub fn conversation_html(source: &str) -> MarkdownHtml {
             vec![event]
         }
         Event::Text(text) if protected == 0 => linkify_text(text),
+        _ => vec![event],
+    });
+    let mut inside_link = false;
+    let mut linked_image = false;
+    let events = events.flat_map(|event| match &event {
+        Event::Start(Tag::Link { .. }) => {
+            inside_link = true;
+            vec![event]
+        }
+        Event::End(TagEnd::Link) => {
+            inside_link = false;
+            vec![event]
+        }
+        Event::Start(Tag::Image { dest_url, .. })
+            if !inside_link
+                && matches!(
+                    crate::terminal::links::Target::parse(dest_url),
+                    Some(crate::terminal::links::Target::Drive(_))
+                ) =>
+        {
+            linked_image = true;
+            vec![
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Inline,
+                    dest_url: dest_url.clone(),
+                    title: "".into(),
+                    id: "".into(),
+                }),
+                event,
+            ]
+        }
+        Event::End(TagEnd::Image) if linked_image => {
+            linked_image = false;
+            vec![event, Event::End(TagEnd::Link)]
+        }
         _ => vec![event],
     });
     render_markdown(events, true)
@@ -525,6 +604,25 @@ mod tests {
         assert_eq!(html.matches("<a ").count(), 4, "{html}");
         assert!(html.contains("<br"), "{html}");
         assert!(html.contains("<code>remuda:///literal</code>"), "{html}");
+    }
+
+    #[test]
+    fn conversation_drive_images_link_to_the_full_resolution_document() {
+        let html = conversation_html(
+            "![Chart](remuda:///charts/summary.png)\n\n\
+             [![Linked](remuda:///other.png)](https://example.org)\n\n\
+             ![Remote](https://example.org/chart.png)",
+        )
+        .body;
+        assert!(
+            html.contains("<a href=\"remuda:///charts/summary.png\"><img"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<a href=\"https://example.org\"><img"),
+            "{html}"
+        );
+        assert!(!html.contains("href=\"https://example.org/chart.png\""));
     }
 
     #[test]
