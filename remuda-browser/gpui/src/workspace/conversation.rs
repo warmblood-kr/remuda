@@ -9,6 +9,7 @@ pub(super) mod overview;
 mod presentation;
 #[cfg(test)]
 mod tests;
+mod timestamp;
 
 use super::{
     session_tree::{action_button, action_control},
@@ -2255,6 +2256,7 @@ fn conversation_messages(
             .children(page.messages.iter().map(|message| {
                 let id = message.message_id.clone();
                 let source = message.source.clone();
+                let timestamp = timestamp::LocalTimestamp::new(&message.created_at);
                 let opened = timeline
                     .opened
                     .as_ref()
@@ -2292,8 +2294,8 @@ fn conversation_messages(
                                             )
                                             .child(presentation::meta_label(
                                                 &message.message_id,
-                                                message.created_at.clone(),
-                                                presentation::time(message),
+                                                timestamp.full(),
+                                                timestamp.minute(),
                                             ))
                                             .when(!message.is_read, |metadata| {
                                                 metadata.child(presentation::unread_dot(
