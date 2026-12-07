@@ -14,7 +14,9 @@ function installPreviewInteractions(openLink, showImages) {
                     color: CanvasText; background: Canvas; overflow: hidden; }
                 dialog[data-remuda-image] > header { display: flex; padding: 6px; gap: 6px;
                     justify-content: end; flex: none; }
-                dialog[data-remuda-image] button { cursor: pointer; padding: 6px 10px; font: inherit; }
+                dialog[data-remuda-image] button { cursor: pointer; display: grid; place-items: center;
+                    min-width: 36px; min-height: 36px; padding: 6px; color: inherit; }
+                dialog[data-remuda-image] button svg { width: 18px; height: 18px; }
                 dialog[data-remuda-image] > section { flex: 1; min-height: 0; overflow: auto; }
                 dialog[data-remuda-image] img { display: block; max-width: none; height: auto;
                     margin: 0 auto; user-select: none; }
@@ -68,14 +70,28 @@ function expandImage(original) {
     dialog.style.display = 'flex';
     const pan = remudaImagePan(image, viewport, true);
     for (const [icon, label, action] of [
-        ['−', 'Zoom out', () => pan.scaleBy(0.8)],
-        ['+', 'Zoom in', () => pan.scaleBy(1.25)],
-        ['Fit', 'Fit image', () => pan.setZoom(1)],
-        ['×', 'Close image', () => dialog.close()],
+        ['M21 21l-4.35-4.35 M8 11h6 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
+            'Zoom out', () => pan.scaleBy(0.8)],
+        ['M21 21l-4.35-4.35 M8 11h6 M11 8v6 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
+            'Zoom in', () => pan.scaleBy(1.25)],
+        ['M8 3H3v5 M16 3h5v5 M8 21H3v-5 M16 21h5v-5 M8 8h8v8H8Z',
+            'Fit image', () => pan.setZoom(1)],
+        ['M6 6l12 12 M18 6 6 18', 'Close image', () => dialog.close()],
     ]) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = icon;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        const path = document.createElementNS(svg.namespaceURI, 'path');
+        path.setAttribute('d', icon);
+        svg.append(path);
+        button.append(svg);
         button.setAttribute('aria-label', label);
         button.title = label;
         button.addEventListener('click', action);
