@@ -347,7 +347,7 @@ impl WorkspaceConversation {
                 }
                 ConversationRequest::History(request) => {
                     let discovery = match (selection.as_ref().filter(|_| discover), mailbox_peers) {
-                        (Some(selection), _) => ConversationSources::discover_with_default(
+                        (Some(selection), _) => ConversationSources::discover_session_history(
                             &*inbox, selection,
                         )
                         .map(|(sources, default)| (sources.map(history::Sources::new), default)),
