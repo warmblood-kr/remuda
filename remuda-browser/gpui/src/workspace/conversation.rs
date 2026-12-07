@@ -27,9 +27,7 @@ use gpui_kit::{
         Button, Popover, ScrollbarMode,
     },
 };
-use inbox::{
-    ConversationSources, Inbox, InboxSource, Message, NativeInbox, Page, Request, ScopedRequest,
-};
+use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -187,15 +185,16 @@ impl WorkspaceConversation {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn with_inbox(inbox: impl Inbox + 'static) -> Self {
-        Self {
-            inbox: Some(Arc::new(inbox)),
-            ..Self::unavailable()
-        }
+        Self::with_client(Arc::new(inbox))
     }
 
-    pub(super) fn native() -> Self {
-        Self::with_inbox(NativeInbox::new(&remuda::daemon::socket_path("default")))
+    fn with_client(inbox: Arc<dyn Inbox>) -> Self {
+        Self {
+            inbox: Some(inbox),
+            ..Self::unavailable()
+        }
     }
 
     pub(super) fn supports(&self, selection: Option<&Selection>) -> bool {
@@ -1090,6 +1089,12 @@ impl Timeline {
 }
 
 impl LocalGui {
+    pub(super) fn configure_operator_inbox(&mut self, inbox: impl Inbox + 'static) {
+        let client: Arc<dyn Inbox> = Arc::new(inbox);
+        self.schedules.set_client(client.clone());
+        self.conversation = WorkspaceConversation::with_client(client);
+    }
+
     fn conversation_origin(&self) -> Option<ThreadOrigin> {
         self.conversation.origin(self.selection.as_ref())
     }
@@ -1176,11 +1181,13 @@ impl LocalGui {
     }
 
     pub(super) fn select_sessions_surface(&mut self) {
+        self.schedules.clear();
         self.conversation.threads_visible = false;
         self.conversation.archive_visible = false;
     }
 
     pub(super) fn select_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedules.clear();
         self.conversation.threads_visible = true;
         self.conversation.archive_visible = false;
         self.node_details_requested = false;

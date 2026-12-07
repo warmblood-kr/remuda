@@ -3,7 +3,7 @@
 use crate::{cluster::operator::pairing::PairedConnection, connection};
 use remuda_core::{
     protocol::{Request as DaemonRequest, Response},
-    workspace::inbox::InboxOp,
+    workspace::{inbox::InboxOp, schedule::ScheduleOp},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -198,10 +198,12 @@ impl Inbox for PairedInbox {
     }
 
     fn request(&self, command: InboxOp) -> io::Result<Response> {
-        let request_id = if command.is_write() {
-            Some(PairedConnection::new_inbox_request_id()?)
-        } else {
-            None
+        let request_id = match &command {
+            InboxOp::ScheduledMail {
+                operation: ScheduleOp::Create { creation_id, .. },
+            } => Some(creation_id.clone()),
+            _ if command.is_write() => Some(PairedConnection::new_inbox_request_id()?),
+            _ => None,
         };
         self.0
             .inbox_request(self.0.inbox_home(), &command, request_id.as_deref())
