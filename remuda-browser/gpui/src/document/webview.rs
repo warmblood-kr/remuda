@@ -24,8 +24,8 @@ use wry::{
 const SCHEME: &str = "remuda-preview";
 const QUEUE_DEPTH: usize = 16;
 
-use super::preview_protocol::read;
 pub(crate) use super::preview_protocol::{enabled, ReadAsset};
+use super::preview_protocol::{interaction_script, read};
 
 #[cfg(windows)]
 pub(crate) fn configure_platform() {
@@ -36,14 +36,13 @@ pub(crate) fn configure_platform() {
     }
 }
 
-fn navigation(origin: &Origin, url: &str, links: &mpsc::SyncSender<Navigation>) -> bool {
-    match origin.resolve(url) {
-        Navigation::Page => true,
-        intent @ (Navigation::Drive(_) | Navigation::External(_)) => {
-            let _ = links.try_send(intent);
-            false
-        }
-        Navigation::Deny => false,
+fn clicked_link(origin: &Origin, key: &str, page: &str, message: &str) -> Option<Navigation> {
+    if !origin.is_page(page) {
+        return None;
+    }
+    match origin.resolve(message.strip_prefix(key)?.strip_prefix(' ')?) {
+        intent @ (Navigation::Drive(_) | Navigation::External(_)) => Some(intent),
+        Navigation::Page | Navigation::Deny => None,
     }
 }
 
@@ -80,6 +79,20 @@ impl Preview {
             mpsc::sync_channel::<(String, bool, RequestAsyncResponder)>(QUEUE_DEPTH);
         let worker_origin = origin.clone();
         let image_zoom = page.is_image().then(|| std::cell::Cell::new(1.));
+        let mut random = [0; 32];
+        getrandom::fill(&mut random).map_err(|err| err.to_string())?;
+        let key = remuda::drive::store::sha256_hex(&random);
+        // The bound native pipe and per-view key stay in the document-start
+        // closure. Page scripts can call IPC, but cannot authenticate a click.
+        let pipe = if cfg!(windows) {
+            "window.chrome.webview"
+        } else {
+            "window.webkit.messageHandlers.ipc"
+        };
+        let open_link = format!(
+            "(pipe => {{ const post = pipe.postMessage.bind(pipe); return url => post('{key} ' + url); }})({pipe})"
+        );
+        let script = interaction_script(&open_link, !page.is_image());
         std::thread::Builder::new()
             .name("remuda-webview-assets".into())
             .spawn(move || {
@@ -102,22 +115,29 @@ impl Preview {
             .map_err(|err| err.to_string())?;
         let (send_link, links) = mpsc::sync_channel(4);
         let navigation_origin = origin.clone();
-        let popup_origin = origin.clone();
-        let new_window = send_link.clone();
+        let click_origin = origin.clone();
         let original = origin.clone();
         let loaded = std::rc::Rc::new(std::cell::Cell::new(false));
         let page_load = loaded.clone();
         let builder = WebViewBuilder::new()
             .with_incognito(true)
             .with_focused(false)
-            .with_navigation_handler(move |url| navigation(&navigation_origin, &url, &send_link))
+            .with_initialization_script(script)
+            .with_ipc_handler(move |request| {
+                if let Some(intent) = clicked_link(
+                    &click_origin,
+                    &key,
+                    &request.uri().to_string(),
+                    request.body(),
+                ) {
+                    let _ = send_link.try_send(intent);
+                }
+            })
+            .with_navigation_handler(move |url| navigation_origin.is_page(&url))
             .with_on_page_load_handler(move |event, url| {
                 page_load.set(matches!(event, PageLoadEvent::Finished) && original.is_page(&url));
             })
-            .with_new_window_req_handler(move |url, _| {
-                navigation(&popup_origin, &url, &new_window);
-                NewWindowResponse::Deny
-            })
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_asynchronous_custom_protocol(SCHEME.to_owned(), move |_, request, response| {
                 let head = request.method() == Method::HEAD;
@@ -218,6 +238,32 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_links_require_the_document_click_ticket() {
+        let origin = Origin::new("remuda:///reports/index.html", SCHEME, cfg!(windows)).unwrap();
+        let current = origin.https_url().unwrap_or_else(|| origin.url().clone());
+        let link = "https://example.org/guide";
+        let ticket = "fixture-key";
+        let click = format!("{ticket} {link}");
+        assert!(clicked_link(&origin, ticket, current.as_str(), link).is_none());
+        assert!(clicked_link(&origin, ticket, "https://other.example/", &click).is_none());
+        assert!(matches!(
+            clicked_link(&origin, ticket, current.as_str(), &click),
+            Some(Navigation::External(url)) if url.as_str() == link
+        ));
+        assert!(matches!(
+            clicked_link(&origin, ticket, current.as_str(), "fixture-key remuda:///other/note.md"),
+            Some(Navigation::Drive(uri)) if uri == "remuda:///other/note.md"
+        ));
+        assert!(clicked_link(
+            &origin,
+            ticket,
+            current.as_str(),
+            "fixture-key file:///private.png"
+        )
+        .is_none());
+    }
 
     #[test]
     fn only_same_directory_drive_resources_are_passed_to_the_granted_reader() {

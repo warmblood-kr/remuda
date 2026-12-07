@@ -1,10 +1,16 @@
 //! Resource policy shared by native document surfaces.
 
-use remuda::document::web::{Origin, Page};
+use remuda::document::web::{self, Navigation, Origin, Page};
 use remuda::drive::store::MAX_BLOB_BYTES;
 use std::sync::Arc;
 
 pub(crate) type ReadAsset = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
+pub(crate) fn interaction_script(open_link: &str, show_images: bool) -> String {
+    let pan = web::IMAGE_PAN_SCRIPT;
+    let interactions = include_str!("preview_interactions.js");
+    format!("(() => {{ {pan}\n{interactions}\ninstallPreviewInteractions({open_link}, {show_images}); }})()")
+}
 
 pub(crate) fn enabled() -> bool {
     !std::env::var("REMUDA_NATIVE_DOCUMENT_WEBVIEW")
@@ -18,10 +24,52 @@ pub(crate) fn read(
     asset: &ReadAsset,
 ) -> Option<(&'static str, Vec<u8>)> {
     if origin.is_page(url) {
+        if let Some(reference) = page.inline_image(url) {
+            let Navigation::Drive(uri) = origin.resolve(reference) else {
+                return None;
+            };
+            let mime = web::asset_type(&uri).filter(|mime| mime.starts_with("image/"))?;
+            return read_asset(asset, mime, &uri);
+        }
         let (mime, bytes) = page.response(url);
         return Some((mime, bytes.to_vec()));
     }
     let (mime, uri) = origin.asset(url)?;
-    let bytes = asset(&uri)?;
+    read_asset(asset, mime, &uri)
+}
+
+fn read_asset(asset: &ReadAsset, mime: &'static str, uri: &str) -> Option<(&'static str, Vec<u8>)> {
+    let bytes = asset(uri)?;
     (bytes.len() as u64 <= MAX_BLOB_BYTES).then_some((mime, bytes))
+}
+
+#[cfg(test)]
+#[test]
+fn only_declared_absolute_drive_images_are_mapped_to_the_view_origin() {
+    let origin = Origin::new("remuda:///reports/index.md", "remuda-preview", true).unwrap();
+    let page = web::prepare(
+        "reports/index.md",
+        b"![Chart](remuda:///charts/summary.png)\n\n[Text](remuda:///charts/summary.md)",
+    )
+    .unwrap();
+    assert!(!page.script);
+    let html = String::from_utf8_lossy(&page.bytes);
+    assert!(html.contains("src=\"?remuda-inline-image=0\""));
+    assert!(html.contains("href=\"remuda:///charts/summary.md\""));
+    let read_image: ReadAsset = Arc::new(|uri| {
+        assert_eq!(uri, "remuda:///charts/summary.png");
+        Some(b"chart".to_vec())
+    });
+    let url = origin.https_url().unwrap();
+    let mapped = url.join("?remuda-inline-image=0").unwrap();
+    assert_eq!(
+        read(&origin, mapped.as_str(), &page, &read_image),
+        Some(("image/png", b"chart".to_vec()))
+    );
+    let no_access: ReadAsset = Arc::new(|_| None);
+    assert!(read(&origin, mapped.as_str(), &page, &no_access).is_none());
+    let bypass = url
+        .join("/charts/summary.png?remuda-inline-image=0")
+        .unwrap();
+    assert!(read(&origin, bypass.as_str(), &page, &read_image).is_none());
 }
