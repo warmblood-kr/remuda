@@ -1,5 +1,6 @@
 //! Workspace inbox operations shared by views and transports.
 
+use super::schedule::ScheduleOp;
 use serde::{Deserialize, Serialize};
 
 /// Maximum body or preview bytes the native Codex inbox helper accepts.
@@ -78,6 +79,9 @@ pub enum InboxOp {
         message_id: String,
         text: String,
     },
+    ScheduledMail {
+        operation: ScheduleOp,
+    },
     Forward {
         message_id: String,
         recipients: Vec<GroupRecipient>,
@@ -105,10 +109,13 @@ pub enum RecipientRole {
 
 impl InboxOp {
     pub fn is_write(&self) -> bool {
-        !matches!(
-            self,
-            Self::List { .. } | Self::Archive { .. } | Self::History { .. } | Self::Open { .. }
-        )
+        match self {
+            Self::List { .. } | Self::Archive { .. } | Self::History { .. } | Self::Open { .. } => {
+                false
+            }
+            Self::ScheduledMail { operation } => operation.is_write(),
+            _ => true,
+        }
     }
 }
 
@@ -124,6 +131,7 @@ impl std::fmt::Debug for InboxOp {
             Self::Reply { .. } => "InboxOp::Reply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
+            Self::ScheduledMail { .. } => "InboxOp::ScheduledMail",
             Self::Forward { .. } => "InboxOp::Forward",
         })
     }

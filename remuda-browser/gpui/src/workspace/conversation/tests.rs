@@ -31,6 +31,7 @@ impl Inbox for Fixture {
                 message
             }
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
+            InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::Send { .. }
             | InboxOp::SendMany { .. }
             | InboxOp::ReplyAll { .. }

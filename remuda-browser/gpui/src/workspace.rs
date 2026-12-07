@@ -21,6 +21,7 @@ mod node_operations;
 mod pairing;
 #[cfg(target_os = "android")]
 pub(crate) use pairing::import_paired_profile;
+mod schedule;
 pub(crate) mod session;
 mod session_tree;
 mod sidebar;
@@ -68,6 +69,7 @@ gpui_kit::assets::icon_assets!(
         ChevronDown,
         ChevronRight,
         CircleAlert,
+        Clock,
         Close,
         Database,
         Download,
@@ -146,6 +148,7 @@ struct LocalGui {
     node_operations: Option<Arc<dyn NodeOperations>>,
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
+    schedules: schedule::SchedulePane,
     force_close_notice: Option<String>,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
     live: Option<live_session::LiveSession>,
@@ -198,7 +201,9 @@ impl LocalGui {
             Box::new(SplitCatalog(WorkerCatalog)),
             Some(Arc::new(NativeNodeOperations)),
         );
-        gui.conversation = conversation::WorkspaceConversation::native();
+        gui.configure_operator_inbox(conversation::inbox::NativeInbox::new(
+            &remuda::daemon::socket_path("default"),
+        ));
         gui
     }
 
@@ -243,6 +248,7 @@ impl LocalGui {
             node_operations,
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
+            schedules: Default::default(),
             force_close_notice: None,
             session_menu: None,
             live: None,
@@ -366,6 +372,7 @@ impl LocalGui {
     }
 
     fn select_session(&mut self, peer: Option<String>, row: Session) {
+        self.schedules.clear();
         self.node_details_requested = false;
         let Some(instance) = row.instance_id else {
             self.clear_preview();
@@ -1909,7 +1916,9 @@ mod tests {
 
         let terminal = cx.debug_bounds("local-terminal-tab").unwrap();
         cx.simulate_click(terminal.center(), gpui::Modifiers::none());
-        cx.simulate_keystrokes("ctrl-shift-tab shift-tab end space");
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        traverse_tabs(cx, "shift-tab", |gui| gui.content_tabs_focus.as_ref());
+        cx.simulate_keystrokes("end space");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("space").unwrap(),
         });

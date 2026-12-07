@@ -381,6 +381,11 @@ impl Home {
             None => native_mailbox(&gateway),
         };
         let mailbox = grant()?;
+        if matches!(request.operation, InboxOp::ScheduledMail { .. })
+            && configured_owner_mailbox()? != mailbox
+        {
+            return Err(denied());
+        }
         let dispatch = self
             .0
             .as_ref()

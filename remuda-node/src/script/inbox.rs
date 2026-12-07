@@ -1,7 +1,10 @@
 //! Dispatch the workspace inbox to the Butler image as data.
 
 use mlua::{Function, Lua, Table, Value};
-use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+use remuda_core::workspace::{
+    inbox::{GroupRecipient, InboxOp, RecipientRole},
+    schedule::ScheduleOp,
+};
 
 const BODY_LIMIT: usize = 64 * 1024;
 
@@ -54,6 +57,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             })
     };
     let valid = match operation {
+        InboxOp::ScheduledMail { operation } => return operation.validate(),
         InboxOp::List {
             session,
             instance_id,
@@ -137,6 +141,14 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
 }
 
 pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Result<(), String> {
+    if let InboxOp::ScheduledMail {
+        operation: ScheduleOp::Create { creation_id, .. },
+    } = operation
+    {
+        if id != Some(creation_id.as_str()) {
+            return Err("schedule request ID does not match creation ID".into());
+        }
+    }
     match id {
         Some(value)
             if value.is_empty()
@@ -158,24 +170,37 @@ pub(super) fn run(
     paired: Option<(&str, Option<&str>)>,
 ) -> mlua::Result<String> {
     let remuda: Table = lua.globals().get("remuda")?;
-    let name = if paired.is_some() {
+    let name = if matches!(operation, InboxOp::ScheduledMail { .. }) {
+        "_butler_workspace_schedule"
+    } else if paired.is_some() {
         "_butler_paired_inbox"
     } else {
         "_butler_operator_mail"
     };
     let hook: Option<Function> = remuda.get(name)?;
-    let hook = hook.ok_or_else(|| mlua::Error::runtime("Butler workspace inbox is unavailable"))?;
+    let hook = hook.ok_or_else(|| {
+        let feature = if matches!(operation, InboxOp::ScheduledMail { .. }) {
+            "schedules"
+        } else {
+            "inbox"
+        };
+        mlua::Error::runtime(format!("Butler workspace {feature} is unavailable"))
+    })?;
     let json: Table = remuda.get("json")?;
     let decode: Function = json.get("decode")?;
     let encode: Function = json.get("encode")?;
     let input = serde_json::to_string(operation).map_err(mlua::Error::external)?;
     let request: Table = decode.call(input)?;
-    let result: Table = match paired {
-        Some((mailbox, request_id)) => {
+    let result: Table = match (operation, paired) {
+        (InboxOp::ScheduledMail { .. }, _) => {
+            let operation: Table = request.get("operation")?;
+            hook.call(operation)?
+        }
+        (_, Some((mailbox, request_id))) => {
             request.set("request_id", request_id)?;
             hook.call((request, mailbox))?
         }
-        None => hook.call(request)?,
+        (_, None) => hook.call(request)?,
     };
     encode.call((Value::Table(result), Value::Nil))
 }

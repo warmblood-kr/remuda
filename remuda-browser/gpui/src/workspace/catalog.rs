@@ -7,6 +7,7 @@ pub(crate) mod worker;
 
 use self::reachability::{PeerStatus, Reachability};
 use crate::connection::ssh::SshWorkspace;
+use crate::workspace::node_operations::NodeTarget;
 use crate::workspace::session::{Selection, Session};
 use crate::workspace::worker::STALE_HELPER;
 use remuda::connection::gateway::WorkspacePeerInfo as Peer;
@@ -407,15 +408,24 @@ impl CatalogState {
         name: String,
         instance: String,
     ) -> Option<Selection> {
-        let peer = match tree_peer {
-            None if self.paired => Some(self.primary_fingerprint.clone()?),
-            peer => peer,
+        let peer = match self.bind_node(tree_peer.as_deref())? {
+            NodeTarget::Primary => None,
+            NodeTarget::Peer(peer) => Some(peer),
         };
         Some(Selection {
             peer,
             name,
             instance,
         })
+    }
+
+    /// Bind a tree address to a stable workspace destination.
+    pub(super) fn bind_node(&self, tree_peer: Option<&str>) -> Option<NodeTarget> {
+        let peer = match tree_peer {
+            None if self.paired => Some(self.primary_fingerprint.as_deref()?),
+            peer => peer,
+        };
+        Some(NodeTarget::from_peer(peer))
     }
 
     /// Project the pinned node onto the tree, which shows the gateway at the root.
@@ -800,6 +810,32 @@ impl SessionCatalogSource for SshWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_tree_root_binds_to_the_observed_node() {
+        let mut catalog = CatalogState::new();
+        assert!(matches!(catalog.bind_node(None), Some(NodeTarget::Primary)));
+
+        catalog.apply_batch(CatalogBatch {
+            primary_fingerprint: None,
+            nodes: vec![],
+        });
+        assert!(catalog.bind_node(None).is_none());
+
+        catalog.apply_batch(CatalogBatch {
+            primary_fingerprint: Some("first".into()),
+            nodes: vec![],
+        });
+        let selected = catalog.bind_node(None);
+        catalog.apply_batch(CatalogBatch {
+            primary_fingerprint: Some("second".into()),
+            nodes: vec![],
+        });
+        assert!(matches!(selected, Some(NodeTarget::Peer(node)) if node == "first"));
+        assert!(
+            matches!(catalog.bind_node(None), Some(NodeTarget::Peer(node)) if node == "second")
+        );
+    }
 
     #[test]
     fn remote_leader_uses_only_current_unique_instances_on_the_claimed_node() {

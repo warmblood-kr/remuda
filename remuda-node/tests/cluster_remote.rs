@@ -9716,3 +9716,107 @@ fn assert_native_cluster_conversation(
     tui.writer.write_all(b"tui-terminal-probe\r").unwrap();
     tui.wait_for("PEER_INBOX_TERMINAL_ACK", timeout);
 }
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn workspace_schedules_follow_the_selected_node_with_same_aliases() {
+    use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};
+    use remuda_core::workspace::{
+        inbox::InboxOp,
+        schedule::{ScheduleOp, Schedules},
+    };
+    use serde_json::json;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let entry = Node::start("schedules-entry");
+    let home = Node::start_with_env(
+        "schedules-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    admit_nodes(&[&entry, &home]);
+    let entry_listener = Listener::start(&entry);
+    let home_listener = Listener::start(&home);
+    point_client_at(&entry, &home, &home_listener);
+    let (paired, key) = redeem_browser_invite(&entry, entry_listener.address, "--owner");
+    let device = encoding::fingerprint(&key);
+    let gateway = entry.fingerprint();
+    let destination = home.fingerprint();
+    let config = |node, value| {
+        write_private_cluster_file(
+            node,
+            "operator-inbox.json",
+            &serde_json::to_vec(&value).unwrap(),
+        )
+    };
+    config(&entry, json!({"destinations": {(&device): [&destination]}}));
+    let grant = |mailbox| {
+        json!({"mailboxes": {(&device): {
+            "mailbox_id": mailbox, "gateways": [&gateway]
+        }}})
+    };
+    config(&home, grant(INBOX_TEST_OWNER));
+    for node in [&entry, &home] {
+        install_butler_mod(node, &repo);
+        eval_node(node, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+    }
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(&entry.runtime, &entry.name));
+    let paired = PairedInbox(paired);
+    let operation = |operation| InboxOp::ScheduledMail { operation };
+    let decode = |response| {
+        let Response::Value(value) = response else {
+            panic!("unexpected schedule response: {response:?}");
+        };
+        serde_json::from_str::<Schedules>(&value).unwrap()
+    };
+    let list = operation(ScheduleOp::List);
+
+    let creation_id = "01427697aaee258acffbc681ff14e76b";
+    let create = operation(ScheduleOp::Create {
+        creation_id: creation_id.into(),
+        name: "check-home".into(),
+        target: "butler".into(),
+        spec: "17 14 * * *".into(),
+        once: true,
+        text: "Check the queue.".into(),
+    });
+    let added = decode(
+        paired
+            .request_at(&destination, create.clone(), Some(creation_id))
+            .unwrap(),
+    );
+    assert_eq!(added.entries.len(), 1);
+    assert_eq!(added.entries[0].target, "butler");
+    assert_eq!(added.entries[0].name, "check-home");
+    assert!(added.entries[0].once);
+    assert_eq!(
+        decode(
+            paired
+                .request_at(&destination, create, Some(creation_id))
+                .unwrap()
+        ),
+        added
+    );
+    assert_eq!(
+        decode(native.request_at(&destination, list.clone(), None).unwrap()),
+        added
+    );
+    assert!(decode(native.request(list.clone()).unwrap())
+        .entries
+        .is_empty());
+
+    let cli = home
+        .command()
+        .args(["butler", "schedule", "list"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    assert!(String::from_utf8(cli.stdout)
+        .unwrap()
+        .contains("check-home"));
+
+    config(&home, grant("01JE0000000000000000000000"));
+    assert_inbox_access_denied(&paired, &destination, &list);
+}
