@@ -55,6 +55,8 @@ pub(crate) struct Theme {
     pub link: u32,
     /// Secondary text.
     pub muted: u32,
+    /// Conversation avatar background and text pairs for operator and session initials.
+    pub conversation_avatars: [(u32, u32); 3],
     /// Tertiary text and local nodes.
     pub subtle: u32,
     /// Emphasized labels and active scroll thumb.
@@ -126,6 +128,11 @@ pub(crate) const DARK: Theme = Theme {
     on_selection: 0xefeff1,
     link: 0xa9bdd2,
     muted: 0xb0b0b7,
+    conversation_avatars: [
+        (0x314552, 0xc7e9ef),
+        (0x4c3e54, 0xe8d9f1),
+        (0x384944, 0xd9ead2),
+    ],
     subtle: 0x94949c,
     info: 0xa9bdd2,
     danger: 0xffad9f,
@@ -178,6 +185,11 @@ pub(crate) const LIGHT: Theme = Theme {
     on_selection: 0x1c2027,
     link: 0x0b5cad,
     muted: 0x4a5565,
+    conversation_avatars: [
+        (0xdcecf4, 0x294a63),
+        (0xede3f4, 0x553660),
+        (0xe2eee0, 0x304e36),
+    ],
     subtle: 0x4b5d72,
     info: 0x1f5a91,
     danger: 0xb3261e,

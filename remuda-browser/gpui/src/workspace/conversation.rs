@@ -1711,12 +1711,14 @@ impl LocalGui {
         &self,
         title: &str,
         header: impl IntoElement,
+        pane_width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let origin = self.conversation_origin();
         let archive = self.conversation.archive_visible;
         let overview = self.conversation.threads_visible;
         let state = self.conversation_state();
+        let layout = presentation::MessageLayout::for_pane(pane_width);
         let exact_session = match &origin {
             Some(ThreadOrigin::Session(selection)) => Some(selection.name.as_str()),
             _ => None,
@@ -1785,6 +1787,7 @@ impl LocalGui {
                                     }
                             },
                             self.platform.mobile,
+                            layout,
                             cx,
                         ))
                     })
@@ -1795,6 +1798,7 @@ impl LocalGui {
                                 state,
                                 busy || !current,
                                 self.documents.as_ref().map(gpui::Entity::downgrade),
+                                layout,
                                 cx,
                             ))
                         },
@@ -2006,13 +2010,14 @@ impl LocalGui {
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
 
         div()
+            .debug_selector(|| "conversation-composer".into())
             .flex()
             .flex_col()
             .flex_none()
             .gap_1()
             .min_w_0()
             .w_full()
-            .max_w(px(746.))
+            .max_w(px(presentation::CONVERSATION_MAX_WIDTH))
             .mx_auto()
             .pt_2()
             .border_t_1()

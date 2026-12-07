@@ -1506,6 +1506,10 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
         !(gui.conversation.mail_pending || gui.conversation.history_pending)
             && state(gui).timeline.page.is_some()
     });
+    let topic_avatar = cx.debug_bounds("conversation-avatar-topic").unwrap();
+    let topic_body = cx.debug_bounds("conversation-plain-body").unwrap();
+    assert_eq!(topic_avatar.size.width, px(24.));
+    assert_eq!(topic_body.left() - topic_avatar.right(), px(12.));
     click(cx, "topic-topic");
     wait_for(&view, cx, |gui| {
         let timeline = &state(gui).timeline;
@@ -1529,20 +1533,45 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
         page.messages.push(outgoing);
         cx.notify();
     });
-    for width in [1250., 402.] {
+    for (width, split, avatar_size, gap) in [
+        (1440., false, 24., 12.),
+        (1250., true, 22., 8.),
+        (402., false, 22., 8.),
+    ] {
         cx.simulate_resize(gpui::size(px(width), px(740.)));
+        if split {
+            open_test_document(&view, cx);
+            assert!(cx.debug_bounds("browser-document-body").is_some());
+        } else {
+            view.update(cx, |gui, cx| {
+                gui.documents = None;
+                cx.notify();
+            });
+        }
         let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
         let incoming = cx.debug_bounds("conversation-message-topic").unwrap();
         let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
+        let incoming_avatar = cx.debug_bounds("conversation-avatar-topic").unwrap();
+        let outgoing_avatar = cx.debug_bounds("conversation-avatar-outgoing").unwrap();
+        let composer = cx.debug_bounds("conversation-composer").unwrap();
         let draft = cx.debug_bounds("conversation-draft").unwrap();
         assert!(cx.debug_bounds("conversation-related-topics").is_none());
-        assert!(incoming.bottom() < outgoing.top());
+        assert_eq!(outgoing.top() - incoming.bottom(), px(16.));
         assert!(outgoing.bottom() <= timeline.bottom());
         assert!(timeline.bottom() - outgoing.bottom() <= px(16.));
         assert!(timeline.bottom() <= draft.top());
-        assert!(outgoing.size.width <= px(520.));
-        if width > 1000. {
-            assert!(outgoing.right() > incoming.right());
+        assert!(outgoing.left() > incoming.left());
+        assert!(outgoing.right() <= timeline.right());
+        for (avatar, block) in [(incoming_avatar, incoming), (outgoing_avatar, outgoing)] {
+            assert_eq!(avatar.size, gpui::size(px(avatar_size), px(avatar_size)));
+            assert_eq!(block.left() - avatar.right(), px(gap));
+            assert_eq!(block.top(), avatar.top());
+        }
+        if width == 1440. {
+            assert_eq!(outgoing.size.width, px(812.));
+            assert_eq!(composer.size.width, px(912.));
+        } else {
+            assert_eq!(composer.size.width, timeline.size.width);
         }
     }
 
