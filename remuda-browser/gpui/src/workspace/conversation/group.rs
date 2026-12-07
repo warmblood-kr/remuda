@@ -1,10 +1,10 @@
 //! Addressing and actions for composed group mail in the workspace.
 
-use super::{action_button, inbox, theme, LocalGui, Message, Request, Selection};
+use super::{action_button, inbox, theme, Conversation, LocalGui, Message, Request, Selection};
 use gpui::{div, prelude::*, px, rgb, App, Context, Entity, SharedString, Window};
 use gpui_kit::{
     assets::IconName,
-    base::{input::InputState, Button},
+    base::{input::InputState, Button, Popover},
 };
 use remuda_core::workspace::inbox::InboxOp;
 
@@ -140,6 +140,114 @@ impl LocalGui {
         self.start_group(Kind::ReplyAll(message_id, source), window, cx);
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         self.platform.request_keyboard(window);
+    }
+
+    pub(super) fn group_reply_controls(
+        &self,
+        state: &Conversation,
+        parent: &Message,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let disabled = disabled || state.unconfirmed;
+        let addressed = state.reply_to.as_ref();
+        let selected = addressed
+            .and_then(|reply| reply.selected_recipient.as_ref())
+            .cloned();
+        let parent = parent.clone();
+        let mut targets = Vec::new();
+        for sender in std::iter::once(&parent.from)
+            .chain(parent.recipients.iter().map(|recipient| &recipient.address))
+        {
+            let Some(target) = self.message_recipient(state, &parent, sender) else {
+                continue;
+            };
+            if targets.iter().any(|(_, previous)| previous == &target) {
+                continue;
+            }
+            let name = match target.peer.as_deref() {
+                Some(peer) => {
+                    let label = self
+                        .catalog_state
+                        .peers
+                        .iter()
+                        .find(|node| node.fingerprint == peer)
+                        .map_or(peer, |node| node.label.as_str());
+                    format!("{} · {label}", sender.alias)
+                }
+                None => sender.alias.clone(),
+            };
+            targets.push((name, target));
+        }
+        let view = cx.weak_entity();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                action_button("group-reply-all", "Reply all", addressed.is_none())
+                    .disabled(disabled)
+                    .on_click(cx.listener(|gui, _, _, cx| {
+                        if let Some(state) = gui.conversation_state_mut() {
+                            state.reply_to = None;
+                            state.notice = None;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(!targets.is_empty(), |row| {
+                let label = selected.as_ref().map_or_else(
+                    || "Reply to…".to_owned(),
+                    |target| format!("Reply to {}", target.name),
+                );
+                row.child(
+                    Popover::new("group-reply-recipient-picker")
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .trigger(
+                            action_button("group-reply-to", label, addressed.is_some())
+                                .disabled(disabled),
+                        )
+                        .content(move |_, _, popover_cx| {
+                            div()
+                                .id("group-reply-recipient-list")
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .max_h(px(200.))
+                                .overflow_y_scroll()
+                                .p_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(theme().border))
+                                .bg(rgb(theme().panel))
+                                .children(targets.iter().enumerate().map(
+                                    |(index, (name, target))| {
+                                        let button = action_button(
+                                            format!("group-reply-recipient-{index}"),
+                                            name.clone(),
+                                            selected.as_ref() == Some(target),
+                                        );
+                                        let view = view.clone();
+                                        let parent = parent.clone();
+                                        let target = target.clone();
+                                        button.on_click(popover_cx.listener(
+                                            move |popover, _, window, cx| {
+                                                popover.dismiss(window, cx);
+                                                let _ = view.update(cx, |gui, cx| {
+                                                    gui.choose_reply_recipient(
+                                                        &parent,
+                                                        Some(target.clone()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                    },
+                                ))
+                        }),
+                )
+            })
     }
 
     fn group_candidates(&self) -> Vec<(String, GroupRecipient)> {

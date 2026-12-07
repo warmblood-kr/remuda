@@ -1974,7 +1974,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                 json!({
                     "message_id": id,
                     "thread_id": thread,
-                    "from": {"alias": "agent", "kind": "session"},
+                    "from": {"alias": "agent", "kind": "session", "host": "local", "session": "agent", "instance_id": "test-instance"},
                     "subject": id,
                     "created_at": "2026-12-04T12:00:00Z",
                     "text": body,
@@ -2022,7 +2022,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                     json!({"messages":[message("sent-in-thread", thread, "In this thread")], "newest_seq":21})
                 }
                 InboxOp::History { .. } => json!({"messages":[]}),
-                InboxOp::Reply { .. } => json!({"message_id":"sent-in-thread"}),
+                InboxOp::ReplyAll { .. } => json!({"message_id":"sent-in-thread"}),
                 _ => return Ok(Response::Error("unexpected request".into())),
             };
             self.0.lock().unwrap().push(request);
@@ -2113,7 +2113,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         })
     });
     assert!(requests.lock().unwrap().iter().any(|op| matches!(op,
-        InboxOp::Reply { message_id, text, .. } if message_id == "recent" && text == "In this thread")));
+        InboxOp::ReplyAll { message_id, text } if message_id == "recent" && text == "In this thread")));
     set_draft(&view, cx, "Keep this draft");
     let position = cx.debug_bounds("conversation-pane").unwrap().center();
     let back = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
@@ -2388,20 +2388,26 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                 {"role": "to", "address": operator},
                 {"role": "cc", "address": remote}
             ]);
+            let mut private = message("narrow", "group", &operator, &local, "2026-12-07T00:00:04Z");
+            private["recipients"] = json!([{"role": "to", "address": local}]);
             let response = match op {
                 InboxOp::History {
                     thread_id,
                     after_seq,
                     ..
                 } => {
-                    let messages = match thread_id.as_deref() {
-                        _ if after_seq.is_some() => vec![],
-                        Some("direct") => vec![root, answer],
-                        Some("group") => vec![group],
-                        None => vec![root, answer, group],
-                        _ => panic!("unexpected thread"),
-                    };
-                    json!({"messages": messages, "newest_seq": 3})
+                    if thread_id.is_none() && after_seq.is_none() {
+                        json!({"messages": [root, answer, private], "newest_seq": 4,
+                            "topics": [{"thread_id": "group", "root": group, "reply_count": 1}]})
+                    } else {
+                        let messages = match thread_id.as_deref() {
+                            _ if after_seq.is_some() => vec![],
+                            Some("direct") => vec![root, answer],
+                            Some("group") => vec![private],
+                            _ => panic!("unexpected thread"),
+                        };
+                        json!({"messages": messages, "newest_seq": 4})
+                    }
                 }
                 InboxOp::Reply { .. } | InboxOp::ReplyAll { .. } => {
                     assert!(request_id.is_some());
@@ -2446,17 +2452,9 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
 
     click(cx, "conversation-back-from-thread");
     click(cx, "overview-thread-mailbox-group");
-    wait_for_layout(&view, cx, "overview-reply-to-sender");
+    wait_for_layout(&view, cx, "group-reply-all");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
     set_draft(&view, cx, "group reply");
-    click(cx, "conversation-send");
-    assert_eq!(writes.lock().unwrap().len(), 1);
-    click(cx, "overview-reply-to-sender");
-    assert!(cx.debug_bounds("conversation-composer-recipient").is_some());
-    click(cx, "conversation-new-message");
-    click(cx, "overview-reply-all");
-    assert!(view.read_with(cx, |gui, app| {
-        state(gui).editor.read(app).value().as_ref() == "group reply"
-    }));
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
         state(gui).notice.as_deref() == Some("Saved to inbox")
@@ -2466,6 +2464,49 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
         InboxOp::ReplyAll {
             message_id: "group".into(),
             text: "group reply".into(),
+        }
+    );
+
+    set_draft(&view, cx, "private reply");
+    click(cx, "group-reply-to");
+    wait_for_layout(&view, cx, "group-reply-recipient-1");
+    click(cx, "group-reply-recipient-1");
+    view.read_with(cx, |gui, app| {
+        let conversation = state(gui);
+        assert_eq!(
+            conversation.editor.read(app).value().as_ref(),
+            "private reply"
+        );
+        let recipient = conversation
+            .reply_to
+            .as_ref()
+            .unwrap()
+            .selected_recipient
+            .as_ref()
+            .unwrap();
+        assert_eq!(recipient.name, "remote-agent");
+    });
+
+    click(cx, "group-reply-all");
+    assert!(view.read_with(cx, |gui, app| {
+        state(gui).reply_to.is_none()
+            && state(gui).editor.read(app).value().as_ref() == "private reply"
+    }));
+    click(cx, "group-reply-to");
+    wait_for_layout(&view, cx, "group-reply-recipient-1");
+    click(cx, "group-reply-recipient-1");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap()[2],
+        InboxOp::Reply {
+            session: "remote-agent".into(),
+            instance_id: "original-instance".into(),
+            node: Some("peer".into()),
+            message_id: "group".into(),
+            text: "private reply".into(),
         }
     );
 }
