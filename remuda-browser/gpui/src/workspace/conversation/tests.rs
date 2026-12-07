@@ -1115,6 +1115,25 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft");
         assert_eq!(state(gui).timeline.scroll.offset(), position);
     });
+    cx.simulate_resize(gpui::size(px(1440.), px(700.)));
+    open_test_document(&view, cx);
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    let mode = cx.debug_bounds("session-mode-conversation").unwrap();
+    let layout = cx.debug_bounds("terminal-layout").unwrap();
+    assert_eq!(mode.center().y, layout.center().y);
+    click(cx, "terminal-layout");
+    assert!(cx.debug_bounds("browser-document-body").is_none());
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    click(cx, "terminal-layout");
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    click(cx, "session-mode-terminal");
+    let mode = cx.debug_bounds("session-mode-terminal").unwrap();
+    let layout = cx.debug_bounds("terminal-layout").unwrap();
+    assert_eq!(mode.center().y, layout.center().y);
+    click(cx, "session-mode-conversation");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft");
+    });
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| state(gui).unconfirmed);
     click(cx, "conversation-send");
