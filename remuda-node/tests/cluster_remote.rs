@@ -5100,6 +5100,7 @@ fn boot_group_butler(node: &Node, repo: &Path) -> String {
             case "$action" in
               read) '{}' -s '{}' butler inbox "$id" > '{}' 2>&1 ;;
               reply) '{}' -s '{}' butler reply --all "$id" 'Session follow-up' > '{}' 2>&1 ;;
+              topic) '{}' -s '{}' butler new-topic "$id" --subject 'Second group subject' --request-id second-group 'Second group message' > '{}' 2>&1 ;;
             esac
             done"#,
             node.binary.display(),
@@ -5108,6 +5109,9 @@ fn boot_group_butler(node: &Node, repo: &Path) -> String {
             node.binary.display(),
             node.name,
             node.root.join("group-reply").display(),
+            node.binary.display(),
+            node.name,
+            node.root.join("group-topic").display(),
         ),
     );
     let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
@@ -5155,8 +5159,18 @@ fn group_butler_row(node: &Node, id: &str) -> serde_json::Value {
 
 #[test]
 #[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
-#[allow(clippy::too_many_lines)] // One group crosses all three inboxes and both operator entries.
 fn group_butlers_reply_across_nodes_into_one_operator_thread() {
+    exercise_group_butler_thread(false);
+}
+
+#[test]
+#[ignore = "requires the Butler new-topic command in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn group_butler_starts_new_topic_with_original_participants() {
+    exercise_group_butler_thread(true);
+}
+
+#[allow(clippy::too_many_lines)] // Both cases share one real group fixture and history.
+fn exercise_group_butler_thread(start_new_topic: bool) {
     use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};
     use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
     use serde_json::Value;
@@ -5323,6 +5337,61 @@ fn group_butlers_reply_across_nodes_into_one_operator_thread() {
         .unwrap()
         .iter()
         .any(|row| { row["message_id"] == second_reply && row["is_read"] == true }));
+
+    if start_new_topic {
+        let output = group_butler_command(&first, "topic", root);
+        let new_root = output
+            .strip_prefix("queued ")
+            .unwrap_or_else(|| panic!("Butler new topic: {output}"))
+            .trim();
+        assert_ne!(new_root, root);
+        assert_eq!(group_butler_command(&first, "topic", root), output);
+        wait_for(
+            "second Butler receives separate topic",
+            Duration::from_secs(15),
+            || group_butler_row(&second, new_root).is_object(),
+        );
+        let new_reply = reply(&second, new_root);
+        wait_for(
+            "topic author receives reply",
+            Duration::from_secs(15),
+            || group_butler_row(&first, &new_reply).is_object(),
+        );
+        let new_archive = InboxOp::Archive {
+            after_seq: None,
+            member_id: None,
+            thread_id: Some(new_root.into()),
+        };
+        let read_topic = || decode(paired.request_at(&home_id, new_archive.clone(), None));
+        wait_for(
+            "operator receives new topic and reply",
+            Duration::from_secs(15),
+            || read_topic()["messages"].as_array().unwrap().len() == 2,
+        );
+        let topic = read_topic();
+        assert_eq!(
+            topic,
+            decode(native.request_at(&home_id, new_archive, None))
+        );
+        let rows = topic["messages"].as_array().unwrap();
+        let original = rows
+            .iter()
+            .find(|row| row["message_id"] == new_root)
+            .unwrap();
+        assert_eq!(original["thread_id"], new_root);
+        assert_eq!(original["subject"], "Second group subject");
+        assert_eq!(original["text"], "Second group message");
+        assert_eq!(original["from"]["host"], format!("cluster:{first_id}"));
+        assert!(original["in_reply_to"].is_null());
+        assert_eq!(original["recipients"].as_array().unwrap().len(), 2);
+        let response = rows
+            .iter()
+            .find(|row| row["message_id"] == new_reply)
+            .unwrap();
+        assert_eq!(response["thread_id"], new_root);
+        assert_eq!(response["in_reply_to"], new_root);
+        assert_eq!(list()["messages"].as_array().unwrap().len(), 4);
+    }
 }
 
 #[test]
