@@ -7,6 +7,7 @@ mod history;
 mod message_body;
 pub(super) mod overview;
 mod presentation;
+mod roster;
 #[cfg(test)]
 mod tests;
 mod timestamp;
@@ -28,6 +29,7 @@ use gpui_kit::{
     },
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
+use remuda_core::workspace::inbox::InboxOp;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -120,6 +122,7 @@ struct Conversation {
     return_focus: Option<FocusHandle>,
     reply_to: Option<ReplyTo>,
     group: Option<group::Composition>,
+    roster: roster::Participants,
     notice: Option<String>,
     unconfirmed: bool,
     pending_write: Option<ScopedRequest>,
@@ -612,11 +615,22 @@ impl WorkspaceConversation {
                     owner == ConversationOwner::List(ThreadOrigin::Overview);
                 state
             });
-            if let Some(request) = state.timeline.poll() {
-                let selection = match &origin {
-                    ThreadOrigin::Session(selection) => Some(selection),
-                    ThreadOrigin::Archive | ThreadOrigin::Overview => None,
-                };
+            let roster = (!self.mail_pending)
+                .then(|| roster::refresh_request(state))
+                .flatten();
+            let history = state.timeline.poll();
+            let selection = match &origin {
+                ThreadOrigin::Session(selection) => Some(selection),
+                ThreadOrigin::Archive | ThreadOrigin::Overview => None,
+            };
+            if let Some(request) = roster {
+                self.dispatch(
+                    owner.clone(),
+                    selection,
+                    ConversationRequest::ScopedMail(request),
+                );
+            }
+            if let Some(request) = history {
                 self.dispatch(owner, selection, ConversationRequest::History(request));
             }
         }
@@ -664,6 +678,7 @@ impl Conversation {
             return_focus: None,
             reply_to: None,
             group: None,
+            roster: roster::Participants::default(),
             notice: None,
             unconfirmed: false,
             pending_write: None,
@@ -743,7 +758,10 @@ impl Conversation {
             }
         };
         match result {
-            Ok(inbox::Reply::Page(_) | inbox::Reply::ThreadRoster(_)) => return false,
+            Ok(inbox::Reply::Page(_)) => return false,
+            Ok(inbox::Reply::ThreadRoster(roster)) => {
+                self.roster.accept(roster);
+            }
             Ok(inbox::Reply::Opened(message)) => {
                 if self.timeline.read_failure.as_ref().is_some_and(|failure| {
                     matches!(
@@ -791,6 +809,9 @@ impl Conversation {
                     });
                     self.timeline.next_refresh = now;
                 }
+            }
+            Err(error) if matches!(request, Request::Group(InboxOp::ThreadRoster { .. })) => {
+                self.roster.fail(error);
             }
             Err(error) if request.is_write() => {
                 if !self.unconfirmed {
@@ -1560,6 +1581,7 @@ impl LocalGui {
 
     fn refresh_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.conversation_state_mut() {
+            state.roster.refresh = state.roster.visible;
             let timeline = &mut state.timeline;
             let request = if timeline.source.is_some() || timeline.sources.is_some() {
                 history::Read::recent()
@@ -1813,6 +1835,23 @@ impl LocalGui {
             .gap_2()
             .children(toolbar)
             .child(header)
+            .when_some(
+                state.filter(|state| state.roster.visible && state.group.is_none()),
+                |pane, state| {
+                    pane.child(roster::panel(
+                        state,
+                        busy || !current || state.unconfirmed,
+                        |node| {
+                            self.catalog_state
+                                .peers
+                                .iter()
+                                .find(|peer| peer.fingerprint == node)
+                                .map_or_else(|| node.to_owned(), |peer| peer.label.clone())
+                        },
+                        cx,
+                    ))
+                },
+            )
             .when(state.is_none(), |pane| {
                 pane.child(if current {
                     if archive {
@@ -2240,6 +2279,7 @@ fn conversation_toolbar(
     let add_recipients = state.group.is_none() && state.timeline.thread_id.is_none();
     let can_add_recipients = add_recipients && !disabled && !state.unconfirmed;
     let can_start_topic = !disabled && !state.unconfirmed;
+    let can_view_participants = state.group.is_none() && roster::anchor(state).is_some();
     let view = cx.weak_entity();
     div()
         .flex()
@@ -2267,6 +2307,7 @@ fn conversation_toolbar(
                 .content(move |_, _, popover_cx| {
                     let refresh_view = view.clone();
                     let topic_view = view.clone();
+                    let participants_view = view.clone();
                     div()
                         .flex()
                         .flex_col()
@@ -2300,6 +2341,20 @@ fn conversation_toolbar(
                                         gui.start_group(group::Kind::New(None), window, cx);
                                     });
                                 })),
+                            )
+                        })
+                        .when(can_view_participants, |menu| {
+                            menu.child(
+                                action_button("conversation-participants", "Participants…", false)
+                                    .disabled(!can_start_topic)
+                                    .on_click(popover_cx.listener(
+                                        move |popover, _, window, cx| {
+                                            popover.dismiss(window, cx);
+                                            let _ = participants_view.update(cx, |gui, cx| {
+                                                gui.open_participants(cx);
+                                            });
+                                        },
+                                    )),
                             )
                         })
                         .when(new_topic, |menu| {
