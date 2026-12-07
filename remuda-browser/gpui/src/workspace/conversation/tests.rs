@@ -1193,10 +1193,6 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             format!("conversation-open-{reply}").into_boxed_str()
         ))
         .is_none());
-    click(
-        cx,
-        Box::leak(format!("thread-reply-{reply}").into_boxed_str()),
-    );
     set_draft(&view, cx, "확인했습니다");
     click(cx, "session-mode-terminal");
     assert!(cx.debug_bounds("line-composer").is_some());
@@ -1208,6 +1204,31 @@ fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
             b"terminal draft\r"
         );
     });
+    click(cx, "local-threads-tab");
+    let overview_topic = |gui: &LocalGui| {
+        let timeline = &gui
+            .conversation
+            .origin_state(&ThreadOrigin::Overview)?
+            .timeline;
+        let page = timeline.page.as_ref()?;
+        let row = page
+            .messages
+            .iter()
+            .find(|message| message.message_id == reply)?;
+        let mailbox = row
+            .storage_node()
+            .or(timeline.default_mailbox.as_deref())
+            .unwrap_or("default");
+        Some(format!("overview-thread-{mailbox}-{original}"))
+    };
+    wait_for(&view, cx, |gui| overview_topic(gui).is_some());
+    let row = view.read_with(cx, |gui, _| overview_topic(gui).unwrap());
+    click(cx, Box::leak(row.into_boxed_str()));
+    wait_for_layout(&view, cx, "conversation-composer-recipient");
+    assert!(view.read_with(cx, |gui, app| {
+        state(gui).reply_to.is_none()
+            && state(gui).editor.read(app).value().as_ref() == "확인했습니다"
+    }));
     click(cx, "conversation-send");
     let follow_up = "확인했습니다";
     wait_for(&view, cx, |gui| {
@@ -2299,6 +2320,145 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
         assert_eq!(gui.conversation_owner().unwrap(), initial);
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
     });
+}
+
+#[gpui::test]
+fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) {
+    struct ReplyInbox {
+        writes: Arc<Mutex<Vec<InboxOp>>>,
+    }
+
+    impl Inbox for ReplyInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("the thread operations must stay pinned to their mailbox");
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("mailbox".into()),
+                ..Default::default()
+            })
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            op: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            assert_eq!(target, "mailbox");
+            let operator = json!({"alias": "operator", "kind": "operator", "host": "local"});
+            let remote = json!({"alias": "remote-agent", "kind": "session",
+                "host": "cluster:peer", "session": "remote-agent", "instance_id": "original-instance"});
+            let local = json!({"alias": "local-agent", "kind": "session",
+                "host": "local", "session": "local-agent", "instance_id": "local-instance"});
+            let message = |id: &str, thread: &str, from: &_, to: &_, time: &str| {
+                json!({"message_id": id, "thread_id": thread, "from": from, "to": to,
+                    "subject": thread, "created_at": time, "text": id, "is_read": true})
+            };
+            let root = message(
+                "direct",
+                "direct",
+                &operator,
+                &remote,
+                "2026-12-07T00:00:01Z",
+            );
+            let answer = message(
+                "answer",
+                "direct",
+                &remote,
+                &operator,
+                "2026-12-07T00:00:02Z",
+            );
+            let mut group = message("group", "group", &local, &operator, "2026-12-07T00:00:03Z");
+            group["recipients"] = json!([
+                {"role": "to", "address": operator},
+                {"role": "cc", "address": remote}
+            ]);
+            let response = match op {
+                InboxOp::History {
+                    thread_id,
+                    after_seq,
+                    ..
+                } => {
+                    let messages = match thread_id.as_deref() {
+                        _ if after_seq.is_some() => vec![],
+                        Some("direct") => vec![root, answer],
+                        Some("group") => vec![group],
+                        None => vec![root, answer, group],
+                        _ => panic!("unexpected thread"),
+                    };
+                    json!({"messages": messages, "newest_seq": 3})
+                }
+                InboxOp::Reply { .. } | InboxOp::ReplyAll { .. } => {
+                    assert!(request_id.is_some());
+                    self.writes.lock().unwrap().push(op);
+                    json!({"message_id": "sent"})
+                }
+                _ => panic!("unexpected overview request: {op:?}"),
+            };
+            Ok(Response::Value(response.to_string()))
+        }
+    }
+
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(ReplyInbox {
+            writes: writes.clone(),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-mailbox-direct");
+    click(cx, "overview-thread-mailbox-direct");
+    wait_for_layout(&view, cx, "conversation-composer-recipient");
+    assert!(cx.debug_bounds("overview-reply-to-sender").is_none());
+    set_draft(&view, cx, "direct reply");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap().as_slice(),
+        &[InboxOp::Reply {
+            session: "remote-agent".into(),
+            instance_id: "original-instance".into(),
+            node: Some("peer".into()),
+            message_id: "answer".into(),
+            text: "direct reply".into(),
+        }]
+    );
+
+    click(cx, "conversation-back-from-thread");
+    click(cx, "overview-thread-mailbox-group");
+    wait_for_layout(&view, cx, "overview-reply-to-sender");
+    set_draft(&view, cx, "group reply");
+    click(cx, "conversation-send");
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    click(cx, "overview-reply-to-sender");
+    assert!(cx.debug_bounds("conversation-composer-recipient").is_some());
+    click(cx, "conversation-new-message");
+    click(cx, "overview-reply-all");
+    assert!(view.read_with(cx, |gui, app| {
+        state(gui).editor.read(app).value().as_ref() == "group reply"
+    }));
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap()[1],
+        InboxOp::ReplyAll {
+            message_id: "group".into(),
+            text: "group reply".into(),
+        }
+    );
 }
 
 #[gpui::test]

@@ -116,12 +116,30 @@ impl LocalGui {
         let subject = matches!(kind, Kind::New)
             .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Subject")));
         state.reply_to = None;
+        state.notice = None;
         state.group = Some(Composition {
             kind,
             subject,
             recipients: Vec::new(),
         });
         cx.notify();
+    }
+
+    pub(super) fn choose_reply_all(
+        &mut self,
+        message_id: String,
+        source: Option<inbox::InboxSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.conversation_state().filter(|state| !state.unconfirmed) else {
+            return;
+        };
+        let source = source.or_else(|| state.timeline.source.clone());
+        let editor = state.editor.clone();
+        self.start_group(Kind::ReplyAll(message_id, source), window, cx);
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        self.platform.request_keyboard(window);
     }
 
     fn group_candidates(&self) -> Vec<(String, GroupRecipient)> {
@@ -295,10 +313,10 @@ pub(super) fn message_actions(
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
     let reply = message.clone();
+    let reply_all_id = message.message_id.clone();
+    let reply_all_source = message.source.clone();
     let forward = message.message_id.clone();
-    let parent = forward.clone();
     let forward_source = message.source.clone();
-    let parent_source = forward_source.clone();
     div()
         .flex()
         .flex_col()
@@ -379,23 +397,25 @@ pub(super) fn message_actions(
                                 );
                             })),
                     )
-                    .when(
-                        message.can_reply() && !message.recipients.is_empty(),
-                        |row| {
-                            row.child(
-                                MessageAction::ReplyAll
-                                    .button("conversation-reply-all", touch)
-                                    .disabled(disabled || delivery_unconfirmed)
-                                    .on_click(cx.listener(move |gui, _, window, cx| {
-                                        gui.start_group(
-                                            Kind::ReplyAll(parent.clone(), parent_source.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                        },
-                    ),
+                    .when(can_reply_all(message), |row| {
+                        row.child(
+                            MessageAction::ReplyAll
+                                .button("conversation-reply-all", touch)
+                                .disabled(disabled || delivery_unconfirmed)
+                                .on_click(cx.listener(move |gui, _, window, cx| {
+                                    gui.choose_reply_all(
+                                        reply_all_id.clone(),
+                                        reply_all_source.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
             )
         })
+}
+
+pub(super) fn can_reply_all(message: &Message) -> bool {
+    message.receipt_of.is_none() && !message.recipients.is_empty()
 }

@@ -1297,7 +1297,7 @@ impl LocalGui {
         mailbox: Option<&str>,
     ) -> Option<Selection> {
         let selection = sender.session_selection(mailbox)?;
-        if selection.peer == self.catalog_state.primary_fingerprint {
+        if selection.peer.is_none() || selection.peer == self.catalog_state.primary_fingerprint {
             self.catalog_state
                 .bind_selection(None, selection.name, selection.instance)
         } else {
@@ -1305,49 +1305,80 @@ impl LocalGui {
         }
     }
 
-    fn overview_reply_target(&self, state: &Conversation) -> Option<Selection> {
-        let mailbox = state
-            .timeline
-            .source
-            .as_ref()
-            .map(InboxSource::destination)
-            .or(state.timeline.default_mailbox.as_deref());
-        if let Some(message) = &state.reply_to {
-            return self.thread_session_selection(&message.from, mailbox);
+    fn overview_message_reply(&self, state: &Conversation, message: &Message) -> Option<Selection> {
+        let sender = if message.can_reply() {
+            &message.from
+        } else if message.from.kind.as_deref() == Some("operator")
+            && message.receipt_of.is_none()
+            && message.recipients.is_empty()
+        {
+            message.to.as_ref()?
+        } else {
+            return None;
+        };
+        if group::can_reply_all(message)
+            && sender
+                .host
+                .as_deref()
+                .is_some_and(|host| host.starts_with("cluster:"))
+        {
+            // The peer single-reply operation is restricted to direct mail.
+            return None;
         }
-        let page = state.timeline.page.as_ref()?;
-        let mut participants = page
-            .messages
-            .iter()
-            .filter(|message| message.receipt_of.is_none())
-            .flat_map(|message| {
-                std::iter::once(&message.from)
-                    .chain(message.to.iter())
-                    .chain(
-                        message
-                            .recipients
-                            .iter()
-                            .map(|recipient| &recipient.address),
-                    )
-            })
-            .filter(|sender| sender.kind.as_deref() != Some("operator"))
-            .map(|sender| self.thread_session_selection(sender, mailbox));
-        let first = participants.next()??;
-        participants
-            .all(|participant| participant.as_ref() == Some(&first))
-            .then_some(first)
+        let mailbox = message
+            .storage_node()
+            .or_else(|| state.timeline.source.as_ref().map(InboxSource::destination))
+            .or(state.timeline.default_mailbox.as_deref());
+        let selection = self.thread_session_selection(sender, mailbox)?;
+        // The inbox validates the recorded instance. The session tree may not
+        // have polled the sender's node yet.
+        self.conversation
+            .supports(Some(&selection))
+            .then_some(selection)
     }
 
-    fn current_overview_reply_target(&self, state: &Conversation) -> Option<Selection> {
-        self.overview_reply_target(state).filter(|selection| {
-            self.selection_current(selection) && self.conversation.supports(Some(selection))
-        })
+    fn overview_reply<'a>(&self, state: &'a Conversation) -> Option<(&'a Message, Selection)> {
+        if let Some(message) = &state.reply_to {
+            return Some((message, self.overview_message_reply(state, message)?));
+        }
+        let page = state.timeline.page.as_ref()?;
+        let thread = state.timeline.thread_id.as_deref()?;
+        let messages = || {
+            page.messages
+                .iter()
+                .filter(|message| message.thread_id == thread && message.receipt_of.is_none())
+        };
+        if messages().any(group::can_reply_all) {
+            return None;
+        }
+        let parent = messages()
+            .rev()
+            .find(|message| message.can_reply())
+            .or_else(|| messages().next_back())?;
+        let selection = self.overview_message_reply(state, parent)?;
+        messages()
+            .all(|message| self.overview_message_reply(state, message).as_ref() == Some(&selection))
+            .then_some((parent, selection))
+    }
+
+    fn overview_reply_options(&self, state: &Conversation) -> (Option<Message>, Option<Message>) {
+        let Some(page) = state.timeline.page.as_ref() else {
+            return (None, None);
+        };
+        let mut messages = page.messages.iter().rev().filter(|message| {
+            Some(message.thread_id.as_str()) == state.timeline.thread_id.as_deref()
+        });
+        let reply = messages.clone().find(|message| {
+            message.can_reply() && self.overview_message_reply(state, message).is_some()
+        });
+        let reply_all = messages.find(|message| group::can_reply_all(message));
+        (reply.cloned(), reply_all.cloned())
     }
 
     fn conversation_action_at(
         &mut self,
-        request: Request,
-        source: Option<InboxSource>,
+        mut request: Request,
+        mut source: Option<InboxSource>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1360,26 +1391,27 @@ impl LocalGui {
             }
         }
         let overview = self.conversation.threads_visible;
-        let overview_reply = overview
-            && matches!(
-                request,
-                Request::Send {
-                    reply_to: Some(_),
-                    ..
-                }
-            );
-        let target = if overview_reply {
-            let selection = self
-                .conversation_state()
-                .and_then(|state| self.current_overview_reply_target(state));
-            let Some(selection) = selection else {
+        let target = if let (
+            true,
+            Request::Send {
+                reply_to: Some(reply_to),
+                ..
+            },
+        ) = (overview, &mut request)
+        {
+            let reply = self.conversation_state().and_then(|state| {
+                let (parent, selection) = self.overview_reply(state)?;
+                Some((parent, selection, state.timeline.source.clone()))
+            });
+            let Some((parent, selection, thread_source)) = reply else {
                 if let Some(state) = self.conversation_state_mut() {
-                    state.notice =
-                        Some("Choose a current session to reply to, or use Reply all.".into());
+                    state.notice = Some("A reply recipient is required. Draft kept.".into());
                     cx.notify();
                 }
                 return;
             };
+            reply_to.clone_from(&parent.message_id);
+            source = parent.source.clone().or(thread_source);
             Some(selection)
         } else {
             self.selection
@@ -1402,7 +1434,7 @@ impl LocalGui {
             },
             None => ConversationRequest::Mail(request),
         };
-        if overview_reply {
+        if overview && target.is_some() {
             let owner = self.conversation.active_owner(&ThreadOrigin::Overview);
             self.conversation.dispatch(owner, target.as_ref(), request);
             cx.notify();
@@ -1561,8 +1593,13 @@ impl LocalGui {
     }
 
     fn choose_reply(&mut self, message: &Message, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.conversation_state_mut() {
+        if let Some(state) = self
+            .conversation_state_mut()
+            .filter(|state| !state.unconfirmed)
+        {
             state.reply_to = Some(message.clone());
+            state.group = None;
+            state.notice = None;
             state
                 .editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -1664,10 +1701,16 @@ impl LocalGui {
                     .when(in_thread, |pane| {
                         pane.child(presentation::thread_messages(
                             state,
-                            exact_session,
                             busy || !current,
                             self.documents.as_ref().map(gpui::Entity::downgrade),
-                            !archive,
+                            |message| {
+                                !archive
+                                    && if overview {
+                                        self.overview_message_reply(state, message).is_some()
+                                    } else {
+                                        exact_session.is_none_or(|name| name == message.from.alias)
+                                    }
+                            },
                             self.platform.mobile,
                             cx,
                         ))
@@ -1740,7 +1783,7 @@ impl LocalGui {
                                     ),
                                 ))
                                 .child(
-                                    action_button("conversation-new-message", "New message", false)
+                                    action_button("conversation-new-message", "Clear reply", false)
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(state) = this.conversation_state_mut() {
@@ -1813,16 +1856,15 @@ impl LocalGui {
         let group = state.group.as_ref();
         let overview = self.conversation.threads_visible;
         let target = if overview && group.is_none() {
-            self.current_overview_reply_target(state)
+            self.overview_reply(state)
         } else {
             None
         };
         let has_target = !overview || group.is_some() || target.is_some();
         let recipient_label = if overview && group.is_none() {
-            Some(target.map_or_else(
-                || "Choose a message to reply to".into(),
-                |target| format!("To · {}", target.name),
-            ))
+            target
+                .as_ref()
+                .map(|(_, target)| format!("To · {}", target.name))
         } else if !overview && group.is_some() {
             Some(format!("To · {title}"))
         } else {
@@ -1889,6 +1931,10 @@ impl LocalGui {
             .pt_2()
             .border_t_1()
             .border_color(rgb(theme().border))
+            .when(
+                overview && group.is_none() && target.is_none(),
+                |composer| composer.child(self.overview_reply_controls(state, disabled, cx)),
+            )
             .when_some(recipient_label, |composer, label| {
                 composer.child(
                     div()
@@ -1954,6 +2000,60 @@ impl LocalGui {
                     )
                     .child(send),
             )
+    }
+
+    fn overview_reply_controls(
+        &self,
+        state: &Conversation,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (reply, reply_all) = self.overview_reply_options(state);
+        let disabled = disabled || state.unconfirmed;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .when(
+                reply.is_none() && reply_all.is_none() && state.timeline.page.is_some(),
+                |row| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme().muted))
+                            .child("No reply recipient is available for this thread."),
+                    )
+                },
+            )
+            .when_some(reply, |row, message| {
+                row.child(
+                    action_button(
+                        "overview-reply-to-sender",
+                        format!("Reply to {}", message.from.alias),
+                        false,
+                    )
+                    .disabled(disabled)
+                    .on_click(
+                        cx.listener(move |gui, _, window, cx| {
+                            gui.choose_reply(&message, window, cx)
+                        }),
+                    ),
+                )
+            })
+            .when_some(reply_all, |row, message| {
+                row.child(
+                    action_button("overview-reply-all", "Reply all", false)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |gui, _, window, cx| {
+                            gui.choose_reply_all(
+                                message.message_id.clone(),
+                                message.source.clone(),
+                                window,
+                                cx,
+                            )
+                        })),
+                )
+            })
     }
 }
 
