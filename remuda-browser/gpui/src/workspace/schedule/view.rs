@@ -7,7 +7,7 @@ use crate::{
     widgets::editing,
     workspace::{
         session_tree::{action_button, display_label},
-        LocalGui,
+        LocalGui, NodeTarget,
     },
 };
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context};
@@ -17,7 +17,7 @@ use remuda_core::workspace::schedule::{ScheduleOp, ScheduledMail};
 impl LocalGui {
     pub(in crate::workspace) fn schedule_action(
         &self,
-        peer: Option<String>,
+        destination: NodeTarget,
         node: String,
         recipient: Option<String>,
         compact: bool,
@@ -34,7 +34,13 @@ impl LocalGui {
                         .child(div().text_xs().child("Schedules"))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_schedules(peer.clone(), node.clone(), recipient.clone(), window, cx);
+                    this.open_schedules(
+                        destination.clone(),
+                        node.clone(),
+                        recipient.clone(),
+                        window,
+                        cx,
+                    );
                 })),
         )
     }
@@ -45,13 +51,13 @@ impl LocalGui {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         let selection = self.selection.as_ref()?;
-        let node = selection.peer.as_ref().map_or_else(
+        let node = self.catalog_state.tree_peer(selection).map_or_else(
             || self.primary_node_label(),
             |fingerprint| {
                 self.catalog_state
                     .peers
                     .iter()
-                    .find(|peer| peer.fingerprint == *fingerprint)
+                    .find(|peer| peer.fingerprint == fingerprint)
                     .map_or_else(
                         || display_label(fingerprint),
                         |peer| display_label(&peer.label),
@@ -59,7 +65,7 @@ impl LocalGui {
             },
         );
         self.schedule_action(
-            selection.peer.clone(),
+            NodeTarget::from_peer(selection.peer.as_deref()),
             node,
             Some(selection.name.clone()),
             compact,
@@ -238,13 +244,13 @@ impl LocalGui {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let catalog = &self.catalog_state;
-        let rows = match view.peer.as_deref() {
-            Some(peer) => catalog
+        let rows = match &view.destination {
+            NodeTarget::Peer(peer) if catalog.primary_fingerprint.as_ref() != Some(peer) => catalog
                 .remote_sessions
                 .get(peer)
                 .filter(|state| state.rows_are_current())
                 .map_or(&[][..], |state| state.rows.rows()),
-            None => catalog.sessions.rows(),
+            _ => catalog.sessions.rows(),
         };
         let names: Vec<_> = rows
             .iter()

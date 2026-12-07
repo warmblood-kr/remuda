@@ -783,7 +783,11 @@ impl LocalGui {
                                 .truncate()
                                 .child(SelectableText::new("node-name", name.clone())),
                         )
-                        .children(self.schedule_action(peer.clone(), name, None, compact, cx)),
+                        .children(self.catalog_state.bind_node(peer.as_deref()).and_then(
+                            |destination| {
+                                self.schedule_action(destination, name, None, compact, cx)
+                            },
+                        )),
                 )
                 .child(
                     div()

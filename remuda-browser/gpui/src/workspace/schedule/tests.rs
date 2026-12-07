@@ -86,7 +86,7 @@ fn schedule_form_preserves_session_scope_and_returns_to_the_workspace(cx: &mut T
     cx.simulate_resize(gpui::size(px(490.), px(930.)));
     view.update_in(cx, |gui, window, cx| {
         gui.open_schedules(
-            None,
+            NodeTarget::Primary,
             "test-node".into(),
             Some("selected".into()),
             window,

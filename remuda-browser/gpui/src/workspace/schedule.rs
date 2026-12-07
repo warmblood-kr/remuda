@@ -1,5 +1,5 @@
 use super::conversation::inbox::Inbox;
-use super::LocalGui;
+use super::{LocalGui, NodeTarget};
 use gpui::{prelude::*, Context, Entity, FocusHandle, Window};
 use gpui_kit::base::input::{InputState, TextareaState};
 use remuda::cluster::operator::pairing::PairedConnection;
@@ -20,7 +20,7 @@ pub(super) struct SchedulePane {
 }
 
 struct View {
-    peer: Option<String>,
+    destination: NodeTarget,
     node: String,
     recipient: Option<String>,
     all_recipients: bool,
@@ -110,7 +110,7 @@ impl SchedulePane {
 
 fn request(
     client: &dyn Inbox,
-    peer: Option<&str>,
+    destination: NodeTarget,
     operation: ScheduleOp,
 ) -> Result<Schedules, String> {
     let id = match &operation {
@@ -118,9 +118,9 @@ fn request(
         ScheduleOp::List => None,
     };
     let operation = InboxOp::ScheduledMail { operation };
-    let response = match peer {
-        Some(peer) => client.request_at(peer, operation, id.as_deref()),
-        None => client.request(operation),
+    let response = match destination {
+        NodeTarget::Peer(peer) => client.request_at(&peer, operation, id.as_deref()),
+        NodeTarget::Primary => client.request(operation),
     };
     match response {
         Ok(Response::Value(body)) => serde_json::from_str(&body).map_err(|_| {
@@ -151,7 +151,7 @@ fn request(
 impl LocalGui {
     fn open_schedules(
         &mut self,
-        peer: Option<String>,
+        destination: NodeTarget,
         node: String,
         recipient: Option<String>,
         window: &mut Window,
@@ -162,7 +162,7 @@ impl LocalGui {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.schedules.view = Some(View {
-            peer,
+            destination,
             node,
             all_recipients: recipient.is_none(),
             recipient,
@@ -300,7 +300,7 @@ impl LocalGui {
         }
         view.busy = true;
         view.error = None;
-        let peer = view.peer.clone();
+        let destination = view.destination.clone();
         let create = operation.is_write();
         self.schedules.generation = self.schedules.generation.wrapping_add(1);
         let generation = self.schedules.generation;
@@ -308,7 +308,7 @@ impl LocalGui {
         cx.spawn(async move |entity, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { request(client.as_ref(), peer.as_deref(), operation) })
+                .spawn(async move { request(client.as_ref(), destination, operation) })
                 .await;
             let _ = entity.update(cx, |this, cx| {
                 if this.schedules.generation != generation {
