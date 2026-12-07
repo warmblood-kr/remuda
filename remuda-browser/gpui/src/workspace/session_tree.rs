@@ -242,6 +242,48 @@ impl LocalGui {
         cx.notify();
     }
 
+    fn capture_sidebar_resize(viewport_width: f32, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                // The sidebar occludes its parent hitbox. Continue an active drag
+                // in the window's capture phase when the pointer crosses the tree.
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, app| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let _ = moved.update(app, |this, cx| {
+                        let Some((origin, width)) = this.resize_start else {
+                            return;
+                        };
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.resize_start = None;
+                            return;
+                        }
+                        let width = (width + f32::from(event.position.x) - origin)
+                            .clamp(208., (viewport_width - 385.).max(208.));
+                        if this.sidebar_width != width {
+                            this.sidebar_width = width;
+                            cx.notify();
+                        }
+                    });
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, app| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        let _ = released.update(app, |this, _| {
+                            this.resize_start = None;
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     fn sidebar_dismiss_grip(panel_width: f32, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         div()
@@ -1512,20 +1554,11 @@ impl Render for LocalGui {
                 if this.document_split.mouse_move(event, pane_width) {
                     cx.notify();
                 }
-                if let Some((origin, width)) = this.resize_start {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        this.sidebar_width = width + f32::from(event.position.x) - origin;
-                    } else {
-                        this.resize_start = None;
-                    }
-                    cx.notify();
-                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    let document_drag = this.document_split.stop();
-                    if this.resize_start.take().is_some() || document_drag {
+                    if this.document_split.stop() {
                         cx.notify();
                     }
                 }),
@@ -1776,6 +1809,9 @@ impl Render for LocalGui {
                     })
                 }),
             )))
+            .when(docked || self.resize_start.is_some(), |root| {
+                root.child(Self::capture_sidebar_resize(width, cx))
+            })
             .when(docked, |root| {
                 root.child(
                     div()

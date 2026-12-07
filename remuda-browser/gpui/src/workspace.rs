@@ -2980,6 +2980,37 @@ printf '\001'"#,
         );
     }
     #[gpui::test]
+    fn sidebar_divider_tracks_back_across_the_session_tree(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| {
+            let mut gui = LocalGui::new();
+            gui.catalog_state.sessions.replace(vec![
+                row("agent-with-a-long-name"),
+                row("another-agent-with-a-long-name"),
+            ]);
+            gui
+        });
+        cx.simulate_resize(gpui::size(px(1600.), px(720.)));
+        let width = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("session-sidebar").unwrap().size.width
+        };
+        let start = cx.debug_bounds("sidebar-divider").unwrap().center();
+        let modifiers = gpui::Modifiers::none();
+        let button = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(start, button, modifiers);
+        let wide = gpui::point(start.x + px(920.), start.y);
+        cx.simulate_mouse_move(wide, button, modifiers);
+        assert_eq!(width(cx), px(1186.));
+
+        let narrow = gpui::point(start.x + px(54.), start.y);
+        cx.simulate_mouse_move(narrow, button, modifiers);
+        assert_eq!(width(cx), px(320.));
+
+        cx.simulate_mouse_up(narrow, button, modifiers);
+        cx.simulate_mouse_move(wide, button, modifiers);
+        assert_eq!(width(cx), px(320.));
+    }
+
+    #[gpui::test]
     fn session_sidebar_scrolls_without_scrolling_the_terminal(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gui = LocalGui::new();
