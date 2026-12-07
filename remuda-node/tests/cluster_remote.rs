@@ -5091,6 +5091,240 @@ fn boot_paired_inline_butler(node: &Node, repo: &Path, script: &str) {
     );
 }
 
+fn boot_group_butler(node: &Node, repo: &Path) -> String {
+    boot_paired_inline_butler(
+        node,
+        repo,
+        &format!(
+            r#"while read -r action id; do
+            case "$action" in
+              read) '{}' -s '{}' butler inbox "$id" > '{}' 2>&1 ;;
+              reply) '{}' -s '{}' butler reply --all "$id" 'Session follow-up' > '{}' 2>&1 ;;
+            esac
+            done"#,
+            node.binary.display(),
+            node.name,
+            node.root.join("group-read").display(),
+            node.binary.display(),
+            node.name,
+            node.root.join("group-reply").display(),
+        ),
+    );
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    local_rows(&socket)
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap()
+}
+
+fn group_butler_command(node: &Node, action: &str, id: &str) -> String {
+    let socket = remuda::daemon::socket_path_in(&node.runtime, &node.name);
+    assert_eq!(
+        remuda::connection::local::request(
+            &socket,
+            &Request::SendLine {
+                name: "butler".into(),
+                text: format!("{action} {id}"),
+            },
+        )
+        .unwrap(),
+        Response::Ok
+    );
+    let path = node.root.join(format!("group-{action}"));
+    wait_for(action, Duration::from_secs(15), || {
+        fs::read_to_string(&path).is_ok_and(|output| !output.trim().is_empty())
+    });
+    let output = fs::read_to_string(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    output
+}
+
+fn group_butler_row(node: &Node, id: &str) -> serde_json::Value {
+    serde_json::from_str(&eval_node(
+        node,
+        &format!(
+            "local a = remuda._butler_bus.agents.butler; \
+             local row = remuda._butler_mail.operator_message(a.id, {id:?}); \
+             return remuda.json.encode(row and {{read = row.is_read == 1}} or false)"
+        ),
+    ))
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // One group crosses all three inboxes and both operator entries.
+fn group_butlers_reply_across_nodes_into_one_operator_thread() {
+    use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+    use serde_json::Value;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = Node::start("group-home");
+    let first = Node::start("group-first");
+    let second = Node::start("group-second");
+    let nodes = [&home, &first, &second];
+    admit_nodes(&nodes);
+    let listeners = nodes.map(Listener::start);
+    for client in nodes {
+        for (server, listener) in nodes.into_iter().zip(&listeners) {
+            if client.name != server.name {
+                point_client_at(client, server, listener);
+            }
+        }
+    }
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    let (connection, _) = redeem_browser_invite(&home, listeners[0].address, "--owner");
+    let paired = PairedInbox(connection);
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(&first.runtime, &first.name));
+    let home_id = home.fingerprint();
+    let first_id = first.fingerprint();
+    let second_id = second.fingerprint();
+    let first_instance = boot_group_butler(&first, &repo);
+    let second_instance = boot_group_butler(&second, &repo);
+
+    let decode = |result| {
+        let Ok(Response::Value(value)) = result else {
+            panic!("expected an inbox value, got {result:?}");
+        };
+        serde_json::from_str::<Value>(&value).unwrap()
+    };
+    let submission = InboxOp::SendMany {
+        recipients: vec![
+            GroupRecipient {
+                node: Some(first_id.clone()),
+                session: "butler".into(),
+                instance_id: first_instance,
+                role: RecipientRole::To,
+            },
+            GroupRecipient {
+                node: Some(second_id.clone()),
+                session: "butler".into(),
+                instance_id: second_instance.clone(),
+                role: RecipientRole::Cc,
+            },
+        ],
+        text: "Original group message".into(),
+        subject: Some("Group on two nodes".into()),
+    };
+    let original = decode(paired.request_at(&home_id, submission.clone(), Some("initial-group")));
+    assert_eq!(
+        original,
+        decode(native.request_at(&home_id, submission, Some("initial-group")))
+    );
+    let root = original["message_id"].as_str().unwrap();
+    wait_for(
+        "both recipients hold the root",
+        Duration::from_secs(15),
+        || {
+            group_butler_row(&first, root).is_object()
+                && group_butler_row(&second, root).is_object()
+        },
+    );
+    assert_eq!(group_butler_row(&first, root)["read"], false);
+    assert!(group_butler_command(&first, "read", root).contains("Original group message"));
+    assert_eq!(group_butler_row(&first, root)["read"], true);
+    assert_eq!(group_butler_row(&second, root)["read"], false);
+
+    let reply = |node, parent| {
+        let output = group_butler_command(node, "reply", parent);
+        output
+            .strip_prefix("queued ")
+            .unwrap_or_else(|| panic!("Butler group reply: {output}"))
+            .trim()
+            .to_owned()
+    };
+    let first_reply = reply(&first, root);
+    wait_for(
+        "second Butler receives first reply",
+        Duration::from_secs(15),
+        || group_butler_row(&second, &first_reply).is_object(),
+    );
+    let second_reply = reply(&second, &first_reply);
+    wait_for(
+        "first Butler receives second reply",
+        Duration::from_secs(15),
+        || group_butler_row(&first, &second_reply).is_object(),
+    );
+    let private = decode(native.request_at(
+        &home_id,
+        InboxOp::Reply {
+            node: Some(second_id),
+            session: "butler".into(),
+            instance_id: second_instance,
+            message_id: root.into(),
+            text: "Only the selected Butler".into(),
+        },
+        Some("private-group-reply"),
+    ));
+    let private_id = private["message_id"].as_str().unwrap();
+    wait_for(
+        "selected Butler receives private reply",
+        Duration::from_secs(15),
+        || group_butler_row(&second, private_id).is_object(),
+    );
+    assert_eq!(group_butler_row(&first, private_id), false);
+
+    let archive = InboxOp::Archive {
+        after_seq: None,
+        member_id: None,
+        thread_id: Some(root.into()),
+    };
+    let list = || decode(paired.request_at(&home_id, archive.clone(), None));
+    wait_for(
+        "operator receives both group replies",
+        Duration::from_secs(15),
+        || list()["messages"].as_array().unwrap().len() == 4,
+    );
+    assert!(list()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["message_id"] == second_reply && row["is_read"] == false));
+
+    let history = InboxOp::History {
+        session: None,
+        instance_id: None,
+        node: None,
+        thread_id: Some(root.into()),
+        before_seq: None,
+        after_seq: None,
+    };
+    let native_thread = decode(native.request_at(&home_id, history.clone(), None));
+    assert_eq!(
+        native_thread,
+        decode(paired.request_at(&home_id, history, None))
+    );
+    let messages = native_thread["messages"].as_array().unwrap();
+    let original_row = messages
+        .iter()
+        .find(|row| row["message_id"] == root)
+        .unwrap();
+    let recipients = original_row["recipients"].as_array().unwrap();
+    assert_eq!(recipients.len(), 2);
+    assert_eq!(recipients[0]["role"], "to");
+    assert_eq!(recipients[1]["role"], "cc");
+    for (message, parent) in [
+        (&*first_reply, root),
+        (&*second_reply, &first_reply),
+        (private_id, root),
+    ] {
+        let row = messages
+            .iter()
+            .find(|row| row["message_id"] == message)
+            .unwrap();
+        assert_eq!(row["thread_id"], root);
+        assert_eq!(row["in_reply_to"], parent);
+    }
+    assert!(list()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| { row["message_id"] == second_reply && row["is_read"] == true }));
+}
+
 #[test]
 #[ignore = "requires the Butler checkout with inline delivery in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // One paired conversation shares the same two mailboxes and receiver.
