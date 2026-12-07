@@ -97,6 +97,21 @@ fn set_draft(view: &Entity<LocalGui>, cx: &mut VisualTestContext, value: &str) {
     });
 }
 
+fn open_test_document(view: &Entity<LocalGui>, cx: &mut VisualTestContext) {
+    view.update_in(cx, |gui, window, cx| {
+        let focus = gui
+            .live_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        gui.documents = Some(cx.new(|cx| {
+            let mut browser = crate::document::browser::Browser::local(None, focus, cx);
+            browser.seed_test_document(window, cx);
+            browser
+        }));
+        cx.notify();
+    });
+}
+
 #[gpui::test]
 fn send_stays_available_during_a_background_history_refresh(cx: &mut TestAppContext) {
     struct SlowInbox {
@@ -1099,6 +1114,25 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
         assert_eq!(gui.selection.as_ref(), Some(&target));
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft");
         assert_eq!(state(gui).timeline.scroll.offset(), position);
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(700.)));
+    open_test_document(&view, cx);
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    let mode = cx.debug_bounds("session-mode-conversation").unwrap();
+    let layout = cx.debug_bounds("terminal-layout").unwrap();
+    assert_eq!(mode.center().y, layout.center().y);
+    click(cx, "terminal-layout");
+    assert!(cx.debug_bounds("browser-document-body").is_none());
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    click(cx, "terminal-layout");
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    click(cx, "session-mode-terminal");
+    let mode = cx.debug_bounds("session-mode-terminal").unwrap();
+    let layout = cx.debug_bounds("terminal-layout").unwrap();
+    assert_eq!(mode.center().y, layout.center().y);
+    click(cx, "session-mode-conversation");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(state(gui).editor.read(app).value().as_ref(), "답장 draft");
     });
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| state(gui).unconfirmed);
@@ -2153,10 +2187,12 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         );
     });
 
-    // The same exact thread shares one editor with the global list; leaving
-    // that thread must reveal the global list and keep the session origin.
+    // Both paths share the draft, but their Back buttons belong to their own list.
+    cx.simulate_resize(gpui::size(px(1440.), px(700.)));
+    open_test_document(&view, cx);
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    let local_owner = view.read_with(cx, |gui, _| gui.conversation_owner().unwrap());
     view.update_in(cx, |gui, window, cx| {
-        let local_owner = gui.conversation_owner().unwrap();
         gui.select_threads(window, cx);
         gui.open_thread_from_overview("recent".into(), None, window, cx);
         assert_eq!(gui.conversation_owner().unwrap(), local_owner);
@@ -2165,13 +2201,40 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             state(gui).editor.read(cx).value().as_ref(),
             "Keep this draft"
         );
-        assert!(gui.close_conversation_thread(window, cx));
+    });
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    click(cx, "conversation-back-from-thread");
+    view.read_with(cx, |gui, _| {
+        assert_eq!(gui.conversation_origin(), Some(ThreadOrigin::Overview));
         assert!(!gui.conversation.overview_thread_open());
+    });
+    view.update_in(cx, |gui, window, cx| {
         gui.select_conversation(true, window, cx);
         assert_eq!(gui.conversation_owner().unwrap(), local_owner);
         assert_eq!(
             gui.thread_back_label().as_deref(),
             Some("‹ agent Conversation")
+        );
+        gui.documents
+            .as_ref()
+            .unwrap()
+            .update(cx, |docs, cx| docs.select_document(window, cx));
+    });
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    click(cx, "conversation-back-from-thread");
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    view.read_with(cx, |gui, _| {
+        assert!(matches!(
+            gui.conversation_owner(),
+            Some(ConversationOwner::List(ThreadOrigin::Session(_)))
+        ))
+    });
+    click(cx, "topic-recent");
+    view.read_with(cx, |gui, app| {
+        assert_eq!(gui.conversation_owner().unwrap(), local_owner);
+        assert_eq!(
+            state(gui).editor.read(app).value().as_ref(),
+            "Keep this draft"
         );
     });
 }

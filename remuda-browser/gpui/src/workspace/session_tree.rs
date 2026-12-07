@@ -1402,6 +1402,33 @@ impl Render for LocalGui {
                     ),
             )
         });
+        let session_layout = (layout_controls && showing_session_pane).then(|| {
+            let maximized = docs
+                .as_ref()
+                .is_some_and(|docs| docs.read(cx).maximized() == Some(browser::Content::Terminal));
+            browser::pane_layout_button("terminal-layout", maximized)
+                .track_focus(&terminal_layout_focus)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(docs) = &this.documents {
+                        docs.update(cx, |docs, cx| {
+                            docs.toggle_pane(browser::Content::Terminal, window, cx);
+                        });
+                    }
+                    if this.showing_conversation(window) {
+                        if let Some(focus) = &this.terminal_layout_focus {
+                            focus.focus(window, cx);
+                        }
+                    } else {
+                        this.focus_terminal_input(window, cx);
+                    }
+                    cx.notify();
+                }))
+        });
+        let (header_layout, session_layout) = if session_mode.is_some() {
+            (None, session_layout)
+        } else {
+            (session_layout, None)
+        };
         let entries = self.entries();
         let empty = entries.is_empty();
         let show_help = self.show_help;
@@ -1793,7 +1820,8 @@ impl Render for LocalGui {
                     .child(div().flex().items_center().flex_none()
                         .min_h(px(42.)).px_3()
                         .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
-                        .children(content_tabs))
+                        .children(content_tabs)
+                        .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout))))
                     .when(document_selected && !split, |body| {
                         let destination = if self.drive_selected {
                             "‹ Drive"
@@ -1856,26 +1884,40 @@ impl Render for LocalGui {
                                         .p_4()
                                         .when_some(session_mode, |pane, focus| {
                                             pane.child(
-                                                Tabs::new("session-mode")
-                                                    .track_focus(&focus)
+                                                div()
+                                                    .id("session-mode-toolbar")
+                                                    .debug_selector(|| "session-mode-toolbar".into())
                                                     .flex()
-                                                    .w(px(280.))
-                                                    .gap_1()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
                                                     .pb_2()
                                                     .child(
-                                                        tab("session-mode-terminal", "Terminal", !showing_conversation,
-                                                            gpui_kit::assets::IconName::Terminal, theme())
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                this.select_conversation(false, window, cx);
-                                                            })),
+                                                        Tabs::new("session-mode")
+                                                            .track_focus(&focus)
+                                                            .flex()
+                                                            .w(px(280.))
+                                                            .min_w_0()
+                                                            .gap(px(2.))
+                                                            .p_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(theme().input))
+                                                            .child(
+                                                                tab("session-mode-terminal", "Terminal", !showing_conversation,
+                                                                    gpui_kit::assets::IconName::Terminal, theme())
+                                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                                        this.select_conversation(false, window, cx);
+                                                                    })),
+                                                            )
+                                                            .child(
+                                                                tab("session-mode-conversation", "Conversation", showing_conversation,
+                                                                    gpui_kit::assets::IconName::MessageSquare, theme())
+                                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                                        this.select_conversation(true, window, cx);
+                                                                    })),
+                                                            ),
                                                     )
-                                                    .child(
-                                                        tab("session-mode-conversation", "Conversation", showing_conversation,
-                                                            gpui_kit::assets::IconName::MessageSquare, theme())
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                this.select_conversation(true, window, cx);
-                                                            })),
-                                                    ),
+                                                    .children(session_layout),
                                             )
                                         })
                                         .when(showing_conversation, |pane| {
@@ -1892,7 +1934,7 @@ impl Render for LocalGui {
                                                             this.navigate_back(window, cx);
                                                         })),
                                                 ));
-                                            pane.child(self.conversation_pane(&title, heading, split, cx))
+                                            pane.child(self.conversation_pane(&title, heading, cx))
                                         })
                                         .when(!showing_conversation, |pane| {
                                             pane.child(
@@ -1954,24 +1996,6 @@ impl Render for LocalGui {
                                                             )
                                                         }),
                                                 )
-                                                .when(layout_controls, |d| {
-                                                    let maximized = docs.as_ref().is_some_and(|docs| {
-                                                        docs.read(cx).maximized() == Some(browser::Content::Terminal)
-                                                    });
-                                                    d.child(
-                                                        browser::pane_layout_button("terminal-layout", maximized)
-                                                            .track_focus(&terminal_layout_focus)
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                if let Some(docs) = &this.documents {
-                                                                    docs.update(cx, |docs, cx| {
-                                                                        docs.toggle_pane(browser::Content::Terminal, window, cx);
-                                                                    });
-                                                                }
-                                                                this.focus_terminal_input(window, cx);
-                                                                cx.notify();
-                                                            })),
-                                                    )
-                                                })
                                                 .when(live, |d| {
                                                     d.child(
                                                         action_button("detach-session", "Detach", true)
