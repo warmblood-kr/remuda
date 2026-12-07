@@ -165,11 +165,9 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && text.as_deref().is_none_or(valid_body)
         }
     };
-    if valid {
-        Ok(())
-    } else {
-        Err("invalid inbox request fields".to_owned())
-    }
+    valid
+        .then_some(())
+        .ok_or_else(|| "invalid inbox request fields".to_owned())
 }
 
 pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Result<(), String> {
