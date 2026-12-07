@@ -37,28 +37,38 @@ fn valid_history_scope(
     }
 }
 
+fn valid_cursor(cursor: u64) -> bool {
+    i64::try_from(cursor).is_ok()
+}
+
+fn valid_body(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= BODY_LIMIT
+}
+
+fn valid_subject(subject: &str) -> bool {
+    !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
+}
+
+fn valid_recipient(recipient: &GroupRecipient) -> bool {
+    valid_target(
+        &recipient.session,
+        &recipient.instance_id,
+        recipient.node.as_deref(),
+    )
+}
+
+fn valid_explicit_recipients(recipients: &[GroupRecipient]) -> bool {
+    !recipients.is_empty() && recipients.len() <= 64 && recipients.iter().all(valid_recipient)
+}
+
+fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
+    valid_explicit_recipients(recipients)
+        && recipients
+            .iter()
+            .any(|recipient| recipient.role == RecipientRole::To)
+}
+
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
-    let valid_cursor = |cursor| i64::try_from(cursor).is_ok();
-    let valid_body = |text: &str| !text.trim().is_empty() && text.len() <= BODY_LIMIT;
-    let valid_subject = |subject: &str| {
-        !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
-    };
-    let valid_recipient = |recipient: &GroupRecipient| {
-        valid_target(
-            &recipient.session,
-            &recipient.instance_id,
-            recipient.node.as_deref(),
-        )
-    };
-    let valid_explicit_recipients = |recipients: &[GroupRecipient]| {
-        !recipients.is_empty() && recipients.len() <= 64 && recipients.iter().all(valid_recipient)
-    };
-    let valid_recipients = |recipients: &[GroupRecipient]| {
-        valid_explicit_recipients(recipients)
-            && recipients
-                .iter()
-                .any(|recipient| recipient.role == RecipientRole::To)
-    };
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
         InboxOp::List {
@@ -123,7 +133,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             text,
             subject,
         } => {
-            valid_recipients(recipients)
+            valid_group_recipients(recipients)
                 && valid_body(text)
                 && subject.as_deref().is_none_or(valid_subject)
         }
@@ -151,7 +161,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
             text,
         } => {
             valid_identity(message_id)
-                && valid_recipients(recipients)
+                && valid_group_recipients(recipients)
                 && text.as_deref().is_none_or(valid_body)
         }
     };
