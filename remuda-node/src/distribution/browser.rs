@@ -1,13 +1,15 @@
 //! Install and select verified Browser releases independently of the node.
 
 use crate::platform::fs::{atomic, lock};
+
+pub mod inventory;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const EXECUTABLE: &str = if cfg!(windows) {
     "remuda-gui.exe"
@@ -54,7 +56,7 @@ pub mod tui {
         "remuda-tui"
     };
 
-    const TUI: App = App {
+    pub(super) const TUI: App = App {
         label: "Remuda TUI",
         entry_kind: "TUI",
         index: "tui-latest.json",
@@ -89,7 +91,7 @@ pub mod tui {
         super::rollback_app(&TUI, &root)
     }
 
-    fn store() -> Option<PathBuf> {
+    pub(super) fn store() -> Option<PathBuf> {
         super::super::data_home().map(|base| base.join("remuda/apps/tui"))
     }
 
@@ -396,23 +398,35 @@ fn latest(app: &App, channel: &str) -> Result<Release, String> {
     if target.is_empty() {
         return Err(format!("no {} releases for this platform", app.label));
     }
+    read_index(app, Duration::from_secs(120))?
+        .release(channel, target)?
+        .cloned()
+        .ok_or_else(|| format!("no {channel} {} release for {target}", app.label))
+}
+
+fn read_index(app: &App, timeout: Duration) -> Result<Index, String> {
     let index_url = format!("{INDEX_ROOT}/{}", app.index);
-    let index: Index = from_metadata(&download(&index_url, METADATA_LIMIT)?)?;
+    let bytes = super::download::https(&index_url, METADATA_LIMIT, timeout, None)?;
+    let index: Index = from_metadata(&bytes)?;
     if index.schema != 1 {
         return Err("unsupported app release index schema".into());
     }
-    let releases = match channel {
-        "stable" => index.stable,
-        "nightly" => index.nightly,
-        _ => return Err("unknown app channel; choose stable or nightly".into()),
-    };
-    let release = releases
-        .get(target)
-        .ok_or_else(|| format!("no {channel} {} release for {target}", app.label))?;
-    if !valid_release(release) {
-        return Err("invalid app release entry".into());
+    Ok(index)
+}
+
+impl Index {
+    fn release(&self, channel: &str, target: &str) -> Result<Option<&Release>, String> {
+        let releases = match channel {
+            "stable" => &self.stable,
+            "nightly" => &self.nightly,
+            _ => return Err("unknown app channel; choose stable or nightly".into()),
+        };
+        let release = releases.get(target);
+        if release.is_some_and(|release| !valid_release(release)) {
+            return Err("invalid app release entry".into());
+        }
+        Ok(release)
     }
-    Ok(release.clone())
 }
 
 fn valid_release(release: &Release) -> bool {
@@ -508,44 +522,5 @@ fn verify_digest(
 }
 
 fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
-    let mut command = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    command
-        .args([
-            "-q",
-            "-fsSL",
-            "--max-time",
-            "120",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--",
-            url,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("cannot run curl: {error}"))?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .expect("piped curl output")
-        .take(max + 1)
-        .read_to_end(&mut bytes);
-    if !read.is_ok_and(|size| size as u64 <= max) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("app download failed or exceeded its size limit".into());
-    }
-    if !child.wait().is_ok_and(|status| status.success()) || bytes.is_empty() {
-        return Err(format!("app download failed: {url}"));
-    }
-    Ok(bytes)
+    super::download::https(url, max, Duration::from_secs(120), None)
 }

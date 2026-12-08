@@ -53,6 +53,8 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
+#[path = "remuda/component_inventory.rs"]
+mod component_inventory;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
@@ -172,6 +174,16 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         }
         return app_command(&argv[1..]);
     }
+    if matches!(argv.as_slice(), ["mod"] | ["mod", "-h" | "--help" | "help"]) {
+        if stdin_enabled {
+            return fail("--stdin is not supported for remuda mod inventory");
+        }
+        if argv.len() == 1 {
+            return component_inventory::mods();
+        }
+        println!("Usage: remuda mod [install|list|info|test|update|remove]\nWithout arguments, show known and installed mods with their versions.");
+        return ExitCode::SUCCESS;
+    }
     if argv.first() == Some(&"browser") {
         return browser::run(&argv[1..], server, stdin_enabled);
     }
@@ -222,10 +234,13 @@ fn run_cli(args: Vec<String>) -> ExitCode {
 }
 
 fn app_command(args: &[&str]) -> ExitCode {
-    const USAGE: &str = "Usage: remuda app <browser|tui> install|upgrade [--channel stable|nightly]\n       remuda app <browser|tui> rollback";
+    if args.is_empty() {
+        return component_inventory::apps();
+    }
+    const USAGE: &str = "Usage: remuda app\n       remuda app <browser|tui> install|upgrade [--channel stable|nightly]\n       remuda app <browser|tui> rollback";
     if matches!(
         args,
-        [] | ["-h" | "--help" | "help"]
+        ["-h" | "--help" | "help"]
             | ["browser" | "tui"]
             | ["browser" | "tui", "-h" | "--help" | "help"]
     ) {
@@ -1159,6 +1174,7 @@ remuda — terminal orchestration for coding agents
 
   remuda                         open the session screen
   remuda gui                     open the native node GUI
+  remuda app                     show Browser app inventory
   remuda app <browser|tui> install|upgrade|rollback  manage a Browser client
   remuda run [-n NAME] COMMAND   start and enter a session
   remuda attach NAME             enter a session; Ctrl-\\ detaches (exit 2 if attached elsewhere)
@@ -1172,6 +1188,7 @@ remuda — terminal orchestration for coding agents
   remuda reload [--check]        move the daemon onto this build; host-backed sessions keep running
   remuda stop [-f|--force]          stop the daemon and end its sessions
 
+  remuda mod                     show known and installed mods with versions
   remuda mod install OWNER/REPO  install a mod from GitHub
   remuda mod list | info NAME    inspect installed mods
   remuda mod update NAME|--all   update a mod

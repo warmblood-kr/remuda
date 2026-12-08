@@ -247,6 +247,13 @@ its evidence are in [`docs/steps/010-windows.md`](docs/steps/010-windows.md).
 
 ### Install or update each component
 
+Run `remuda app` to see the Browser GUI and TUI, their installed versions,
+the latest stable and nightly releases for this platform, and which channel
+each app follows for updates. Run
+`remuda mod` to see known and installed mods and the versions available
+from their recorded sources. Both commands keep showing local installations
+if the upstream version is unavailable.
+
 For a desktop that only browses a remote Remuda node, install the CLI with
 `REMUDA_INSTALL_COMPONENT=cli` and follow the Browser install command.
 
