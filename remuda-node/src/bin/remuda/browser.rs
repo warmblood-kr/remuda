@@ -67,7 +67,7 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
         return super::fail("remuda browser requires an interactive terminal");
     }
 
-    remuda::workspace::tui::entry::open_ssh(destination)
+    super::workspace_tui::open_ssh(destination)
 }
 
 #[cfg(any(target_os = "macos", windows))]
