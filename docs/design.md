@@ -129,7 +129,7 @@ embedded in the `remuda` binary. `remuda mod install OWNER/REPO` clones a GitHub
 `extension.toml` and `packages/<name>/init.lua` tree, and swaps the complete
 mod directory into place. A running Lua image is not changed by an
 install; `remuda exec <name>` or a daemon restart is the explicit reload.
-`remuda mod update NAME` reuses the source and optional ref recorded during
+`remuda mod upgrade NAME` reuses the source and optional ref recorded during
 installation; `--all` applies the same operation to every installed root mod.
 Extension repositories can run `remuda mod test PATH` before installation to
 check the pinned `remuda-lua-v1` contract, manifest paths, Lua-only contents,

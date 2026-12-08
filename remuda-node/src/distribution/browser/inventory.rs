@@ -18,12 +18,33 @@ pub enum Latest {
     Unsupported,
 }
 
+impl Latest {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Published(version) => version,
+            Self::NotPublished => "not published",
+            Self::Unavailable => "unavailable",
+            Self::Unsupported => "unsupported platform",
+        }
+    }
+}
+
 pub struct Entry {
     pub name: &'static str,
     pub installation: Installation,
     pub channel: String,
     pub stable: Latest,
     pub nightly: Latest,
+}
+
+impl Entry {
+    pub fn preferred(&self) -> &Latest {
+        if self.channel == "nightly" {
+            &self.nightly
+        } else {
+            &self.stable
+        }
+    }
 }
 
 pub fn entries(cli: &Path) -> [Entry; 2] {

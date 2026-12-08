@@ -86,7 +86,7 @@ tools, schedules, advice, among others) is replaced by the new declaration.
 
 ```sh
 remuda -e "remuda.reload('NAME')"   # files already changed on disk
-remuda mod update NAME --reload     # fetch the recorded source, then reload
+remuda mod upgrade NAME --reload     # fetch the recorded source, then reload
 remuda mod install OWNER/REPO --reload
 ```
 
@@ -96,7 +96,7 @@ remuda mod install OWNER/REPO --reload
   mod again.
 - `state_version` cannot move backwards, and each version step needs a
   migration.
-- `remuda mod update --all --reload` is disabled. Reload mods one at a time.
+- `remuda mod upgrade --all --reload` is disabled. Reload mods one at a time.
 - Without `--reload`, an install or update changes only the files. The image
   keeps its old definitions until a `remuda.reload`, or a restart followed by
   loading the mod again. `exec` on a lifecycle mod that is already active
