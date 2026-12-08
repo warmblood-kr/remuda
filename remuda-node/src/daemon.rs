@@ -4576,7 +4576,7 @@ fn pty_program(builder: &CommandBuilder, program: &str) -> Option<std::path::Pat
         let extensions = builder.get_env("PATHEXT").unwrap_or(OsStr::new(".EXE"));
         for dir in std::env::split_paths(path) {
             let exact = dir.join(program);
-            if exact.exists() {
+            if exact.is_file() {
                 return Some(exact);
             }
             for entry in std::env::split_paths(extensions) {
@@ -4586,7 +4586,7 @@ fn pty_program(builder: &CommandBuilder, program: &str) -> Option<std::path::Pat
                     .and_then(|entry| crate::cli::arguments::pty_candidate(&exact, entry));
                 if candidate
                     .as_ref()
-                    .is_some_and(|candidate| candidate.exists())
+                    .is_some_and(|candidate| candidate.is_file())
                 {
                     return candidate;
                 }

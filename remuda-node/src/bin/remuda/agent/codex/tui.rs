@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::process::{Child, Command, ExitCode, Stdio};
+#[cfg(unix)]
+use std::process::{Child, Stdio};
+use std::process::{Command, ExitCode};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// One launcher-owned binding publication. Nonce/session come from the
@@ -44,11 +47,6 @@ fn publish_with(
         nonce,
         session,
     })
-}
-
-#[cfg(not(unix))]
-fn publish_config(_binding: Option<&str>) -> Result<Option<()>, &'static str> {
-    Ok(None)
 }
 
 /// Butler probes `--help` for `-c KEY=VALUE` to learn whether this core can
@@ -152,12 +150,6 @@ pub fn run(args: &[&str]) -> ExitCode {
     serve_tui(status, model, config, binding)
 }
 
-#[cfg(not(unix))]
-fn unsupported_publish(binding: &Option<String>) -> Option<()> {
-    let _ = binding;
-    None
-}
-
 #[cfg(unix)]
 fn drop_runtime(runtime: &Option<std::path::PathBuf>) {
     if let Some(dir) = runtime {
@@ -165,13 +157,12 @@ fn drop_runtime(runtime: &Option<std::path::PathBuf>) {
     }
 }
 
+#[cfg(unix)]
 struct Launched {
     socket: std::path::PathBuf,
     server_address: String,
     client_address: String,
-    #[cfg(unix)]
     tunnel: Option<super::tunnel::Tunnel>,
-    #[cfg(unix)]
     runtime: Option<std::path::PathBuf>,
 }
 
@@ -214,16 +205,7 @@ fn endpoint(publish: Option<super::tunnel::Publish>) -> Result<Launched, ExitCod
     })
 }
 
-#[cfg(not(unix))]
-fn endpoint(_publish: Option<()>) -> Result<Launched, ExitCode> {
-    let socket = std::env::temp_dir().join(format!("remuda-codex-{}.sock", std::process::id()));
-    Ok(Launched {
-        server_address: format!("unix://{}", socket.display()),
-        client_address: format!("unix://{}", socket.display()),
-        socket,
-    })
-}
-
+#[cfg(unix)]
 fn serve_tui(
     status: String,
     model: Option<String>,
@@ -235,7 +217,6 @@ fn serve_tui(
     // started, so waiting for `thread/started` leaves the caller showing its
     // previous/default model while the new TUI is idle.
     seed_status(&status, model.as_deref());
-    #[cfg(unix)]
     let publish = match publish_config(binding.as_deref()) {
         Ok(publish) => publish,
         Err(_) => {
@@ -245,15 +226,11 @@ fn serve_tui(
             return ExitCode::FAILURE;
         }
     };
-    #[cfg(not(unix))]
-    let publish = unsupported_publish(&binding);
     let Launched {
         socket,
         server_address,
         client_address,
-        #[cfg(unix)]
         tunnel,
-        #[cfg(unix)]
         runtime,
     } = match endpoint(publish) {
         Ok(launched) => launched,
@@ -279,62 +256,77 @@ fn serve_tui(
     let mut server = match server_command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            #[cfg(unix)]
             if let Some(tunnel) = tunnel.as_ref() {
                 tunnel.cleanup();
             }
-            #[cfg(unix)]
             drop_runtime(&runtime);
             return fail(error);
         }
     };
-    #[cfg(unix)]
     let mut parent_watch = match start_parent_watch(server.id()) {
         Ok(watch) => Some(watch),
         Err(error) => {
-            #[cfg(unix)]
             if let Some(tunnel) = tunnel.as_ref() {
                 tunnel.cleanup();
             }
             finish_app_server(&mut server, None);
             let _ = std::fs::remove_file(&socket);
-            #[cfg(unix)]
             drop_runtime(&runtime);
             return fail(error);
         }
     };
-    #[cfg(not(unix))]
-    let mut parent_watch: Option<Child> = None;
 
     if !wait_for_socket(&socket) {
-        #[cfg(unix)]
         if let Some(tunnel) = tunnel.as_ref() {
             tunnel.cleanup();
         }
         finish_app_server(&mut server, parent_watch.take());
         let _ = std::fs::remove_file(&socket);
-        #[cfg(unix)]
         drop_runtime(&runtime);
         return fail("Codex app-server did not bind its local socket");
     }
     let monitor_socket = socket.clone();
     let monitor_status = status.to_string();
-    #[cfg(unix)]
-    std::thread::spawn(move || monitor(&monitor_socket, &monitor_status));
-    #[cfg(not(unix))]
     std::thread::spawn(move || monitor(&monitor_socket, &monitor_status));
     let result = Command::new("codex").args(&client_args).status();
     // Fence publication and remove the bridge before the app-server dies, so a
     // binding cannot outlive the socket it points at.
-    #[cfg(unix)]
     if let Some(tunnel) = tunnel.as_ref() {
         tunnel.cleanup();
     }
     finish_app_server(&mut server, parent_watch.take());
     let _ = std::fs::remove_file(&socket);
-    #[cfg(unix)]
     drop_runtime(&runtime);
     match result {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+        Err(error) => fail(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn serve_tui(
+    status: String,
+    model: Option<String>,
+    config: Vec<String>,
+    binding: Option<String>,
+) -> ExitCode {
+    if binding.is_some() {
+        return fail("native Codex binding requires macOS");
+    }
+
+    // Let Codex own its app server. The interactive process inherits the
+    // session console and needs no Remuda socket or authentication file.
+    seed_status(&status, model.as_deref());
+    let mut command = Command::new("codex");
+    command.arg("--approve-for-me");
+    if let Some(model) = model {
+        command.args(["--model", &model]);
+    }
+    for value in &config {
+        command.args(["-c", value]);
+    }
+    match command.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
         Err(error) => fail(error),
@@ -371,12 +363,6 @@ fn finish_app_server(server: &mut Child, mut parent_watch: Option<Child>) {
         let _ = watch.kill();
         let _ = watch.wait();
     }
-    let _ = server.wait();
-}
-
-#[cfg(not(unix))]
-fn finish_app_server(server: &mut Child, _parent_watch: Option<Child>) {
-    let _ = server.kill();
     let _ = server.wait();
 }
 
@@ -419,6 +405,7 @@ fn seed_status(status: &str, model: Option<&str>) {
 /// Argv for the app-server and the TUI client.  A chosen model goes to both:
 /// the server's config default and the client's thread override.  Config
 /// overrides go to the server alone, verbatim, after the model's.
+#[cfg(any(unix, test))]
 fn codex_args(
     server_address: &str,
     client_address: &str,
@@ -454,14 +441,6 @@ fn wait_for_socket(socket: &std::path::Path) -> bool {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    false
-}
-
-/// Codex integration needs a Unix domain socket; there's no Windows
-/// equivalent wired up here, so `run` fails fast via this always-false
-/// stub instead of hanging.
-#[cfg(not(unix))]
-fn wait_for_socket(_socket: &std::path::Path) -> bool {
     false
 }
 
@@ -811,9 +790,7 @@ pub(crate) fn sha1(input: &[u8]) -> [u8; 20] {
     digest
 }
 
-#[cfg(not(unix))]
-fn monitor(_socket: &std::path::Path, _status: &str) {}
-
+#[cfg(any(unix, test))]
 /// Publish a complete record as soon as Codex announces its thread.  Context
 /// capacity is intentionally unknown until its first token-usage event: the
 /// App Server does not include it in `thread/started`.
