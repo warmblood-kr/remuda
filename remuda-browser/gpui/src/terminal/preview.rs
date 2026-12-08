@@ -276,7 +276,8 @@ fn worker(args: &[String], abi: Option<&str>) -> i32 {
 }
 
 fn resize(selection: &Selection, dimensions: &str) -> bool {
-    use remuda::session::input::{InputTransport, LocalInput, PeerInput};
+    use remuda::session::input::{LocalInput, PeerInput};
+    use remuda_client::input::InputTransport;
     use remuda_core::{
         protocol::{Request, Response},
         session::agent::Size,

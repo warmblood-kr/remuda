@@ -15,7 +15,7 @@ use remuda::session::identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
     SnapshotFreshness,
 };
-use remuda::workspace::catalog::{CatalogSnapshot, ObservedCatalog, REMOTE_RETENTION};
+use remuda_client::catalog::{CatalogSnapshot, ObservedCatalog, REMOTE_RETENTION};
 use remuda_core::session::registry::RemoteTeamLeader;
 use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use std::{
