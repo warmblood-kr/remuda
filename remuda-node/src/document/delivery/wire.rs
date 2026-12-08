@@ -1,52 +1,12 @@
 //! IPC compatibility for workspace document requests and replies.
 
-use super::{valid_id, DocumentRequest, Outcome, Receipt, WorkspaceDelivery};
-use crate::drive::{chunk::DriveChunk, listing::DriveListing};
+use super::{valid_id, DocumentRequest, WorkspaceDelivery};
 use remuda_core::protocol::{Request, Response, WorkspaceDocumentOp};
-use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-#[derive(Serialize, Deserialize)]
-pub enum Reply {
-    Outcome(Outcome),
-    Event(Option<DocumentRequest>),
-    Document(String),
-    Directory(DriveListing),
-    WorkspacePeers(Vec<String>),
-    Chunk(DriveChunk),
-    DocumentChanged,
-    Accepted,
-    Denied,
-    Invalid,
-    ReadFailed,
-}
-
-impl Reply {
-    /// Only an event response may deliver a request to the subscription.
-    pub fn into_polled_document(self) -> Option<DocumentRequest> {
-        match self {
-            Self::Event(request) => request,
-            _ => None,
-        }
-    }
-
-    /// A transport reply confirms a receipt only when the listener accepted it.
-    pub fn confirm_receipt(self) -> io::Result<()> {
-        match self {
-            Self::Accepted => Ok(()),
-            Self::Denied => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "document receipt refused",
-            )),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid document receipt reply",
-            )),
-        }
-    }
-}
+pub use remuda_client::document::wire::{decode_reply, finish, poll, poll_excluding, Reply};
 
 const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
 
@@ -155,46 +115,6 @@ pub(crate) fn encode_reply(answer: Reply) -> Response {
         .map_or_else(|error| Response::error(error.to_string()), Response::Value)
 }
 
-pub fn poll(
-    instance: &str,
-    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
-) -> io::Result<Option<DocumentRequest>> {
-    poll_excluding(instance, &[], send)
-}
-
-pub fn poll_excluding(
-    instance: &str,
-    known: &[DocumentRequest],
-    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
-) -> io::Result<Option<DocumentRequest>> {
-    send(WorkspaceDocumentOp::Poll {
-        instance: instance.to_owned(),
-        known: known.iter().map(DocumentRequest::key).collect(),
-    })
-    .map(Reply::into_polled_document)
-}
-
-pub fn finish(
-    instance: &str,
-    (request, outcome): Receipt,
-    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
-) -> io::Result<()> {
-    send(WorkspaceDocumentOp::Finish {
-        instance: instance.to_owned(),
-        request,
-        outcome,
-    })
-    .and_then(Reply::confirm_receipt)
-}
-
-pub fn decode_reply(response: Response) -> io::Result<Reply> {
-    match response {
-        Response::Value(value) => serde_json::from_str(&value).map_err(io::Error::other),
-        Response::Error(error) => Err(io::Error::other(error)),
-        _ => Err(io::Error::other("unexpected workspace document response")),
-    }
-}
-
 pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> {
     crate::connection::local::request_with_timeout(socket, request, Duration::from_secs(3))
 }
@@ -202,6 +122,7 @@ pub fn daemon_request(socket: &Path, request: &Request) -> io::Result<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::delivery::Outcome;
 
     #[test]
     fn finish_distinguishes_acceptance_refusal_and_invalid_replies() {
