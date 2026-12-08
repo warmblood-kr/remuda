@@ -95,3 +95,47 @@ fn only_declared_absolute_drive_images_are_mapped_to_the_view_origin() {
         .unwrap();
     assert!(read(&origin, bypass.as_str(), &page, &read_image).is_none());
 }
+
+#[cfg(test)]
+#[test]
+fn svg_assets_use_the_existing_vector_image_routes_and_permissions() {
+    let original = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M4 4 L60 60"/></svg>"#;
+    let svg = web::prepare("reports/diagram.SVG", original).unwrap();
+    let image_url = "https://document-1.invalid/diagram.SVG?remuda-image";
+    assert!(svg.is_image());
+    assert_eq!(
+        svg.response(image_url),
+        ("image/svg+xml", original.as_slice())
+    );
+
+    let origin = Origin::new("remuda:///reports/index.html", "remuda-preview", true).unwrap();
+    let url = origin.https_url().unwrap();
+    let html = web::prepare("reports/index.html", b"<img src=diagram.SVG>").unwrap();
+    let svg_asset = url.join("diagram.SVG").unwrap();
+    let read_svg: ReadAsset = Arc::new(|uri| {
+        assert_eq!(uri, "remuda:///reports/diagram.SVG");
+        Some(original.to_vec())
+    });
+    assert_eq!(
+        read(&origin, svg_asset.as_str(), &html, &read_svg),
+        Some(("image/svg+xml", original.to_vec()))
+    );
+    let origin = Origin::new("remuda:///reports/index.md", "remuda-preview", true).unwrap();
+    let md = web::prepare(
+        "reports/index.md",
+        b"![Diagram](remuda:///reports/diagram.SVG)",
+    )
+    .unwrap();
+    assert!(!md.script);
+    let mapped = origin
+        .https_url()
+        .unwrap()
+        .join("?remuda-inline-image=0")
+        .unwrap();
+    assert_eq!(
+        read(&origin, mapped.as_str(), &md, &read_svg),
+        Some(("image/svg+xml", original.to_vec()))
+    );
+    let no_access: ReadAsset = Arc::new(|_| None);
+    assert!(read(&origin, mapped.as_str(), &md, &no_access).is_none());
+}
