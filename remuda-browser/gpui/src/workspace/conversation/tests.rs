@@ -3511,3 +3511,101 @@ fn conversation_icons_are_included_in_the_workspace_assets() {
         assert!(bytes.is_some(), "missing {path}");
     }
 }
+
+#[gpui::test]
+fn docked_chat_loads_older_threads_while_a_thread_is_open(cx: &mut TestAppContext) {
+    struct ChatPages;
+    impl Inbox for ChatPages {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, op: InboxOp) -> io::Result<Response> {
+            let InboxOp::History {
+                thread_id,
+                before_seq,
+                after_seq,
+                ..
+            } = op
+            else {
+                panic!("unexpected request: {op:?}");
+            };
+            let message = |id: &str, second: usize| {
+                json!({
+                    "message_id": id, "thread_id": id,
+                    "from": {"alias":"agent", "kind":"agent"},
+                    "subject":"Conversation", "text":"A visible row", "is_read":true,
+                    "created_at": format!("2026-12-08T12:00:{second:02}Z"),
+                })
+            };
+            let body = match (thread_id, before_seq, after_seq) {
+                (Some(thread), _, _) => {
+                    json!({"messages":[message(&thread, 24)], "newest_seq": 64})
+                }
+                (None, Some(41), None) => {
+                    json!({"messages":[message("older-chat", 0)], "newest_seq": 40})
+                }
+                (None, None, Some(64)) => json!({"messages":[], "newest_seq": 64}),
+                (None, None, None) => json!({
+                    "messages": (0..24).map(|i| message(&format!("recent-{i}"), i + 1)).collect::<Vec<_>>(),
+                    "newest_seq":64, "previous_before_seq":41,
+                }),
+                other => panic!("unexpected page below the known cursor: {other:?}"),
+            };
+            Ok(Response::Value(body.to_string()))
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("exact".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        let focus = cx.focus_handle();
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        gui.conversation = WorkspaceConversation::with_inbox(ChatPages);
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1150.), px(620.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-default-recent-23");
+    click(cx, "overview-thread-default-recent-23");
+    wait_for_layout(&view, cx, "conversation-draft");
+    assert!(cx.debug_bounds("workspace-thread-list").is_some());
+    view.update_in(cx, |gui, _, cx| {
+        let list = gui
+            .conversation
+            .states
+            .get_mut(&ConversationOwner::List(ThreadOrigin::Overview))
+            .unwrap();
+        let scroll = &list.timeline.scroll;
+        assert!(scroll.max_offset().y > px(24.));
+        scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+        list.timeline.next_older = Instant::now();
+        cx.notify();
+    });
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .origin_state(&ThreadOrigin::Overview)
+            .and_then(|state| state.timeline.page.as_ref())
+            .is_some_and(|page| {
+                page.messages
+                    .iter()
+                    .any(|message| message.thread_id == "older-chat")
+            })
+    });
+    assert!(view.read_with(cx, |gui, _| {
+        matches!(gui.conversation_owner(), Some(ConversationOwner::Thread(key)) if key.id == "recent-23")
+    }));
+}

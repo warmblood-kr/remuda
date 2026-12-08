@@ -542,6 +542,7 @@ impl WorkspaceConversation {
         &mut self,
         selection: Option<&Selection>,
         visible: bool,
+        overview_docked: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -718,13 +719,19 @@ impl WorkspaceConversation {
         }
         if overview_in_background {
             if let Some(state) = self.states.get(&overview) {
-                let pause = if self.threads_visible {
-                    Duration::ZERO
+                let timeline = &state.timeline;
+                let request = if overview_docked {
+                    timeline.poll()
                 } else {
-                    Duration::from_secs(8)
+                    let pause = if self.threads_visible {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(8)
+                    };
+                    (Instant::now() >= timeline.next_refresh + pause)
+                        .then(|| timeline.read_latest())
                 };
-                if Instant::now() >= state.timeline.next_refresh + pause {
-                    let request = state.timeline.read_latest();
+                if let Some(request) = request {
                     self.dispatch(overview, None, ConversationRequest::History(request));
                 }
             }
@@ -1525,7 +1532,13 @@ impl LocalGui {
             }
         }
         let visible = self.showing_conversation(window);
-        self.conversation.tick(selection, visible, window, cx)
+        let placement = super::sidebar::SidebarPlacement::for_width(f32::from(
+            self.platform.viewport(window).size.width,
+        ));
+        let overview_docked = self.conversation.threads_visible
+            && placement == super::sidebar::SidebarPlacement::Docked
+            && self.sidebar.visible(placement, self.platform.mobile);
+        self.conversation.tick(selection, visible, overview_docked, window, cx)
     }
 
     fn thread_session_selection(
