@@ -15,12 +15,92 @@ pub const EXECUTABLE: &str = if cfg!(windows) {
     "remuda-gui"
 };
 
-const INDEX: &str = "https://warmblood-kr.github.io/remuda/browser-latest.json";
+const INDEX_ROOT: &str = "https://warmblood-kr.github.io/remuda";
 const RELEASES: &str = "https://github.com/warmblood-kr/remuda/releases/download";
-const SELECTION: &str = "browser-selection.json";
 const LEGACY_BUILD: &str = "legacy-build";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
+
+struct App {
+    label: &'static str,
+    entry_kind: &'static str,
+    index: &'static str,
+    asset: &'static str,
+    executable: &'static str,
+    selection: &'static str,
+    lock: &'static str,
+    tag: &'static str,
+    target: fn() -> &'static str,
+}
+
+const GUI: App = App {
+    label: "Remuda Browser",
+    entry_kind: "GUI",
+    index: "browser-latest.json",
+    asset: "remuda-browser",
+    executable: EXECUTABLE,
+    selection: "browser-selection.json",
+    lock: "browser-update.lock",
+    tag: "browser",
+    target,
+};
+
+pub mod tui {
+    use super::*;
+
+    pub const EXECUTABLE: &str = if cfg!(windows) {
+        "remuda-tui.exe"
+    } else {
+        "remuda-tui"
+    };
+
+    const TUI: App = App {
+        label: "Remuda TUI",
+        entry_kind: "TUI",
+        index: "tui-latest.json",
+        asset: "remuda-tui",
+        executable: EXECUTABLE,
+        selection: "tui-selection.json",
+        lock: "tui-update.lock",
+        tag: "browser-tui",
+        target,
+    };
+
+    pub fn can_install() -> bool {
+        !target().is_empty() && store().is_some()
+    }
+
+    pub fn selected() -> Result<Option<PathBuf>, String> {
+        match store() {
+            Some(root) => super::select(&TUI, &root),
+            None => Ok(None),
+        }
+    }
+
+    pub fn install(channel: Option<&str>) -> Result<String, String> {
+        let root = store().ok_or("cannot find the user data directory for Remuda TUI")?;
+        fs::create_dir_all(root.parent().expect("TUI store has a parent"))
+            .map_err(|error| format!("cannot create the Remuda app directory: {error}"))?;
+        super::install_app(&TUI, &root, channel)
+    }
+
+    pub fn rollback() -> Result<String, String> {
+        let root = store().ok_or("cannot find the user data directory for Remuda TUI")?;
+        super::rollback_app(&TUI, &root)
+    }
+
+    fn store() -> Option<PathBuf> {
+        super::super::data_home().map(|base| base.join("remuda/apps/tui"))
+    }
+
+    fn target() -> &'static str {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+            ("android", "aarch64") => "aarch64-linux-android",
+            _ => super::target(),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct Index {
@@ -52,35 +132,38 @@ struct Selection {
 }
 
 pub fn selected(cli: &Path) -> Result<Option<PathBuf>, String> {
-    let root = store(cli)?;
-    read_selection(&root)?
+    select(&GUI, &store(cli)?)
+}
+
+fn select(app: &App, root: &Path) -> Result<Option<PathBuf>, String> {
+    read_selection(app, root)?
         .map(|state| {
-            build_slot(&root, &state.active.release.build, false)?
-                .ok_or_else(|| "the selected Browser executable is missing".to_owned())
+            build_slot(app, root, &state.active.release.build, false)?
+                .ok_or_else(|| format!("the selected {} executable is missing", app.label))
         })
         .transpose()
 }
 
 pub fn bundled(cli: &Path, build: &str) -> Result<Option<PathBuf>, String> {
     let root = store(cli)?;
-    if let Some(path) = build_slot(&root, build, false)? {
+    if let Some(path) = build_slot(&GUI, &root, build, false)? {
         return Ok(Some(path));
     }
     let retained = root.join(LEGACY_BUILD);
-    if !check_entry(&retained, false)? {
+    if !check_entry(&GUI, &retained, false)? {
         return Ok(None);
     }
     let mut build = String::new();
     fs::File::open(retained)
         .and_then(|file| file.take(201).read_to_string(&mut build))
         .map_err(|error| format!("cannot read retained Browser build: {error}"))?;
-    build_slot(&root, &build, false)
+    build_slot(&GUI, &root, &build, false)
 }
 
 /// Preserve the previously installed CLI's known GUI slot before a CLI update.
 pub fn retain_bundle(cli: &Path) -> Result<(), String> {
     let root = store(cli)?;
-    if !check_entry(&root, true)? {
+    if !check_entry(&GUI, &root, true)? {
         return Ok(());
     }
     let output = crate::platform::process::run_sync(
@@ -99,7 +182,7 @@ pub fn retain_bundle(cli: &Path) -> Result<(), String> {
         .trim()
         .strip_prefix("remuda ")
         .ok_or("invalid installed CLI version")?;
-    if build_slot(&root, build, false)?.is_some() {
+    if build_slot(&GUI, &root, build, false)?.is_some() {
         atomic::write_atomic(&root.join(LEGACY_BUILD), build.as_bytes(), 0o600)
             .map_err(|error| format!("cannot retain the bundled Browser: {error}"))?;
     }
@@ -107,29 +190,33 @@ pub fn retain_bundle(cli: &Path) -> Result<(), String> {
 }
 
 pub fn install(cli: &Path, channel: Option<&str>) -> Result<String, String> {
-    let root = store(cli)?;
-    let _lock = update_lock(&root)?;
-    let old = read_selection(&root)?;
+    install_app(&GUI, &store(cli)?, channel)
+}
+
+fn install_app(app: &App, root: &Path, channel: Option<&str>) -> Result<String, String> {
+    let _lock = update_lock(app, root)?;
+    let old = read_selection(app, root)?;
     let channel = channel.map(str::to_owned).unwrap_or_else(|| {
         old.as_ref()
             .map(|state| state.active.channel.clone())
             .unwrap_or_else(super::channel)
     });
-    let release = latest(&channel)?;
+    let release = latest(app, &channel)?;
     let candidate = Installed { release, channel };
     if let Some(state) = &old {
         check_version(&state.active, &candidate)?;
     }
-    install_slot(&root, &candidate)?;
+    install_slot(app, root, &candidate)?;
     let message = format!(
-        "Remuda Browser {} ({})",
-        candidate.release.version, candidate.channel
+        "{} {} ({})",
+        app.label, candidate.release.version, candidate.channel
     );
     if old.as_ref().is_some_and(|state| state.active == candidate) {
         return Ok(format!("{message} is already installed"));
     }
     write_selection(
-        &root,
+        app,
+        root,
         &Selection {
             active: candidate,
             previous: old.map(|state| state.active),
@@ -139,23 +226,30 @@ pub fn install(cli: &Path, channel: Option<&str>) -> Result<String, String> {
 }
 
 pub fn rollback(cli: &Path) -> Result<String, String> {
-    let root = store(cli)?;
-    let _lock = update_lock(&root)?;
-    let Selection { active, previous } =
-        read_selection(&root)?.ok_or("no independently installed Browser")?;
-    let previous = previous.ok_or("no previous Browser release")?;
-    let path = build_slot(&root, &previous.release.build, false)?
-        .ok_or("the previous Browser executable is missing")?;
-    verify_slot(&path, &previous.release)?;
+    rollback_app(&GUI, &store(cli)?)
+}
+
+fn rollback_app(app: &App, root: &Path) -> Result<String, String> {
+    if !check_entry(app, root, true)? {
+        return Err(format!("no independently installed {}", app.label));
+    }
+    let _lock = update_lock(app, root)?;
+    let Selection { active, previous } = read_selection(app, root)?
+        .ok_or_else(|| format!("no independently installed {}", app.label))?;
+    let previous = previous.ok_or_else(|| format!("no previous {} release", app.label))?;
+    let path = build_slot(app, root, &previous.release.build, false)?
+        .ok_or_else(|| format!("the previous {} executable is missing", app.label))?;
+    verify_slot(app, &path, &previous.release)?;
     let version = previous.release.version.clone();
     write_selection(
-        &root,
+        app,
+        root,
         &Selection {
             active: previous,
             previous: Some(active),
         },
     )?;
-    Ok(format!("Rolled back Remuda Browser to {version}"))
+    Ok(format!("Rolled back {} to {version}", app.label))
 }
 
 fn store(cli: &Path) -> Result<PathBuf, String> {
@@ -166,7 +260,7 @@ fn store(cli: &Path) -> Result<PathBuf, String> {
         .join(".remuda-gui"))
 }
 
-fn check_entry(path: &Path, directory: bool) -> Result<bool, String> {
+fn check_entry(app: &App, path: &Path, directory: bool) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             let kind = metadata.file_type();
@@ -184,7 +278,11 @@ fn check_entry(path: &Path, directory: bool) -> Result<bool, String> {
                     !kind.is_file()
                 })
             {
-                return Err(format!("invalid managed GUI entry: {}", path.display()));
+                return Err(format!(
+                    "invalid managed {} entry: {}",
+                    app.entry_kind,
+                    path.display()
+                ));
             }
             Ok(true)
         }
@@ -193,15 +291,16 @@ fn check_entry(path: &Path, directory: bool) -> Result<bool, String> {
     }
 }
 
-fn ensure_directory(path: &Path) -> Result<(), String> {
+fn ensure_directory(app: &App, path: &Path) -> Result<(), String> {
     match fs::create_dir(path) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match check_entry(path, true)
-        {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(format!("directory disappeared: {}", path.display())),
-            Err(error) => Err(error),
-        },
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            match check_entry(app, path, true) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("directory disappeared: {}", path.display())),
+                Err(error) => Err(error),
+            }
+        }
         Err(error) => Err(format!("cannot create {}: {error}", path.display())),
     }
 }
@@ -214,7 +313,12 @@ fn valid_build(build: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
-fn build_slot(root: &Path, build: &str, create: bool) -> Result<Option<PathBuf>, String> {
+fn build_slot(
+    app: &App,
+    root: &Path,
+    build: &str,
+    create: bool,
+) -> Result<Option<PathBuf>, String> {
     if !valid_build(build) {
         return Err("invalid build identifier".into());
     }
@@ -222,32 +326,29 @@ fn build_slot(root: &Path, build: &str, create: bool) -> Result<Option<PathBuf>,
     let slot = builds.join(format!("build-{build}"));
     for directory in [root, &builds, &slot] {
         if create {
-            ensure_directory(directory)?;
-        } else if !check_entry(directory, true)? {
+            ensure_directory(app, directory)?;
+        } else if !check_entry(app, directory, true)? {
             return Ok(None);
         }
     }
-    let path = slot.join(EXECUTABLE);
-    let exists = check_entry(&path, false)?;
+    let path = slot.join(app.executable);
+    let exists = check_entry(app, &path, false)?;
     Ok((create || exists).then_some(path))
 }
 
-fn update_lock(root: &Path) -> Result<fs::File, String> {
-    ensure_directory(root)?;
-    match lock::acquire(
-        &root.join("browser-update.lock"),
-        &lock::info_line("browser"),
-    )
-    .map_err(|error| format!("cannot lock Browser installation: {error}"))?
+fn update_lock(app: &App, root: &Path) -> Result<fs::File, String> {
+    ensure_directory(app, root)?;
+    match lock::acquire(&root.join(app.lock), &lock::info_line(app.tag))
+        .map_err(|error| format!("cannot lock app installation: {error}"))?
     {
         lock::Outcome::Acquired(file) => Ok(file),
-        lock::Outcome::Held(_) => Err("another Browser update is running; retry shortly".into()),
+        lock::Outcome::Held(_) => Err("another app update is running; retry shortly".into()),
     }
 }
 
-fn read_selection(root: &Path) -> Result<Option<Selection>, String> {
-    let path = root.join(SELECTION);
-    if !check_entry(root, true)? || !check_entry(&path, false)? {
+fn read_selection(app: &App, root: &Path) -> Result<Option<Selection>, String> {
+    let path = root.join(app.selection);
+    if !check_entry(app, root, true)? || !check_entry(app, &path, false)? {
         return Ok(None);
     }
     let bytes = fs::File::open(path)
@@ -256,31 +357,30 @@ fn read_selection(root: &Path) -> Result<Option<Selection>, String> {
             file.take(METADATA_LIMIT + 1).read_to_end(&mut bytes)?;
             Ok(bytes)
         })
-        .map_err(|error| format!("cannot read Browser selection: {error}"))?;
+        .map_err(|error| format!("cannot read app selection: {error}"))?;
     let state: Selection = from_metadata(&bytes)?;
     for entry in [Some(&state.active), state.previous.as_ref()]
         .into_iter()
         .flatten()
     {
         if !super::is_channel(&entry.channel) || !valid_release(&entry.release) {
-            return Err("invalid Browser selection".into());
+            return Err("invalid app selection".into());
         }
     }
     Ok(Some(state))
 }
 
-fn write_selection(root: &Path, selection: &Selection) -> Result<(), String> {
+fn write_selection(app: &App, root: &Path, selection: &Selection) -> Result<(), String> {
     let bytes = serde_json::to_vec(selection).map_err(|error| error.to_string())?;
-    atomic::write_atomic(&root.join(SELECTION), &bytes, 0o600)
+    atomic::write_atomic(&root.join(app.selection), &bytes, 0o600)
         .map_err(|error| format!("cannot select Browser release: {error}"))
 }
 
 fn from_metadata<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     if bytes.len() as u64 > METADATA_LIMIT {
-        return Err("Browser release metadata exceeds its size limit".into());
+        return Err("app release metadata exceeds its size limit".into());
     }
-    serde_json::from_slice(bytes)
-        .map_err(|error| format!("invalid Browser release metadata: {error}"))
+    serde_json::from_slice(bytes).map_err(|error| format!("invalid app release metadata: {error}"))
 }
 
 fn target() -> &'static str {
@@ -291,25 +391,26 @@ fn target() -> &'static str {
     }
 }
 
-fn latest(channel: &str) -> Result<Release, String> {
-    let target = target();
+fn latest(app: &App, channel: &str) -> Result<Release, String> {
+    let target = (app.target)();
     if target.is_empty() {
-        return Err("no Browser releases for this platform".into());
+        return Err(format!("no {} releases for this platform", app.label));
     }
-    let index: Index = from_metadata(&download(INDEX, METADATA_LIMIT)?)?;
+    let index_url = format!("{INDEX_ROOT}/{}", app.index);
+    let index: Index = from_metadata(&download(&index_url, METADATA_LIMIT)?)?;
     if index.schema != 1 {
-        return Err("unsupported Browser release index schema".into());
+        return Err("unsupported app release index schema".into());
     }
     let releases = match channel {
         "stable" => index.stable,
         "nightly" => index.nightly,
-        _ => return Err("unknown Browser channel; choose stable or nightly".into()),
+        _ => return Err("unknown app channel; choose stable or nightly".into()),
     };
     let release = releases
         .get(target)
-        .ok_or_else(|| format!("no {channel} Browser release for {target}"))?;
+        .ok_or_else(|| format!("no {channel} {} release for {target}", app.label))?;
     if !valid_release(release) {
-        return Err("invalid Browser release entry".into());
+        return Err("invalid app release entry".into());
     }
     Ok(release.clone())
 }
@@ -347,54 +448,61 @@ fn valid_release(release: &Release) -> bool {
 fn check_version(current: &Installed, candidate: &Installed) -> Result<(), String> {
     if candidate.release.version == current.release.version && candidate.release != current.release
     {
-        return Err("Browser release index changed an existing version".into());
+        return Err("app release index changed an existing version".into());
     }
     if current.channel == candidate.channel
         && super::is_newer(&current.release.version, &candidate.release.version)
     {
-        return Err("the Browser release index is older than the installed release".into());
+        return Err("the app release index is older than the installed release".into());
     }
     Ok(())
 }
 
-fn install_slot(root: &Path, candidate: &Installed) -> Result<(), String> {
+fn install_slot(app: &App, root: &Path, candidate: &Installed) -> Result<(), String> {
     let release = &candidate.release;
-    if let Some(path) = build_slot(root, &release.build, false)? {
-        return verify_slot(&path, release);
+    if let Some(path) = build_slot(app, root, &release.build, false)? {
+        return verify_slot(app, &path, release);
     }
     let version = &release.version;
-    let target = target();
+    let target = (app.target)();
     let suffix = std::env::consts::EXE_SUFFIX;
     let tag = if candidate.channel == "stable" {
-        format!("browser-v{version}")
+        format!("{}-v{version}", app.tag)
     } else {
-        format!("browser-{version}")
+        format!("{}-{version}", app.tag)
     };
-    let url = format!("{RELEASES}/{tag}/remuda-browser-{target}{suffix}");
+    let url = format!("{RELEASES}/{tag}/{}-{target}{suffix}", app.asset);
     let bytes = download(&url, ASSET_LIMIT)?;
-    verify_digest(Sha256::digest(&bytes), release)?;
-    let path = build_slot(root, &release.build, true)?.expect("create yields a slot");
-    if check_entry(&path, false)? {
-        return verify_slot(&path, release);
+    verify_digest(app, Sha256::digest(&bytes), release)?;
+    let path = build_slot(app, root, &release.build, true)?.expect("create yields a slot");
+    if check_entry(app, &path, false)? {
+        return verify_slot(app, &path, release);
     }
     atomic::write_atomic(&path, &bytes, 0o755)
-        .map_err(|error| format!("cannot install Browser executable: {error}"))
+        .map_err(|error| format!("cannot install app executable: {error}"))
 }
 
-fn verify_slot(path: &Path, release: &Release) -> Result<(), String> {
+fn verify_slot(app: &App, path: &Path, release: &Release) -> Result<(), String> {
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
     let mut hash = Sha256::new();
     let size = io::copy(&mut file.take(ASSET_LIMIT + 1), &mut hash)
-        .map_err(|error| format!("cannot verify Browser executable: {error}"))?;
+        .map_err(|error| format!("cannot verify app executable: {error}"))?;
     if size == 0 || size > ASSET_LIMIT {
-        return Err("installed Browser executable has an invalid size".into());
+        return Err("installed app executable has an invalid size".into());
     }
-    verify_digest(hash.finalize(), release)
+    verify_digest(app, hash.finalize(), release)
 }
 
-fn verify_digest(digest: impl std::fmt::LowerHex, release: &Release) -> Result<(), String> {
+fn verify_digest(
+    app: &App,
+    digest: impl std::fmt::LowerHex,
+    release: &Release,
+) -> Result<(), String> {
     if format!("{digest:x}") != release.sha256 {
-        return Err("Browser executable checksum does not match its release".into());
+        return Err(format!(
+            "{} executable checksum does not match its release",
+            app.label
+        ));
     }
     Ok(())
 }
@@ -434,10 +542,10 @@ fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
     if !read.is_ok_and(|size| size as u64 <= max) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("Browser download failed or exceeded its size limit".into());
+        return Err("app download failed or exceeded its size limit".into());
     }
     if !child.wait().is_ok_and(|status| status.success()) || bytes.is_empty() {
-        return Err(format!("Browser download failed: {url}"));
+        return Err(format!("app download failed: {url}"));
     }
     Ok(bytes)
 }

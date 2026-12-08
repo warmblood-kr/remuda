@@ -222,40 +222,53 @@ fn run_cli(args: Vec<String>) -> ExitCode {
 }
 
 fn app_command(args: &[&str]) -> ExitCode {
-    const USAGE: &str = "Usage: remuda app browser install|upgrade [--channel stable|nightly]\n       remuda app browser rollback";
+    const USAGE: &str = "Usage: remuda app <browser|tui> install|upgrade [--channel stable|nightly]\n       remuda app <browser|tui> rollback";
     if matches!(
         args,
-        [] | ["-h" | "--help" | "help"] | ["browser"] | ["browser", "-h" | "--help" | "help"]
+        [] | ["-h" | "--help" | "help"]
+            | ["browser" | "tui"]
+            | ["browser" | "tui", "-h" | "--help" | "help"]
     ) {
-        println!("{USAGE}\nManage the native Browser independently of the daemon and its mods.");
+        println!("{USAGE}\nManage the native Browser GUI and TUI independently of the daemon and its mods.");
         return ExitCode::SUCCESS;
     }
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let cli = match std::env::current_exe() {
-            Ok(path) => path,
-            Err(error) => return fail(format!("cannot locate the Remuda CLI: {error}")),
-        };
-        let result = match args {
-            ["browser", "install" | "upgrade"] => dist::browser::install(&cli, None),
-            ["browser", "install" | "upgrade", "--channel", channel]
-                if dist::is_channel(channel) =>
-            {
-                dist::browser::install(&cli, Some(channel))
-            }
-            ["browser", "rollback"] => dist::browser::rollback(&cli),
-            _ => return fail(USAGE),
-        };
-        match result {
-            Ok(message) => {
-                println!("{message}");
-                ExitCode::SUCCESS
-            }
-            Err(error) => fail(error),
+    let (app, install, channel) = match args {
+        [app, "install" | "upgrade"] => (*app, true, None),
+        [app, "install" | "upgrade", "--channel", channel] if dist::is_channel(channel) => {
+            (*app, true, Some(*channel))
         }
+        [app, "rollback"] => (*app, false, None),
+        _ => return fail(USAGE),
+    };
+    let result = match app {
+        "tui" if install => dist::browser::tui::install(channel),
+        "tui" => dist::browser::tui::rollback(),
+        "browser" => browser_app(install, channel),
+        _ => return fail(USAGE),
+    };
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    fail("The native Remuda Browser is supported on macOS and Windows")
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn browser_app(install: bool, channel: Option<&str>) -> Result<String, String> {
+    let cli = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the Remuda CLI: {error}"))?;
+    if install {
+        dist::browser::install(&cli, channel)
+    } else {
+        dist::browser::rollback(&cli)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn browser_app(_: bool, _: Option<&str>) -> Result<String, String> {
+    Err("The native Remuda Browser is supported on macOS and Windows".into())
 }
 
 fn gui_command(server: &str, args: &[&str]) -> ExitCode {
@@ -1146,7 +1159,7 @@ remuda — terminal orchestration for coding agents
 
   remuda                         open the session screen
   remuda gui                     open the native node GUI
-  remuda app browser install|upgrade|rollback  manage the native Browser app
+  remuda app <browser|tui> install|upgrade|rollback  manage a Browser client
   remuda run [-n NAME] COMMAND   start and enter a session
   remuda attach NAME             enter a session; Ctrl-\\ detaches (exit 2 if attached elsewhere)
                                  Ctrl-] toggles mouse; wheel scrolls history
