@@ -7,10 +7,11 @@ use crate::drive::chunk::{
 use crate::drive::listing::{DriveEntry, DriveListing};
 use crate::drive::{
     replication,
-    store::{self as vfs, VfsError, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
+    store::{VfsError, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use remuda_core::drive::{validate_path, validate_sha256, VfsUri};
+use remuda_client::drive_chunk::Transfer;
+use remuda_core::drive::{validate_path, VfsUri};
 use serde::Deserialize;
 use std::{fs::File, io, path::PathBuf, sync::Mutex, time::Instant};
 
@@ -480,15 +481,12 @@ pub(in crate::cluster) fn read_file_using_limit(
         }
         let chunk = match send(&Operation::ReadChunk {
             uri: uri.into(),
-            offset: state.bytes.len() as u64,
-            revision: state
-                .descriptor
-                .as_ref()
-                .map(|(revision, _)| revision.clone()),
+            offset: state.offset(),
+            revision: state.revision().map(str::to_owned),
         }) {
             Ok(Reply::Chunk(chunk)) => chunk,
             // The old service returns Invalid for an unknown operation.
-            Ok(Reply::Invalid) if state.descriptor.is_none() => {
+            Ok(Reply::Invalid) if state.revision().is_none() => {
                 let reply = send(&Operation::Read { uri: uri.into() });
                 return match reply {
                     Ok(Reply::Document(document)) if document.len() as u64 <= max_bytes => {
@@ -504,7 +502,7 @@ pub(in crate::cluster) fn read_file_using_limit(
             return Err(DriveReadError::TooLarge);
         }
         if state.accept(chunk)? {
-            return Ok(state.bytes);
+            return Ok(state.into_bytes());
         }
     }
 }
@@ -522,13 +520,7 @@ pub(super) fn transfer_source(
     let deadline = Instant::now() + DOCUMENT_READ_TIMEOUT;
     let mut state = Transfer::default();
     while Instant::now() < deadline {
-        let response = fetch(
-            state.bytes.len() as u64,
-            state
-                .descriptor
-                .as_ref()
-                .map(|(revision, _)| revision.as_str()),
-        );
+        let response = fetch(state.offset(), state.revision());
         let chunk = match response {
             Ok(Reply::Chunk(chunk)) if chunk.size <= max_bytes => chunk,
             Ok(Reply::Chunk(_)) if max_bytes == super::OPEN_DOCUMENT_MAX_BYTES => {
@@ -537,7 +529,7 @@ pub(super) fn transfer_source(
             other => return Err(read_error(other)),
         };
         if state.accept(chunk)? {
-            return Ok(state.bytes);
+            return Ok(state.into_bytes());
         }
     }
     Err(DriveReadError::Transport)
@@ -545,50 +537,8 @@ pub(super) fn transfer_source(
 
 fn read_error(reply: Result<Reply, super::ClientError>) -> DriveReadError {
     match reply {
-        Ok(Reply::Denied) => DriveReadError::Denied,
-        Ok(Reply::Outcome(super::Outcome::TooLarge)) => DriveReadError::TooLarge,
-        Ok(Reply::ReadFailed) => DriveReadError::Unavailable,
-        Ok(Reply::DocumentChanged) => DriveReadError::Changed,
-        Ok(_) => DriveReadError::InvalidResponse,
+        Ok(reply) => reply.drive_error(),
         Err(_) => DriveReadError::Transport,
-    }
-}
-
-#[derive(Default)]
-struct Transfer {
-    descriptor: Option<(String, u64)>,
-    bytes: Vec<u8>,
-}
-
-impl Transfer {
-    fn accept(&mut self, chunk: DriveChunk) -> Result<bool, DriveReadError> {
-        let invalid = DriveReadError::InvalidResponse;
-        if chunk.offset != self.bytes.len() as u64
-            || chunk.size > MAX_BLOB_BYTES
-            || chunk.offset > chunk.size
-            || chunk.data_b64.len() > CHUNK_BYTES.div_ceil(3) * 4
-            || validate_sha256(&chunk.revision).is_err()
-        {
-            return Err(invalid);
-        }
-        let (revision, size) = self
-            .descriptor
-            .get_or_insert((chunk.revision.clone(), chunk.size));
-        if *revision != chunk.revision || *size != chunk.size {
-            return Err(DriveReadError::Changed);
-        }
-        let bytes = STANDARD.decode(chunk.data_b64).map_err(|_| invalid)?;
-        if bytes.len() as u64 != (chunk.size - chunk.offset).min(CHUNK_BYTES as u64) {
-            return Err(invalid);
-        }
-        self.bytes.extend(bytes);
-        if self.bytes.len() as u64 != *size {
-            return Ok(false);
-        }
-        if vfs::sha256_hex(&self.bytes) != *revision {
-            return Err(invalid);
-        }
-        Ok(true)
     }
 }
 
@@ -600,7 +550,7 @@ mod tests {
     fn entry(path: String, deleted: bool) -> VfsEntry {
         VfsEntry {
             path,
-            sha256: vfs::sha256_hex(b"x"),
+            sha256: crate::drive::store::sha256_hex(b"x"),
             size: 1,
             replicas: 1,
             version: 1,
@@ -791,16 +741,15 @@ mod tests {
         store.put(path, &data, 1, "fixture").unwrap();
         let mut state = Transfer::default();
         loop {
-            let revision = state.descriptor.as_ref().map(|(rev, _)| rev.as_str());
-            let chunk = read_store_chunk(&store, &uri, state.bytes.len() as u64, revision).unwrap();
+            let chunk = read_store_chunk(&store, &uri, state.offset(), state.revision()).unwrap();
             let response = serde_json::to_vec(&Reply::Chunk(chunk.clone())).unwrap();
             assert!(response.len() <= crate::cluster::transport::frame::MAX_RESPONSE_PAYLOAD);
             if state.accept(chunk).unwrap() {
                 break;
             }
         }
-        assert_eq!(state.bytes, data);
-        let revision = state.descriptor.unwrap().0;
+        let revision = state.revision().unwrap().to_owned();
+        assert_eq!(state.into_bytes(), data);
         store.put(path, b"new", 1, "fixture").unwrap();
         assert_eq!(
             read_store_chunk(&store, &uri, CHUNK_BYTES as u64, Some(&revision)),
