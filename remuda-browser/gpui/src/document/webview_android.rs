@@ -61,6 +61,7 @@ impl AndroidDocument {
 pub trait AndroidDocumentSurface {
     fn frame(&self, x: f32, y: f32, width: f32, height: f32);
     fn hide(&self);
+    fn print(&self, title: &str) -> Result<(), String>;
     fn evaluate(&self, script: &str) -> bool;
 }
 
@@ -130,6 +131,15 @@ impl Preview {
             && self
                 .surface
                 .evaluate(&super::preview_protocol::fragment_script(fragment))
+    }
+
+    pub(crate) fn print(&self, title: &str, _: &App) -> Result<(), String> {
+        if !self.presented.get() || !self.document.loaded.load(Ordering::Acquire) {
+            return Err("Wait for the document to finish loading.".into());
+        }
+        self.surface
+            .print(title)
+            .map_err(|error| format!("Could not open the print dialog: {error}"))
     }
 
     pub(crate) fn take_navigation(&self) -> Option<Navigation> {

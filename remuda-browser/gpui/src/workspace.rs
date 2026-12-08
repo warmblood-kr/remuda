@@ -88,6 +88,7 @@ gpui_kit::assets::icon_assets!(
         Monitor,
         Minimize,
         Paperclip,
+        Printer,
         RefreshCw,
         Reply,
         ReplyAll,
