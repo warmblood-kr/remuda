@@ -53,6 +53,33 @@ impl Participants {
         })
     }
 
+    pub(super) fn current_recipients(&self, source: &InboxSource) -> Option<Vec<GroupRecipient>> {
+        if self.refresh || self.problem.is_some() {
+            return None;
+        }
+        let recipients: Vec<_> = self
+            .roster
+            .as_ref()?
+            .members
+            .iter()
+            .filter(|member| !member.pending)
+            .filter_map(|member| {
+                Some(GroupRecipient {
+                    session: member.session.clone(),
+                    instance_id: member.instance_id.clone()?,
+                    node: Some(
+                        member
+                            .node
+                            .clone()
+                            .unwrap_or_else(|| source.destination().to_owned()),
+                    ),
+                    role: RecipientRole::To,
+                })
+            })
+            .collect();
+        (!recipients.is_empty()).then_some(recipients)
+    }
+
     fn can_manage(&self) -> bool {
         self.problem.is_none() && self.roster.as_ref().is_some_and(|roster| roster.can_manage)
     }
@@ -267,6 +294,21 @@ pub(super) fn panel(
                     ),
             )
         })
+        .when(
+            anchor(state)
+                .is_some_and(|(_, source)| participants.current_recipients(source).is_some()),
+            |panel| {
+                panel.child(
+                    action_button(
+                        "conversation-new-topic",
+                        "New chat with participants…",
+                        false,
+                    )
+                    .disabled(disabled)
+                    .on_click(cx.listener(|gui, _, window, cx| gui.start_new_topic(window, cx))),
+                )
+            },
+        )
         .when(
             participants
                 .roster

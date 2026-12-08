@@ -179,7 +179,10 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(state) = self.conversation.origin_state(&ThreadOrigin::Overview) else {
-            return div().p_3().child("Loading threads…").into_any_element();
+            return div()
+                .p_3()
+                .child("Loading conversations…")
+                .into_any_element();
         };
         let timeline = &state.timeline;
         let scroll = timeline.scroll.clone();
@@ -205,12 +208,12 @@ impl LocalGui {
             .when(topics.is_empty(), |list| {
                 let label = if timeline.page.is_none() {
                     if timeline.read_failure.is_some() {
-                        "Threads unavailable"
+                        "Conversations unavailable"
                     } else {
-                        "Loading threads…"
+                        "Loading conversations…"
                     }
                 } else if unread_only {
-                    "No unread threads in loaded history"
+                    "No unread conversations in loaded history"
                 } else {
                     "No conversations yet"
                 };
@@ -406,15 +409,42 @@ impl LocalGui {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(!docked, |pane| {
-                pane.px_3().pb_3().child(
-                    div()
-                        .pb_2()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Threads"),
-                )
-            })
+            .when(!docked, |pane| pane.px_3().pb_3())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pb_2()
+                    .when(!docked, |header| {
+                        header.child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Chat"),
+                        )
+                    })
+                    .child(
+                        super::action_button(
+                            "chat-new",
+                            if self
+                                .conversation
+                                .states
+                                .contains_key(&super::ConversationOwner::NewChat)
+                            {
+                                "Resume draft"
+                            } else {
+                                "New conversation"
+                            },
+                            false,
+                        )
+                        .disabled(self.conversation.composing_chat)
+                        .child(gpui_kit::assets::IconName::Plus)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.start_new_chat(window, cx)),
+                        ),
+                    ),
+            )
             .child(
                 div()
                     .flex()

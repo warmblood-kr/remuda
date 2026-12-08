@@ -59,6 +59,13 @@ enum ConversationOwner {
     List(ThreadOrigin),
     Thread(ThreadKey),
     NewTopic(ThreadKey),
+    NewChat,
+}
+
+impl ConversationOwner {
+    fn is_new_conversation(&self) -> bool {
+        matches!(self, Self::NewTopic(_) | Self::NewChat)
+    }
 }
 
 pub(super) struct WorkspaceConversation {
@@ -67,6 +74,7 @@ pub(super) struct WorkspaceConversation {
     states: HashMap<ConversationOwner, Conversation>,
     open_threads: HashMap<ThreadOrigin, ThreadKey>,
     new_topic: Option<ThreadKey>,
+    composing_chat: bool,
     pub(super) archive_visible: bool,
     threads_visible: bool,
     archive_from_threads: bool,
@@ -91,6 +99,7 @@ impl gpui::Global for ComposerKeymap {}
 enum ConversationRequest {
     Mail(Request),
     NewThread(Request, InboxSource),
+    NewChat(Request),
     ScopedMail(ScopedRequest),
     History(history::Read),
 }
@@ -202,6 +211,7 @@ impl WorkspaceConversation {
             states: HashMap::new(),
             open_threads: HashMap::new(),
             new_topic: None,
+            composing_chat: false,
             archive_visible: false,
             threads_visible: false,
             archive_from_threads: false,
@@ -247,7 +257,11 @@ impl WorkspaceConversation {
     }
 
     pub(super) fn overview_thread_open(&self) -> bool {
-        self.open_threads.contains_key(&ThreadOrigin::Overview)
+        self.composing_chat || self.open_threads.contains_key(&ThreadOrigin::Overview)
+    }
+
+    pub(super) fn chat_draft_open(&self) -> bool {
+        self.composing_chat
     }
 
     fn origin(&self, selection: Option<&Selection>) -> Option<ThreadOrigin> {
@@ -268,6 +282,9 @@ impl WorkspaceConversation {
     }
 
     fn visible_owner(&self, origin: &ThreadOrigin) -> ConversationOwner {
+        if *origin == ThreadOrigin::Overview && self.composing_chat {
+            return ConversationOwner::NewChat;
+        }
         match self.active_owner(origin) {
             ConversationOwner::Thread(key) if self.new_topic.as_ref() == Some(&key) => {
                 ConversationOwner::NewTopic(key)
@@ -394,6 +411,15 @@ impl WorkspaceConversation {
                                 .prepare_new_thread(&*inbox, selection, &observed)
                         });
                     match prepared {
+                        Ok(scoped) => {
+                            let result = scoped.execute(&*inbox);
+                            ConversationReply::Mail(request, Some(scoped), result)
+                        }
+                        Err(error) => ConversationReply::Mail(request, None, Err(error)),
+                    }
+                }
+                ConversationRequest::NewChat(request) => {
+                    match request.clone().prepare_chat(&*inbox) {
                         Ok(scoped) => {
                             let result = scoped.execute(&*inbox);
                             ConversationReply::Mail(request, Some(scoped), result)
@@ -578,7 +604,7 @@ impl WorkspaceConversation {
                 )
             )
             .then_some(response.started_at);
-            if matches!(response.owner, ConversationOwner::NewTopic(_))
+            if response.owner.is_new_conversation()
                 && matches!(
                     &response.result,
                     ConversationReply::Mail(_, _, Ok(inbox::Reply::Sent { .. }))
@@ -589,6 +615,33 @@ impl WorkspaceConversation {
                     if matches!(owner, ConversationOwner::List(_)) {
                         state.timeline.next_refresh = now;
                         state.timeline.next_recent_refresh = now;
+                    }
+                }
+            }
+            if let (
+                ConversationOwner::NewChat,
+                ConversationReply::Mail(
+                    _,
+                    Some(scoped),
+                    Ok(inbox::Reply::Sent { message_id, queued }),
+                ),
+            ) = (&response.owner, &response.result)
+            {
+                self.states.remove(&ConversationOwner::NewChat);
+                if std::mem::take(&mut self.composing_chat) {
+                    if origin == Some(ThreadOrigin::Overview) {
+                        window.dismiss_virtual_keyboard();
+                    }
+                    self.show_thread(
+                        ThreadOrigin::Overview,
+                        message_id.clone(),
+                        Some(scoped.source().clone()),
+                        window,
+                        cx,
+                    );
+                    let owner = self.active_owner(&ThreadOrigin::Overview);
+                    if let Some(state) = self.states.get_mut(&owner) {
+                        state.notice = Some(delivery_notice(*queued).into());
                     }
                 }
             }
@@ -734,7 +787,7 @@ impl Conversation {
     }
 
     fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) -> bool {
-        let new_topic = matches!(response.owner, ConversationOwner::NewTopic(_));
+        let new_topic = response.owner.is_new_conversation();
         let (request, scoped, result) = match response.result {
             ConversationReply::Mail(request, scoped, result) => (request, scoped, result),
             ConversationReply::History(request, result, route_unavailable, default_mailbox) => {
@@ -872,11 +925,7 @@ impl Conversation {
                 if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
                     self.roster.refresh = true;
                 }
-                self.notice = Some(if queued {
-                    "Message queued for delivery".into()
-                } else {
-                    "Saved to inbox".into()
-                });
+                self.notice = Some(delivery_notice(queued).into());
                 if !new_topic {
                     let now = Instant::now();
                     self.timeline.reveal_sent = Some(SentMessage {
@@ -916,6 +965,14 @@ impl Conversation {
             }
         }
         true
+    }
+}
+
+fn delivery_notice(queued: bool) -> &'static str {
+    if queued {
+        "Message queued for delivery"
+    } else {
+        "Saved to inbox"
     }
 }
 
@@ -1312,7 +1369,7 @@ impl LocalGui {
         Some(match origin {
             ThreadOrigin::Session(selection) => format!("‹ {} Conversation", selection.name),
             ThreadOrigin::Archive => "‹ Archive".into(),
-            ThreadOrigin::Overview => "‹ Threads".into(),
+            ThreadOrigin::Overview => "‹ Chat".into(),
         })
     }
 
@@ -1344,7 +1401,9 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) {
         if self.conversation.threads_visible {
+            self.conversation.composing_chat = false;
             self.open_conversation_thread(thread_id, source, window, cx);
+            cx.notify();
         }
     }
 
@@ -1574,10 +1633,9 @@ impl LocalGui {
             }
         }
         let overview = self.conversation.threads_visible;
-        let new_topic = matches!(
-            self.conversation_owner(),
-            Some(ConversationOwner::NewTopic(_))
-        );
+        let new_topic = self
+            .conversation_owner()
+            .is_some_and(|owner| owner.is_new_conversation());
         let explicit_recipient = self
             .conversation_state()
             .and_then(|state| state.reply_to.as_ref())
@@ -1647,9 +1705,12 @@ impl LocalGui {
             .conversation_origin()
             .filter(|_| self.showing_conversation(window))
         {
-            if let owner @ ConversationOwner::NewTopic(_) = self.conversation.visible_owner(&origin)
-            {
-                if matches!(request, ConversationRequest::ScopedMail(_)) {
+            let owner = self.conversation.visible_owner(&origin);
+            if owner.is_new_conversation() {
+                if matches!(
+                    request,
+                    ConversationRequest::ScopedMail(_) | ConversationRequest::NewChat(_)
+                ) {
                     self.conversation.dispatch(owner, None, request);
                 }
                 cx.notify();
@@ -1722,10 +1783,9 @@ impl LocalGui {
     }
 
     fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let new_topic = matches!(
-            self.conversation_owner(),
-            Some(ConversationOwner::NewTopic(_))
-        );
+        let new_topic = self
+            .conversation_owner()
+            .is_some_and(|owner| owner.is_new_conversation());
         let Some(state) = self.conversation_state_mut() else {
             return;
         };
@@ -1815,7 +1875,14 @@ impl LocalGui {
             (None, None)
         };
         if let Some(request) = request {
-            self.conversation_action_at(request, source, window, cx);
+            if self.conversation_owner() == Some(ConversationOwner::NewChat) {
+                if let Some(state) = self.conversation_state_mut() {
+                    state.notice = None;
+                }
+                self.dispatch_conversation(ConversationRequest::NewChat(request), window, cx);
+            } else {
+                self.conversation_action_at(request, source, window, cx);
+            }
         }
     }
 
@@ -1878,7 +1945,6 @@ impl LocalGui {
 
     pub(super) fn conversation_pane(
         &self,
-        title: &str,
         header: impl IntoElement,
         pane_width: f32,
         cx: &mut Context<Self>,
@@ -1886,10 +1952,10 @@ impl LocalGui {
         let origin = self.conversation_origin();
         let archive = self.conversation.archive_visible;
         let overview = self.conversation.threads_visible;
-        let new_topic = matches!(
-            self.conversation_owner(),
-            Some(ConversationOwner::NewTopic(_))
-        );
+        let new_topic = self
+            .conversation_owner()
+            .is_some_and(|owner| owner.is_new_conversation());
+        let new_chat = self.conversation_owner() == Some(ConversationOwner::NewChat);
         let state = self.conversation_state();
         let layout = presentation::MessageLayout::for_pane(pane_width);
         let exact_session = match &origin {
@@ -1907,14 +1973,8 @@ impl LocalGui {
                 .as_ref()
                 .is_some_and(|selection| self.selection_current(selection));
         let toolbar = state.filter(|_| !new_topic).map(|state| {
-            conversation_toolbar(
-                state,
-                self.thread_back_label(),
-                !archive && self.new_topic_seed().is_some(),
-                busy || !current,
-                cx,
-            )
-            .into_any_element()
+            conversation_toolbar(state, self.thread_back_label(), busy || !current, cx)
+                .into_any_element()
         });
         div()
             .id("conversation-pane")
@@ -1925,6 +1985,15 @@ impl LocalGui {
             .min_h_0()
             .gap_2()
             .children(toolbar)
+            .when(new_chat, |pane| {
+                pane.child(
+                    action_button("chat-draft-back", "‹ Chat", false).on_click(cx.listener(
+                        |gui, _, window, cx| {
+                            gui.close_new_topic(false, window, cx);
+                        },
+                    )),
+                )
+            })
             .child(header)
             .when_some(
                 state.filter(|state| state.roster.visible && state.group.is_none()),
@@ -2129,7 +2198,7 @@ impl LocalGui {
                         )
                     })
                     .when((!archive && !new_topic) || state.group.is_some(), |pane| {
-                        pane.child(self.conversation_composer(state, title, busy || !current, cx))
+                        pane.child(self.conversation_composer(state, busy || !current, cx))
                     });
                 pane.child(main)
             })
@@ -2138,7 +2207,6 @@ impl LocalGui {
     fn conversation_composer(
         &self,
         state: &Conversation,
-        title: &str,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2162,10 +2230,6 @@ impl LocalGui {
             target
                 .as_ref()
                 .map(|(_, target)| format!("To · {}", target.name))
-        } else if !overview
-            && group.is_some_and(|group| !group.is_new_topic() && !group.manages_recipients())
-        {
-            Some(format!("To · {title}"))
         } else {
             None
         };
@@ -2365,7 +2429,6 @@ fn message_action_button(
 fn conversation_toolbar(
     state: &Conversation,
     back_label: Option<String>,
-    new_topic: bool,
     disabled: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
@@ -2399,7 +2462,6 @@ fn conversation_toolbar(
                 )
                 .content(move |_, _, popover_cx| {
                     let refresh_view = view.clone();
-                    let topic_view = view.clone();
                     let participants_view = view.clone();
                     div()
                         .flex()
@@ -2448,22 +2510,6 @@ fn conversation_toolbar(
                                             });
                                         },
                                     )),
-                            )
-                        })
-                        .when(new_topic, |menu| {
-                            menu.child(
-                                action_button(
-                                    "conversation-new-topic",
-                                    "New topic with these recipients",
-                                    false,
-                                )
-                                .disabled(!can_start_topic)
-                                .on_click(popover_cx.listener(move |popover, _, window, cx| {
-                                    popover.dismiss(window, cx);
-                                    let _ = topic_view.update(cx, |gui, cx| {
-                                        gui.start_new_topic(window, cx);
-                                    });
-                                })),
                             )
                         })
                 }),
