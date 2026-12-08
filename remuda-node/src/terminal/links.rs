@@ -26,7 +26,7 @@ impl DriveLink {
     }
 }
 
-pub(crate) fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
+pub fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut path = String::new();
     for segment in segments {
         let segment = percent_decode_str(segment).decode_utf8().ok()?;
