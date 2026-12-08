@@ -4,7 +4,7 @@ use gpui_kit::base::input::{
     BufferPoint, MoveLeft, MoveRight, MoveToEnd, MoveToStart, Paste, RopeExt, SelectAll,
     TextareaState,
 };
-use remuda::session::input::MAX_BATCH;
+use remuda_client::input::MAX_BATCH;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 #[cfg(any(target_os = "ios", test))]

@@ -124,7 +124,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated OpenSSH fixture with a pinned host key and one running session"]
     fn isolated_ssh_workspace_reads_previews_and_sends_instance_bound_input() {
-        use remuda::session::input::{InputResult, StrictInput};
+        use remuda_client::input::{InputResult, StrictInput};
         let destination = std::env::var("REMUDA_SSH_WORKSPACE_FIXTURE").unwrap();
         let workspace = SshWorkspace::connect(&destination).unwrap();
         let rows = workspace.sessions().unwrap();

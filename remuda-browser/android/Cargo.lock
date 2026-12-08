@@ -7048,6 +7048,7 @@ dependencies = [
  "pulldown-cmark",
  "qrcodegen",
  "raw-window-handle",
+ "remuda-client",
  "remuda-core",
  "remuda-node",
  "scraper",
@@ -7085,6 +7086,7 @@ dependencies = [
 name = "remuda-client"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "remuda-core",
  "serde",
  "unicode-width 0.2.2",

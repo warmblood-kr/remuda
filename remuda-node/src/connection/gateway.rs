@@ -17,7 +17,7 @@ pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 /// Maximum bytes accepted in one atomic input batch (64 KiB).
 pub const MAX_INPUT_BYTES: usize = remuda_core::session::input::MAX_INPUT_BYTES;
 /// Maximum bytes accepted in one remote Input batch (12 KiB).
-pub const MAX_REMOTE_INPUT_BATCH_BYTES: usize = 12 * 1024;
+pub use remuda_core::session::input::MAX_REMOTE_INPUT_BATCH_BYTES;
 /// Maximum simultaneous local front connections.
 pub const MAX_CONNECTIONS: usize = 8;
 /// Time allowed to submit a single request frame or complete an ordinary request.
