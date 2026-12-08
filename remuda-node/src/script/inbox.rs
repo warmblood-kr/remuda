@@ -128,6 +128,20 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && valid_identity(message_id)
                 && valid_body(text)
         }
+        InboxOp::SendMany { .. }
+        | InboxOp::ReplyAll { .. }
+        | InboxOp::ReplyMany { .. }
+        | InboxOp::ThreadSend { .. }
+        | InboxOp::ThreadRemove { .. }
+        | InboxOp::Forward { .. } => valid_group_operation(operation),
+    };
+    valid
+        .then_some(())
+        .ok_or_else(|| "invalid inbox request fields".to_owned())
+}
+
+fn valid_group_operation(operation: &InboxOp) -> bool {
+    match operation {
         InboxOp::SendMany {
             recipients,
             text,
@@ -176,10 +190,8 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && valid_group_recipients(recipients)
                 && text.as_deref().is_none_or(valid_body)
         }
-    };
-    valid
-        .then_some(())
-        .ok_or_else(|| "invalid inbox request fields".to_owned())
+        _ => false,
+    }
 }
 
 pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Result<(), String> {
