@@ -478,15 +478,28 @@ and fail only at runtime. Closing that second axis needs a lint, not a target.
 
 | Source | Role |
 |---|---|
-| [`remuda-core/`](remuda-core/) | Shared domain types and policy |
-| [`remuda-node/`](remuda-node/) | CLI, node daemon, session host, and the client library used by the Browser |
+| [`remuda-core/`](remuda-core/) | Shared domain types, request contracts, and policy |
+| [`remuda-client/`](remuda-client/) | Workspace frame validation, input, inbox, document subscriptions, and local and SSH client transport |
+| [`remuda-node/`](remuda-node/) | CLI, node daemon, session host, and existing native cluster and pairing adapters |
 | [`remuda-browser/gpui/`](remuda-browser/gpui/) | Native Browser for macOS, Windows, and iOS |
 | [`remuda-browser/android/`](remuda-browser/android/) | Android Browser app and JNI bridge |
+| [`remuda-browser/tui/`](remuda-browser/tui/) | Separately buildable terminal workspace executable |
 
-The root Cargo workspace contains Core and Node. The two Browser builds use
-their own manifests and lockfiles. The Node package is `remuda-node` and
-exposes the Rust library as `remuda`. The GPUI package is `remuda-browser`
-and produces the `remuda-gui` executable.
+The root Cargo workspace contains Core, Client, and Node. The Browser builds
+have their own manifests and lockfiles. The GPUI package produces
+`remuda-gui`. GPUI and TUI still use the Node library for some operations,
+including native cluster and paired connections. Android uses GPUI as its
+workspace implementation and reaches those adapters through GPUI.
+
+To build the terminal workspace separately, use
+`cargo build --locked --manifest-path remuda-browser/tui/Cargo.toml`.
+When `remuda-tui` is installed beside the CLI, `remuda`,
+`remuda cluster remote`, and `remuda browser HOST` use it. Installations
+without the companion use the existing in-process workspace. The platform
+release installers currently provide that existing entry point.
+
+Changes to the desktop Browser UI select the Browser release workflow. A
+change to a shared Client or Core build input selects both release workflows.
 
 [`specs/`](specs/) describes current behavior. [`docs/`](docs/) contains
 guides and design decisions, with past development records in

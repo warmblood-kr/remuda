@@ -53,13 +53,13 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
-#[path = "remuda/workspace_tui.rs"]
-mod workspace_tui;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
 #[path = "remuda/private_dir.rs"]
 mod private_dir;
+#[path = "remuda/workspace_tui.rs"]
+mod workspace_tui;
 
 fn main() -> ExitCode {
     // A reload candidate that re-executed itself to look like the daemon.
