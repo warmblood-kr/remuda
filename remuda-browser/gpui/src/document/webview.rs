@@ -60,7 +60,8 @@ pub(crate) struct Preview {
     loaded: std::rc::Rc<std::cell::Cell<bool>>,
     observation: Arc<AtomicU8>,
     links: mpsc::Receiver<Navigation>,
-    image_zoom: Option<std::cell::Cell<f32>>,
+    is_image: bool,
+    applied_zoom: std::cell::Cell<f32>,
     #[cfg(target_os = "ios")]
     framed: std::rc::Rc<std::cell::Cell<bool>>,
 }
@@ -78,7 +79,7 @@ impl Preview {
         let (send, receive) =
             mpsc::sync_channel::<(String, bool, RequestAsyncResponder)>(QUEUE_DEPTH);
         let worker_origin = origin.clone();
-        let image_zoom = page.is_image().then(|| std::cell::Cell::new(1.));
+        let is_image = page.is_image();
         let mut random = [0; 32];
         getrandom::fill(&mut random).map_err(|err| err.to_string())?;
         let key = remuda::drive::store::sha256_hex(&random);
@@ -96,7 +97,7 @@ impl Preview {
         std::thread::Builder::new()
             .name("remuda-webview-assets".into())
             .spawn(move || {
-                let policy = worker_origin.policy(page.script);
+                let policy = worker_origin.policy(&page);
                 while let Ok((url, head, responder)) = receive.recv() {
                     let reply = match read(&worker_origin, &url, &page, &asset) {
                         Some((mime, bytes)) => Response::builder()
@@ -162,7 +163,8 @@ impl Preview {
             loaded,
             observation: Arc::new(AtomicU8::new(0)),
             links,
-            image_zoom,
+            is_image,
+            applied_zoom: std::cell::Cell::new(1.),
             #[cfg(target_os = "ios")]
             framed: Default::default(),
         })
@@ -227,15 +229,15 @@ impl Preview {
         if !view.visible() {
             let _ = view.set_visible(true);
         }
-        if let Some(applied_zoom) = &self.image_zoom {
-            if self.loaded.get()
-                && applied_zoom.get() != zoom
-                && view
-                    .raw()
+        if self.loaded.get() && self.applied_zoom.get() != zoom {
+            let applied = if self.is_image {
+                view.raw()
                     .evaluate_script(&format!("window.remudaImageZoom({zoom})"))
-                    .is_ok()
-            {
-                applied_zoom.set(zoom);
+            } else {
+                view.raw().zoom(f64::from(zoom))
+            };
+            if applied.is_ok() {
+                self.applied_zoom.set(zoom);
             }
         }
         #[cfg(not(target_os = "ios"))]

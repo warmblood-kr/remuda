@@ -29,7 +29,7 @@ impl AndroidDocument {
     }
 
     pub fn content_policy(&self) -> String {
-        self.origin.policy(self.page.script)
+        self.origin.policy(&self.page)
     }
 
     pub fn interaction_script(&self) -> String {
@@ -151,12 +151,16 @@ impl Preview {
     }
 
     pub(crate) fn element(&self, _: &App, zoom: f32) -> AnyElement {
-        if self.document.page.is_image()
-            && self.document.loaded.load(Ordering::Acquire)
-            && self.zoom.replace(zoom) != zoom
-        {
-            self.surface
-                .evaluate(&format!("window.remudaImageZoom({zoom})"));
+        if self.document.loaded.load(Ordering::Acquire) && self.zoom.get() != zoom {
+            let script = if self.document.page.is_image() {
+                format!("window.remudaImageZoom({zoom})")
+            } else {
+                let page_zoom = include_str!("page_zoom.js");
+                format!("(() => {{ {page_zoom}\nsetPreviewPageZoom({zoom}); }})()")
+            };
+            if self.surface.evaluate(&script) {
+                self.zoom.set(zoom);
+            }
         }
         let surface = self.surface.clone();
         let presented = self.presented.clone();

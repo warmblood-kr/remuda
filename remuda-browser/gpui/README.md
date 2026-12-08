@@ -75,8 +75,11 @@ same URI selects its existing tab. Closing the active tab releases its
 resources and selects a neighboring tab when one remains. macOS, Windows,
 iOS, and Android use their native WebViews to display HTML, Markdown, text,
 and supported images. HTML can use inline CSS and JavaScript and authorized
-relative Drive assets. Markdown supports GFM tables, footnotes, and task lists.
-Remuda also accepts a shorthand table with adjacent pipe-delimited rows of
+relative Drive assets. SVG files open as vector images and can be embedded
+in HTML or Markdown. The native document toolbar can zoom in, zoom out, and
+reset a page to 100%. Markdown supports GFM tables, footnotes, task lists, and
+fenced `mermaid` diagrams rendered locally. A diagram that cannot be rendered
+keeps its source visible. Remuda also accepts a shorthand table with adjacent pipe-delimited rows of
 the same width, using the first row as the header.
 
 A Drive link opens in the workspace. Use **Open in browser** when the desktop
