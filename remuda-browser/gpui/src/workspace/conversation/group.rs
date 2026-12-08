@@ -135,6 +135,31 @@ fn same_address(left: &GroupRecipient, right: &GroupRecipient) -> bool {
 }
 
 impl LocalGui {
+    pub(super) fn verified_group_root(&self) -> Option<&Message> {
+        let ConversationOwner::Thread(key) = self.conversation_owner()? else {
+            return None;
+        };
+        let timeline = &self.conversation_state()?.timeline;
+        timeline
+            .group_reply_parent
+            .iter()
+            .chain(
+                timeline
+                    .page
+                    .iter()
+                    .flat_map(|page| page.topics.iter().filter_map(|topic| topic.root.as_ref())),
+            )
+            .chain(timeline.page.iter().flat_map(|page| &page.messages))
+            .find(|message| {
+                message.message_id == key.id
+                    && message.thread_id == key.id
+                    && message.in_reply_to_id().is_none()
+                    && message.source.is_some()
+                    && message.storage_node() == key.mailbox.as_deref()
+                    && can_reply_all(message)
+            })
+    }
+
     pub(super) fn new_topic_seed(&self) -> Option<(inbox::InboxSource, Vec<GroupRecipient>)> {
         let state = self.conversation_state()?;
         let (_, source) = super::roster::anchor(state)?;
@@ -244,7 +269,7 @@ impl LocalGui {
         };
         let subject = matches!(kind, Kind::New(_))
             .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Subject")));
-        state.reply_to = None;
+        state.clear_reply(cx);
         state.notice = None;
         state.group = Some(Composition {
             kind,
@@ -272,24 +297,16 @@ impl LocalGui {
         self.platform.request_keyboard(window);
     }
 
-    pub(super) fn group_reply_controls(
+    pub(super) fn group_reply_targets(
         &self,
         state: &Conversation,
         parent: &Message,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let disabled = disabled || state.unconfirmed;
-        let addressed = state.reply_to.as_ref();
-        let selected = addressed
-            .and_then(|reply| reply.selected_recipient.as_ref())
-            .cloned();
-        let parent = parent.clone();
+    ) -> Vec<(String, Selection)> {
         let mut targets = Vec::new();
         for sender in std::iter::once(&parent.from)
             .chain(parent.recipients.iter().map(|recipient| &recipient.address))
         {
-            let Some(target) = self.message_recipient(state, &parent, sender) else {
+            let Some(target) = self.message_recipient(state, parent, sender) else {
                 continue;
             };
             if targets.iter().any(|(_, previous)| previous == &target) {
@@ -309,6 +326,22 @@ impl LocalGui {
             };
             targets.push((name, target));
         }
+        targets
+    }
+
+    pub(super) fn group_reply_controls(
+        &self,
+        state: &Conversation,
+        parent: &Message,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let disabled = disabled || state.unconfirmed;
+        let addressed = state.reply_context(cx);
+        let selected = addressed.and_then(|(_, recipient)| recipient).cloned();
+        let mention_count = state.mentions.replies(state.editor.read(cx)).count();
+        let targets = self.group_reply_targets(state, parent);
+        let parent = parent.clone();
         let view = cx.weak_entity();
         div()
             .flex()
@@ -319,17 +352,21 @@ impl LocalGui {
                     .disabled(disabled)
                     .on_click(cx.listener(|gui, _, _, cx| {
                         if let Some(state) = gui.conversation_state_mut() {
-                            state.reply_to = None;
+                            state.clear_reply(cx);
                             state.notice = None;
                             cx.notify();
                         }
                     })),
             )
             .when(!targets.is_empty(), |row| {
-                let label = selected.as_ref().map_or_else(
-                    || "Reply to…".to_owned(),
-                    |target| format!("Reply to {}", target.name),
-                );
+                let label = if mention_count > 1 {
+                    format!("Reply to {mention_count} participants")
+                } else {
+                    selected.as_ref().map_or_else(
+                        || "Reply to…".to_owned(),
+                        |target| format!("Reply to {}", target.name),
+                    )
+                };
                 row.child(
                     Popover::new("group-reply-recipient-picker")
                         .anchor(gpui::Anchor::BottomLeft)

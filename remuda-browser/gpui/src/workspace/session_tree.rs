@@ -2001,7 +2001,7 @@ impl Render for LocalGui {
                                                             this.navigate_back(window, cx);
                                                         })),
                                                 ));
-                                            pane.child(self.conversation_pane(heading, terminal_width, cx))
+                                            pane.child(self.conversation_pane(heading, terminal_width, window, cx))
                                         })
                                         .when(!showing_conversation, |pane| {
                                             pane.child(
