@@ -40,6 +40,7 @@ impl Inbox for Fixture {
             InboxOp::Send { .. }
             | InboxOp::SendMany { .. }
             | InboxOp::ReplyAll { .. }
+            | InboxOp::ReplyMany { .. }
             | InboxOp::Forward { .. } => json!({ "message_id": "sent" }),
         };
         Ok(Response::Value(response.to_string()))
@@ -2456,6 +2457,7 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
 fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) {
     struct ReplyInbox {
         writes: Arc<Mutex<Vec<InboxOp>>>,
+        scoped_replies: Arc<Mutex<Vec<(String, InboxOp)>>>,
     }
 
     impl Inbox for ReplyInbox {
@@ -2486,6 +2488,8 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                 "host": "cluster:peer", "session": "remote-agent", "instance_id": "original-instance"});
             let local = json!({"alias": "local-agent", "kind": "session",
                 "host": "local", "session": "local-agent", "instance_id": "local-instance"});
+            let other = json!({"alias": "other-agent", "kind": "session",
+                "host": "cluster:peer-b", "session": "other-agent", "instance_id": "other-instance"});
             let message = |id: &str, thread: &str, from: &_, to: &_, time: &str| {
                 json!({"message_id": id, "thread_id": thread, "from": from, "to": to,
                     "subject": thread, "created_at": time, "text": id, "is_read": true})
@@ -2507,7 +2511,8 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             let mut group = message("group", "group", &local, &operator, "2026-12-07T00:00:03Z");
             group["recipients"] = json!([
                 {"role": "to", "address": operator},
-                {"role": "cc", "address": remote}
+                {"role": "cc", "address": remote},
+                {"role": "cc", "address": other}
             ]);
             let mut private = message("narrow", "group", &operator, &local, "2026-12-07T00:00:04Z");
             private["recipients"] = json!([{"role": "to", "address": local}]);
@@ -2535,6 +2540,19 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                     self.writes.lock().unwrap().push(op);
                     json!({"message_id": "sent"})
                 }
+                InboxOp::ReplyMany { .. } => {
+                    let mut replies = self.scoped_replies.lock().unwrap();
+                    replies.push((request_id.unwrap().to_owned(), op));
+                    match replies.len() {
+                        1 => {
+                            return Ok(Response::error(
+                                "Upgrade Butler to reply to multiple recipients",
+                            ))
+                        }
+                        2 => return Ok(Response::Uncertain),
+                        _ => json!({"message_id": "sent"}),
+                    }
+                }
                 _ => panic!("unexpected overview request: {op:?}"),
             };
             Ok(Response::Value(response.to_string()))
@@ -2542,10 +2560,12 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     }
 
     let writes = Arc::new(Mutex::new(Vec::new()));
+    let scoped_replies = Arc::new(Mutex::new(Vec::new()));
     let (view, cx) = cx.add_window_view(|_, _| {
         let mut gui = LocalGui::new();
         gui.conversation = WorkspaceConversation::with_inbox(ReplyInbox {
             writes: writes.clone(),
+            scoped_replies: scoped_replies.clone(),
         });
         gui
     });
@@ -2628,6 +2648,154 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             node: Some("peer".into()),
             message_id: "group".into(),
             text: "private reply".into(),
+        }
+    );
+
+    let prefix = "한🙂 ";
+    set_draft(&view, cx, "한🙂 끝");
+    click(cx, "conversation-draft");
+    view.update_in(cx, |gui, _, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            editor.set_selected_range(prefix.len()..prefix.len(), cx);
+        });
+    });
+    cx.simulate_input("@rem");
+    wait_for_layout(&view, cx, "mention-recipient-0");
+    assert!(cx.debug_bounds("mention-recipient-1").is_none());
+    click(cx, "mention-recipient-0");
+    view.read_with(cx, |gui, app| {
+        let draft = state(gui).editor.read(app);
+        assert_eq!(draft.value().as_ref(), "한🙂 @remote-agent:peer 끝");
+        assert_eq!(draft.tokens().len(), 1);
+    });
+    cx.simulate_keystrokes("enter");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(
+        writes.lock().unwrap()[3],
+        InboxOp::Reply {
+            session: "remote-agent".into(),
+            instance_id: "original-instance".into(),
+            node: Some("peer".into()),
+            message_id: "group".into(),
+            text: "한🙂 @remote-agent:peer 끝".into(),
+        }
+    );
+
+    cx.simulate_input("To all @");
+    wait_for_layout(&view, cx, "mention-recipient-1");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("mention-menu").is_none());
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("@");
+    cx.simulate_keystrokes("down enter");
+    view.update_in(cx, |gui, _, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            let end = editor.tokens()[0].range().end;
+            editor.set_selected_range(end..end, cx);
+        });
+    });
+    assert_eq!(writes.lock().unwrap().len(), 4);
+    cx.simulate_keystrokes("backspace");
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.simulate_keystrokes(&format!("{shortcut}-z"));
+    assert!(view.read_with(cx, |gui, app| state(gui).reply_context(app).is_some()));
+    cx.simulate_keystrokes("backspace");
+    view.update_in(cx, |_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("@remote-agent:peer".into()));
+    });
+    cx.simulate_keystrokes(&format!("{shortcut}-v"));
+    view.read_with(cx, |gui, app| {
+        let draft = state(gui).editor.read(app);
+        assert!(draft.tokens().is_empty());
+        assert!(state(gui).reply_context(app).is_none());
+    });
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert!(
+        matches!(&writes.lock().unwrap()[4], InboxOp::ReplyAll { message_id, text }
+        if message_id == "group" && text.trim() == "To all @remote-agent:peer")
+    );
+
+    click(cx, "conversation-draft");
+    cx.simulate_input("Both @loc");
+    wait_for_layout(&view, cx, "mention-recipient-0");
+    click(cx, "mention-recipient-0");
+    cx.simulate_input("@");
+    wait_for_layout(&view, cx, "mention-recipient-1");
+    assert!(cx.debug_bounds("mention-recipient-2").is_none());
+    cx.simulate_input("rem");
+    cx.simulate_keystrokes("enter");
+    view.update_in(cx, |gui, _, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            let end = editor.tokens()[1].range().end;
+            editor.set_selected_range(end..end, cx);
+        });
+    });
+    cx.simulate_keystrokes("backspace");
+    view.read_with(cx, |gui, app| {
+        let (_, target) = state(gui).reply_context(app).unwrap();
+        assert_eq!(target.unwrap().name, "local-agent");
+        assert_eq!(state(gui).editor.read(app).tokens().len(), 1);
+    });
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("@rem");
+    cx.simulate_keystrokes("enter");
+    view.update_in(cx, |_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "copy @other-agent:peer-b".into(),
+        ));
+    });
+    cx.simulate_keystrokes(&format!("{shortcut}-v"));
+    let draft = view.read_with(cx, |gui, app| state(gui).editor.read(app).value());
+    assert!(draft.contains("@local-agent") && draft.contains("@remote-agent:peer"));
+    assert!(draft.ends_with("copy @other-agent:peer-b"));
+    assert!(cx.debug_bounds("mention-menu").is_none());
+    cx.simulate_keystrokes("enter");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Upgrade Butler to reply to multiple recipients")
+    });
+    assert_eq!(
+        view.read_with(cx, |gui, app| state(gui).editor.read(app).value()),
+        draft
+    );
+    click(cx, "conversation-send");
+    wait_for_layout(&view, cx, "conversation-retry-send");
+    click(cx, "conversation-retry-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_deref() == Some("Saved to inbox")
+    });
+    assert_eq!(writes.lock().unwrap().len(), 5);
+    let replies = scoped_replies.lock().unwrap();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[1], replies[2]);
+    use inbox::{GroupRecipient, RecipientRole};
+    assert_eq!(
+        replies[2].1,
+        InboxOp::ReplyMany {
+            message_id: "group".into(),
+            text: draft.to_string(),
+            recipients: vec![
+                GroupRecipient {
+                    session: "local-agent".into(),
+                    instance_id: "local-instance".into(),
+                    node: None,
+                    role: RecipientRole::To
+                },
+                GroupRecipient {
+                    session: "remote-agent".into(),
+                    instance_id: "original-instance".into(),
+                    node: Some("peer".into()),
+                    role: RecipientRole::To
+                },
+            ],
         }
     );
 }

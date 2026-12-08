@@ -79,6 +79,12 @@ pub enum InboxOp {
         message_id: String,
         text: String,
     },
+    /// Reply to selected existing participants without changing membership.
+    ReplyMany {
+        message_id: String,
+        recipients: Vec<GroupRecipient>,
+        text: String,
+    },
     ThreadRoster {
         message_id: String,
     },
@@ -164,6 +170,7 @@ impl std::fmt::Debug for InboxOp {
             Self::Reply { .. } => "InboxOp::Reply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
+            Self::ReplyMany { .. } => "InboxOp::ReplyMany",
             Self::ThreadRoster { .. } => "InboxOp::ThreadRoster",
             Self::ThreadSend { .. } => "InboxOp::ThreadSend",
             Self::ThreadRemove { .. } => "InboxOp::ThreadRemove",

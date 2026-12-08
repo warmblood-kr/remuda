@@ -138,6 +138,18 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && subject.as_deref().is_none_or(valid_subject)
         }
         InboxOp::ReplyAll { message_id, text } => valid_identity(message_id) && valid_body(text),
+        InboxOp::ReplyMany {
+            message_id,
+            text,
+            recipients,
+        } => {
+            valid_identity(message_id)
+                && valid_body(text)
+                && valid_explicit_recipients(recipients)
+                && recipients
+                    .iter()
+                    .all(|recipient| recipient.role == RecipientRole::To)
+        }
         InboxOp::ThreadSend {
             message_id,
             text,
@@ -200,6 +212,19 @@ pub(super) fn run(
     paired: Option<(&str, Option<&str>)>,
 ) -> mlua::Result<String> {
     let remuda: Table = lua.globals().get("remuda")?;
+    if matches!(operation, InboxOp::ReplyMany { .. }) {
+        let group: Option<Table> = remuda.get("_butler_group_mail")?;
+        if !group
+            .map(|group| group.get::<Option<bool>>("supports_reply_many"))
+            .transpose()?
+            .flatten()
+            .unwrap_or(false)
+        {
+            return Err(mlua::Error::runtime(
+                "Butler at this mailbox must be upgraded to reply to multiple selected recipients",
+            ));
+        }
+    }
     if matches!(
         operation,
         InboxOp::ThreadRoster { .. } | InboxOp::ThreadSend { .. } | InboxOp::ThreadRemove { .. }
@@ -262,6 +287,38 @@ pub(super) fn receive_peer(lua: &Lua, payload: &str, source: &str) -> mlua::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_group_replies_require_exact_to_recipients_and_compatible_butler() {
+        let recipient = GroupRecipient {
+            session: "agent".into(),
+            instance_id: "instance".into(),
+            node: None,
+            role: RecipientRole::To,
+        };
+        let reply = |recipients| InboxOp::ReplyMany {
+            message_id: "root".into(),
+            text: "Selected reply".into(),
+            recipients,
+        };
+        assert!(validate(&reply(Vec::new())).is_err());
+        assert!(validate(&reply(vec![GroupRecipient {
+            role: RecipientRole::Cc,
+            ..recipient.clone()
+        }]))
+        .is_err());
+        let operation = reply(vec![recipient]);
+        assert!(validate(&operation).is_ok());
+        assert!(validate_paired_id(&operation, None).is_err());
+        let lua = Lua::new();
+        lua.load("remuda = { _butler_group_mail = {} }")
+            .exec()
+            .unwrap();
+        for paired in [None, Some(("mailbox", Some("request")))] {
+            let error = run(&lua, &operation, paired).unwrap_err().to_string();
+            assert!(error.contains("Butler at this mailbox must be upgraded"));
+        }
+    }
 
     #[test]
     fn thread_membership_uses_explicit_pins_and_a_supporting_butler() {
