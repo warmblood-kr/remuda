@@ -150,6 +150,20 @@ impl AndroidDocumentSurface for Surface {
         }
     }
 
+    fn print(&self, title: &str) -> Result<(), String> {
+        with_activity(|env, host| {
+            let title = env.new_string(title)?;
+            env.call_method(
+                host,
+                jni_str!("printDocument"),
+                jni_sig!("(JLjava/lang/String;)V"),
+                &[JValue::Long(self.id), JValue::Object(&title)],
+            )?;
+            Ok(())
+        })
+        .map_err(|error| error.to_string())
+    }
+
     fn evaluate(&self, script: &str) -> bool {
         with_activity(|env, host| {
             let script = env.new_string(script)?;

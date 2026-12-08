@@ -30,3 +30,34 @@ pub(super) fn element(view: Entity<WebView>, framed: Rc<Cell<bool>>) -> AnyEleme
     .size_full()
     .into_any_element()
 }
+
+pub(super) fn print(view: &WebView, title: &str) -> Result<(), String> {
+    use objc2::{rc::Retained, MainThreadMarker};
+    use objc2_foundation::NSString;
+    use objc2_ui_kit::{UIPrintFormatter, UIPrintInfo, UIPrintInteractionController, UIView};
+
+    let main_thread = MainThreadMarker::new().ok_or("Printing requires the main thread.")?;
+    let native = view.raw().webview();
+    let host: Option<Retained<UIView>> = unsafe { objc2::msg_send![&*native, superview] };
+    let host = host.ok_or("The document is not attached to its window.")?;
+    let formatter: Retained<UIPrintFormatter> =
+        unsafe { objc2::msg_send![&*native, viewPrintFormatter] };
+    let frame: CGRect = unsafe { objc2::msg_send![&*native, frame] };
+    let print_info = UIPrintInfo::printInfo(main_thread);
+    print_info.setJobName(&NSString::from_str(title));
+    let controller = UIPrintInteractionController::sharedPrintController(main_thread);
+    controller.setPrintInfo(Some(&print_info));
+    controller.setPrintFormatter(Some(&formatter));
+    let presented = unsafe {
+        controller.presentFromRect_inView_animated_completionHandler(
+            frame,
+            &host,
+            true,
+            std::ptr::null_mut(),
+        )
+    };
+    if !presented {
+        return Err("Print options are unavailable.".into());
+    }
+    Ok(())
+}

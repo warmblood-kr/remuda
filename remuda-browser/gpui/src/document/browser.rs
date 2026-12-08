@@ -587,6 +587,16 @@ struct DocumentTab {
 }
 
 impl DocumentTab {
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    fn can_print(&self) -> bool {
+        self.native_preview.selected
+            && self
+                .document
+                .web_page
+                .as_ref()
+                .is_some_and(|page| !page.is_image())
+    }
+
     fn unseen(&self) -> bool {
         !self.pending_presentations.is_empty() && !self.painted.get()
     }
@@ -1929,6 +1939,26 @@ impl Browser {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    fn print_document(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.document_tab().filter(|tab| tab.can_print()) else {
+            return;
+        };
+        let result = tab.native_preview.preview.as_ref().map_or_else(
+            || Err("Wait for the document to finish loading.".into()),
+            |preview| {
+                let filename = document_filename(&tab.document.uri);
+                let title = std::path::Path::new(&filename)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&filename);
+                preview.print(title, cx)
+            },
+        );
+        self.download_status = result.err();
+        cx.notify();
+    }
+
     fn download_document(&mut self, cx: &mut Context<Self>) {
         if self.download_pending {
             return;
@@ -2134,6 +2164,17 @@ impl Browser {
                         }
                     })))
             }));
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let print = self
+            .document_tab()
+            .is_some_and(DocumentTab::can_print)
+            .then(|| {
+                icon_button("print-document", IconName::Printer, "Print or save as PDF")
+                    .disabled(self.download_pending)
+                    .on_click(cx.listener(|this, _, _, cx| this.print_document(cx)))
+            });
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let print = None::<Button>;
         div()
             .id("document-tab-bar")
             .debug_selector(|| "document-tab-bar".into())
@@ -2142,6 +2183,7 @@ impl Browser {
             .items_center()
             .bg(rgb(theme().doc_bar))
             .child(tabs)
+            .children(print)
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
                     .disabled(self.download_pending)
@@ -3623,6 +3665,25 @@ mod tests {
             receipt.try_recv().ok(),
             Some((second_request, Outcome::Displayed))
         );
+        assert!(cx.debug_bounds("print-document").is_none());
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        {
+            view.update_in(cx, |browser, _, cx| {
+                browser.document_tab_mut().unwrap().native_preview.selected = true;
+                cx.notify();
+            });
+            let print = cx.debug_bounds("print-document").unwrap();
+            cx.simulate_click(print.center(), gpui::Modifiers::none());
+            view.update_in(cx, |browser, _, cx| {
+                assert_eq!(
+                    browser.download_status.as_deref(),
+                    Some("Wait for the document to finish loading.")
+                );
+                browser.document_tab_mut().unwrap().native_preview.selected = false;
+                browser.download_status = None;
+                cx.notify();
+            });
+        }
         let terminal = cx.debug_bounds("browser-terminal-tab").unwrap();
         cx.simulate_click(terminal.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("browser-document-body").is_none());
