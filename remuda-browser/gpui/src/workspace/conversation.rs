@@ -4,6 +4,7 @@ pub(super) use remuda_client::inbox;
 mod attachments;
 mod group;
 mod history;
+mod mentions;
 mod message_body;
 pub(super) mod overview;
 mod presentation;
@@ -79,6 +80,7 @@ pub(super) struct WorkspaceConversation {
     threads_visible: bool,
     archive_from_threads: bool,
     mailbox_peers: Vec<String>,
+    mailbox_revision: u64,
     mail_pending: bool,
     history_pending: bool,
     overview_history_pending: bool,
@@ -90,6 +92,7 @@ struct ResultPage {
     owner: ConversationOwner,
     result: ConversationReply,
     started_at: Instant,
+    mailbox_revision: Option<u64>,
 }
 
 struct ComposerKeymap;
@@ -152,6 +155,7 @@ struct Conversation {
     row_focus: RefCell<HashMap<ThreadKey, FocusHandle>>,
     return_focus: Option<FocusHandle>,
     reply_to: Option<ReplyTo>,
+    mentions: mentions::Draft,
     group: Option<group::Composition>,
     roster: roster::Participants,
     notice: Option<String>,
@@ -216,6 +220,7 @@ impl WorkspaceConversation {
             threads_visible: false,
             archive_from_threads: false,
             mailbox_peers: Vec::new(),
+            mailbox_revision: 0,
             mail_pending: false,
             history_pending: false,
             overview_history_pending: false,
@@ -355,10 +360,10 @@ impl WorkspaceConversation {
         let Some(timeline) = self.states.get_mut(&owner).map(|state| &mut state.timeline) else {
             return;
         };
+        let overview_history = owner == ConversationOwner::List(ThreadOrigin::Overview)
+            && matches!(request, ConversationRequest::History(_));
         let pending = match &request {
-            ConversationRequest::History(_)
-                if owner == ConversationOwner::List(ThreadOrigin::Overview) =>
-            {
+            ConversationRequest::History(_) if overview_history => {
                 &mut self.overview_history_pending
             }
             ConversationRequest::History(_) => &mut self.history_pending,
@@ -383,8 +388,8 @@ impl WorkspaceConversation {
         let source = timeline.source.clone();
         let sources = timeline.sources.clone();
         let discover = thread.is_none() && !timeline.checked_routes;
-        let mailbox_peers = (discover && owner == ConversationOwner::List(ThreadOrigin::Overview))
-            .then(|| self.mailbox_peers.clone());
+        let mailbox_peers = (discover && overview_history).then(|| self.mailbox_peers.clone());
+        let mailbox_revision = overview_history.then_some(self.mailbox_revision);
         let default = timeline.default_mailbox.clone();
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
@@ -432,6 +437,11 @@ impl WorkspaceConversation {
                     ConversationReply::Mail(request.request().clone(), Some(request), result)
                 }
                 ConversationRequest::History(request) => {
+                    let request = if mailbox_peers.is_some() {
+                        history::Read::recent()
+                    } else {
+                        request
+                    };
                     let discovery = match (selection.as_ref().filter(|_| discover), mailbox_peers) {
                         (Some(selection), _) => ConversationSources::discover_session_history(
                             &*inbox, selection,
@@ -481,6 +491,7 @@ impl WorkspaceConversation {
                 owner,
                 result,
                 started_at,
+                mailbox_revision,
             });
         });
     }
@@ -542,6 +553,7 @@ impl WorkspaceConversation {
         &mut self,
         selection: Option<&Selection>,
         visible: bool,
+        overview_docked: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -561,6 +573,13 @@ impl WorkspaceConversation {
                         self.history_pending = false;
                     }
                 }
+            }
+            // A completed request against the old catalog cannot validate the new routes.
+            if response
+                .mailbox_revision
+                .is_some_and(|revision| revision != self.mailbox_revision)
+            {
+                continue;
             }
             let read_back = match (&response.owner, &response.result) {
                 (ConversationOwner::Thread(key), ConversationReply::History(_, Ok(batch), ..)) => {
@@ -718,13 +737,19 @@ impl WorkspaceConversation {
         }
         if overview_in_background {
             if let Some(state) = self.states.get(&overview) {
-                let pause = if self.threads_visible {
-                    Duration::ZERO
+                let timeline = &state.timeline;
+                let request = if overview_docked {
+                    timeline.poll()
                 } else {
-                    Duration::from_secs(8)
+                    let pause = if self.threads_visible {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(8)
+                    };
+                    (Instant::now() >= timeline.next_refresh + pause)
+                        .then(|| timeline.read_latest())
                 };
-                if Instant::now() >= state.timeline.next_refresh + pause {
-                    let request = state.timeline.read_latest();
+                if let Some(request) = request {
                     self.dispatch(overview, None, ConversationRequest::History(request));
                 }
             }
@@ -759,6 +784,7 @@ impl Conversation {
             row_focus: RefCell::new(HashMap::new()),
             return_focus: None,
             reply_to: None,
+            mentions: mentions::Draft::default(),
             group: None,
             roster: roster::Participants::default(),
             notice: None,
@@ -768,6 +794,19 @@ impl Conversation {
             attachments: Vec::new(),
             attachment_pending: false,
         }
+    }
+
+    fn reply_context(&self, cx: &App) -> Option<(&Message, Option<&Selection>)> {
+        self.mentions
+            .replies(self.editor.read(cx))
+            .next()
+            .or(self.reply_to.as_ref())
+            .map(|reply| (&reply.parent, reply.selected_recipient.as_ref()))
+    }
+
+    fn clear_reply(&mut self, cx: &mut App) {
+        self.reply_to = None;
+        self.mentions.clear(&self.editor, cx);
     }
 
     fn poll_preparing_send(&mut self, now: Instant) -> (Option<ScopedRequest>, bool) {
@@ -856,7 +895,10 @@ impl Conversation {
                 return changed;
             }
         };
-        if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+        if matches!(
+            request,
+            Request::Group(InboxOp::ThreadSend { .. } | InboxOp::ReplyMany { .. })
+        ) {
             let preparing = self.preparing_send.take();
             if let (Err(error), Some(scoped)) = (&result, scoped.as_ref()) {
                 if !self.unconfirmed && is_thread_preparation(error) {
@@ -910,15 +952,20 @@ impl Conversation {
                 self.pending_write = None;
                 self.unconfirmed = false;
                 if let Some(text) = request.sent_text() {
-                    self.editor.update(cx, |editor, cx| {
+                    let cleared = self.editor.update(cx, |editor, cx| {
                         if attachments::message_text(editor.value().as_ref(), &self.attachments)
                             == text
                             && editor.marked_text_range(window, cx).is_none()
                         {
                             editor.set_value("", window, cx);
                             self.attachments.clear();
+                            return true;
                         }
+                        false
                     });
+                    if cleared {
+                        self.mentions.clear(&self.editor, cx);
+                    }
                 }
                 self.reply_to = None;
                 self.group = None;
@@ -1514,6 +1561,7 @@ impl LocalGui {
             peers.dedup();
             if peers != self.conversation.mailbox_peers {
                 self.conversation.mailbox_peers = peers;
+                self.conversation.mailbox_revision += 1;
                 if let Some(state) = self
                     .conversation
                     .states
@@ -1525,7 +1573,14 @@ impl LocalGui {
             }
         }
         let visible = self.showing_conversation(window);
-        self.conversation.tick(selection, visible, window, cx)
+        let placement = super::sidebar::SidebarPlacement::for_width(f32::from(
+            self.platform.viewport(window).size.width,
+        ));
+        let overview_docked = self.conversation.threads_visible
+            && placement == super::sidebar::SidebarPlacement::Docked
+            && self.sidebar.visible(placement, self.platform.mobile);
+        self.conversation
+            .tick(selection, visible, overview_docked, window, cx)
     }
 
     fn thread_session_selection(
@@ -1581,13 +1636,13 @@ impl LocalGui {
     fn addressed_thread_reply<'a>(
         &self,
         state: &'a Conversation,
+        cx: &App,
     ) -> Option<(&'a Message, Selection)> {
-        if let Some(reply) = &state.reply_to {
-            let target = reply
-                .selected_recipient
-                .clone()
-                .or_else(|| self.message_reply_recipient(state, &reply.parent))?;
-            return Some((&reply.parent, target));
+        if let Some((parent, selected)) = state.reply_context(cx) {
+            let target = selected
+                .cloned()
+                .or_else(|| self.message_reply_recipient(state, parent))?;
+            return Some((parent, target));
         }
         let page = state.timeline.page.as_ref()?;
         let thread = state.timeline.thread_id.as_deref()?;
@@ -1638,8 +1693,8 @@ impl LocalGui {
             .is_some_and(|owner| owner.is_new_conversation());
         let explicit_recipient = self
             .conversation_state()
-            .and_then(|state| state.reply_to.as_ref())
-            .is_some_and(|reply| reply.selected_recipient.is_some());
+            .and_then(|state| state.reply_context(cx))
+            .is_some_and(|(_, recipient)| recipient.is_some());
         let addressed_reply = overview || explicit_recipient;
         let target = if let (
             true,
@@ -1650,7 +1705,7 @@ impl LocalGui {
         ) = (addressed_reply, &mut request)
         {
             let reply = self.conversation_state().and_then(|state| {
-                let (parent, selection) = self.addressed_thread_reply(state)?;
+                let (parent, selection) = self.addressed_thread_reply(state, cx)?;
                 Some((parent, selection, state.timeline.source.clone()))
             });
             let Some((parent, selection, thread_source)) = reply else {
@@ -1807,11 +1862,26 @@ impl LocalGui {
             return;
         }
         let has_body = !text.trim().is_empty();
+        if has_body && state.group.is_none() {
+            match state.mentions.multiple_reply(state.editor.read(cx), &text) {
+                Ok(Some((request, source))) => {
+                    self.conversation_action_at(request, Some(source), window, cx);
+                    return;
+                }
+                Ok(None) => {}
+                Err(notice) => {
+                    state.notice = Some(notice.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let addressed = state.reply_context(cx);
         let reply_all = state
             .timeline
             .group_reply_parent
             .as_ref()
-            .filter(|_| state.reply_to.is_none() && has_body);
+            .filter(|_| addressed.is_none() && has_body);
         let (request, source) = if let Some(composition) = &state.group {
             (
                 composition.request(&text, cx),
@@ -1831,16 +1901,12 @@ impl LocalGui {
                     .or_else(|| state.timeline.source.clone()),
             )
         } else if has_body {
-            let reply_to = state
-                .reply_to
-                .as_ref()
-                .map(|reply| reply.parent.message_id.clone())
+            let reply_to = addressed
+                .map(|(parent, _)| parent.message_id.clone())
                 .or_else(|| state.timeline.thread_id.clone());
             let source = if reply_to.is_some() {
-                state
-                    .reply_to
-                    .as_ref()
-                    .and_then(|reply| reply.parent.source.clone())
+                addressed
+                    .and_then(|(parent, _)| parent.source.clone())
                     .or_else(|| state.timeline.source.clone())
             } else {
                 if state.timeline.route_unavailable || !state.timeline.checked_routes {
@@ -1910,6 +1976,7 @@ impl LocalGui {
             .conversation_state_mut()
             .filter(|state| !state.unconfirmed)
         {
+            state.mentions.clear(&state.editor, cx);
             state.reply_to = Some(ReplyTo {
                 parent: message.clone(),
                 selected_recipient,
@@ -1947,6 +2014,7 @@ impl LocalGui {
         &self,
         header: impl IntoElement,
         pane_width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let origin = self.conversation_origin();
@@ -2136,7 +2204,7 @@ impl LocalGui {
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(state) = this.conversation_state_mut() {
-                                                state.reply_to = None;
+                                                state.clear_reply(cx);
                                                 cx.notify();
                                             }
                                         })),
@@ -2198,7 +2266,7 @@ impl LocalGui {
                         )
                     })
                     .when((!archive && !new_topic) || state.group.is_some(), |pane| {
-                        pane.child(self.conversation_composer(state, busy || !current, cx))
+                        pane.child(self.conversation_composer(state, busy || !current, window, cx))
                     });
                 pane.child(main)
             })
@@ -2208,6 +2276,7 @@ impl LocalGui {
         &self,
         state: &Conversation,
         disabled: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let group = state.group.as_ref();
@@ -2218,7 +2287,7 @@ impl LocalGui {
             .as_ref()
             .filter(|_| group.is_none());
         let target = if overview && group.is_none() && group_parent.is_none() {
-            self.addressed_thread_reply(state)
+            self.addressed_thread_reply(state, cx)
         } else {
             None
         };
@@ -2316,6 +2385,7 @@ impl LocalGui {
             .when(!state.attachments.is_empty(), |composer| {
                 composer.child(self.conversation_attachments(state, cx))
             })
+            .children(self.mention_menu(disabled, window, cx))
             .child(
                 div()
                     .flex()
@@ -2345,9 +2415,11 @@ impl LocalGui {
                             .on_click(cx.listener(|gui, _, window, _| {
                                 gui.platform.request_keyboard(window);
                             }))
+                            .capture_key_down(cx.listener(Self::mention_key_down))
                             .capture_action(cx.listener(move |gui, enter: &Enter, window, cx| {
-                                if !enter.shift {
-                                    if !disabled {
+                                if !enter.shift && !gui.conversation_composition_active(window, cx)
+                                {
+                                    if !disabled && !gui.accept_mention(None, window, cx) {
                                         gui.send_conversation(window, cx);
                                     }
                                     cx.stop_propagation();
@@ -2357,6 +2429,10 @@ impl LocalGui {
                                 |gui, _: &gpui_kit::base::input::Paste, window, cx| {
                                     if gui.paste_conversation_image(window, cx) {
                                         cx.stop_propagation();
+                                    } else {
+                                        cx.defer_in(window, |gui, _, cx| {
+                                            gui.dismiss_pasted_mention(cx)
+                                        });
                                     }
                                 },
                             ))
@@ -2367,6 +2443,14 @@ impl LocalGui {
                     )
                     .child(send),
             )
+    }
+
+    fn conversation_composition_active(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.conversation_state().is_some_and(|state| {
+            state.editor.update(cx, |editor, cx| {
+                editor.marked_text_range(window, cx).is_some()
+            })
+        })
     }
 
     fn overview_reply_control(

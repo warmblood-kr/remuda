@@ -4522,7 +4522,21 @@ fn spawn(
     if argv.is_empty() {
         argv.push(default_shell());
     }
-    let mut builder = CommandBuilder::new(&argv[0]);
+    // This is a daemon-owned helper. In a source build the installed Remuda
+    // on PATH can be older than the daemon and may lack this launch path.
+    #[cfg(windows)]
+    let helper = if argv[0].eq_ignore_ascii_case("remuda")
+        && argv.get(1).is_some_and(|arg| arg == "_codex_tui")
+    {
+        Some(std::env::current_exe().map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let program = helper.as_deref().unwrap_or_else(|| Path::new(&argv[0]));
+    #[cfg(not(windows))]
+    let program = &argv[0];
+    let mut builder = CommandBuilder::new(program);
     for arg in &argv[1..] {
         builder.arg(arg);
     }
@@ -4554,7 +4568,9 @@ fn spawn(
         }
     }
     #[cfg(windows)]
-    refuse_unsafe_batch_arguments(&mut builder, &argv)?;
+    if helper.is_none() {
+        refuse_unsafe_batch_arguments(&mut builder, &argv)?;
+    }
 
     let agent = PtyAgent::spawn(builder, size).map_err(crate::session::jobs::spawn_error_line)?;
     Ok(Session::new_with_id(
@@ -4576,7 +4592,7 @@ fn pty_program(builder: &CommandBuilder, program: &str) -> Option<std::path::Pat
         let extensions = builder.get_env("PATHEXT").unwrap_or(OsStr::new(".EXE"));
         for dir in std::env::split_paths(path) {
             let exact = dir.join(program);
-            if exact.exists() {
+            if exact.is_file() {
                 return Some(exact);
             }
             for entry in std::env::split_paths(extensions) {
@@ -4586,7 +4602,7 @@ fn pty_program(builder: &CommandBuilder, program: &str) -> Option<std::path::Pat
                     .and_then(|entry| crate::cli::arguments::pty_candidate(&exact, entry));
                 if candidate
                     .as_ref()
-                    .is_some_and(|candidate| candidate.exists())
+                    .is_some_and(|candidate| candidate.is_file())
                 {
                     return candidate;
                 }

@@ -168,6 +168,13 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         |code| vec!["-e", code],
     );
 
+    if argv.as_slice() == ["upgrade", "--list"] {
+        return if stdin_enabled {
+            fail("--stdin is not supported for remuda upgrade --list")
+        } else {
+            component_inventory::upgrades()
+        };
+    }
     if argv.first() == Some(&"app") {
         if stdin_enabled {
             return fail("--stdin is not supported for remuda app");
@@ -181,7 +188,7 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         if argv.len() == 1 {
             return component_inventory::mods();
         }
-        println!("Usage: remuda mod [install|list|info|test|update|remove]\nWithout arguments, show known and installed mods with their versions.");
+        println!("Usage: remuda mod [install|list|info|test|upgrade|remove]\nWithout arguments, show known and installed mods with their versions.\nThe update command is an alias for upgrade.");
         return ExitCode::SUCCESS;
     }
     if argv.first() == Some(&"browser") {
@@ -475,7 +482,7 @@ fn dispatch_cli_command(
             Some("list") => mod_list_command(&rest[1..]),
             Some("info") => mod_info_command(&rest[1..]),
             Some("test") => mod_test_command(&rest[1..]),
-            Some("update") => mod_update_command(server, path, &rest[1..]),
+            Some("upgrade" | "update") => mod_update_command(server, path, &rest[1..]),
             Some("remove") => mod_remove_command(&rest[1..]),
             _ => unknown_command("mod"),
         },
@@ -1080,8 +1087,8 @@ remuda — a pty manager you can attach to
   remuda mod list [--format F]    list installed mods
   remuda mod info NAME            show a mod manifest
   remuda mod test PATH            validate a local mod checkout
-  remuda mod update NAME [--reload] update one installed mod
-  remuda mod update --all         update all installed mods
+  remuda mod upgrade NAME [--reload] upgrade one installed mod
+  remuda mod upgrade --all         upgrade all installed mods
   remuda mod remove NAME          remove one installed mod
   remuda cluster                  show cluster status
   remuda cluster init             create this node's cluster identity
@@ -1184,6 +1191,7 @@ remuda — terminal orchestration for coding agents
   remuda resize NAME COLS ROWS   resize a session (cols 20..1000, rows 24..500)
   remuda doctor                             show daemon and host storage diagnostics
   remuda force-close NAME --yes             force-close a local macOS session
+  remuda upgrade --list          show installable components and available upgrades
   remuda upgrade [--channel stable|nightly]  replace the CLI binary, then reload
   remuda reload [--check]        move the daemon onto this build; host-backed sessions keep running
   remuda stop [-f|--force]          stop the daemon and end its sessions
@@ -1191,7 +1199,7 @@ remuda — terminal orchestration for coding agents
   remuda mod                     show known and installed mods with versions
   remuda mod install OWNER/REPO  install a mod from GitHub
   remuda mod list | info NAME    inspect installed mods
-  remuda mod update NAME|--all   update a mod
+  remuda mod upgrade NAME|--all  upgrade a mod (alias: update)
   remuda mod remove NAME         remove a mod
   remuda cluster                 show cluster status
   remuda cluster init            create identity; opens a private-LAN listener on port 7441 by default
@@ -1232,6 +1240,9 @@ Next: run `remuda run -n NAME COMMAND` to start a session, or `remuda ls` to ins
 
 const UPGRADE_HELP: &str = "\
 Usage: remuda upgrade [--channel stable|nightly] [--no-reload]
+       remuda upgrade --list
+
+With --list, inspect the CLI, apps, and mods without changing installations.
 
 Re-runs the installer to replace the CLI with the latest stable or nightly
 release. On Unix it then reloads the running daemon into the new version
@@ -8052,16 +8063,16 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 vec![],
             ),
             verb(
-                "update",
-                "Update installed mods",
+                "upgrade",
+                "Upgrade installed mods (alias: update)",
                 "remuda mod list",
                 vec![arg("NAME", "Installed mod name", false)],
                 vec![
-                    option("all", None, "Update all installed mods"),
+                    option("all", None, "Upgrade all installed mods"),
                     option(
                         "reload",
                         None,
-                        "Reload the updated mod in the running daemon",
+                        "Reload the upgraded mod in the running daemon",
                     ),
                 ],
             ),
@@ -8114,7 +8125,7 @@ fn mod_cli_parse(
         .get("all")
         .and_then(serde_json::Value::as_bool)
         == Some(true);
-    if verb == "update" && has_name == update_all {
+    if verb == "upgrade" && has_name == update_all {
         return Err(mod_cli_usage_error(
             verb,
             "provide exactly one mod NAME or --all",
@@ -8129,7 +8140,7 @@ fn mod_cli_usage_error(verb: &str, detail: impl std::fmt::Display) -> ExitCode {
         "list" => "remuda mod list [OPTIONS]",
         "info" => "remuda mod info [OPTIONS] NAME",
         "test" => "remuda mod test PATH",
-        "update" => "remuda mod update [OPTIONS] [NAME]",
+        "upgrade" => "remuda mod upgrade [OPTIONS] [NAME]",
         "remove" => "remuda mod remove NAME",
         _ => "remuda mod",
     };
@@ -8405,7 +8416,7 @@ fn mod_update_all() -> ExitCode {
                             .collect::<Vec<_>>()
                     )
                 );
-                println!("use `remuda mod update NAME --reload` to reload in-process, or restart the daemon");
+                println!("use `remuda mod upgrade NAME --reload` to reload in-process, or restart the daemon");
                 ExitCode::SUCCESS
             }
         }
@@ -8414,7 +8425,7 @@ fn mod_update_all() -> ExitCode {
 }
 
 fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
-    let values = match mod_cli_parse("update", args) {
+    let values = match mod_cli_parse("upgrade", args) {
         Ok(values) => values,
         Err(code) => return code,
     };
@@ -8432,7 +8443,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             display_names(&not_attempted)
         );
         return fail(
-            "`remuda mod update --all --reload` is disabled; update and reload mods individually",
+            "`remuda mod upgrade --all --reload` is disabled; update and reload mods individually",
         );
     }
     if all {
@@ -8480,7 +8491,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
                     "update outcomes: updated [{}]; reloaded none; failed none; not attempted none",
                     report.manifest.name
                 );
-                println!("use `remuda mod update NAME --reload` to reload in-process, or restart the daemon");
+                println!("use `remuda mod upgrade NAME --reload` to reload in-process, or restart the daemon");
                 ExitCode::SUCCESS
             }
         }
@@ -9043,9 +9054,9 @@ mod mod_cli_tests {
             &["list", "--format=json"],
             &["info", "sample", "--format", "markdown"],
             &["test", "./sample"],
-            &["update", "sample", "--reload"],
-            &["update", "--all"],
-            &["update", "--all", "--reload"],
+            &["upgrade", "sample", "--reload"],
+            &["upgrade", "--all"],
+            &["upgrade", "--all", "--reload"],
             &["remove", "sample"],
         ];
         for words in cases {
@@ -9061,7 +9072,7 @@ mod mod_cli_tests {
             &["list", "--bogus"],
             &["info", "sample", "--bogus"],
             &["test", "./sample", "--bogus"],
-            &["update", "sample", "--bogus"],
+            &["upgrade", "sample", "--bogus"],
             &["remove", "sample", "--bogus"],
         ];
         for words in cases {
@@ -9090,7 +9101,7 @@ mod mod_cli_tests {
             &["list", "extra"],
             &["info", "sample", "extra"],
             &["test", "./sample", "extra"],
-            &["update", "sample", "extra"],
+            &["upgrade", "sample", "extra"],
             &["remove", "sample", "extra"],
         ];
         for words in cases {
@@ -9112,12 +9123,12 @@ mod mod_cli_tests {
             assert!(!report.ok && report.code == 2, "{words:?}: {report:?}");
             assert!(report.text.contains("Next:"), "{words:?}: {}", report.text);
         }
-        assert!(super::mod_cli_parse("update", &[]).is_err());
+        assert!(super::mod_cli_parse("upgrade", &[]).is_err());
     }
 
     #[test]
     fn each_mod_verb_help_is_successful_without_running_the_command() {
-        for verb in ["install", "list", "info", "test", "update", "remove"] {
+        for verb in ["install", "list", "info", "test", "upgrade", "remove"] {
             let report = parse_mod(&[verb, "--help"]);
             assert!(
                 !report.ok && report.kind.as_deref() == Some("help"),

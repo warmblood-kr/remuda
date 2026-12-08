@@ -548,6 +548,7 @@ impl Request {
             | Self::Group(
                 InboxOp::SendMany { text, .. }
                 | InboxOp::ReplyAll { text, .. }
+                | InboxOp::ReplyMany { text, .. }
                 | InboxOp::ThreadSend { text, .. },
             ) => Some(text),
             Self::Group(InboxOp::Forward { text, .. }) => Some(text.as_deref().unwrap_or("")),
@@ -731,6 +732,7 @@ impl Request {
         let recipients = match &mut operation {
             InboxOp::Forward { recipients, .. }
             | InboxOp::SendMany { recipients, .. }
+            | InboxOp::ReplyMany { recipients, .. }
             | InboxOp::ThreadSend { recipients, .. } => recipients.as_mut_slice(),
             InboxOp::ThreadRemove { recipient, .. } => std::slice::from_mut(recipient),
             _ => &mut [],

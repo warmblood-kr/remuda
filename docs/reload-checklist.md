@@ -26,7 +26,7 @@ every update is a reload.
    closes and relaunches its root session.
    - Check: `ls ~/.local/share/remuda/mods/butler/packages/butler/roster.lua`
      must exist.
-   - Update: `remuda mod update butler --reload`.
+   - Update: `remuda mod upgrade butler --reload`.
 
 ## Before each reload
 

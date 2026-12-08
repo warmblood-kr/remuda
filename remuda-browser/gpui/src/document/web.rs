@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
+mod mermaid;
+
 const MAX_MARKDOWN_BYTES: u64 = 1024 * 1024;
 const HTML: &str = "text/html; charset=utf-8";
 const IMAGE_QUERY: &str = "remuda-image";
@@ -32,9 +34,15 @@ window.remudaImageZoom = remudaImagePan(document.querySelector('img'), document.
 pub struct Page {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
-    pub script: bool,
+    scripts: Scripts,
     image: Option<(&'static str, Vec<u8>)>,
     inline_images: Vec<String>,
+}
+
+enum Scripts {
+    None,
+    Document,
+    Mermaid(String),
 }
 
 impl Page {
@@ -53,9 +61,14 @@ impl Page {
     }
 
     pub fn response(&self, url: &str) -> (&'static str, &[u8]) {
-        if let Some((mime, bytes)) = &self.image {
-            if Url::parse(url).is_ok_and(|url| url.query() == Some(IMAGE_QUERY)) {
-                return (mime, bytes);
+        if let Ok(url) = Url::parse(url) {
+            if let Some((mime, bytes)) = &self.image {
+                if url.query() == Some(IMAGE_QUERY) {
+                    return (mime, bytes);
+                }
+            }
+            if matches!(self.scripts, Scripts::Mermaid(_)) && url.query() == Some(mermaid::QUERY) {
+                return ("text/javascript; charset=utf-8", mermaid::source());
             }
         }
         (self.mime, &self.bytes)
@@ -83,6 +96,7 @@ pub fn asset_type(path: &str) -> Option<&'static str> {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
+        "svg" => "image/svg+xml",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
         _ => return None,
@@ -105,24 +119,28 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
         return Ok(Page {
             mime: HTML,
             bytes: image_viewer(),
-            script: true,
+            scripts: Scripts::Document,
             image: Some((mime, original.to_vec())),
             inline_images: Vec::new(),
         });
     }
     let ext = extension(path);
-    let (mime, bytes, script) = match ext.as_str() {
+    let (mime, bytes, scripts) = match ext.as_str() {
         "md" | "markdown" | "txt" | "html" | "htm" => {
             let source =
                 std::str::from_utf8(original).map_err(|_| "This document is not UTF-8 text.")?;
             match ext.as_str() {
-                "md" | "markdown" => (HTML, wrap(&markdown_html(source).body).into_bytes(), false),
+                "md" | "markdown" => {
+                    let mut body = markdown_html(source).body;
+                    let scripts = mermaid::prepare(&mut body);
+                    (HTML, wrap(&body).into_bytes(), scripts)
+                }
                 "txt" => (
                     HTML,
                     wrap(&format!("<pre>{}</pre>", escape(source))).into_bytes(),
-                    false,
+                    Scripts::None,
                 ),
-                _ => (HTML, original.to_vec(), true),
+                _ => (HTML, original.to_vec(), Scripts::Document),
             }
         }
         _ => {
@@ -131,7 +149,7 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
             (
                 HTML,
                 wrap(&format!("<pre>{}</pre>", escape(text))).into_bytes(),
-                false,
+                Scripts::None,
             )
         }
     };
@@ -139,7 +157,7 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
     Ok(Page {
         mime,
         bytes,
-        script,
+        scripts,
         image: None,
         inline_images,
     })
@@ -577,7 +595,7 @@ impl Origin {
         Some((asset_type(&path)?, self.drive_uri(&path)))
     }
 
-    pub fn policy(&self, script: bool) -> String {
+    pub fn policy(&self, page: &Page) -> String {
         let origin = if self.windows_https {
             format!(
                 "https://{}.{}",
@@ -587,10 +605,10 @@ impl Origin {
         } else {
             format!("{}://{}", self.url.scheme(), self.url.host_str().unwrap())
         };
-        let scripts = if script {
-            format!("{origin} 'unsafe-inline'")
-        } else {
-            "'none'".into()
+        let scripts = match &page.scripts {
+            Scripts::Document => format!("{origin} 'unsafe-inline'"),
+            Scripts::Mermaid(nonce) => format!("'nonce-{nonce}'"),
+            Scripts::None => "'none'".into(),
         };
         format!(
             "default-src 'none'; script-src {scripts}; style-src {origin} 'unsafe-inline'; img-src {origin} data:; font-src {origin}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -618,7 +636,7 @@ mod tests {
             "remuda://cluster/reports/한 글/app.js"
         );
         assert!(origin
-            .policy(true)
+            .policy(&prepare("index.html", b"").unwrap())
             .contains(&page.origin().ascii_serialization()));
     }
 
@@ -679,7 +697,7 @@ mod tests {
             let html = String::from_utf8(page.bytes).unwrap();
             assert!(html.contains("<th>col1</th><th>col2</th>"), "{html}");
             assert!(html.contains("<td>val1</td><td>val2</td>"), "{html}");
-            assert!(!page.script);
+            assert!(matches!(page.scripts, Scripts::None));
         }
     }
 

@@ -245,7 +245,13 @@ feel — resize behaviour, key handling under a real console host — is
 further out: it has never been drawn on a Windows console at all. The port and
 its evidence are in [`docs/steps/010-windows.md`](docs/steps/010-windows.md).
 
-### Install or update each component
+### Install or upgrade each component
+
+Run `remuda upgrade --list` for a read-only overview of the installed CLI,
+apps, and mods. The status shows which components you can install or upgrade.
+The list uses the configured release channel or mod source. It also shows an
+app on another channel when that app is uninstalled and the preferred channel
+has no release. Choose that channel explicitly when installing it.
 
 Run `remuda app` to see the Browser GUI and TUI, their installed versions,
 the latest stable and nightly releases for this platform, and which channel
@@ -564,7 +570,7 @@ Active modules must supply both `source_refresh_ready` and `resume`; older
 activations require an explicit reload when idle before opting in.
 Rust changes require rebuilding/installing the binary, and this flag does not
 replace code inside an already running daemon. Explicit `remuda.reload('MOD')`
-and `remuda mod update MOD --reload` remain available.
+and `remuda mod upgrade MOD --reload` remain available.
 
 Lifecycle modules with a cached `start` may declare `resume(state)`. After a
 failed replacement, core restores the previous registrations and calls its

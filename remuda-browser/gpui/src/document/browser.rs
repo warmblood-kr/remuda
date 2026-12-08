@@ -588,7 +588,7 @@ struct DocumentTab {
 
 impl DocumentTab {
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-    fn can_print(&self) -> bool {
+    fn native_text_active(&self) -> bool {
         self.native_preview.selected
             && self
                 .document
@@ -1941,7 +1941,7 @@ impl Browser {
 
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     fn print_document(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.document_tab().filter(|tab| tab.can_print()) else {
+        let Some(tab) = self.document_tab().filter(|tab| tab.native_text_active()) else {
             return;
         };
         let result = tab.native_preview.preview.as_ref().map_or_else(
@@ -2167,7 +2167,7 @@ impl Browser {
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let print = self
             .document_tab()
-            .is_some_and(DocumentTab::can_print)
+            .is_some_and(DocumentTab::native_text_active)
             .then(|| {
                 icon_button("print-document", IconName::Printer, "Print or save as PDF")
                     .disabled(self.download_pending)
@@ -2252,6 +2252,10 @@ impl Browser {
                     .is_some_and(|page| page.is_image()));
         #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let is_image = document.media.is_image();
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let page_zoom = tab.native_text_active();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let page_zoom = false;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let reader_active = !tab.native_preview.selected && document.reader_available;
         #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
@@ -2386,7 +2390,9 @@ impl Browser {
             .when_some(self.download_status.clone(), |pane, status| {
                 pane.child(div().px_2().py_1().text_sm().truncate().child(status))
             })
-            .when(is_image, |pane| {
+            .when(is_image || page_zoom, |pane| {
+                let min_zoom = if is_image { 0.25 } else { 0.5 };
+                let max_zoom = if is_image { 8. } else { 3. };
                 pane.child(
                     div()
                         .flex()
@@ -2397,9 +2403,9 @@ impl Browser {
                         .justify_end()
                         .child(
                             icon_button("zoom-out", IconName::ZoomOut, "Zoom out").on_click(
-                                cx.listener(|this, event, window, cx| {
+                                cx.listener(move |this, event, window, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
-                                        tab.zoom = (tab.zoom / 1.25).max(0.25);
+                                        tab.zoom = (tab.zoom / 1.25).max(min_zoom);
                                     }
                                     if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
                                         this.document_focus.focus(window, cx);
@@ -2410,9 +2416,9 @@ impl Browser {
                         )
                         .child(
                             icon_button("zoom-in", IconName::ZoomIn, "Zoom in").on_click(
-                                cx.listener(|this, event, window, cx| {
+                                cx.listener(move |this, event, window, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
-                                        tab.zoom = (tab.zoom * 1.25).min(8.);
+                                        tab.zoom = (tab.zoom * 1.25).min(max_zoom);
                                     }
                                     if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
                                         this.document_focus.focus(window, cx);
@@ -2422,8 +2428,14 @@ impl Browser {
                             ),
                         )
                         .child(
-                            icon_button("zoom-fit", IconName::Image, "Fit image to pane").on_click(
-                                cx.listener(|this, event, window, cx| {
+                            (if is_image {
+                                icon_button("zoom-fit", IconName::Image, "Fit image to pane")
+                            } else {
+                                action_button("zoom-reset", "100%")
+                                    .accessibility_label("Reset zoom to 100%")
+                            })
+                            .on_click(cx.listener(
+                                |this, event, window, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
                                         tab.zoom = 1.;
                                         tab.pan_start = None;
@@ -2432,8 +2444,8 @@ impl Browser {
                                         this.document_focus.focus(window, cx);
                                     }
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
             })
