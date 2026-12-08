@@ -2231,7 +2231,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
         gui.select_threads(window, cx);
         gui.open_thread_from_overview("recent".into(), None, window, cx);
         assert_eq!(gui.conversation_owner().unwrap(), local_owner);
-        assert_eq!(gui.thread_back_label().as_deref(), Some("‹ Threads"));
+        assert_eq!(gui.thread_back_label().as_deref(), Some("‹ Chat"));
         assert_eq!(
             state(gui).editor.read(cx).value().as_ref(),
             "Keep this draft"
@@ -2394,7 +2394,7 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
     click(cx, "workspace-document-back");
     assert!(cx.debug_bounds("browser-document-body").is_none());
     view.read_with(cx, |gui, app| {
-        assert_eq!(gui.thread_back_label().as_deref(), Some("‹ Threads"));
+        assert_eq!(gui.thread_back_label().as_deref(), Some("‹ Chat"));
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
     });
 
@@ -2632,7 +2632,121 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn new_topic_reuses_the_scoped_root_without_consuming_the_reply_draft(cx: &mut TestAppContext) {
+fn compact_chat_starts_without_a_selection_and_retries_the_same_delivery(cx: &mut TestAppContext) {
+    type Writes = Arc<Mutex<Vec<(String, String, InboxOp)>>>;
+    struct ChatInbox(Writes);
+
+    impl Inbox for ChatInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("Chat must use the authenticated operator mailbox");
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("owner-home".into()),
+                destinations: vec!["another-node".into()],
+                ..Default::default()
+            })
+        }
+
+        fn request_at(
+            &self,
+            target: &str,
+            operation: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            let payload = match operation {
+                InboxOp::History { .. } => json!({"messages": []}),
+                InboxOp::SendMany { .. } => {
+                    let mut writes = self.0.lock().unwrap();
+                    writes.push((target.into(), request_id.unwrap().into(), operation));
+                    if writes.len() == 1 {
+                        return Ok(Response::Uncertain);
+                    }
+                    json!({"message_id": "new-chat", "delivery": "queued"})
+                }
+                _ => panic!("unexpected Chat request: {operation:?}"),
+            };
+            Ok(Response::Value(payload.to_string()))
+        }
+    }
+
+    let writes = Writes::default();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.platform.mobile = true;
+        gui.conversation = WorkspaceConversation::with_inbox(ChatInbox(writes.clone()));
+        gui.catalog_state.sessions.replace(
+            ["alpha", "beta"]
+                .into_iter()
+                .map(|name| Session {
+                    name: name.into(),
+                    instance_id: Some(format!("{name}-instance")),
+                    alive: true,
+                    unavailable: false,
+                    mouse_tracking: false,
+                    decoration: Default::default(),
+                    leader: None,
+                    remote_leader: None,
+                })
+                .collect(),
+        );
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(874.)));
+    click(cx, "session-drawer-toggle");
+    advance_sidebar_motion(cx, Duration::from_millis(250));
+    click(cx, "local-threads-tab");
+    advance_sidebar_motion(cx, Duration::from_millis(250));
+    wait_for_layout(&view, cx, "chat-new");
+    click(cx, "chat-new");
+    assert!(view.read_with(cx, |gui, _| gui.conversation.composing_chat));
+    wait_for_layout(&view, cx, "chat-recipient-filter");
+    click(cx, "chat-recipient-filter");
+    cx.simulate_keystrokes("a l p h a");
+    assert!(cx.debug_bounds("group-recipient-1-To").is_none());
+    click(cx, "group-recipient-0-To");
+    click(cx, "chat-recipient-filter");
+    cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+    click(cx, "group-recipient-1-CC");
+    set_draft(&view, cx, "check the recipients");
+    view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
+    wait_for_layout(&view, cx, "chat-new");
+    click(cx, "chat-new");
+    wait_for_layout(&view, cx, "conversation-send");
+    assert!(view.read_with(cx, |gui, app| {
+        gui.selection.is_none()
+            && state(gui).editor.read(app).value().as_ref() == "check the recipients"
+    }));
+    click(cx, "conversation-send");
+    wait_for_layout(&view, cx, "conversation-retry-send");
+    click(cx, "conversation-retry-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("new-chat")
+            && state(gui).notice.as_deref() == Some("Message queued for delivery")
+            && !gui.conversation.composing_chat
+    });
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0], writes[1]);
+    assert_eq!(writes[0].0, "owner-home");
+    assert_eq!(
+        serde_json::to_value(&writes[0].2).unwrap(),
+        json!({"kind": "send_many", "text": "check the recipients", "recipients": [
+            {"session": "alpha", "instance_id": "alpha-instance", "role": "to"},
+            {"session": "beta", "instance_id": "beta-instance", "role": "cc"}
+        ]})
+    );
+}
+
+#[gpui::test]
+fn new_topic_reuses_current_participants_without_consuming_the_reply_draft(
+    cx: &mut TestAppContext,
+) {
     type Writes = Arc<Mutex<Vec<(String, InboxOp)>>>;
     struct TopicInbox(Writes);
     impl Inbox for TopicInbox {
@@ -2696,6 +2810,16 @@ fn new_topic_reuses_the_scoped_root_without_consuming_the_reply_draft(cx: &mut T
                 } => json!({"messages": [narrow],
                     "topics": [{"thread_id": "original", "root": root, "reply_count": 1}], "newest_seq": 2}),
                 InboxOp::History { .. } => json!({"messages": [narrow], "newest_seq": 2}),
+                InboxOp::ThreadRoster { message_id } => {
+                    assert_eq!(target, "origin");
+                    assert_eq!(message_id, "original");
+                    json!({"revision": 3, "can_manage": true, "members": [
+                        {"session": "operator", "node": "origin"},
+                        {"session": "butler", "node": "origin", "instance_id": "origin-butler"},
+                        {"session": "new-butler", "node": "new-node", "instance_id": "new-butler-instance"},
+                        {"session": "pending", "node": "other", "instance_id": "pending-instance", "pending": true}
+                    ]})
+                }
                 InboxOp::SendMany { .. } => {
                     assert_eq!(target, "origin");
                     let mut writes = self.0.lock().unwrap();
@@ -2733,7 +2857,11 @@ fn new_topic_reuses_the_scoped_root_without_consuming_the_reply_draft(cx: &mut T
     wait_for(&view, cx, |gui| state(gui).attachments.len() == 1);
 
     let open_topic = |cx: &mut VisualTestContext| {
-        click(cx, "conversation-more");
+        if cx.debug_bounds("conversation-new-topic").is_none() {
+            click(cx, "conversation-more");
+            wait_for_layout(&view, cx, "conversation-participants");
+            click(cx, "conversation-participants");
+        }
         wait_for_layout(&view, cx, "conversation-new-topic");
         click(cx, "conversation-new-topic");
         wait_for_layout(&view, cx, "conversation-subject");
@@ -2785,7 +2913,7 @@ fn new_topic_reuses_the_scoped_root_without_consuming_the_reply_draft(cx: &mut T
         json!({"kind": "send_many",
             "recipients": [
                 {"session": "butler", "instance_id": "origin-butler", "role": "to"},
-                {"session": "butler", "instance_id": "peer-butler", "node": "peer", "role": "cc"},
+                {"session": "new-butler", "instance_id": "new-butler-instance", "node": "new-node", "role": "to"},
             ],
             "text": "separate discussion", "subject": "second"})
     );
