@@ -1334,7 +1334,7 @@ pub(super) fn run() {
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
-            Some(host) if remuda::cluster::operator::browser::valid_ssh_destination(&host) => {
+            Some(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
                 Some(host)
             }
             _ => {

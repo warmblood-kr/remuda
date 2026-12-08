@@ -150,7 +150,7 @@ fn directory_from_snapshot(
 ) -> CatalogDirectory {
     snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
         primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
-        peers: Peer::from_snapshot(snapshot),
+        peers: remuda::connection::gateway::workspace_peers(snapshot),
     })
 }
 
