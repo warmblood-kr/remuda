@@ -7089,6 +7089,7 @@ dependencies = [
  "getrandom 0.3.4",
  "remuda-core",
  "serde",
+ "serde_json",
  "unicode-width 0.2.2",
 ]
 
