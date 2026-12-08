@@ -150,16 +150,18 @@ impl AndroidDocumentSurface for Surface {
         }
     }
 
-    fn zoom(&self, zoom: f32) {
-        let _ = with_activity(|env, host| {
+    fn evaluate(&self, script: &str) -> bool {
+        with_activity(|env, host| {
+            let script = env.new_string(script)?;
             env.call_method(
                 host,
-                jni_str!("zoomDocument"),
-                jni_sig!("(JF)V"),
-                &[JValue::Long(self.id), JValue::Float(zoom)],
+                jni_str!("evaluateDocument"),
+                jni_sig!("(JLjava/lang/String;)V"),
+                &[JValue::Long(self.id), JValue::Object(&script)],
             )?;
             Ok(())
-        });
+        })
+        .is_ok()
     }
 }
 

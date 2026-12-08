@@ -61,7 +61,7 @@ impl AndroidDocument {
 pub trait AndroidDocumentSurface {
     fn frame(&self, x: f32, y: f32, width: f32, height: f32);
     fn hide(&self);
-    fn zoom(&self, zoom: f32);
+    fn evaluate(&self, script: &str) -> bool;
 }
 
 /// Opens an Android WebView without owning any Remuda navigation or layout.
@@ -124,6 +124,14 @@ impl Preview {
         })
     }
 
+    pub(crate) fn navigate_fragment(&self, fragment: &str, _: &App) -> bool {
+        self.presented.get()
+            && self.document.loaded.load(Ordering::Acquire)
+            && self
+                .surface
+                .evaluate(&super::preview_protocol::fragment_script(fragment))
+    }
+
     pub(crate) fn take_navigation(&self) -> Option<Navigation> {
         self.links.try_recv().ok()
     }
@@ -137,7 +145,8 @@ impl Preview {
             && self.document.loaded.load(Ordering::Acquire)
             && self.zoom.replace(zoom) != zoom
         {
-            self.surface.zoom(zoom);
+            self.surface
+                .evaluate(&format!("window.remudaImageZoom({zoom})"));
         }
         let surface = self.surface.clone();
         let presented = self.presented.clone();
