@@ -264,7 +264,21 @@ remuda browser --gui
 
 Use `remuda app browser upgrade` or **Update Browser** in the Tray to update
 the macOS or Windows app. Use `remuda app browser rollback` to activate the
-previous installed app. The Browser follows its own release channel.
+previous installed app. The GUI follows its own release channel.
+
+Install the terminal workspace separately on macOS ARM64, Windows x64,
+Linux x64, or Termux ARM64 when a TUI release is available for your channel.
+
+```sh
+remuda app tui install --channel nightly
+remuda app tui upgrade
+remuda app tui rollback
+```
+
+The existing `remuda`, `remuda cluster remote`, and `remuda browser HOST`
+commands use the installed TUI. If it is missing, the CLI can offer to
+install it before opening the workspace. Package managers can preinstall
+`remuda-tui` (or `remuda-tui.exe`) beside the CLI for offline use.
 
 To run sessions on this machine, install and start the node explicitly.
 
@@ -285,14 +299,12 @@ Two, in the shape rustup uses:
 
 | channel | built from | version string |
 |---|---|---|
-| `stable` (default) | a `node-vX.Y.Z` or `browser-vX.Y.Z` tag on a commit in `main` | `0.1.0` |
+| `stable` (default) | `node-vX.Y.Z`, `browser-vX.Y.Z`, or `browser-tui-vX.Y.Z` tags on a commit in `main` | `0.1.0` |
 | `nightly` | changes to the component on `main` | `0.1.0-nightly.20260910120000.abc1234` |
 
-Node and Browser versions advance independently. A push to `main` filters
-changed paths. Node source and packaging changes trigger the Node workflow,
-and desktop GUI changes trigger the Browser workflow. For a shared change
-that also needs a new Browser build, run the Browser workflow manually from
-`main`. Browser reads `browser-latest.json` for its channels.
+Node, GUI, and TUI versions advance independently. A push to `main` filters
+changed paths. The TUI builds when its source or shared build inputs change.
+The GUI reads `browser-latest.json`, and the TUI reads `tui-latest.json`.
 
 Nightly installs read a versioned release tag from `latest.json`; those releases
 are immutable and the newest ten are retained. The rolling `nightly` release is

@@ -7,6 +7,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
+/// Physical CLI path used when the managed TUI is outside the Node directory.
+pub const CLI_ENV: &str = "REMUDA_WORKSPACE_CLI";
+
 pub fn open_cluster(server: &str, path: &Path, target: Option<&str>) -> ExitCode {
     let node = remote_node_label(crate::platform::hostname::hostname);
     cluster_remote(server, path, &node, target)
