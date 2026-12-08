@@ -1,9 +1,12 @@
 //! The document viewer's presentation and origin policy, shared by desktop and mobile.
 
 use crate::drive::store::MAX_BLOB_BYTES;
-use percent_encoding::percent_decode_str;
-use pulldown_cmark::{html, CowStr, Event, LinkType, Parser, Tag, TagEnd, TextMergeStream};
-use remuda_core::drive::{validate_path, VfsUri};
+use crate::terminal::links::{decoded_path, DriveLink, Target};
+use pulldown_cmark::{
+    html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream,
+};
+use remuda_core::drive::VfsUri;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
@@ -161,7 +164,7 @@ fn project_inline_images(bytes: Vec<u8>) -> (Vec<u8>, Vec<String>) {
             else {
                 return None;
             };
-            asset_type(&target.path).filter(|mime| mime.starts_with("image/"))?;
+            asset_type(&target.document.path).filter(|mime| mime.starts_with("image/"))?;
             Some((image.id(), uri.to_owned()))
         })
         .take(super::html::MAX_IMAGES)
@@ -222,7 +225,74 @@ pub struct MarkdownHtml {
 /// Generate inert markup for document and conversation views.
 pub fn markdown_html(source: &str) -> MarkdownHtml {
     let source = super::markdown::pipe_tables(source);
-    render_markdown(Parser::new_ext(&source, super::markdown::options()), false)
+    let events = Parser::new_ext(
+        &source,
+        super::markdown::options() | Options::ENABLE_HEADING_ATTRIBUTES,
+    );
+    render_markdown(heading_anchors(events), false)
+}
+
+fn heading_anchors<'a>(
+    mut events: impl Iterator<Item = Event<'a>>,
+) -> impl Iterator<Item = Event<'a>> {
+    let mut buffered = VecDeque::new();
+    let mut used = HashMap::new();
+    std::iter::from_fn(move || {
+        if let Some(event) = buffered.pop_front() {
+            return Some(event);
+        }
+        let mut start = events.next()?;
+        if let Event::Start(Tag::Heading {
+            id, classes, attrs, ..
+        }) = &mut start
+        {
+            let mut title = String::new();
+            for event in events.by_ref() {
+                match &event {
+                    Event::Text(text) | Event::Code(text) => title.push_str(text),
+                    Event::SoftBreak | Event::HardBreak => title.push(' '),
+                    _ => {}
+                }
+                let end = matches!(&event, Event::End(TagEnd::Heading(_)));
+                buffered.push_back(event);
+                if end {
+                    break;
+                }
+            }
+            let base = id
+                .take()
+                .map_or_else(|| heading_slug(&title), |id| id.to_string());
+            if !base.is_empty() {
+                let mut anchor = base.clone();
+                let mut suffix = used.get(&base).copied().unwrap_or(1);
+                while used.contains_key(&anchor) {
+                    anchor = format!("{base}-{suffix}");
+                    suffix += 1;
+                }
+                used.insert(base, suffix);
+                used.entry(anchor.clone()).or_insert(1);
+                *id = Some(anchor.into());
+            }
+            // Heading attributes are allowed solely to supply a stable ID.
+            classes.clear();
+            attrs.clear();
+        }
+        Some(start)
+    })
+}
+
+fn heading_slug(title: &str) -> String {
+    title
+        .trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|ch| match ch {
+            ch if ch.is_whitespace() => Some('-'),
+            '-' | '_' => Some(ch),
+            ch if ch.is_alphanumeric() => Some(ch),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Render chat Markdown with line breaks and bare conversation links.
@@ -361,7 +431,7 @@ fn render_markdown<'a>(
 
 pub enum Navigation {
     Page,
-    Drive(String),
+    Drive(DriveLink),
     External(Url),
     Deny,
 }
@@ -430,17 +500,18 @@ impl Origin {
             return if self.document.path == path {
                 Navigation::Page
             } else {
-                Navigation::Drive(self.drive_uri(&path))
+                Navigation::Drive(DriveLink {
+                    document: VfsUri {
+                        cluster: self.document.cluster.clone(),
+                        path,
+                    },
+                    fragment: url.fragment().map(str::to_owned),
+                })
             };
         }
         if url.scheme() == "remuda" {
-            return match crate::terminal::links::Target::parse(target) {
-                Some(crate::terminal::links::Target::Drive(uri)) => {
-                    let Some(path) = decoded_path(uri.path.split('/')) else {
-                        return Navigation::Deny;
-                    };
-                    Navigation::Drive(VfsUri::format(uri.cluster.as_deref().unwrap_or(""), &path))
-                }
+            return match Target::parse(target) {
+                Some(Target::Drive(link)) => Navigation::Drive(link),
                 _ => Navigation::Deny,
             };
         }
@@ -502,22 +573,6 @@ impl Origin {
     }
 }
 
-fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut path = String::new();
-    for segment in segments {
-        let segment = percent_decode_str(segment).decode_utf8().ok()?;
-        if segment.is_empty() || segment.contains('/') {
-            return None;
-        }
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(&segment);
-    }
-    validate_path(&path).ok()?;
-    Some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,6 +595,53 @@ mod tests {
         assert!(origin
             .policy(true)
             .contains(&page.origin().ascii_serialization()));
+    }
+
+    #[test]
+    fn markdown_preview_generates_unique_heading_anchors() {
+        let content = "[Jump](#next-단계)\n\n## Next *단계*!\n\n## Next 단계\n\n## Custom {#custom-id onclick=bad}";
+        let page = prepare("notes.md", content.as_bytes()).unwrap();
+        let html = String::from_utf8(page.bytes).unwrap();
+        assert!(
+            html.contains(r##"href="#next-%EB%8B%A8%EA%B3%84""##),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<h2 id="next-단계">Next <em>단계</em>!</h2>"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<h2 id="next-단계-1">"#), "{html}");
+        assert!(html.contains(r#"<h2 id="custom-id">Custom</h2>"#), "{html}");
+        assert!(!html.contains("onclick"));
+    }
+
+    #[test]
+    fn drive_fragments_survive_relative_and_absolute_navigation() {
+        for windows_https in [false, true] {
+            let origin = Origin::new(
+                "remuda://team/guide/index.md",
+                "remuda-preview",
+                windows_https,
+            )
+            .unwrap();
+            let page = origin.https_url().unwrap_or_else(|| origin.url().clone());
+            assert!(origin.is_page(page.join("#intro").unwrap().as_str()));
+            let relative = page.join("../issue%232.html#next%20steps").unwrap();
+            for target in [
+                relative.as_str(),
+                "remuda://team/issue%232.html#next%20steps",
+            ] {
+                let Navigation::Drive(link) = origin.resolve(target) else {
+                    panic!("expected Drive navigation for {target}");
+                };
+                assert_eq!(link.uri(), "remuda://team/issue#2.html");
+                assert_eq!(link.fragment.as_deref(), Some("next%20steps"));
+            }
+            assert!(matches!(
+                origin.resolve("https://example.org/guide#intro"),
+                Navigation::External(target) if target.fragment() == Some("intro")
+            ));
+        }
     }
 
     #[test]
@@ -647,14 +749,14 @@ mod tests {
         assert!(origin.is_page(&url("#note")));
         assert!(matches!(
             origin.resolve("remuda://team/guide/%ED%95%9C%EA%B8%80%20notes.md"),
-            Navigation::Drive(uri) if uri == "remuda://team/guide/한글 notes.md"
+            Navigation::Drive(link) if link.document.cluster.as_deref() == Some("team") && link.document.path == "guide/한글 notes.md"
         ));
         assert!(matches!(
             origin.resolve("remuda://team/%2e%2e/secret.md"),
             Navigation::Deny
         ));
         assert!(
-            matches!(origin.resolve(&url("../next.md")), Navigation::Drive(uri) if uri == "remuda://team/next.md")
+            matches!(origin.resolve(&url("../next.md")), Navigation::Drive(link) if link.document.cluster.as_deref() == Some("team") && link.document.path == "next.md")
         );
         assert!(matches!(
             origin.resolve("https://github.com/warmblood-kr/remuda"),

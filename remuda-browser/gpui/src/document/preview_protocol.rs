@@ -12,6 +12,27 @@ pub(crate) fn interaction_script(open_link: &str, show_images: bool) -> String {
     format!("(() => {{ {pan}\n{interactions}\ninstallPreviewInteractions({open_link}, {show_images}); }})()")
 }
 
+pub(super) fn fragment_script(fragment: &str) -> String {
+    let hash = serde_json::to_string(&format!("#{fragment}")).expect("serialize fragment");
+    format!(
+        r#"(() => {{
+            const hash = {hash};
+            const target = new URL(location.href);
+            target.hash = hash;
+            if (target.href !== location.href) {{
+                location.hash = hash;
+                return;
+            }}
+            // A repeated link should return to the anchor after manual scrolling.
+            let id = hash.slice(1);
+            try {{ id = decodeURIComponent(id); }} catch {{}}
+            const element = document.getElementById(id) || document.getElementsByName(id)[0];
+            if (element) element.scrollIntoView();
+            else if (!id || id.toLowerCase() === 'top') window.scrollTo(0, 0);
+        }})()"#
+    )
+}
+
 pub(crate) fn enabled() -> bool {
     !std::env::var("REMUDA_NATIVE_DOCUMENT_WEBVIEW")
         .is_ok_and(|value| value == "false" || value == "0")
@@ -25,11 +46,12 @@ pub(crate) fn read(
 ) -> Option<(&'static str, Vec<u8>)> {
     if origin.is_page(url) {
         if let Some(reference) = page.inline_image(url) {
-            let Navigation::Drive(uri) = origin.resolve(reference) else {
+            let Navigation::Drive(link) = origin.resolve(reference) else {
                 return None;
             };
-            let mime = web::asset_type(&uri).filter(|mime| mime.starts_with("image/"))?;
-            return read_asset(asset, mime, &uri);
+            let mime =
+                web::asset_type(&link.document.path).filter(|mime| mime.starts_with("image/"))?;
+            return read_asset(asset, mime, &link.uri());
         }
         let (mime, bytes) = page.response(url);
         return Some((mime, bytes.to_vec()));

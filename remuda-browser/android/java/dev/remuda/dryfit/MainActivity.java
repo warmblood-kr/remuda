@@ -162,8 +162,8 @@ public final class MainActivity extends GpuiInputActivity {
         withDocument(id, view -> view.setVisibility(View.GONE));
     }
 
-    public void zoomDocument(long id, float zoom) {
-        withDocument(id, view -> view.evaluateJavascript("window.remudaImageZoom(" + zoom + ")", null));
+    public void evaluateDocument(long id, String script) {
+        withDocument(id, view -> view.evaluateJavascript(script, null));
     }
 
     public void closeDocument(long id) {

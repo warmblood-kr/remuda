@@ -1,12 +1,45 @@
 //! Portable targets for terminal output and viewers.
 
-use remuda_core::drive::VfsUri;
+use percent_encoding::percent_decode_str;
+use remuda_core::drive::{validate_path, VfsUri};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
-    Drive(VfsUri),
+    Drive(DriveLink),
     Web(url::Url),
     File(url::Url),
+}
+
+/// A Drive document address and its optional position within the document.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DriveLink {
+    pub document: VfsUri,
+    pub fragment: Option<String>,
+}
+
+impl DriveLink {
+    pub fn uri(&self) -> String {
+        VfsUri::format(
+            self.document.cluster.as_deref().unwrap_or(""),
+            &self.document.path,
+        )
+    }
+}
+
+pub(crate) fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut path = String::new();
+    for segment in segments {
+        let segment = percent_decode_str(segment).decode_utf8().ok()?;
+        if segment.is_empty() || segment.contains('/') {
+            return None;
+        }
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(&segment);
+    }
+    validate_path(&path).ok()?;
+    Some(path)
 }
 
 impl Target {
@@ -15,7 +48,15 @@ impl Target {
             return None;
         }
         if uri.starts_with("remuda://") {
-            return VfsUri::parse(uri).ok().map(Self::Drive);
+            let (address, fragment) = uri
+                .split_once('#')
+                .map_or((uri, None), |(address, fragment)| (address, Some(fragment)));
+            let mut document = VfsUri::parse(address).ok()?;
+            document.path = decoded_path(document.path.split('/'))?;
+            return Some(Self::Drive(DriveLink {
+                document,
+                fragment: fragment.map(str::to_owned),
+            }));
         }
         if uri.starts_with("file://") {
             let url = url::Url::parse(uri).ok()?;
@@ -42,12 +83,28 @@ mod tests {
 
     #[test]
     fn drive_target_preserves_cluster_authority() {
-        let Some(Target::Drive(uri)) = Target::parse("remuda://team/docs/guide.md") else {
+        let Some(Target::Drive(DriveLink { document, fragment })) =
+            Target::parse("remuda://team/docs/guide.md")
+        else {
             panic!("expected Drive target");
         };
-        assert_eq!(uri.path, "docs/guide.md");
-        assert!(uri.check_cluster("team").is_ok());
-        assert!(uri.check_cluster("other").is_err());
+        assert_eq!(document.path, "docs/guide.md");
+        assert!(document.check_cluster("team").is_ok());
+        assert!(document.check_cluster("other").is_err());
+        assert!(fragment.is_none());
+    }
+
+    #[test]
+    fn drive_link_separates_fragments_from_escaped_filename_characters() {
+        let Some(Target::Drive(link)) =
+            Target::parse("remuda://team/reports/issue%232.html#next%20steps")
+        else {
+            panic!("expected Drive target");
+        };
+        assert_eq!(link.uri(), "remuda://team/reports/issue#2.html");
+        assert_eq!(link.fragment.as_deref(), Some("next%20steps"));
+        assert!(Target::parse("remuda:///reports/%2e%2e/private.html#section").is_none());
+        assert!(Target::parse("remuda:///reports/a%2fb.html#section").is_none());
     }
 
     #[test]

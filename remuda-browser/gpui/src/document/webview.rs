@@ -25,7 +25,7 @@ const SCHEME: &str = "remuda-preview";
 const QUEUE_DEPTH: usize = 16;
 
 pub(crate) use super::preview_protocol::{enabled, ReadAsset};
-use super::preview_protocol::{interaction_script, read};
+use super::preview_protocol::{fragment_script, interaction_script, read};
 
 #[cfg(windows)]
 pub(crate) fn configure_platform() {
@@ -168,6 +168,16 @@ impl Preview {
         })
     }
 
+    pub(crate) fn navigate_fragment(&self, fragment: &str, cx: &App) -> bool {
+        let view = self.view.read(cx);
+        self.loaded.get()
+            && view.visible()
+            && view
+                .raw()
+                .evaluate_script(&fragment_script(fragment))
+                .is_ok()
+    }
+
     pub(crate) fn take_navigation(&self) -> Option<Navigation> {
         self.links.try_recv().ok()
     }
@@ -253,8 +263,8 @@ mod tests {
             Some(Navigation::External(url)) if url.as_str() == link
         ));
         assert!(matches!(
-            clicked_link(&origin, ticket, current.as_str(), "fixture-key remuda:///other/note.md"),
-            Some(Navigation::Drive(uri)) if uri == "remuda:///other/note.md"
+            clicked_link(&origin, ticket, current.as_str(), "fixture-key remuda:///other/note.md#details"),
+            Some(Navigation::Drive(link)) if link.uri() == "remuda:///other/note.md" && link.fragment.as_deref() == Some("details")
         ));
         assert!(clicked_link(
             &origin,
