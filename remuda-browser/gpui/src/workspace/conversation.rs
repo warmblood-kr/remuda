@@ -1,6 +1,6 @@
 //! The conversation view of the current workspace selection.
 
-pub(super) use remuda::workspace::inbox;
+pub(super) use remuda_client::inbox;
 mod attachments;
 mod group;
 mod history;

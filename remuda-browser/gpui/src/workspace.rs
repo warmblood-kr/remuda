@@ -202,7 +202,7 @@ impl LocalGui {
             Box::new(SplitCatalog(WorkerCatalog)),
             Some(Arc::new(NativeNodeOperations)),
         );
-        gui.configure_operator_inbox(conversation::inbox::NativeInbox::new(
+        gui.configure_operator_inbox(remuda::workspace::inbox::NativeInbox::new(
             &remuda::daemon::socket_path("default"),
         ));
         gui
