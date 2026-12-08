@@ -2,8 +2,8 @@
 
 pub mod cluster;
 mod conversation;
-pub mod entry;
 pub(crate) mod documents;
+pub mod entry;
 pub mod local;
 pub mod permissions;
 use self::{cluster as cluster_tui, documents as tui_documents, local as tui};

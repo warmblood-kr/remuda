@@ -852,7 +852,10 @@ fn streaming_preview_ui(path: &Path) -> Ui {
     };
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "stream");
-    assert!(rows[0].instance_id.as_ref().is_some_and(|id| !id.is_empty()));
+    assert!(rows[0]
+        .instance_id
+        .as_ref()
+        .is_some_and(|id| !id.is_empty()));
     make_ui(rows)
 }
 

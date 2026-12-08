@@ -53,13 +53,13 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
-#[path = "remuda/workspace_tui.rs"]
-mod workspace_tui;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
 #[path = "remuda/private_dir.rs"]
 mod private_dir;
+#[path = "remuda/workspace_tui.rs"]
+mod workspace_tui;
 
 fn main() -> ExitCode {
     // A reload candidate that re-executed itself to look like the daemon.
@@ -5551,8 +5551,9 @@ mod cluster_cli_tests {
 
     #[test]
     fn remote_node_label_falls_back_to_local_when_os_lookup_fails() {
-        let label =
-            remuda::workspace::tui::entry::remote_node_label(|| Err(std::io::Error::other("hostname lookup failed")));
+        let label = remuda::workspace::tui::entry::remote_node_label(|| {
+            Err(std::io::Error::other("hostname lookup failed"))
+        });
         assert_eq!(label, "local");
     }
 
