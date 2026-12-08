@@ -203,7 +203,7 @@ impl LocalGui {
             Some(Arc::new(NativeNodeOperations)),
         );
         gui.configure_operator_inbox(remuda::workspace::inbox::NativeInbox::new(
-            &remuda::daemon::socket_path("default"),
+            &remuda_client::ipc::socket_path("default"),
         ));
         gui
     }

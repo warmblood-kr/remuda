@@ -3,7 +3,7 @@
 pub mod gateway;
 pub mod ipc;
 pub mod local;
-pub mod reply_limit;
+pub use remuda_client::reply_limit;
 pub mod ssh;
 
 #[allow(clippy::disallowed_types)]
