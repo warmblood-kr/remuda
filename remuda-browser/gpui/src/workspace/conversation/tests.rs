@@ -860,6 +860,7 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
             ResultPage {
                 owner,
                 started_at: Instant::now(),
+                mailbox_revision: None,
                 result: ConversationReply::History(
                     state.timeline.history.read(false),
                     Err(inbox::Failure {
@@ -3608,4 +3609,117 @@ fn docked_chat_loads_older_threads_while_a_thread_is_open(cx: &mut TestAppContex
     assert!(view.read_with(cx, |gui, _| {
         matches!(gui.conversation_owner(), Some(ConversationOwner::Thread(key)) if key.id == "recent-23")
     }));
+}
+
+#[gpui::test]
+fn chat_discovers_admitted_mailboxes_while_the_first_page_is_loading(cx: &mut TestAppContext) {
+    struct StartingInbox {
+        started: Sender<()>,
+        resume: Mutex<Receiver<()>>,
+    }
+
+    impl Inbox for StartingInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("expected a scoped mailbox read");
+        }
+
+        fn mailbox_routes(&self, peers: &[String]) -> io::Result<inbox::InboxRoutes> {
+            if peers.is_empty() {
+                self.started.send(()).unwrap();
+                self.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            Ok(inbox::InboxRoutes {
+                local_home: Some("primary".into()),
+                destinations: peers.to_vec(),
+                prefer_node_inbox: true,
+                ..Default::default()
+            })
+        }
+
+        fn request_at(&self, mailbox: &str, op: InboxOp, _: Option<&str>) -> io::Result<Response> {
+            let InboxOp::History {
+                before_seq,
+                after_seq,
+                ..
+            } = op
+            else {
+                panic!("unexpected inbox operation: {op:?}");
+            };
+            let (id, previous, newest) = match (mailbox, before_seq, after_seq) {
+                ("primary", None, None) => ("local-root", None, 1),
+                ("peer", None, None) => ("peer-recent", Some(2), 2),
+                ("peer", Some(2), None) => ("peer-older", None, 1),
+                (_, None, Some(newest)) => {
+                    return Ok(Response::Value(
+                        json!({"messages": [], "newest_seq": newest}).to_string(),
+                    ));
+                }
+                other => panic!("unexpected page: {other:?}"),
+            };
+            Ok(Response::Value(
+                json!({
+                    "messages": [{
+                        "message_id": id, "thread_id": id,
+                        "from": {"alias": "agent", "kind": "agent"},
+                        "subject": id, "text": id, "is_read": true,
+                        "created_at": "2026-12-08T12:00:00Z"
+                    }],
+                    "newest_seq": newest, "previous_before_seq": previous,
+                })
+                .to_string(),
+            ))
+        }
+    }
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.pause_peer_worker();
+        gui.conversation = WorkspaceConversation::with_inbox(StartingInbox {
+            started: started_tx,
+            resume: Mutex::new(resume_rx),
+        });
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1150.), px(620.)));
+    click(cx, "local-threads-tab");
+    wait_for(&view, cx, |_| started_rx.try_recv().is_ok());
+    view.update_in(cx, |gui, window, cx| {
+        gui.catalog_state.peers = vec![crate::workspace::Peer {
+            fingerprint: "peer".into(),
+            label: "Peer node".into(),
+            admitted: true,
+        }];
+        gui.tick_conversation(window, cx);
+    });
+    resume_tx.send(()).unwrap();
+
+    wait_for(&view, cx, |gui| {
+        gui.conversation
+            .origin_state(&ThreadOrigin::Overview)
+            .and_then(|state| state.timeline.page.as_ref())
+            .is_some_and(|page| {
+                ["local-root", "peer-recent", "peer-older"]
+                    .iter()
+                    .all(|id| page.messages.iter().any(|message| message.thread_id == *id))
+            })
+    });
+    view.read_with(cx, |gui, _| {
+        let timeline = &gui
+            .conversation
+            .origin_state(&ThreadOrigin::Overview)
+            .unwrap()
+            .timeline;
+        assert!(timeline.scroll.bounds().size.height > px(0.));
+        assert_eq!(timeline.scroll.max_offset().y, px(0.));
+    });
 }
