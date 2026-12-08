@@ -7076,7 +7076,6 @@ dependencies = [
  "jni 0.22.4",
  "log",
  "remuda-browser",
- "remuda-node",
  "serde",
  "serde_json",
  "zeroize",
