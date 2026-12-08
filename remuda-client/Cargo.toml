@@ -8,11 +8,17 @@ rust-version.workspace = true
 
 [dependencies]
 getrandom = "=0.3.4"
+interprocess = "2.4.4"
 remuda-core = { path = "../remuda-core" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-width = "0.2"
 
-serde_json = "1"
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.28.0", features = ["socket"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_IO", "Win32_System_Pipes"] }
 
 [lints]
 workspace = true

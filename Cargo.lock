@@ -1190,10 +1190,13 @@ name = "remuda-client"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "interprocess",
+ "nix",
  "remuda-core",
  "serde",
  "serde_json",
  "unicode-width 0.2.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
