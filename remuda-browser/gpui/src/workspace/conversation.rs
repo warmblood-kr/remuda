@@ -79,6 +79,7 @@ pub(super) struct WorkspaceConversation {
     threads_visible: bool,
     archive_from_threads: bool,
     mailbox_peers: Vec<String>,
+    mailbox_revision: u64,
     mail_pending: bool,
     history_pending: bool,
     overview_history_pending: bool,
@@ -90,6 +91,7 @@ struct ResultPage {
     owner: ConversationOwner,
     result: ConversationReply,
     started_at: Instant,
+    mailbox_revision: Option<u64>,
 }
 
 struct ComposerKeymap;
@@ -216,6 +218,7 @@ impl WorkspaceConversation {
             threads_visible: false,
             archive_from_threads: false,
             mailbox_peers: Vec::new(),
+            mailbox_revision: 0,
             mail_pending: false,
             history_pending: false,
             overview_history_pending: false,
@@ -355,10 +358,10 @@ impl WorkspaceConversation {
         let Some(timeline) = self.states.get_mut(&owner).map(|state| &mut state.timeline) else {
             return;
         };
+        let overview_history = owner == ConversationOwner::List(ThreadOrigin::Overview)
+            && matches!(request, ConversationRequest::History(_));
         let pending = match &request {
-            ConversationRequest::History(_)
-                if owner == ConversationOwner::List(ThreadOrigin::Overview) =>
-            {
+            ConversationRequest::History(_) if overview_history => {
                 &mut self.overview_history_pending
             }
             ConversationRequest::History(_) => &mut self.history_pending,
@@ -383,8 +386,8 @@ impl WorkspaceConversation {
         let source = timeline.source.clone();
         let sources = timeline.sources.clone();
         let discover = thread.is_none() && !timeline.checked_routes;
-        let mailbox_peers = (discover && owner == ConversationOwner::List(ThreadOrigin::Overview))
-            .then(|| self.mailbox_peers.clone());
+        let mailbox_peers = (discover && overview_history).then(|| self.mailbox_peers.clone());
+        let mailbox_revision = overview_history.then_some(self.mailbox_revision);
         let default = timeline.default_mailbox.clone();
         let selection = selection.cloned();
         let reply = self.replies.0.clone();
@@ -432,6 +435,11 @@ impl WorkspaceConversation {
                     ConversationReply::Mail(request.request().clone(), Some(request), result)
                 }
                 ConversationRequest::History(request) => {
+                    let request = if mailbox_peers.is_some() {
+                        history::Read::recent()
+                    } else {
+                        request
+                    };
                     let discovery = match (selection.as_ref().filter(|_| discover), mailbox_peers) {
                         (Some(selection), _) => ConversationSources::discover_session_history(
                             &*inbox, selection,
@@ -481,6 +489,7 @@ impl WorkspaceConversation {
                 owner,
                 result,
                 started_at,
+                mailbox_revision,
             });
         });
     }
@@ -542,6 +551,7 @@ impl WorkspaceConversation {
         &mut self,
         selection: Option<&Selection>,
         visible: bool,
+        overview_docked: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -561,6 +571,13 @@ impl WorkspaceConversation {
                         self.history_pending = false;
                     }
                 }
+            }
+            // A completed request against the old catalog cannot validate the new routes.
+            if response
+                .mailbox_revision
+                .is_some_and(|revision| revision != self.mailbox_revision)
+            {
+                continue;
             }
             let read_back = match (&response.owner, &response.result) {
                 (ConversationOwner::Thread(key), ConversationReply::History(_, Ok(batch), ..)) => {
@@ -718,13 +735,19 @@ impl WorkspaceConversation {
         }
         if overview_in_background {
             if let Some(state) = self.states.get(&overview) {
-                let pause = if self.threads_visible {
-                    Duration::ZERO
+                let timeline = &state.timeline;
+                let request = if overview_docked {
+                    timeline.poll()
                 } else {
-                    Duration::from_secs(8)
+                    let pause = if self.threads_visible {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(8)
+                    };
+                    (Instant::now() >= timeline.next_refresh + pause)
+                        .then(|| timeline.read_latest())
                 };
-                if Instant::now() >= state.timeline.next_refresh + pause {
-                    let request = state.timeline.read_latest();
+                if let Some(request) = request {
                     self.dispatch(overview, None, ConversationRequest::History(request));
                 }
             }
@@ -1514,6 +1537,7 @@ impl LocalGui {
             peers.dedup();
             if peers != self.conversation.mailbox_peers {
                 self.conversation.mailbox_peers = peers;
+                self.conversation.mailbox_revision += 1;
                 if let Some(state) = self
                     .conversation
                     .states
@@ -1525,7 +1549,14 @@ impl LocalGui {
             }
         }
         let visible = self.showing_conversation(window);
-        self.conversation.tick(selection, visible, window, cx)
+        let placement = super::sidebar::SidebarPlacement::for_width(f32::from(
+            self.platform.viewport(window).size.width,
+        ));
+        let overview_docked = self.conversation.threads_visible
+            && placement == super::sidebar::SidebarPlacement::Docked
+            && self.sidebar.visible(placement, self.platform.mobile);
+        self.conversation
+            .tick(selection, visible, overview_docked, window, cx)
     }
 
     fn thread_session_selection(
