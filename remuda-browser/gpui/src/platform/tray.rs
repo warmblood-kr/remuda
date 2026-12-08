@@ -196,7 +196,7 @@ fn show_dialog(title: &str, message: &str, warning: bool) {
 
 #[cfg(target_os = "macos")]
 fn lock_directory() -> io::Result<std::path::PathBuf> {
-    Ok(remuda::daemon::runtime_dir())
+    Ok(remuda_client::ipc::runtime_dir())
 }
 
 #[cfg(windows)]

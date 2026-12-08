@@ -2541,7 +2541,7 @@ impl DeliveryConnection {
         request: &remuda_core::protocol::Request,
     ) -> std::io::Result<remuda_core::protocol::Response> {
         match self {
-            Self::Local => wire::daemon_request(&remuda::daemon::socket_path("default"), request),
+            Self::Local => wire::daemon_request(&remuda_client::ipc::socket_path("default"), request),
             Self::Ssh(workspace) => workspace.request(request),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => drive.workspace_request(request),
@@ -2837,7 +2837,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             session,
             instance,
         } => {
-            let socket = remuda::daemon::socket_path("default");
+            let socket = remuda_client::ipc::socket_path("default");
             let bytes = remuda::cluster::operator::browser::read_session_file_using(
                 &session,
                 &instance,
