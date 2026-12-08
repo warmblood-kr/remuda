@@ -845,6 +845,17 @@ fn session_input_returns_to_live_view_without_swallowing_the_key() {
     assert_eq!(ui.scrollback["a"].offset, 0);
 }
 
+fn streaming_preview_ui(path: &Path) -> Ui {
+    let response = client::request(path, &Request::List).expect("list the streaming session");
+    let Response::Sessions(rows) = response else {
+        panic!("expected the streaming session list, got {response:?}");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "stream");
+    assert!(rows[0].instance_id.as_ref().is_some_and(|id| !id.is_empty()));
+    make_ui(rows)
+}
+
 #[test]
 fn real_preview_follows_output_after_wheel_returns_to_bottom() {
     let path = scratch_socket("preview-follow-after-wheel");
@@ -866,7 +877,7 @@ fn real_preview_follows_output_after_wheel_returns_to_bottom() {
     .expect("new streaming session");
     assert_eq!(response, Response::Value("stream".into()));
 
-    let mut ui = make_ui(vec![row("stream", true, false)]);
+    let mut ui = streaming_preview_ui(&path);
     wait_for_output(
         || {
             capture_preview(&path, &mut ui, "stream").expect("initial live preview");
@@ -966,7 +977,7 @@ fn real_preview_keeps_scrolled_content_anchored_while_output_arrives() {
     .expect("new streaming session");
     assert_eq!(response, Response::Value("stream".into()));
 
-    let mut ui = make_ui(vec![row("stream", true, false)]);
+    let mut ui = streaming_preview_ui(&path);
     wait_for_output(
         || {
             capture_preview(&path, &mut ui, "stream").expect("capture preview");
@@ -1060,7 +1071,7 @@ fn real_preview_keeps_content_anchored_after_wheel_down_enters_settle() {
     .expect("new streaming session");
     assert_eq!(response, Response::Value("stream".into()));
 
-    let mut ui = make_ui(vec![row("stream", true, false)]);
+    let mut ui = streaming_preview_ui(&path);
     wait_for_output(
         || {
             capture_preview(&path, &mut ui, "stream").expect("capture preview");
@@ -1141,7 +1152,7 @@ fn real_preview_keeps_content_anchored_after_scrollback_reaches_its_cap() {
     .expect("new long-running session");
     assert_eq!(response, Response::Value("stream".into()));
 
-    let mut ui = make_ui(vec![row("stream", true, false)]);
+    let mut ui = streaming_preview_ui(&path);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         capture_preview(&path, &mut ui, "stream").expect("capture history");
