@@ -3,7 +3,7 @@
 use super::input_worker::InputHelper;
 use crate::workspace::session::Selection;
 use gpui::Keystroke;
-use remuda::session::input::MAX_BATCH;
+use remuda_client::input::MAX_BATCH;
 use std::{
     cell::RefCell,
     io,

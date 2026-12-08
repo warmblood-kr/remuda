@@ -1,8 +1,7 @@
 //! Bounded, single-flight subprocess bridge for instance-bound input.
 //! Selection/focus currentness is the caller's responsibility.
-use remuda::session::input::{
-    InputResult, InputTransport, LocalInput, PeerInput, StrictInput, MAX_BATCH,
-};
+use remuda::session::input::{LocalInput, PeerInput};
+use remuda_client::input::{InputResult, InputTransport, StrictInput, MAX_BATCH};
 use remuda_core::workspace::line_submission::LineRejection;
 use std::{
     io::{Read, Write},
