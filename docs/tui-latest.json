@@ -1,1 +1,26 @@
-{"schema":1,"stable":{},"nightly":{}}
+{
+  "schema": 1,
+  "stable": {},
+  "nightly": {
+    "aarch64-apple-darwin": {
+      "version": "0.1.0-nightly.20261208145426.c09a59a",
+      "build": "0.1.0-nightly.20261208145426.c09a59a+gha.4.1.c09a59a3c9a8bf3a74011d750ba161efb75db82e",
+      "sha256": "aeaf33c0fbd6035425579f30ef2a5f18f2bf63fbbfd081eb0559a3de3f7705b5"
+    },
+    "x86_64-pc-windows-msvc": {
+      "version": "0.1.0-nightly.20261208145426.c09a59a",
+      "build": "0.1.0-nightly.20261208145426.c09a59a+gha.4.1.c09a59a3c9a8bf3a74011d750ba161efb75db82e",
+      "sha256": "0c144d34540f8c31de4c387dbf06af56011658f3e8d68f8d5065799f5b96ec6f"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "version": "0.1.0-nightly.20261208145426.c09a59a",
+      "build": "0.1.0-nightly.20261208145426.c09a59a+gha.4.1.c09a59a3c9a8bf3a74011d750ba161efb75db82e",
+      "sha256": "5140bbb1bc3d392d76de84c7b8f3eca9dcf3c8b205e38f91d93aea5d7a3059cb"
+    },
+    "aarch64-linux-android": {
+      "version": "0.1.0-nightly.20261208145426.c09a59a",
+      "build": "0.1.0-nightly.20261208145426.c09a59a+gha.4.1.c09a59a3c9a8bf3a74011d750ba161efb75db82e",
+      "sha256": "b9218b7b19b9342c8a574d1cd613f3be51005007261b30d0f3816c18d53d6eaf"
+    }
+  }
+}
