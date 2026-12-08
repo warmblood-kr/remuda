@@ -69,12 +69,13 @@ def pattern_matches(pattern, path):
 
 def push_triggers(workflow):
     # PyYAML reads the plain YAML 1.1 spelling 'on' as a bool.
-    return workflow.get("on", workflow.get(True, {}))["push"]
+    return workflow.get("on", workflow.get(True, {})).get("push", {})
 
 
 def publishes(workflow, path):
+    trigger = push_triggers(workflow)
     selected = False
-    for pattern in push_triggers(workflow)["paths"]:
+    for pattern in trigger.get("paths", ["**"] if trigger else []):
         if pattern_matches(pattern.removeprefix("!"), path):
             selected = not pattern.startswith("!")
     return selected
@@ -100,7 +101,8 @@ if all(name in workflows for name in release_workflows):
             )
 
 if "ci.yml" in workflows:
-    paths_ignored_by_node_ci = push_triggers(workflows["ci.yml"])["paths-ignore"]
+    node_ci = push_triggers(workflows["ci.yml"])
+    paths_ignored_by_node_ci = node_ci.get("paths-ignore", [])
     for path, should_skip in {
         "remuda-browser/gpui/src/document/web.rs": True,
         "remuda-browser/android/src/lib.rs": True,
@@ -109,7 +111,9 @@ if "ci.yml" in workflows:
         "remuda-client/src/preview.rs": False,
         "remuda-node/src/session/host.rs": False,
     }.items():
-        suppressed = any(pattern_matches(pattern, path) for pattern in paths_ignored_by_node_ci)
+        suppressed = not node_ci or any(
+            pattern_matches(pattern, path) for pattern in paths_ignored_by_node_ci
+        )
         if suppressed != should_skip:
             problems.append(f"{path}: expected main Node CI suppression={should_skip}")
 
