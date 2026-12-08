@@ -113,8 +113,8 @@ remuda mod list --format json
 remuda mod install warmblood-kr/remuda-butler
 remuda mod install OWNER/REPO --reload
 remuda mod test path/to/remuda-mod
-remuda mod update butler --reload
-remuda mod update --all
+remuda mod upgrade butler --reload
+remuda mod upgrade --all
 remuda mod remove butler
 ```
 
@@ -123,7 +123,9 @@ project-site tooling and other consumers that need structured metadata.
 
 Run `remuda mod` to see the recommended Butler mod alongside installed mods.
 It reports installed versions and checks the upstream manifest at each
-mod's recorded GitHub branch or tag.
+mod's recorded GitHub branch or tag. A new source commit can make an upgrade
+available even when the manifest keeps the same version number. The
+`remuda mod update` spelling remains an alias for `remuda mod upgrade`.
 
 `remuda mod list` reports installed mod manifests with name, version, API,
 entry, lifecycle API, source, and installation status. `remuda mod info NAME`
@@ -156,7 +158,7 @@ command handler; the core does not embed a mod-specific parser. A mod may hand
 its declaration to `remuda.cli.parse`; the handler still receives the raw word
 list.
 
-`remuda mod update NAME` and `remuda mod update --all` reuse each installed
+`remuda mod upgrade NAME` and `remuda mod upgrade --all` reuse each installed
 mod's recorded GitHub source and ref, validate the new checkout, and replace
 the old copy only after validation succeeds.
 Without `--reload`, update the mod on disk and restart the daemon when

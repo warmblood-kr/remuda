@@ -280,6 +280,25 @@ fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
+/// Targets published by the Node release workflow and understood by its installers.
+pub fn cli_release_supported() -> bool {
+    matches!(
+        (std::env::consts::OS, std::env::consts::ARCH),
+        ("macos" | "android", "aarch64") | ("windows" | "linux", "x86_64")
+    )
+}
+
+/// Read the current CLI channel's release without touching the update cache.
+pub fn published_cli_version(channel: &str) -> Result<Option<String>, String> {
+    let bytes = download::https(INDEX_URL, 64 * 1024, Duration::from_secs(3), None)?;
+    let index: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    Ok(index
+        .get(channel)
+        .and_then(serde_json::Value::as_str)
+        .filter(|version| !matches!(*version, "" | "0.0.0"))
+        .map(str::to_owned))
+}
+
 /// Semver-ish ordering: the numeric triple first, then a release outranks any
 /// prerelease, then prerelease strings compare lexically — which is why the
 /// nightly suffix is `YYYYMMDD.<sha>` and not `<sha>`.

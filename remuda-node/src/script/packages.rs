@@ -268,13 +268,13 @@ fn update_inner(name: &str, require_lifecycle: bool) -> Result<InstallReport, St
             spec.name
         ));
     }
-    let (repository, reference) = read_source_metadata(&root.join("source"))?;
-    let github = github_repository(&repository)?;
+    let source = read_source_metadata(&root.join("source"))?;
+    let github = github_repository(&source.repository)?;
     let checkout = temporary_path("update")?;
     let result = install_from_checkout(
         &checkout,
         &github,
-        reference,
+        source.reference,
         true,
         Some(name),
         require_lifecycle,
@@ -1015,7 +1015,13 @@ fn read_manifest(path: &Path) -> Result<ModSpec, String> {
     parse_manifest(&text)
 }
 
-fn read_source_metadata(path: &Path) -> Result<(String, Option<String>), String> {
+struct SourceMetadata {
+    repository: String,
+    reference: Option<String>,
+    commit: Option<String>,
+}
+
+fn read_source_metadata(path: &Path) -> Result<SourceMetadata, String> {
     use std::io::Read;
     let read_error = |error| {
         format!(
@@ -1036,18 +1042,29 @@ fn read_source_metadata(path: &Path) -> Result<(String, Option<String>), String>
     }
     let mut repository = None;
     let mut reference = None;
+    let mut commit = None;
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("https://github.com/") {
             repository = Some(value.strip_suffix(".git").unwrap_or(value).to_string());
         } else if let Some(value) = line.strip_prefix("ref=") {
             validate_reference(value)?;
             reference = Some(value.to_string());
+        } else if let Some(value) = line.strip_prefix("commit=").filter(|sha| github_sha(sha)) {
+            commit = Some(value.to_owned());
         }
     }
     let repository =
         repository.ok_or_else(|| "mod source metadata has no GitHub repository".to_string())?;
     github_repository(&repository)?;
-    Ok((repository, reference))
+    Ok(SourceMetadata {
+        repository,
+        reference,
+        commit,
+    })
+}
+
+fn github_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn installed_source(name: &str) -> Result<Option<PackageSource>, String> {

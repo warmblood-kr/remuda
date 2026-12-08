@@ -30,19 +30,7 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
     let data = root.0.join("data");
     app_fixture(&root.0, &data);
 
-    let sample = data.join("remuda/mods/sample");
-    fs::create_dir_all(&sample).unwrap();
-    let manifest = |name: &str, version: &str| {
-        format!("name = \"{name}\"\nversion = \"{version}\"\napi = \"remuda-lua-v1\"\nentry = \"packages/{name}/init.lua\"\n")
-    };
-    fs::write(sample.join("extension.toml"), manifest("sample", "1.2.0")).unwrap();
-    fs::write(
-        sample.join("source"),
-        "https://github.com/example/sample.git\nref=topic/docs\n",
-    )
-    .unwrap();
-    fs::write(root.0.join("sample.toml"), manifest("sample", "1.3.0")).unwrap();
-    fs::write(root.0.join("butler.toml"), manifest("butler", "0.7.0")).unwrap();
+    mod_fixture(&root.0, &data);
 
     let run = |args: &[&str]| {
         let output = Command::new(&cli)
@@ -59,43 +47,14 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
         String::from_utf8(output.stdout).unwrap()
     };
 
-    let apps = run(&["app"]);
-    assert!(
-        apps.lines().next().unwrap().contains("LATEST STABLE")
-            && apps.lines().next().unwrap().contains("LATEST NIGHTLY"),
-        "{apps}"
-    );
-    let tui = apps.lines().find(|line| line.starts_with("tui ")).unwrap();
-    assert!(tui.contains("installed") && tui.contains("1.0.0"), "{apps}");
-    if cfg!(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "android", target_arch = "aarch64")
-    )) {
-        assert_eq!(
-            tui.split_whitespace().collect::<Vec<_>>(),
-            [
-                "tui",
-                "installed",
-                "1.0.0",
-                "1.5.0",
-                "2.0.0-nightly.20261208140000.abcdef0",
-                "nightly"
-            ],
-            "{apps}"
-        );
-        assert_eq!(
-            fs::read_to_string(root.0.join("tui-fetches")).unwrap(),
-            "fetched\n"
-        );
-    }
+    assert_app_inventory(&root.0, &run(&["app"]));
     let mods = run(&["mod"]);
     let butler = mods
         .lines()
         .find(|line| line.starts_with("butler "))
         .unwrap();
     assert!(
-        butler.contains("not installed") && butler.contains("0.7.0"),
+        butler.contains("installable") && butler.contains("0.7.0"),
         "{mods}"
     );
     let sample = mods
@@ -103,10 +62,54 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
         .find(|line| line.starts_with("sample "))
         .unwrap();
     assert!(
-        sample.contains("1.2.0") && sample.contains("1.3.0"),
+        sample.matches("1.2.0").count() == 2 && sample.contains("upgrade available"),
         "{mods}"
     );
     assert!(sample.contains("example/sample@topic/docs"), "{mods}");
+
+    let overview = run(&["upgrade", "--list"]);
+    assert!(
+        overview.lines().any(|line| line.starts_with("cli ")),
+        "{overview}"
+    );
+    if remuda::distribution::cli_release_supported() {
+        assert!(
+            overview
+                .lines()
+                .any(|line| line.starts_with("cli ") && line.contains("9.0.0")),
+            "{overview}"
+        );
+    }
+    assert!(
+        overview.contains("app tui") && overview.contains("mod butler"),
+        "{overview}"
+    );
+    assert!(
+        overview
+            .lines()
+            .any(|line| line.starts_with("mod sample ") && line.contains("upgrade available")),
+        "{overview}"
+    );
+    assert_eq!(
+        run(&["mod", "update", "--help"]),
+        run(&["mod", "upgrade", "--help"])
+    );
+    assert!(run(&["mod", "upgrade", "--help"]).contains("remuda mod upgrade"));
+    fs::write(
+        data.join("remuda/mods/sample/source"),
+        format!(
+            "https://github.com/example/sample.git\nref=topic/docs\ncommit={}\n",
+            "d".repeat(40)
+        ),
+    )
+    .unwrap();
+    let current = run(&["mod"]);
+    assert!(
+        current
+            .lines()
+            .any(|line| line.starts_with("sample ") && line.contains("current")),
+        "{current}"
+    );
 
     fs::remove_file(root.0.join("sample.toml")).unwrap();
     let offline = run(&["mod"]);
@@ -122,6 +125,58 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
     assert!(!root.0.join("run").exists());
 }
 
+fn assert_app_inventory(root: &Path, apps: &str) {
+    assert!(
+        apps.lines().next().unwrap().contains("LATEST STABLE")
+            && apps.lines().next().unwrap().contains("LATEST NIGHTLY"),
+        "{apps}"
+    );
+    let tui = apps.lines().find(|line| line.starts_with("tui ")).unwrap();
+    assert!(tui.contains("1.0.0"), "{apps}");
+    if cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "android", target_arch = "aarch64")
+    )) {
+        assert_eq!(
+            tui.split_whitespace().collect::<Vec<_>>(),
+            [
+                "tui",
+                "upgrade",
+                "available",
+                "1.0.0",
+                "1.5.0",
+                "2.0.0-nightly.20261208140000.abcdef0",
+                "nightly"
+            ],
+            "{apps}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("tui-fetches")).unwrap(),
+            "fetched\n"
+        );
+    }
+}
+
+fn mod_fixture(root: &Path, data: &Path) {
+    let sample = data.join("remuda/mods/sample");
+    fs::create_dir_all(&sample).unwrap();
+    let manifest = |name: &str, version: &str| {
+        format!("name = \"{name}\"\nversion = \"{version}\"\napi = \"remuda-lua-v1\"\nentry = \"packages/{name}/init.lua\"\n")
+    };
+    fs::write(sample.join("extension.toml"), manifest("sample", "1.2.0")).unwrap();
+    fs::write(
+        sample.join("source"),
+        format!(
+            "https://github.com/example/sample.git\nref=topic/docs\ncommit={}\n",
+            "c".repeat(40)
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("sample.toml"), manifest("sample", "1.2.0")).unwrap();
+    fs::write(root.join("butler.toml"), manifest("butler", "0.7.0")).unwrap();
+}
+
 fn curl_fixture(root: &Path) {
     let curl = root.join("curl");
     fs::write(
@@ -131,8 +186,10 @@ for url do :; done
 case "$url" in
     */browser-latest.json) printf '%s\n' '{"schema":1}' ;;
     */tui-latest.json) printf "%s\n" fetched >> "$FIXTURE/tui-fetches"; cat "$FIXTURE/tui.json" ;;
+    */remuda/latest.json) printf '%s\n' '{"stable":"9.0.0"}' ;;
     */repos/warmblood-kr/remuda-butler/contents/extension.toml) cat "$FIXTURE/butler.toml" ;;
-    */repos/example/sample/contents/extension.toml?ref=topic%2Fdocs) cat "$FIXTURE/sample.toml" ;;
+    */repos/example/sample/commits/topic%2Fdocs) printf '%s\n' dddddddddddddddddddddddddddddddddddddddd ;;
+    */repos/example/sample/contents/extension.toml?ref=dddddddddddddddddddddddddddddddddddddddd) cat "$FIXTURE/sample.toml" ;;
     *) exit 2 ;;
 esac
 "#,
