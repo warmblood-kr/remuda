@@ -7,10 +7,10 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
 use remuda::cluster::operator::browser::{ssh_arguments, Client, Operation};
-use remuda::document::delivery::wire::{self, Reply};
-use remuda::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
-use remuda::drive::chunk::DriveReadError;
-use remuda::drive::listing::{DriveEntry, DriveListing};
+use remuda_client::document::wire::{self, Reply};
+use remuda_client::document::{self as delivery, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda_client::drive_chunk::DriveReadError;
+use remuda_client::drive_listing::{DriveEntry, DriveListing};
 use remuda::terminal::links::{DriveLink, Target};
 use remuda::{CommandBuilder, PtyAgent};
 use remuda_core::session::agent::{AgentProcess, Size};
@@ -613,7 +613,7 @@ impl DocumentTab {
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if self.native_preview.selected {
             self.native_preview.receipt_deadline =
-                Some(Instant::now() + remuda::cluster::operator::browser::DELIVERY_TTL);
+                Some(Instant::now() + delivery::DELIVERY_TTL);
         }
         delivery::trace_request(&request.id, format_args!("opened tab {}", self.generation));
         self.pending_presentations.push(request);
@@ -2541,7 +2541,12 @@ impl DeliveryConnection {
         request: &remuda_core::protocol::Request,
     ) -> std::io::Result<remuda_core::protocol::Response> {
         match self {
-            Self::Local => wire::daemon_request(&remuda_client::ipc::socket_path("default"), request),
+            Self::Local => remuda_client::local::request_with_timeout(
+                remuda::distribution::BUILD_VERSION,
+                &remuda_client::ipc::socket_path("default"),
+                request,
+                Duration::from_secs(3),
+            ),
             Self::Ssh(workspace) => workspace.request(request),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => drive.workspace_request(request),
