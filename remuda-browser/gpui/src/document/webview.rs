@@ -25,7 +25,7 @@ const SCHEME: &str = "remuda-preview";
 const QUEUE_DEPTH: usize = 16;
 
 pub(crate) use super::preview_protocol::{enabled, ReadAsset};
-use super::preview_protocol::{interaction_script, read};
+use super::preview_protocol::{fragment_script, interaction_script, read};
 
 #[cfg(windows)]
 pub(crate) fn configure_platform() {
@@ -168,6 +168,28 @@ impl Preview {
         })
     }
 
+    pub(crate) fn navigate_fragment(&self, fragment: &str, cx: &App) -> bool {
+        let view = self.view.read(cx);
+        self.loaded.get()
+            && view.visible()
+            && view
+                .raw()
+                .evaluate_script(&fragment_script(fragment))
+                .is_ok()
+    }
+
+    pub(crate) fn print(&self, title: &str, cx: &App) -> Result<(), String> {
+        let view = self.view.read(cx);
+        if !self.loaded.get() || !view.visible() {
+            return Err("Wait for the document to finish loading.".into());
+        }
+        #[cfg(target_os = "ios")]
+        let result = ios::print(view, title);
+        #[cfg(not(target_os = "ios"))]
+        let result = print_preview(view, title);
+        result.map_err(|error| format!("Could not open the print dialog: {error}"))
+    }
+
     pub(crate) fn take_navigation(&self) -> Option<Navigation> {
         self.links.try_recv().ok()
     }
@@ -235,6 +257,70 @@ impl Preview {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn print_preview(view: &WebView, title: &str) -> Result<(), String> {
+    use objc2::{rc::Retained, runtime::NSObjectProtocol as _};
+    use objc2_app_kit::{NSPrintInfo, NSPrintOperation, NSPrintingPaginationMode};
+    use objc2_foundation::{NSCopying as _, NSString};
+    use wry::WebViewExtMacOS as _;
+
+    let native = view.raw().webview();
+    if !native.respondsToSelector(objc2::sel!(printOperationWithPrintInfo:)) {
+        return Err("WebView printing is unavailable on this version of macOS.".into());
+    }
+    let window = native
+        .window()
+        .ok_or("The document is not attached to its window.")?;
+    if window.attachedSheet().is_some() {
+        return Err("Close the current dialog before printing.".into());
+    }
+    let bounds = native.bounds();
+    if bounds.size.width <= 0. || bounds.size.height <= 0. {
+        return Err("The document is not visible yet.".into());
+    }
+    let info = NSPrintInfo::sharedPrintInfo().copy();
+    info.setHorizontalPagination(NSPrintingPaginationMode::Fit);
+    info.setVerticalPagination(NSPrintingPaginationMode::Automatic);
+    let operation: Option<Retained<NSPrintOperation>> =
+        unsafe { objc2::msg_send![&*native, printOperationWithPrintInfo: &*info] };
+    let operation = operation.ok_or("The document could not be prepared for printing.")?;
+    let print_view = operation
+        .view()
+        .ok_or("The document has no printable view.")?;
+    // WebKit can leave its print view at zero size. Give AppKit the live view's
+    // bounds and run the sheet asynchronously so WebKit can paginate it.
+    print_view.setFrame(bounds);
+    operation.setJobTitle(Some(&NSString::from_str(title)));
+    operation.setCanSpawnSeparateThread(true);
+    unsafe {
+        operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
+            &window,
+            None,
+            None,
+            std::ptr::null_mut(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn print_preview(view: &WebView, _: &str) -> Result<(), String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_16, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
+    };
+    use windows_core::Interface as _;
+    use wry::WebViewExtWindows as _;
+
+    // Go directly through WebView2. Page scripts cannot replace this action.
+    let core: ICoreWebView2_16 = view
+        .raw()
+        .webview()
+        .cast()
+        .map_err(|error| error.to_string())?;
+    unsafe { core.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) }
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,8 +339,8 @@ mod tests {
             Some(Navigation::External(url)) if url.as_str() == link
         ));
         assert!(matches!(
-            clicked_link(&origin, ticket, current.as_str(), "fixture-key remuda:///other/note.md"),
-            Some(Navigation::Drive(uri)) if uri == "remuda:///other/note.md"
+            clicked_link(&origin, ticket, current.as_str(), "fixture-key remuda:///other/note.md#details"),
+            Some(Navigation::Drive(link)) if link.uri() == "remuda:///other/note.md" && link.fragment.as_deref() == Some("details")
         ));
         assert!(clicked_link(
             &origin,

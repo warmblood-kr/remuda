@@ -24,6 +24,7 @@ pub(super) struct Composition {
     kind: Kind,
     subject: Option<Entity<InputState>>,
     recipients: Vec<GroupRecipient>,
+    filter: Option<Entity<InputState>>,
 }
 
 impl Composition {
@@ -127,36 +128,6 @@ impl Composition {
     }
 }
 
-fn root_recipients(root: &Message, source: &inbox::InboxSource) -> Option<Vec<GroupRecipient>> {
-    let mut recipients = Vec::new();
-    for (address, role) in std::iter::once((&root.from, RecipientRole::To)).chain(
-        root.recipients
-            .iter()
-            .map(|recipient| (&recipient.address, recipient.role)),
-    ) {
-        if address.kind.as_deref() == Some("operator") {
-            continue;
-        }
-        let selection = address.session_selection(Some(source.destination()))?;
-        let recipient = GroupRecipient {
-            session: selection.name,
-            instance_id: selection.instance,
-            node: selection.peer,
-            role,
-        };
-        if !recipients
-            .iter()
-            .any(|entry| same_address(entry, &recipient))
-        {
-            recipients.push(recipient);
-        }
-    }
-    recipients
-        .iter()
-        .any(|recipient| recipient.role == RecipientRole::To)
-        .then_some(recipients)
-}
-
 fn same_address(left: &GroupRecipient, right: &GroupRecipient) -> bool {
     left.node == right.node
         && left.session == right.session
@@ -165,28 +136,9 @@ fn same_address(left: &GroupRecipient, right: &GroupRecipient) -> bool {
 
 impl LocalGui {
     pub(super) fn new_topic_seed(&self) -> Option<(inbox::InboxSource, Vec<GroupRecipient>)> {
-        let ConversationOwner::Thread(key) = self.conversation_owner()? else {
-            return None;
-        };
-        let timeline = &self.conversation_state()?.timeline;
-        let root = timeline
-            .group_reply_parent
-            .iter()
-            .chain(timeline.page.iter().flat_map(|page| {
-                page.topics
-                    .iter()
-                    .filter_map(|topic| topic.root.as_ref())
-                    .chain(page.messages.iter())
-            }))
-            .find(|message| {
-                message.message_id == key.id
-                    && message.thread_id == key.id
-                    && message.in_reply_to_id().is_none()
-                    && message.storage_node() == key.mailbox.as_deref()
-                    && can_reply_all(message)
-            })?;
-        let source = root.source.as_ref()?;
-        Some((source.clone(), root_recipients(root, source)?))
+        let state = self.conversation_state()?;
+        let (_, source) = super::roster::anchor(state)?;
+        Some((source.clone(), state.roster.current_recipients(source)?))
     }
 
     pub(super) fn start_new_topic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -196,30 +148,53 @@ impl LocalGui {
         let Some((source, recipients)) = self.new_topic_seed() else {
             return;
         };
-        let state = self
-            .conversation
-            .states
-            .entry(ConversationOwner::NewTopic(key.clone()))
-            .or_insert_with(|| {
-                let mut state = Conversation::new(window, cx);
-                state.group = Some(Composition {
-                    kind: Kind::New(Some(source)),
-                    subject: Some(cx.new(|cx| {
-                        InputState::new(window, cx).placeholder("Topic subject (required)")
-                    })),
-                    recipients,
-                });
-                state
-            });
+        let owner = ConversationOwner::NewTopic(key.clone());
+        self.open_composer(owner, Kind::New(Some(source)), recipients, window, cx);
         self.conversation.new_topic = Some(key);
-        let subject = state
-            .group
-            .as_ref()
-            .and_then(|group| group.subject.as_ref());
-        if let Some(subject) = subject {
-            subject.update(cx, |input, cx| input.focus(window, cx));
-        }
         cx.notify();
+    }
+
+    pub(super) fn start_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_composer(
+            ConversationOwner::NewChat,
+            Kind::New(None),
+            Vec::new(),
+            window,
+            cx,
+        );
+        self.conversation.composing_chat = true;
+        cx.notify();
+    }
+
+    fn open_composer(
+        &mut self,
+        owner: ConversationOwner,
+        kind: Kind,
+        recipients: Vec<GroupRecipient>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.conversation.states.contains_key(&owner) {
+            let mut state = Conversation::new(window, cx);
+            let placeholder = if matches!(kind, Kind::New(Some(_))) {
+                "Topic subject (required)"
+            } else {
+                "Subject (optional)"
+            };
+            let filter =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Find a session or node…"));
+            cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+            state.group = Some(Composition {
+                kind,
+                subject: Some(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))),
+                recipients,
+                filter: Some(filter),
+            });
+            self.conversation.states.insert(owner.clone(), state);
+        }
+        if let Some(state) = self.conversation.states.get_mut(&owner) {
+            state.return_focus = window.focused(cx);
+        }
     }
 
     pub(super) fn close_new_topic(
@@ -228,23 +203,33 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(owner @ ConversationOwner::NewTopic(_)) = self.conversation_owner() else {
+        let Some(owner) = self
+            .conversation_owner()
+            .filter(ConversationOwner::is_new_conversation)
+        else {
             return false;
         };
-        if let Some(state) = self.conversation.states.get(&owner) {
+        let focus = if let Some(state) = self.conversation.states.get_mut(&owner) {
             if discard
                 && (state.unconfirmed || state.attachment_pending || self.conversation.mail_pending)
             {
                 return true;
             }
+            let focus = state.return_focus.take();
             if discard || state.group.is_none() {
                 self.conversation.states.remove(&owner);
             }
+            focus
+        } else {
+            None
+        };
+        match owner {
+            ConversationOwner::NewChat => self.conversation.composing_chat = false,
+            _ => self.conversation.new_topic = None,
         }
-        self.conversation.new_topic = None;
         window.dismiss_virtual_keyboard();
-        if let Some(editor) = self.conversation_state().map(|state| &state.editor) {
-            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        if let Some(focus) = focus {
+            window.on_next_frame(move |window, cx| focus.focus(window, cx));
         }
         cx.notify();
         true
@@ -265,6 +250,7 @@ impl LocalGui {
             kind,
             subject,
             recipients: Vec::new(),
+            filter: None,
         });
         cx.notify();
     }
@@ -453,15 +439,18 @@ impl LocalGui {
     fn group_fields_candidates(&self, composition: &Composition) -> Vec<(String, GroupRecipient)> {
         let mut candidates = self.group_candidates();
         let source = match &composition.kind {
-            Kind::New(Some(source)) | Kind::ThreadRecipients(_, source) => source,
+            Kind::New(Some(source)) | Kind::ThreadRecipients(_, source) => Some(source),
+            Kind::New(None) => None,
             _ => return candidates,
         };
-        candidates.retain_mut(|(_, recipient)| {
-            if recipient.node.is_none() {
-                recipient.node = source.default_mailbox().map(str::to_owned);
-            }
-            recipient.node.is_some()
-        });
+        if let Some(source) = source {
+            candidates.retain_mut(|(_, recipient)| {
+                if recipient.node.is_none() {
+                    recipient.node = source.default_mailbox().map(str::to_owned);
+                }
+                recipient.node.is_some()
+            });
+        }
         for recipient in &composition.recipients {
             if candidates
                 .iter()
@@ -469,17 +458,23 @@ impl LocalGui {
             {
                 continue;
             }
-            let node = recipient.node.as_deref().unwrap_or(source.destination());
-            let label = self
-                .catalog_state
-                .peers
-                .iter()
-                .find(|peer| peer.fingerprint == node)
-                .map_or(node, |peer| peer.label.as_str());
-            candidates.push((
-                format!("{label} / {} (recorded)", recipient.session),
-                recipient.clone(),
-            ));
+            let node = recipient
+                .node
+                .as_deref()
+                .or_else(|| source.map(inbox::InboxSource::destination));
+            let label = node.map_or_else(
+                || recipient.session.clone(),
+                |node| {
+                    let name = self
+                        .catalog_state
+                        .peers
+                        .iter()
+                        .find(|peer| peer.fingerprint == node)
+                        .map_or(node, |peer| peer.label.as_str());
+                    format!("{name} / {}", recipient.session)
+                },
+            );
+            candidates.push((format!("{label} (unavailable)"), recipient.clone()));
         }
         candidates.sort_by(|left, right| left.0.cmp(&right.0));
         candidates
@@ -500,13 +495,18 @@ impl LocalGui {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(if composition.is_new_topic() {
-                        "New topic"
-                    } else if composition.manages_recipients() {
-                        "Reply recipients"
-                    } else {
-                        composition.button_label()
-                    })
+                    .when(
+                        !matches!(self.conversation_owner(), Some(ConversationOwner::NewChat)),
+                        |row| {
+                            row.child(if composition.is_new_topic() {
+                                "New topic"
+                            } else if composition.manages_recipients() {
+                                "Reply recipients"
+                            } else {
+                                composition.button_label()
+                            })
+                        },
+                    )
                     .child(
                         action_button("conversation-cancel-group", "Cancel", false)
                             .disabled(disabled)
@@ -543,9 +543,46 @@ impl LocalGui {
                         .child("To adds new participants when sent. CC shares this message only."),
                 )
             })
-            .when(!matches!(composition.kind, Kind::ReplyAll(..)), |pane| {
-                let candidates = self.group_fields_candidates(composition);
+            .when(composition.filter.is_some(), |pane| {
+                let count = composition
+                    .recipients
+                    .iter()
+                    .filter(|entry| entry.role == RecipientRole::To)
+                    .count();
                 pane.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme().muted))
+                        .child(format!(
+                            "To · {count} selected   •   Cc receives this message only"
+                        )),
+                )
+            })
+            .when(!matches!(composition.kind, Kind::ReplyAll(..)), |pane| {
+                let mut candidates = self.group_fields_candidates(composition);
+                if let Some(filter) = &composition.filter {
+                    let query = filter.read(cx).value().trim().to_lowercase();
+                    candidates.retain(|(label, recipient)| {
+                        composition.role(recipient).is_some()
+                            || label.to_lowercase().contains(&query)
+                    });
+                    candidates.sort_by_key(|(_, recipient)| composition.role(recipient).is_none());
+                }
+                pane.when_some(composition.filter.as_ref(), |pane, filter| {
+                    pane.child(
+                        div()
+                            .id("chat-recipient-filter")
+                            .debug_selector(|| "chat-recipient-filter".into())
+                            .on_click(cx.listener(|gui, _, window, _| {
+                                gui.platform.request_keyboard(window)
+                            }))
+                            .child(crate::widgets::editing::text_field(
+                                filter,
+                                self.platform.mobile,
+                            )),
+                    )
+                })
+                .child(
                     div()
                         .id("conversation-recipients")
                         .max_h(px(132.))

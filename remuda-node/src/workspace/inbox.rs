@@ -609,6 +609,10 @@ impl ScopedRequest {
     pub fn request(&self) -> &Request {
         &self.request
     }
+
+    pub fn source(&self) -> &InboxSource {
+        &self.source
+    }
 }
 
 pub struct Failure {
@@ -672,6 +676,33 @@ impl Request {
             Request::Page(None, PageMove::Current).read_at(inbox, source, Some(selection))?;
         }
         self.scoped(source.clone(), Some(selection))
+    }
+
+    /// Chat starts from the authenticated operator's default mailbox. A selected
+    /// session, the first recipient and the order of discovered peers are irrelevant.
+    pub fn prepare_chat(self, inbox: &dyn Inbox) -> Result<ScopedRequest, Failure> {
+        let unavailable = || Failure {
+            message: "Your inbox is unavailable. Draft kept.".into(),
+            uncertain: false,
+        };
+        let routes = inbox.routes().map_err(|_| unavailable())?;
+        let home = inbox
+            .default_mailbox(&routes)
+            .filter(|home| !home.is_empty())
+            .ok_or_else(unavailable)?;
+        let source = InboxSource {
+            destination: home.into(),
+            remote_node: None,
+            default_home: Some(home.into()),
+        };
+        Self::History {
+            thread_id: None,
+            before_seq: None,
+            after_seq: None,
+        }
+        .read_at(inbox, &source, None)
+        .map_err(|_| unavailable())?;
+        self.scoped(source, None)
     }
 
     pub fn page_movement(&self) -> Option<(Option<u64>, PageMove)> {

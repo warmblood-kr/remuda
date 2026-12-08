@@ -11,6 +11,7 @@ use remuda::document::delivery::wire::{self, Reply};
 use remuda::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
 use remuda::drive::chunk::DriveReadError;
 use remuda::drive::listing::{DriveEntry, DriveListing};
+use remuda::terminal::links::{DriveLink, Target};
 use remuda::{CommandBuilder, PtyAgent};
 use remuda_core::session::agent::{AgentProcess, Size};
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,7 @@ pub(crate) type ReadInlineImage = Arc<dyn Fn(&str) -> Option<Arc<gpui::RenderIma
 
 struct Document {
     uri: String,
+    fragment: Option<String>,
     source_node: Option<String>,
     revision: String,
     media: browser_media::Document,
@@ -153,7 +155,11 @@ enum FileLinkOrigin {
 enum DriveAction {
     List(Option<String>),
     More(Option<String>, String),
-    Open { uri: String, from_sidebar: bool },
+    Open {
+        uri: String,
+        fragment: Option<String>,
+        from_sidebar: bool,
+    },
     OpenFile(url::Url, FileLinkOrigin),
     Refresh(Vec<RefreshDirectory>),
 }
@@ -376,17 +382,22 @@ impl Drive {
                         self.selected = None;
                     }
                 }
-                (action, Ok(DriveResult::Document(document))) => {
+                (action, Ok(DriveResult::Document(mut document))) => {
+                    let from_sidebar = if let DriveAction::Open {
+                        fragment,
+                        from_sidebar,
+                        ..
+                    } = action
+                    {
+                        document.fragment = fragment;
+                        from_sidebar
+                    } else {
+                        false
+                    };
                     return Some(DriveUpdate::Document {
                         document,
                         foreground,
-                        from_sidebar: matches!(
-                            action,
-                            DriveAction::Open {
-                                from_sidebar: true,
-                                ..
-                            }
-                        ),
+                        from_sidebar,
                     });
                 }
                 (action, Err(error)) if action.opens_document() => {
@@ -548,6 +559,7 @@ struct NativeDocument {
     selected: bool,
     failed: bool,
     opening: bool,
+    fragment: Option<String>,
     preview: Option<native_document::Preview>,
     receipt_deadline: Option<Instant>,
 }
@@ -575,6 +587,16 @@ struct DocumentTab {
 }
 
 impl DocumentTab {
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    fn can_print(&self) -> bool {
+        self.native_preview.selected
+            && self
+                .document
+                .web_page
+                .as_ref()
+                .is_some_and(|page| !page.is_image())
+    }
+
     fn unseen(&self) -> bool {
         !self.pending_presentations.is_empty() && !self.painted.get()
     }
@@ -827,6 +849,7 @@ impl Browser {
         let uri = "remuda:///fixture/document.md".to_owned();
         assert!(drive.send(DriveAction::Open {
             uri: uri.clone(),
+            fragment: None,
             from_sidebar: true,
         }));
         let (ticket, _) = commands.try_recv().unwrap();
@@ -968,12 +991,23 @@ impl Browser {
             .and_then(|tab| tab.native_preview.preview.as_ref()?.take_navigation())
         {
             match intent {
-                Navigation::Drive(uri) => {
-                    self.open_drive_link(&uri);
+                Navigation::Drive(link) => {
+                    self.open_drive_target(link);
                     cx.notify();
                 }
                 Navigation::External(url) => cx.open_url(url.as_str()),
                 Navigation::Page | Navigation::Deny => {}
+            }
+        }
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        if let Some(tab) = self.document_tab_mut() {
+            let native = &mut tab.native_preview;
+            if let Some((preview, fragment)) =
+                native.preview.as_ref().zip(native.fragment.as_deref())
+            {
+                if preview.navigate_fragment(fragment, cx) {
+                    native.fragment = None;
+                }
             }
         }
         for (index, tab) in self.document_tabs.iter_mut().enumerate() {
@@ -1096,6 +1130,7 @@ impl Browser {
     ) {
         let mut document = document;
         let request = document.request.take();
+        let fragment = document.fragment.take();
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let native_enabled = self.native_source.is_some();
         let existing = self.document_tabs.iter().position(|tab| {
@@ -1152,6 +1187,12 @@ impl Browser {
                 self.document_tabs.push(tab);
             }
         }
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        {
+            self.document_tabs[index].native_preview.fragment = fragment;
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let _ = fragment;
         if let Some(request) = request {
             self.document_tabs[index].request_presentation(request);
         }
@@ -1278,15 +1319,17 @@ impl Browser {
 
     /// Open an explicit VFS link through the same scoped reader as the Drive list.
     pub(crate) fn open_drive_link(&mut self, uri: &str) {
-        use remuda::terminal::links::Target;
-        if !matches!(Target::parse(uri), Some(Target::Drive(_))) {
-            return;
+        if let Some(Target::Drive(link)) = Target::parse(uri) {
+            self.open_drive_target(link);
         }
+    }
+
+    fn open_drive_target(&mut self, link: DriveLink) {
         let error = match &self.drive {
             None => "This connection cannot read Drive documents.",
             Some(drive) if !drive.can_open() => "Two documents are already loading. Try again.",
             Some(_) => {
-                self.visit(uri.to_owned(), false, false);
+                self.visit_document(link.uri(), link.fragment, false);
                 return;
             }
         };
@@ -1310,21 +1353,30 @@ impl Browser {
     }
 
     fn visit(&mut self, uri: String, directory: bool, from_sidebar: bool) {
+        if !directory {
+            self.visit_document(uri, None, from_sidebar);
+            return;
+        }
         if let Some(drive) = &mut self.drive {
-            if directory {
-                drive.selected = Some(uri.clone());
-                if !drive.expanded.remove(&uri) {
-                    let key = Some(uri.clone());
-                    if !drive.listings.contains_key(&key) && drive.directory_pending() {
-                        return;
-                    }
-                    drive.expanded.insert(uri);
-                    if !drive.listings.contains_key(&key) {
-                        drive.request_listing(key, None);
-                    }
+            drive.selected = Some(uri.clone());
+            if !drive.expanded.remove(&uri) {
+                let key = Some(uri.clone());
+                if !drive.listings.contains_key(&key) && drive.directory_pending() {
+                    return;
                 }
-            } else if drive.send(DriveAction::Open {
+                drive.expanded.insert(uri);
+                if !drive.listings.contains_key(&key) {
+                    drive.request_listing(key, None);
+                }
+            }
+        }
+    }
+
+    fn visit_document(&mut self, uri: String, fragment: Option<String>, from_sidebar: bool) {
+        if let Some(drive) = &mut self.drive {
+            if drive.send(DriveAction::Open {
                 uri: uri.clone(),
+                fragment,
                 from_sidebar,
             }) {
                 drive.selected = Some(uri);
@@ -1661,38 +1713,34 @@ impl Browser {
         selection: Option<&Selection>,
     ) -> terminal_view::LinkHandler {
         let selection = selection.cloned();
-        std::rc::Rc::new(move |uri, _, cx| {
-            use remuda::terminal::links::Target;
-            match Target::parse(uri) {
-                Some(Target::Drive(_)) => {
-                    let _ = browser.update(cx, |this, cx| {
-                        this.open_drive_link(uri);
-                        cx.notify();
-                    });
-                }
-                Some(Target::Web(url)) => cx.open_url(url.as_str()),
-                Some(Target::File(url)) => {
-                    let _ = browser.update(cx, |this, cx| {
-                        let origin = this.access.terminal_origin(selection.as_ref());
-                        let error = match (&mut this.drive, origin) {
-                            (_, FileLinkOrigin::Unavailable) | (None, _) => Some(
-                                "This connection cannot read files from the session's host.".into(),
-                            ),
-                            (Some(drive), _) if !drive.can_open() => {
-                                Some("Two documents are already loading. Try again.".into())
-                            }
-                            (Some(drive), origin) => (!drive
-                                .send(DriveAction::OpenFile(url, origin)))
-                            .then(|| "Drive is busy. Try again.".into()),
-                        };
-                        if let Some(error) = error {
-                            this.show_file_error(error);
-                        }
-                        cx.notify();
-                    });
-                }
-                None => {}
+        std::rc::Rc::new(move |uri, _, cx| match Target::parse(uri) {
+            Some(Target::Drive(link)) => {
+                let _ = browser.update(cx, |this, cx| {
+                    this.open_drive_target(link);
+                    cx.notify();
+                });
             }
+            Some(Target::Web(url)) => cx.open_url(url.as_str()),
+            Some(Target::File(url)) => {
+                let _ = browser.update(cx, |this, cx| {
+                    let origin = this.access.terminal_origin(selection.as_ref());
+                    let error = match (&mut this.drive, origin) {
+                        (_, FileLinkOrigin::Unavailable) | (None, _) => Some(
+                            "This connection cannot read files from the session's host.".into(),
+                        ),
+                        (Some(drive), _) if !drive.can_open() => {
+                            Some("Two documents are already loading. Try again.".into())
+                        }
+                        (Some(drive), origin) => (!drive.send(DriveAction::OpenFile(url, origin)))
+                            .then(|| "Drive is busy. Try again.".into()),
+                    };
+                    if let Some(error) = error {
+                        this.show_file_error(error);
+                    }
+                    cx.notify();
+                });
+            }
+            None => {}
         })
     }
 
@@ -1889,6 +1937,26 @@ impl Browser {
             );
             let _ = self.displayed.send((request.clone(), Outcome::Displayed));
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+    fn print_document(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.document_tab().filter(|tab| tab.can_print()) else {
+            return;
+        };
+        let result = tab.native_preview.preview.as_ref().map_or_else(
+            || Err("Wait for the document to finish loading.".into()),
+            |preview| {
+                let filename = document_filename(&tab.document.uri);
+                let title = std::path::Path::new(&filename)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&filename);
+                preview.print(title, cx)
+            },
+        );
+        self.download_status = result.err();
+        cx.notify();
     }
 
     fn download_document(&mut self, cx: &mut Context<Self>) {
@@ -2096,6 +2164,17 @@ impl Browser {
                         }
                     })))
             }));
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        let print = self
+            .document_tab()
+            .is_some_and(DocumentTab::can_print)
+            .then(|| {
+                icon_button("print-document", IconName::Printer, "Print or save as PDF")
+                    .disabled(self.download_pending)
+                    .on_click(cx.listener(|this, _, _, cx| this.print_document(cx)))
+            });
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        let print = None::<Button>;
         div()
             .id("document-tab-bar")
             .debug_selector(|| "document-tab-bar".into())
@@ -2104,6 +2183,7 @@ impl Browser {
             .items_center()
             .bg(rgb(theme().doc_bar))
             .child(tabs)
+            .children(print)
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
                     .disabled(self.download_pending)
@@ -2927,6 +3007,7 @@ fn decode_document(
     let original: Arc<[u8]> = Arc::from(bytes);
     Ok(Document {
         uri,
+        fragment: None,
         source_node: None,
         revision,
         media,
@@ -3401,6 +3482,7 @@ mod tests {
         });
         let open = |name| DriveAction::Open {
             uri: format!("remuda:///pilot/{name}.md"),
+            fragment: None,
             from_sidebar: true,
         };
         assert!(drive.send(open("slow")));
@@ -3549,7 +3631,7 @@ mod tests {
             browser.screen =
                 Screen::from_cells(vec![vec![remuda_core::session::agent::StyledCell {
                     text: "Design plan".into(),
-                    hyperlink: Some(request.uri.clone()),
+                    hyperlink: Some(format!("{}#details", request.uri)),
                     ..Default::default()
                 }]])
                 .unwrap();
@@ -3560,14 +3642,18 @@ mod tests {
         view.update_in(cx, |browser, window, cx| {
             let (id, action) = drive_commands.try_recv().unwrap();
             assert!(matches!(action,
-                DriveAction::Open { ref uri, from_sidebar: false } if uri == &request.uri));
+                DriveAction::Open { ref uri, ref fragment, from_sidebar: false }
+                    if uri == &request.uri && fragment.as_deref() == Some("details")));
             send_drive_result
                 .send((id, Ok(DriveResult::Document(document(None)))))
                 .ok()
                 .unwrap();
             assert!(!browser.tick(window, cx));
             assert!(browser.active == Content::Document);
-            assert_eq!(browser.document_tab().unwrap().document.uri, request.uri);
+            let tab = browser.document_tab().unwrap();
+            assert_eq!(tab.document.uri, request.uri);
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+            assert_eq!(tab.native_preview.fragment.as_deref(), Some("details"));
             assert_eq!(browser.document_tabs.len(), 1);
         });
         assert!(cx.debug_bounds("browser-document-body").is_some());
@@ -3579,6 +3665,25 @@ mod tests {
             receipt.try_recv().ok(),
             Some((second_request, Outcome::Displayed))
         );
+        assert!(cx.debug_bounds("print-document").is_none());
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        {
+            view.update_in(cx, |browser, _, cx| {
+                browser.document_tab_mut().unwrap().native_preview.selected = true;
+                cx.notify();
+            });
+            let print = cx.debug_bounds("print-document").unwrap();
+            cx.simulate_click(print.center(), gpui::Modifiers::none());
+            view.update_in(cx, |browser, _, cx| {
+                assert_eq!(
+                    browser.download_status.as_deref(),
+                    Some("Wait for the document to finish loading.")
+                );
+                browser.document_tab_mut().unwrap().native_preview.selected = false;
+                browser.download_status = None;
+                cx.notify();
+            });
+        }
         let terminal = cx.debug_bounds("browser-terminal-tab").unwrap();
         cx.simulate_click(terminal.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("browser-document-body").is_none());
@@ -3860,13 +3965,15 @@ mod tests {
             assert!(browser.showing_document());
             browser.visit(slow.into(), false, true);
             let (slow_id, action) = drive_commands.try_recv().unwrap();
-            assert!(matches!(action, DriveAction::Open { uri, from_sidebar: true } if uri == slow));
+            assert!(
+                matches!(action, DriveAction::Open { uri, from_sidebar: true, .. } if uri == slow)
+            );
 
             // A second open must reach the reader while the first is still running.
             browser.open_drive_link(fast);
             let (fast_id, action) = drive_commands.try_recv().unwrap();
             assert!(
-                matches!(action, DriveAction::Open { uri, from_sidebar: false } if uri == fast)
+                matches!(action, DriveAction::Open { uri, from_sidebar: false, .. } if uri == fast)
             );
             let fast_document =
                 read(|_| Ok(b"# Fast document".to_vec()), fast.into(), None).unwrap();

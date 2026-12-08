@@ -5,11 +5,13 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.print.PrintManager;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import android.widget.Toast;
 import dev.gpui.mobile.GpuiInputActivity;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -162,8 +164,23 @@ public final class MainActivity extends GpuiInputActivity {
         withDocument(id, view -> view.setVisibility(View.GONE));
     }
 
-    public void zoomDocument(long id, float zoom) {
-        withDocument(id, view -> view.evaluateJavascript("window.remudaImageZoom(" + zoom + ")", null));
+    public void printDocument(long id, String title) {
+        withDocument(id, view -> {
+            PrintManager printer = getSystemService(PrintManager.class);
+            if (printer == null) {
+                Toast.makeText(this, "Print options are unavailable", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                printer.print(title, view.createPrintDocumentAdapter(title), null);
+            } catch (IllegalStateException | IllegalArgumentException error) {
+                Toast.makeText(this, "Could not open the print dialog", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    public void evaluateDocument(long id, String script) {
+        withDocument(id, view -> view.evaluateJavascript(script, null));
     }
 
     public void closeDocument(long id) {

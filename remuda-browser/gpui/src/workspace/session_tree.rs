@@ -1609,7 +1609,7 @@ impl Render for LocalGui {
                             )
                             .when(self.conversation.has_inbox(), |tabs| {
                                 tabs.child(
-                                    tab("local-threads-tab", "Threads", showing_threads || showing_archive, IconName::MessagesSquare, sidebar_theme())
+                                    tab("local-threads-tab", "Chat", showing_threads || showing_archive, IconName::MessagesSquare, sidebar_theme())
                                         .when_some(unread_threads, |tab, count| {
                                             tab.child(super::conversation::overview::unread_badge(count, true))
                                         })
@@ -1989,19 +1989,19 @@ impl Render for LocalGui {
                                             let heading = div().flex().items_start().justify_between().gap_2().py_1()
                                                 .child(div().flex().flex_col().min_w_0()
                                                     .child(div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).truncate()
-                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else if overview_thread { "Thread".into() } else { title.clone() })))
+                                                        .child(thread.clone().unwrap_or_else(|| if showing_archive { "Archive".into() } else if overview_thread && self.conversation.chat_draft_open() { "New conversation".into() } else if overview_thread { "Thread".into() } else { title.clone() })))
                                                     .when(thread.is_some() && !overview_thread, |labels| labels.child(div().text_xs().text_color(rgb(theme().muted)).truncate().child(title.clone()))))
                                                 .when(overview_thread, |header| header.child(self.thread_session_action(cx)))
                                                 .when(!overview_thread && !showing_archive && thread.is_none(), |header| {
                                                     header.children(self.selected_session_schedule_action(terminal_width < 480., cx))
                                                 })
                                                 .when(showing_archive && thread.is_none(), |header| header.child(
-                                                    action_button("archive-back", "‹ Threads", false)
+                                                    action_button("archive-back", "‹ Chat", false)
                                                         .on_click(cx.listener(|this, _, window, cx| {
                                                             this.navigate_back(window, cx);
                                                         })),
                                                 ));
-                                            pane.child(self.conversation_pane(&title, heading, terminal_width, cx))
+                                            pane.child(self.conversation_pane(heading, terminal_width, cx))
                                         })
                                         .when(!showing_conversation, |pane| {
                                             pane.child(
