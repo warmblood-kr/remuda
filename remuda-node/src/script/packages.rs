@@ -6,6 +6,8 @@
 //! its old definitions until the caller explicitly re-execs the module or
 //! restarts the daemon.
 
+pub mod inventory;
+
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -1014,12 +1016,24 @@ fn read_manifest(path: &Path) -> Result<ModSpec, String> {
 }
 
 fn read_source_metadata(path: &Path) -> Result<(String, Option<String>), String> {
-    let text = fs::read_to_string(path).map_err(|error| {
+    use std::io::Read;
+    let read_error = |error| {
         format!(
             "cannot read mod source metadata {}: {error}",
             path.display()
         )
-    })?;
+    };
+    let metadata = fs::metadata(path).map_err(read_error)?;
+    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("mod source metadata must be a regular file no larger than 64 KiB".into());
+    }
+    let mut text = String::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
+        .map_err(read_error)?;
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("mod source metadata exceeds 64 KiB".into());
+    }
     let mut repository = None;
     let mut reference = None;
     for line in text.lines() {

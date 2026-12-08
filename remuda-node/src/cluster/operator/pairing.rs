@@ -99,14 +99,7 @@ impl PairedInvitation {
     }
 }
 
-/// Persisted routing metadata contains no client private key.
-pub struct PairedProfile {
-    pub address: SocketAddr,
-    pub issuer: String,
-    pub issuer_key: [u8; 32],
-    pub standby: Option<OperatorGateway>,
-    pub standby_fingerprint: Option<String>,
-}
+pub use remuda_client::pairing::PairedProfile;
 
 #[derive(Clone)]
 pub struct PairedConnection(Arc<Connection>);
@@ -205,9 +198,7 @@ impl PairedConnection {
     /// Create one opaque ID per logical Inbox submission. Reuse it after an
     /// uncertain outcome and keep the original request fields.
     pub fn new_inbox_request_id() -> io::Result<String> {
-        let mut bytes = [0_u8; 16];
-        getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
-        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+        remuda_client::inbox::new_request_id()
     }
 
     /// Access the mailbox through an admitted gateway. Reuse the request ID when retrying a write.

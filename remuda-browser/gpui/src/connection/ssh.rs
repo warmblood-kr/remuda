@@ -2,7 +2,7 @@
 
 use crate::terminal::view::Screen;
 use crate::workspace::session::{session_rows, Selection, Session, SESSION_VIEW_WIDTH};
-use remuda::{remote_front::WorkspacePeerSessionOp, session::preview::CaptureFailure};
+use remuda_client::{preview::CaptureFailure, ssh_wire::WorkspacePeerSessionOp};
 use remuda_core::protocol::{Request, Response};
 use std::{
     io,
@@ -10,8 +10,8 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 
-pub(crate) use remuda::connection::ssh::{BootstrapFailure, AUTHENTICATED_SSH_OPTIONS};
-use remuda::connection::ssh::{SshInput, SshWorkspace as Workspace};
+pub(crate) use remuda_client::ssh::{BootstrapFailure, AUTHENTICATED_SSH_OPTIONS};
+use remuda_client::ssh::{SshInput, SshWorkspace as Workspace};
 
 #[derive(Clone)]
 pub(crate) struct SshWorkspace(Workspace);
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated OpenSSH fixture with a pinned host key and one running session"]
     fn isolated_ssh_workspace_reads_previews_and_sends_instance_bound_input() {
-        use remuda::session::input::{InputResult, StrictInput};
+        use remuda_client::input::{InputResult, StrictInput};
         let destination = std::env::var("REMUDA_SSH_WORKSPACE_FIXTURE").unwrap();
         let workspace = SshWorkspace::connect(&destination).unwrap();
         let rows = workspace.sessions().unwrap();

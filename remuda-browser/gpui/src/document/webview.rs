@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, AppContext, Entity, Window};
 #[cfg(target_os = "ios")]
 mod ios;
 use gpui_webview::WebView;
-use remuda::document::web::{Navigation, Origin, Page};
+use crate::document::web::{Navigation, Origin, Page};
 use std::{
     borrow::Cow,
     sync::{
@@ -360,7 +360,7 @@ mod tests {
         )
         .unwrap();
         let mut url = origin.url().clone();
-        let page = remuda::document::web::prepare("index.html", b"<html>").unwrap();
+        let page = crate::document::web::prepare("index.html", b"<html>").unwrap();
         let read: ReadAsset = Arc::new(|uri| {
             assert_eq!(uri, "remuda://cluster/reports/한 글/app.js");
             Some(b"console.log('ready')".to_vec())

@@ -7,7 +7,7 @@ use scraper::{Html, Node};
 pub const MAX_HTML_BYTES: usize = 128 * 1024;
 const MAX_NODES: usize = 20_000;
 const MAX_LINKS: usize = 128;
-pub(crate) const MAX_IMAGES: usize = 64;
+pub const MAX_IMAGES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {

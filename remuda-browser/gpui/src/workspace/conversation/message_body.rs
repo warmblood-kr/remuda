@@ -5,7 +5,7 @@ use gpui::{
     SharedString, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_kit::base::{SelectableText, TextView, TextViewStyle};
-use remuda::document::web::{conversation_html, MarkdownHtml};
+use crate::document::web::{conversation_html, MarkdownHtml};
 use remuda::terminal::links::Target;
 use std::{
     collections::{hash_map::DefaultHasher, HashMap},

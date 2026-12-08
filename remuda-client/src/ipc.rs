@@ -21,12 +21,11 @@ pub use interprocess::TryClone;
 
 #[cfg(unix)]
 // Usable sun_path bytes (excluding NUL); mirrors `ipc::name`'s limits.
-pub(crate) const UNIX_SOCKET_PATH_LIMIT: usize =
-    if cfg!(any(target_os = "linux", target_os = "android")) {
-        107
-    } else {
-        103
-    };
+pub const UNIX_SOCKET_PATH_LIMIT: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    107
+} else {
+    103
+};
 
 /// Where a node's socket lives. Prefer `$XDG_RUNTIME_DIR`; Android falls back
 /// to its process temp directory, while other Unix systems keep their old path.
@@ -115,48 +114,7 @@ fn fingerprint(text: &std::ffi::OsStr) -> u64 {
     hash
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum WakeHandle {
-    #[cfg(unix)]
-    Unix(std::os::fd::RawFd),
-    #[cfg(windows)]
-    Windows(usize),
-}
-
-/// Keep the stream alive for as long as the returned handle may be used.
-pub(crate) fn wake_handle(stream: &Stream) -> WakeHandle {
-    #[cfg(unix)]
-    {
-        use std::os::fd::{AsFd, AsRawFd};
-        let Stream::UdSocket(socket) = stream;
-        WakeHandle::Unix(socket.as_fd().as_raw_fd())
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::{AsHandle, AsRawHandle};
-        let Stream::NamedPipe(pipe) = stream;
-        WakeHandle::Windows(pipe.as_handle().as_raw_handle() as usize)
-    }
-}
-
-pub(crate) fn wake_captured(handle: WakeHandle) {
-    #[cfg(unix)]
-    {
-        let WakeHandle::Unix(fd) = handle;
-        let _ = nix::sys::socket::shutdown(fd, nix::sys::socket::Shutdown::Both);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::RawHandle;
-        let WakeHandle::Windows(handle) = handle;
-        use windows_sys::Win32::System::IO::CancelIoEx;
-        unsafe {
-            CancelIoEx(handle as RawHandle, std::ptr::null());
-        }
-    }
-}
-
-pub(crate) fn name(path: &Path) -> io::Result<Name<'_>> {
+pub fn name(path: &Path) -> io::Result<Name<'_>> {
     #[cfg(unix)]
     {
         // sun_path has room for a trailing NUL, so these are usable bytes.
@@ -203,6 +161,22 @@ pub fn may_start_daemon(_path: &Path, error: &io::Error) -> bool {
         #[cfg(unix)]
         io::ErrorKind::ConnectionRefused => _path.exists(),
         _ => false,
+    }
+}
+
+/// Resolve an existing daemon without starting, restarting, or modifying it.
+pub fn require_existing(server: &str, path: &Path) -> Result<(), String> {
+    match connect(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error.to_string()),
+        Err(error) if may_start_daemon(path, &error) => Err(format!(
+            "no daemon running for {server:?} (socket {}); run `remuda -s {server} daemon start` or use `remuda browser HOST`",
+            path.display(),
+        )),
+        Err(error) => Err(format!(
+            "cannot connect to remuda daemon at {}: {error}; refusing to start a second daemon",
+            path.display(),
+        )),
     }
 }
 

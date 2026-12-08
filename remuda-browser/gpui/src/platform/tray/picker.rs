@@ -3,7 +3,7 @@ use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
 };
-use remuda::cluster::operator::browser::valid_ssh_destination;
+use remuda_client::ssh::valid_ssh_destination;
 use std::{path::Path, process::Command};
 
 pub(super) fn open() {

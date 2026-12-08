@@ -7287,10 +7287,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "png 0.18.1",
+ "pulldown-cmark",
  "qrcodegen",
  "raw-window-handle",
+ "remuda-client",
  "remuda-core",
  "remuda-node",
+ "scraper",
  "security-framework",
  "serde",
  "serde_json",
@@ -7302,6 +7305,24 @@ dependencies = [
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "remuda-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "interprocess",
+ "nix 0.28.0",
+ "percent-encoding",
+ "remuda-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-width 0.2.2",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7332,6 +7353,7 @@ dependencies = [
  "portable-pty",
  "pulldown-cmark",
  "regex",
+ "remuda-client",
  "remuda-core",
  "rusqlite",
  "rustls",

@@ -26,7 +26,7 @@ impl DriveLink {
     }
 }
 
-pub(crate) fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
+pub fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut path = String::new();
     for segment in segments {
         let segment = percent_decode_str(segment).decode_utf8().ok()?;
@@ -124,20 +124,4 @@ mod tests {
         };
         assert_eq!(url.fragment(), Some("keyboard"));
     }
-}
-
-#[cfg(test)]
-#[test]
-fn osc_targets_follow_their_cells_through_overwrite_and_scrollback() {
-    let uri = "remuda:///guide.md";
-    let mut parser = vt100::Parser::new(2, 10, 3);
-    parser.process(format!("\x1b]8;;{uri}\x1b\\AB\x1b]8;;\x1b\\C").as_bytes());
-    assert_eq!(parser.screen().cell(0, 0).unwrap().hyperlink(), Some(uri));
-    assert_eq!(parser.screen().cell(0, 2).unwrap().hyperlink(), None);
-    parser.process(b"\rX\r\n\r\n");
-    parser.screen_mut().set_scrollback(1);
-    let overwritten = parser.screen().cell(0, 0).unwrap();
-    assert_eq!(overwritten.contents(), "X");
-    assert_eq!(overwritten.hyperlink(), None);
-    assert_eq!(parser.screen().cell(0, 1).unwrap().hyperlink(), Some(uri));
 }

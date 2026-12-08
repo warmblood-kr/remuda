@@ -452,26 +452,7 @@ pub fn read_workspace_open_document(
     read_workspace_document_using(uri, OPEN_DOCUMENT_MAX_BYTES, request)
 }
 
-pub(crate) fn read_workspace_document_using(
-    uri: &str,
-    max_bytes: u64,
-    mut request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
-) -> Result<Vec<u8>, DriveReadError> {
-    use remuda_core::protocol::WorkspaceDocumentOp;
-    drive::read_file_using_limit(uri, max_bytes, |op| match op {
-        Operation::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => request(WorkspaceDocumentOp::ReadChunk {
-            uri: uri.clone(),
-            offset: *offset,
-            revision: revision.clone(),
-        })
-        .map_err(|_| ClientError::Unreachable),
-        _ => Err(ClientError::BadResponse),
-    })
-}
+use remuda_client::document::wire::read_workspace as read_workspace_document_using;
 
 pub(crate) fn workspace_document_read(uri: &str, offset: u64, revision: Option<&str>) -> Reply {
     read_reply(drive::read_local_chunk(uri, offset, revision).map(Reply::Chunk))
@@ -769,37 +750,7 @@ impl Client {
     }
 }
 
-/// Arguments shared by Browser's native and terminal SSH clients.
-pub fn ssh_arguments(destination: &str) -> [&str; 8] {
-    [
-        "-a",
-        "-x",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-t",
-        "--",
-        destination,
-        "remuda",
-    ]
-}
-
-pub fn valid_ssh_destination(destination: &str) -> bool {
-    fn name(value: &str) -> bool {
-        value
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    }
-    let host = match destination.split_once('@') {
-        Some((user, host)) if name(user) => host,
-        Some(_) => return false,
-        None => destination,
-    };
-    name(host) || host.parse::<std::net::Ipv6Addr>().is_ok()
-}
+pub use remuda_client::ssh::{ssh_arguments, valid_ssh_destination};
 
 #[cfg(test)]
 mod drive_role_tests {

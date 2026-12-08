@@ -779,18 +779,7 @@ pub fn pair_client(
     send_join(invitation, initiator_private, timestamp_seconds, None, true)
 }
 
-/// Gateway route acknowledged by a standby and returned by the pinned issuer.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct OperatorGateway {
-    pub address: SocketAddr,
-    pub public_key: [u8; 32],
-    pub expires_at: u64,
-    #[serde(default)]
-    pub terminal_input: bool,
-    #[serde(default)]
-    pub documents: bool,
-}
+pub use remuda_client::pairing::OperatorGateway;
 
 pub(in crate::cluster) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";
 

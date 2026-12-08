@@ -142,6 +142,88 @@ cat "$REMUDA_TEST_BROWSER_FIXTURE/$file"
         scratch.assert_untouched();
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn independent_tui_install_preserves_active_and_gui_selection() {
+        use sha2::{Digest, Sha256};
+
+        let scratch = Scratch::new("standalone-tui");
+        scratch.install_cli();
+        let curl = scratch.0.join("curl");
+        std::fs::write(&curl, r#"#!/bin/sh
+for url do :; done
+case "$url" in
+    https://warmblood-kr.github.io/remuda/tui-latest.json) file=index ;;
+    https://github.com/warmblood-kr/remuda/releases/download/browser-tui-*-nightly.*/remuda-tui-aarch64-apple-darwin) file=asset ;;
+    *) exit 2 ;;
+esac
+cat "$REMUDA_TEST_TUI_FIXTURE/$file"
+"#).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let gui = scratch.0.join("remuda-gui");
+        std::fs::write(&gui, "#!/bin/sh\nprintf 'gui-kept\\n'\n").unwrap();
+        std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let publish = |version: &str, corrupt: bool| {
+            let bytes = format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n");
+            let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+            let index = serde_json::json!({
+                "schema": 1,
+                "nightly": {
+                    "aarch64-apple-darwin": {
+                        "version": version,
+                        "build": format!("{version}+fixture"),
+                        "sha256": digest,
+                    }
+                }
+            });
+            std::fs::write(scratch.0.join("index"), index.to_string()).unwrap();
+            std::fs::write(
+                scratch.0.join("asset"),
+                if corrupt { "bad" } else { &bytes },
+            )
+            .unwrap();
+        };
+        let command = |args: &[&str]| {
+            scratch
+                .command()
+                .env("PATH", format!("{}:/usr/bin:/bin", scratch.0.display()))
+                .env("REMUDA_TEST_TUI_FIXTURE", &scratch.0)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let run = |args: &[&str]| {
+            let output = command(args);
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let store = scratch.0.join("data/remuda/apps/tui");
+        let selected = || {
+            let state = std::fs::read(store.join("tui-selection.json")).unwrap();
+            let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+            state["active"]["version"].as_str().unwrap().to_owned()
+        };
+
+        let a = "0.1.0-nightly.1.a";
+        let b = "0.1.0-nightly.2.b";
+        publish(a, false);
+        run(&["app", "tui", "install", "--channel", "nightly"]);
+        assert_eq!(selected(), a);
+        publish(b, false);
+        run(&["app", "tui", "upgrade"]);
+        assert_eq!(selected(), b);
+        publish("0.1.0-nightly.3.c", true);
+        let failed = command(&["app", "tui", "upgrade"]);
+        assert!(!failed.status.success(), "{failed:?}");
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("checksum"));
+        assert_eq!(selected(), b);
+        run(&["app", "tui", "rollback"]);
+        assert_eq!(selected(), a);
+        assert_eq!(run(&["gui"]), "gui-kept\n");
+        assert!(!scratch.0.join("runtime").exists());
+    }
+
     #[test]
     fn browser_launches_local_discovery_or_explicit_ssh_without_starting_a_daemon() {
         let scratch = Scratch::new("browser-entry");

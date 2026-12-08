@@ -1,11 +1,12 @@
 use crate::cluster::operator::browser::{
-    read_cluster_session_file_limit, read_session_file_using_limit, read_workspace_document_using,
+    read_cluster_session_file_limit, read_session_file_using_limit,
 };
 use crate::document::delivery::wire::{self, Reply};
 use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, Receipt};
 use crate::drive::chunk::DriveReadError;
 use crate::drive::listing::DriveListing;
 use crossterm::event::KeyCode;
+use remuda_client::document::wire::read_workspace;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -195,7 +196,7 @@ impl TerminalConnection {
     pub(crate) fn read_drive(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
         match self {
             Self::Daemon(_) => crate::cluster::operator::browser::read_local_drive(uri),
-            Self::Ssh { .. } => read_workspace_document_using(uri, MAX_TEXT_BYTES, |operation| {
+            Self::Ssh { .. } => read_workspace(uri, MAX_TEXT_BYTES, |operation| {
                 self.workspace(None, operation)
             }),
         }
@@ -321,7 +322,7 @@ impl DocumentSource for TerminalDocuments {
         let bytes = if request.uri.starts_with("file://") {
             self.read_file(&request)
         } else {
-            read_workspace_document_using(&request.uri, MAX_TEXT_BYTES, |operation| {
+            read_workspace(&request.uri, MAX_TEXT_BYTES, |operation| {
                 self.workspace(operation)
             })
         }

@@ -53,11 +53,15 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
+#[path = "remuda/component_inventory.rs"]
+mod component_inventory;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
 #[path = "remuda/private_dir.rs"]
 mod private_dir;
+#[path = "remuda/workspace_tui.rs"]
+mod workspace_tui;
 
 fn main() -> ExitCode {
     // A reload candidate that re-executed itself to look like the daemon.
@@ -170,6 +174,16 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         }
         return app_command(&argv[1..]);
     }
+    if matches!(argv.as_slice(), ["mod"] | ["mod", "-h" | "--help" | "help"]) {
+        if stdin_enabled {
+            return fail("--stdin is not supported for remuda mod inventory");
+        }
+        if argv.len() == 1 {
+            return component_inventory::mods();
+        }
+        println!("Usage: remuda mod [install|list|info|test|update|remove]\nWithout arguments, show known and installed mods with their versions.");
+        return ExitCode::SUCCESS;
+    }
     if argv.first() == Some(&"browser") {
         return browser::run(&argv[1..], server, stdin_enabled);
     }
@@ -220,40 +234,56 @@ fn run_cli(args: Vec<String>) -> ExitCode {
 }
 
 fn app_command(args: &[&str]) -> ExitCode {
-    const USAGE: &str = "Usage: remuda app browser install|upgrade [--channel stable|nightly]\n       remuda app browser rollback";
+    if args.is_empty() {
+        return component_inventory::apps();
+    }
+    const USAGE: &str = "Usage: remuda app\n       remuda app <browser|tui> install|upgrade [--channel stable|nightly]\n       remuda app <browser|tui> rollback";
     if matches!(
         args,
-        [] | ["-h" | "--help" | "help"] | ["browser"] | ["browser", "-h" | "--help" | "help"]
+        ["-h" | "--help" | "help"]
+            | ["browser" | "tui"]
+            | ["browser" | "tui", "-h" | "--help" | "help"]
     ) {
-        println!("{USAGE}\nManage the native Browser independently of the daemon and its mods.");
+        println!("{USAGE}\nManage the native Browser GUI and TUI independently of the daemon and its mods.");
         return ExitCode::SUCCESS;
     }
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let cli = match std::env::current_exe() {
-            Ok(path) => path,
-            Err(error) => return fail(format!("cannot locate the Remuda CLI: {error}")),
-        };
-        let result = match args {
-            ["browser", "install" | "upgrade"] => dist::browser::install(&cli, None),
-            ["browser", "install" | "upgrade", "--channel", channel]
-                if dist::is_channel(channel) =>
-            {
-                dist::browser::install(&cli, Some(channel))
-            }
-            ["browser", "rollback"] => dist::browser::rollback(&cli),
-            _ => return fail(USAGE),
-        };
-        match result {
-            Ok(message) => {
-                println!("{message}");
-                ExitCode::SUCCESS
-            }
-            Err(error) => fail(error),
+    let (app, install, channel) = match args {
+        [app, "install" | "upgrade"] => (*app, true, None),
+        [app, "install" | "upgrade", "--channel", channel] if dist::is_channel(channel) => {
+            (*app, true, Some(*channel))
         }
+        [app, "rollback"] => (*app, false, None),
+        _ => return fail(USAGE),
+    };
+    let result = match app {
+        "tui" if install => dist::browser::tui::install(channel),
+        "tui" => dist::browser::tui::rollback(),
+        "browser" => browser_app(install, channel),
+        _ => return fail(USAGE),
+    };
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    fail("The native Remuda Browser is supported on macOS and Windows")
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn browser_app(install: bool, channel: Option<&str>) -> Result<String, String> {
+    let cli = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the Remuda CLI: {error}"))?;
+    if install {
+        dist::browser::install(&cli, channel)
+    } else {
+        dist::browser::rollback(&cli)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn browser_app(_: bool, _: Option<&str>) -> Result<String, String> {
+    Err("The native Remuda Browser is supported on macOS and Windows".into())
 }
 
 fn gui_command(server: &str, args: &[&str]) -> ExitCode {
@@ -414,7 +444,7 @@ fn dispatch_cli_command(
     match command {
         "" if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
             with_existing_daemon(server, path, |path| {
-                run_default_browser(server, path, skew.clone())
+                workspace_tui::open_local(server, path, skew.clone())
             })
         }
         "" | "-h" | "--help" => help_command(),
@@ -1144,7 +1174,8 @@ remuda — terminal orchestration for coding agents
 
   remuda                         open the session screen
   remuda gui                     open the native node GUI
-  remuda app browser install|upgrade|rollback  manage the native Browser app
+  remuda app                     show Browser app inventory
+  remuda app <browser|tui> install|upgrade|rollback  manage a Browser client
   remuda run [-n NAME] COMMAND   start and enter a session
   remuda attach NAME             enter a session; Ctrl-\\ detaches (exit 2 if attached elsewhere)
                                  Ctrl-] toggles mouse; wheel scrolls history
@@ -1157,6 +1188,7 @@ remuda — terminal orchestration for coding agents
   remuda reload [--check]        move the daemon onto this build; host-backed sessions keep running
   remuda stop [-f|--force]          stop the daemon and end its sessions
 
+  remuda mod                     show known and installed mods with versions
   remuda mod install OWNER/REPO  install a mod from GitHub
   remuda mod list | info NAME    inspect installed mods
   remuda mod update NAME|--all   update a mod
@@ -1846,8 +1878,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             }
         }
         ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
-            let node = remote_node_label(remuda::platform::hostname::hostname);
-            cluster_remote(server, path, &node, target.as_deref())
+            workspace_tui::open_cluster(server, path, target.as_deref())
         }),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
@@ -3301,147 +3332,6 @@ fn safe_fingerprint_field(value: &str, token: &str) -> String {
     } else {
         "the supplied fingerprint".into()
     }
-}
-
-fn run_default_browser(server: &str, path: &Path, mut notice: Option<String>) -> ExitCode {
-    loop {
-        let clustered = match remuda::cluster::membership::nodes::snapshot() {
-            Ok(snapshot) => snapshot.is_some(),
-            Err(error) => {
-                if notice.is_none() {
-                    notice = Some(format!("cluster unavailable: {error}"));
-                }
-                false
-            }
-        };
-        match remuda::tui::run_local_browser(path, server, notice.take(), clustered) {
-            Ok(false) => return ExitCode::SUCCESS,
-            Ok(true) => {
-                let node = remote_node_label(remuda::platform::hostname::hostname);
-                let result = cluster_remote(server, path, &node, None);
-                if result != ExitCode::SUCCESS {
-                    return result;
-                }
-            }
-            Err(error) => return fail(format!("tui: {error}")),
-        }
-    }
-}
-
-fn cluster_remote(server: &str, path: &Path, node: &str, target: Option<&str>) -> ExitCode {
-    let snapshot = match remuda::cluster::membership::nodes::snapshot() {
-        Ok(snapshot) => snapshot,
-        Err(error) => return fail(format!("cluster remote: {error}")),
-    };
-    // Canonicalize user text once, before any UI, peer choice or action.
-    let canonical = match (target, snapshot.as_ref()) {
-        (Some(target), Some(snapshot)) => {
-            match remuda::cluster::membership::addressing::canonicalize_remote_target(
-                target, snapshot, node,
-            ) {
-                Ok(address) => Some(address),
-                Err(error) => return fail(format!("cluster remote: {error}")),
-            }
-        }
-        _ => None,
-    };
-    if let Some(address) = canonical.as_ref().filter(|address| address.peer) {
-        // Transport policy before the tree waits: admitted, endpoint, pinned key.
-        if let Err(error) =
-            remuda::cluster::membership::addressing::resolve_target(&address.node_fp, None)
-        {
-            let missing_endpoint = error.kind() == std::io::ErrorKind::InvalidInput
-                && snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot
-                        .entries()
-                        .iter()
-                        .find(|entry| entry.node_fp == address.node_fp)
-                        .is_some_and(|entry| entry.endpoint.is_none())
-                });
-            if missing_endpoint {
-                return fail(format!(
-                    "cluster remote: node {} has no registry endpoint; run `remuda cluster advertise` on that node",
-                    address.node_fp
-                ));
-            }
-            return fail(format!("cluster remote: {error}"));
-        }
-    }
-    if let Some(target) = canonical
-        .as_ref()
-        .filter(|address| address.session.is_none())
-    {
-        return cluster_remote_node_screen(server, path, target);
-    }
-    let target = canonical
-        .as_ref()
-        .map_or_else(|| target.map(str::to_owned), |address| Some(address.text()));
-    match snapshot {
-        Some(snapshot) => {
-            let poller = match remuda::workspace::catalog::remote::RemotePoller::from_registry(
-                &snapshot.registry,
-                &snapshot.identity.node_fp,
-            ) {
-                Ok(poller) => poller,
-                Err(error) => return fail(format!("cluster remote: {error}")),
-            };
-            if let Err(error) = poller.start() {
-                return fail(format!("cluster remote: {error}"));
-            }
-            let source = poller.source();
-            let selection = poller.selection();
-            with_existing_daemon(server, path, |path| {
-                match remuda::cluster_tui::run_with_remote_selection(
-                    path,
-                    node,
-                    target.as_deref(),
-                    source.as_ref(),
-                    &selection,
-                ) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => fail(format!("cluster remote: {error}")),
-                }
-            })
-        }
-        None => with_existing_daemon(server, path, |path| {
-            match remuda::cluster_tui::run(path, node, target.as_deref()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => fail(format!("cluster remote: {error}")),
-            }
-        }),
-    }
-}
-
-/// `cluster remote NODE` shows NODE's session screen, as plain `remuda` does
-/// there. Only whole-node targets reach this path.
-fn cluster_remote_node_screen(
-    server: &str,
-    path: &Path,
-    target: &remuda::cluster::membership::addressing::RemoteTargetAddress,
-) -> ExitCode {
-    if !target.peer {
-        return with_existing_daemon(server, path, |path| {
-            match remuda::tui::run(path, server, None) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => fail(format!("cluster remote: {error}")),
-            }
-        });
-    }
-    let port = match remuda::session::port::RemotePort::system(&target.node_fp) {
-        Ok(port) => port,
-        Err(error) => return fail(format!("cluster remote: {}: {error}", target.node_fp)),
-    };
-    let label = format!("{} (remote)", target.node_fp);
-    with_existing_daemon(server, path, |path| {
-        match remuda::tui::run_port(path, &port, &label, None) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(format!("cluster remote: {error}")),
-        }
-    })
-}
-
-fn remote_node_label(os_hostname: impl FnOnce() -> std::io::Result<String>) -> String {
-    os_hostname().unwrap_or_else(|_| "local".into())
 }
 
 fn remote_control_label(enabled: bool) -> &'static str {
@@ -5673,7 +5563,7 @@ mod cluster_cli_tests {
 
     #[test]
     fn remote_node_label_uses_injected_os_hostname() {
-        let label = super::remote_node_label(|| Ok("from-os".into()));
+        let label = remuda::workspace::tui::entry::remote_node_label(|| Ok("from-os".into()));
         assert_eq!(label, "from-os");
     }
 
@@ -5691,8 +5581,9 @@ mod cluster_cli_tests {
 
     #[test]
     fn remote_node_label_falls_back_to_local_when_os_lookup_fails() {
-        let label =
-            super::remote_node_label(|| Err(std::io::Error::other("hostname lookup failed")));
+        let label = remuda::workspace::tui::entry::remote_node_label(|| {
+            Err(std::io::Error::other("hostname lookup failed"))
+        });
         assert_eq!(label, "local");
     }
 
@@ -7099,21 +6990,10 @@ fn with_extension_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCod
     }
 }
 
-/// Run a read-only command only against a daemon that already exists.
 fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode) -> ExitCode {
-    match remuda::connection::ipc::connect(path) {
-        Ok(_) => f(path),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-            fail(error)
-        }
-        Err(error) if remuda::connection::ipc::may_start_daemon(path, &error) => fail(format!(
-            "no daemon running for {server:?} (socket {}); run `remuda -s {server} daemon start` or use `remuda browser HOST`",
-            path.display(),
-        )),
-        Err(error) => fail(format!(
-            "cannot connect to remuda daemon at {}: {error}; refusing to start a second daemon",
-            path.display()
-        )),
+    match remuda_client::ipc::require_existing(server, path) {
+        Ok(()) => f(path),
+        Err(error) => fail(error),
     }
 }
 

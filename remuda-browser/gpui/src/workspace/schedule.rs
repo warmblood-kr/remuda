@@ -2,7 +2,6 @@ use super::conversation::inbox::Inbox;
 use super::{LocalGui, NodeTarget};
 use gpui::{prelude::*, Context, Entity, FocusHandle, Window};
 use gpui_kit::base::input::{InputState, TextareaState};
-use remuda::cluster::operator::pairing::PairedConnection;
 use remuda_core::{
     protocol::Response,
     workspace::{
@@ -263,7 +262,7 @@ impl LocalGui {
                 {
                     creation_id.clone()
                 }
-                _ => PairedConnection::new_inbox_request_id().map_err(|error| error.to_string())?,
+                _ => remuda_client::inbox::new_request_id().map_err(|error| error.to_string())?,
             };
             let operation = ScheduleOp::Create {
                 creation_id,

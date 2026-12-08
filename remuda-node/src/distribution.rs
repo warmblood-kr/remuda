@@ -3,16 +3,16 @@
 //! Nothing here opens a socket. `upgrade` re-runs the published install script,
 //! so install and upgrade are one tested code path and this binary carries no
 //! HTTP client. The update check is a *detached* `curl` that writes a cache file
-//! for a later run to read — so a notice can arrive one run late, and no command
-//! ever waits on the network. That is the trade: staleness instead of latency.
+//! for a later run to read, so a notice can arrive one run late. Component
+//! inventory and installation fetch their own metadata on demand.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(any(target_os = "macos", windows))]
 pub mod browser;
+pub(crate) mod download;
 
 /// CI injects the full version (including a nightly suffix); a local `cargo
 /// build` falls back to the manifest.

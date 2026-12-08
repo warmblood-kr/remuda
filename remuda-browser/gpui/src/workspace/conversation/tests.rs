@@ -1161,7 +1161,7 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
 #[ignore = "requires an isolated default daemon running the Butler mailbox fixture"]
 fn real_butler_conversation_sends_reads_and_replies(cx: &mut TestAppContext) {
     assert!(std::env::var_os("REMUDA_GUI_INBOX_ACCEPTANCE").is_some());
-    let socket = remuda::daemon::socket_path("default");
+    let socket = remuda_client::ipc::socket_path("default");
     let request = |request| {
         remuda::connection::local::request_with_timeout(&socket, &request, Duration::from_secs(2))
             .unwrap()

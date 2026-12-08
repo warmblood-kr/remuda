@@ -1,14 +1,13 @@
 //! A single authenticated SSH connection to the remote workspace helper.
 
 use crate::{
-    cluster::operator::browser::valid_ssh_destination,
-    cluster::transport::peer_link::PeerLink,
-    connection::gateway::{
+    input::InputTransport,
+    peer::PeerLink,
+    ssh_wire::{
         WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
         MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
         WORKSPACE_IDENTITY_REQUEST, WORKSPACE_KEYMAP_REQUEST,
     },
-    session::input::InputTransport,
 };
 use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
 use std::{
@@ -38,7 +37,7 @@ impl std::fmt::Display for QueueRefusal {
 
 impl std::error::Error for QueueRefusal {}
 
-pub(crate) fn is_queue_refusal(error: &io::Error) -> bool {
+pub fn is_queue_refusal(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(|source| source.is::<QueueRefusal>())
@@ -253,25 +252,12 @@ impl SshWorkspace {
         Ok(())
     }
 
-    pub(crate) fn keymap(&self) -> Result<crate::terminal::keybindings::Snapshot, String> {
-        crate::terminal::keybindings::wait_for_snapshot(Duration::from_secs(3), |remaining| {
-            match self
-                .dispatch_frame_with_timeout(WORKSPACE_KEYMAP_REQUEST.to_vec(), None, remaining)
-                .map_err(|error| error.to_string())?
-            {
-                Response::Value(json) => crate::terminal::keybindings::Snapshot::from_json(&json),
-                // Older structured helpers can still use the same bundled TUI defaults.
-                Response::Error(reason) if reason == "invalid workspace request" => {
-                    crate::terminal::keybindings::bundled_snapshot("")
-                }
-                Response::Error(reason) => Err(reason),
-                _ => Err("unexpected SSH keymap reply".into()),
-            }
-        })
+    pub fn request_keymap(&self, timeout: Duration) -> io::Result<Response> {
+        self.dispatch_frame_with_timeout(WORKSPACE_KEYMAP_REQUEST.to_vec(), None, timeout)
     }
 
     /// End an owned client session even if its polling workers have clones.
-    pub(crate) fn disconnect(&self) {
+    pub fn disconnect(&self) {
         stop_child(&self.connection.child);
     }
 
@@ -295,10 +281,7 @@ impl SshWorkspace {
         self.peers_with_timeout(WORKSPACE_TIMEOUT)
     }
 
-    pub(crate) fn peers_with_timeout(
-        &self,
-        timeout: Duration,
-    ) -> Result<Vec<WorkspacePeerInfo>, String> {
+    pub fn peers_with_timeout(&self, timeout: Duration) -> Result<Vec<WorkspacePeerInfo>, String> {
         let request = WorkspacePeerRequest::WorkspacePeer(WorkspacePeerOp::Directory);
         let frame = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
         match self.dispatch_frame_with_timeout(frame, None, timeout) {
@@ -455,7 +438,7 @@ impl PeerLink for SshWorkspace {
 
 /// An SSH write missing its definitive reply must never be replayed by an
 /// input queue. Busy and rate-limit responses prove the write did not start.
-pub(crate) fn ssh_input_reply(request: &Request, result: io::Result<Response>) -> Response {
+pub fn ssh_input_reply(request: &Request, result: io::Result<Response>) -> Response {
     match result {
         Ok(response) if response.input_receipt().is_some() => response,
         // These exact front refusals preceded any dispatch. Use the existing
@@ -473,7 +456,7 @@ pub(crate) fn ssh_input_reply(request: &Request, result: io::Result<Response>) -
     }
 }
 
-pub(crate) fn ssh_close_reply(result: io::Result<Response>) -> Response {
+pub fn ssh_close_reply(result: io::Result<Response>) -> Response {
     match result {
         Ok(reply) => reply,
         Err(error) if is_queue_refusal(&error) => Response::Busy,
@@ -483,7 +466,7 @@ pub(crate) fn ssh_close_reply(result: io::Result<Response>) -> Response {
 
 /// Both SSH terminal paths preserve the batch identity but use the guarded
 /// remote line variant expected by the helper.
-pub(crate) fn guarded_ssh_line(request: &Request) -> Option<Request> {
+pub fn guarded_ssh_line(request: &Request) -> Option<Request> {
     let Request::InputLine {
         name,
         instance_id,
@@ -745,6 +728,38 @@ fn exchange(
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid SSH workspace reply"))
 }
 
+/// Arguments shared by Browser's native and terminal SSH clients.
+pub fn ssh_arguments(destination: &str) -> [&str; 8] {
+    [
+        "-a",
+        "-x",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-t",
+        "--",
+        destination,
+        "remuda",
+    ]
+}
+
+pub fn valid_ssh_destination(destination: &str) -> bool {
+    fn name(value: &str) -> bool {
+        value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    }
+    let host = match destination.split_once('@') {
+        Some((user, host)) if name(user) => host,
+        Some(_) => return false,
+        None => destination,
+    };
+    name(host) || host.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -794,7 +809,10 @@ mod tests {
         let v1 = SshWorkspace::connect_command("fixture", v1_ssh).unwrap();
         assert!(!v1.node_operations);
         assert!(!v1.peer_control);
-        assert!(v1.keymap().unwrap().ready);
+        assert_eq!(
+            v1.request_keymap(Duration::from_secs(1)).unwrap(),
+            Response::error("invalid workspace request"),
+        );
     }
 
     #[cfg(unix)]

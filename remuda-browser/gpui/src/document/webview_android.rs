@@ -1,7 +1,7 @@
 //! Android WebView as a native surface inside the shared document pane.
 
 use gpui::{canvas, prelude::*, AnyElement, App, Window};
-use remuda::document::web::{Navigation, Origin, Page};
+use crate::document::web::{Navigation, Origin, Page};
 use std::{
     cell::Cell,
     rc::Rc,

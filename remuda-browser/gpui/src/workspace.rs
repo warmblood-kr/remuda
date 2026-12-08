@@ -202,8 +202,8 @@ impl LocalGui {
             Box::new(SplitCatalog(WorkerCatalog)),
             Some(Arc::new(NativeNodeOperations)),
         );
-        gui.configure_operator_inbox(conversation::inbox::NativeInbox::new(
-            &remuda::daemon::socket_path("default"),
+        gui.configure_operator_inbox(remuda::workspace::inbox::NativeInbox::new(
+            &remuda_client::ipc::socket_path("default"),
         ));
         gui
     }
@@ -1334,7 +1334,7 @@ pub(super) fn run() {
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
-            Some(host) if remuda::cluster::operator::browser::valid_ssh_destination(&host) => {
+            Some(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
                 Some(host)
             }
             _ => {
@@ -3478,7 +3478,7 @@ printf '\001'"#,
                 .replace_at(
                     vec![row("one")],
                     Instant::now(),
-                    SystemTime::now() - remuda::workspace::catalog::REMOTE_RETENTION,
+                    SystemTime::now() - remuda_client::catalog::REMOTE_RETENTION,
                 );
             assert_eq!(gui.selection_state(&selected), SelectedSession::Stale);
             assert_eq!(
@@ -3762,7 +3762,7 @@ printf '\001'"#,
             response: Option<Response>,
             sent: std::sync::mpsc::Sender<Request>,
         }
-        impl remuda::session::input::InputTransport for Reply {
+        impl remuda_client::input::InputTransport for Reply {
             fn send(&mut self, request: &Request) -> std::io::Result<Response> {
                 self.sent.send(request.clone()).unwrap();
                 Ok(self.response.take().expect("a composed line is sent once"))

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub const SCHEME: &str = "remuda://";
+pub const MAX_BLOB_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_COMPONENT_BYTES: usize = 255;
 pub const MAX_CLUSTER_NAME_BYTES: usize = 64;

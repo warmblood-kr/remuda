@@ -4,7 +4,9 @@ use crate::workspace::catalog::worker::discover_peers;
 use crate::workspace::session::Selection;
 use crate::workspace::worker::{self as provider, worker_deadline, STALE_HELPER, WORKER_ABI};
 use remuda::session::port::{RemotePort, SessionPort};
-use remuda::session::preview::{decode_capture, CaptureFailure, CaptureIdentity, PreviewOutput};
+use remuda::session::preview::{
+    capture_failure, decode_capture, CaptureFailure, CaptureIdentity, PreviewOutput,
+};
 use remuda_core::protocol::Request;
 use remuda_core::session::agent::Size;
 use std::borrow::Cow;
@@ -96,7 +98,7 @@ impl Source {
             Self::Paired(transport) => {
                 let reply = transport
                     .capture(scroll)
-                    .map_err(|error| CaptureFailure::from_io(&error))?;
+                    .map_err(|error| capture_failure(&error))?;
                 decode_capture(
                     Ok(reply),
                     Some(transport.instance_id()),
@@ -127,7 +129,7 @@ fn worker_preview(
     let size = resize
         .map(|size| format!("{}x{}", size.cols(), size.rows()))
         .unwrap_or_default();
-    let path = std::env::current_exe().map_err(|error| CaptureFailure::from_io(&error))?;
+    let path = std::env::current_exe().map_err(|error| capture_failure(&error))?;
     let bytes = crate::workspace::worker::output(
         &path,
         &[
@@ -152,7 +154,7 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => decode_capture(
             remuda::connection::local::request(
-                remuda::daemon::socket_path("default").as_path(),
+                remuda_client::ipc::socket_path("default").as_path(),
                 &Request::CaptureStyled {
                     name: s.name.clone(),
                     scrollback: scroll,
@@ -174,19 +176,19 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
         }),
         Some(fp) => {
             if !peer_is_unique(
-                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                &discover_peers().map_err(|error| capture_failure(&error))?,
                 fp,
             ) {
                 return Err(CaptureFailure::Unavailable);
             }
             match remuda::cluster::queries::resolve_call(fp, None)
-                .map_err(|error| CaptureFailure::from_io(&error))?
+                .map_err(|error| capture_failure(&error))?
             {
                 remuda::cluster::queries::ResolvedCall::Remote { fingerprint, .. }
                     if fingerprint == *fp => {}
                 _ => return Err(CaptureFailure::Unavailable),
             }
-            let port = RemotePort::system(fp).map_err(|error| CaptureFailure::from_io(&error))?;
+            let port = RemotePort::system(fp).map_err(|error| capture_failure(&error))?;
             let deadline = Instant::now() + Duration::from_secs(4);
             let text = loop {
                 match decode_capture(
@@ -207,7 +209,7 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
                 }
             };
             if !peer_is_unique(
-                &discover_peers().map_err(|error| CaptureFailure::from_io(&error))?,
+                &discover_peers().map_err(|error| capture_failure(&error))?,
                 fp,
             ) {
                 return Err(CaptureFailure::Unavailable);
@@ -274,7 +276,8 @@ fn worker(args: &[String], abi: Option<&str>) -> i32 {
 }
 
 fn resize(selection: &Selection, dimensions: &str) -> bool {
-    use remuda::session::input::{InputTransport, LocalInput, PeerInput};
+    use remuda::session::input::{LocalInput, PeerInput};
+    use remuda_client::input::InputTransport;
     use remuda_core::{
         protocol::{Request, Response},
         session::agent::Size,
@@ -293,7 +296,7 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
     };
     let response = match &selection.peer {
         Some(peer) => PeerInput::new(peer.clone()).and_then(|mut peer| peer.send(&request)),
-        None => LocalInput(remuda::daemon::socket_path("default")).send(&request),
+        None => LocalInput(remuda_client::ipc::socket_path("default")).send(&request),
     };
     matches!(response, Ok(Response::Ok))
 }

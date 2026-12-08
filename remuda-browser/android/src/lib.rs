@@ -10,8 +10,7 @@ use gpui_mobile::gpui::{point, px, size, Bounds, Pixels, Window};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::{jni_sig, jni_str, Env, EnvUnowned};
-use remuda::net::paired_workspace::PairedProfile;
-use remuda_browser::{MobileEvent, PairingCredentials};
+use remuda_browser::{MobileEvent, OperatorGateway, PairedProfile, PairingCredentials};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -183,7 +182,7 @@ impl AndroidCredentials {
             address: SocketAddr,
             issuer: String,
             issuer_key: [u8; 32],
-            standby: Option<remuda::cluster::membership::join::OperatorGateway>,
+            standby: Option<OperatorGateway>,
             standby_fingerprint: Option<String>,
         }
         let saved: StoredProfile = serde_json::from_str(&profile)?;

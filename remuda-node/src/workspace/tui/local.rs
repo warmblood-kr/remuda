@@ -3699,7 +3699,7 @@ impl NodeEndpoint<'_> {
     fn keymap(self) -> Result<crate::terminal::keybindings::Snapshot, String> {
         match self {
             Self::Daemon(path) => crate::terminal::keybindings::fetch(path, Duration::from_secs(3)),
-            Self::Ssh(workspace) => workspace.keymap(),
+            Self::Ssh(workspace) => crate::connection::ssh::keymap(workspace),
         }
     }
 
@@ -4178,8 +4178,12 @@ fn restart_daemon(path: &Path, server: &str) -> Result<(), String> {
             path.display()
         ));
     }
-    let exe =
-        std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
+    let exe = std::env::var_os(super::entry::CLI_ENV)
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(Ok)
+        .unwrap_or_else(std::env::current_exe)
+        .map_err(|error| format!("cannot find the Remuda CLI: {error}"))?;
     let exe = crate::daemon::executable::companion_or_legacy(exe)
         .map_err(|error| format!("cannot inspect installed daemon: {error}"))?;
     let mut command = std::process::Command::new(exe);

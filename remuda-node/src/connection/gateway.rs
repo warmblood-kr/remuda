@@ -8,16 +8,13 @@ use remuda_core::protocol::Request::{
 };
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::input::validate_batch;
-use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
-/// Maximum single JSON frame accepted by this front (512 KiB).
-pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 /// Maximum bytes accepted in one atomic input batch (64 KiB).
 pub const MAX_INPUT_BYTES: usize = remuda_core::session::input::MAX_INPUT_BYTES;
 /// Maximum bytes accepted in one remote Input batch (12 KiB).
-pub const MAX_REMOTE_INPUT_BATCH_BYTES: usize = 12 * 1024;
+pub use remuda_core::session::input::MAX_REMOTE_INPUT_BATCH_BYTES;
 /// Maximum simultaneous local front connections.
 pub const MAX_CONNECTIONS: usize = 8;
 /// Time allowed to submit a single request frame or complete an ordinary request.
@@ -151,102 +148,32 @@ pub(crate) fn forward_request_with_timeout(
     serde_json::to_vec(&response).map_err(|error| error.to_string())
 }
 
-/// Fixed remote command and greeting for an already authenticated SSH stream.
-pub const WORKSPACE_COMMAND: &str = "remuda _browser-workspace";
-pub const WORKSPACE_IDENTITY_REQUEST: &[u8] = b"\"BrowserSourceNode\"";
-pub(crate) const WORKSPACE_KEYMAP_REQUEST: &[u8] = b"\"BrowserKeymapSnapshot\"";
-pub const WORKSPACE_HELLO: &[u8] = b"remuda-browser-workspace-v1\n";
-pub const MAX_WORKSPACE_RESPONSE_BYTES: usize = 1024 * 1024;
+pub use remuda_client::ssh_wire::{
+    WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
+    MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
+    WORKSPACE_IDENTITY_REQUEST, WORKSPACE_KEYMAP_REQUEST,
+};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspacePeerInfo {
-    pub fingerprint: String,
-    pub label: String,
-    pub admitted: bool,
-}
-
-impl WorkspacePeerInfo {
-    pub fn from_snapshot(
-        snapshot: crate::cluster::membership::nodes::ClusterSnapshot,
-    ) -> Vec<Self> {
-        use crate::cluster;
-        use crate::cluster::membership::registry::NodeState;
-        snapshot
-            .registry
-            .authorized_nodes
-            .into_iter()
-            .filter(|node| !node.node_fp.is_empty() && node.node_fp != snapshot.identity.node_fp)
-            .map(|node| Self {
-                label: snapshot
-                    .aliases
-                    .get(&node.node_fp)
-                    .cloned()
-                    .unwrap_or_else(|| cluster::membership::addressing::node_label(&node.node_fp)),
-                fingerprint: node.node_fp,
-                admitted: node.state == NodeState::Admitted,
-            })
-            .collect()
-    }
-}
-
-/// The SSH stdio peer surface is separate from the daemon request set.
-#[derive(Serialize, Deserialize)]
-pub enum WorkspacePeerRequest {
-    WorkspacePeer(WorkspacePeerOp),
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum WorkspacePeerOp {
-    Directory,
-    ControlSupport,
-    NodeOperationsSupport,
-    Session {
-        peer: String,
-        operation: WorkspacePeerSessionOp,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum WorkspacePeerSessionOp {
-    NodeStatus,
-    ForceClose {
-        name: String,
-        instance_id: String,
-        confirm: bool,
-    },
-    Close {
-        name: String,
-        instance_id: String,
-        confirm: bool,
-    },
-    List,
-    MouseState {
-        name: String,
-        instance_id: String,
-    },
-    RenderedList {
-        width: u16,
-    },
-    Capture {
-        name: String,
-        instance_id: String,
-        scrollback: usize,
-    },
-    Input {
-        name: String,
-        instance_id: String,
-        client_id: String,
-        seq: u64,
-        bytes: Vec<u8>,
-        line: bool,
-    },
-    Resize {
-        name: String,
-        instance_id: String,
-        size: remuda_core::session::agent::Size,
-    },
+pub fn workspace_peers(
+    snapshot: crate::cluster::membership::nodes::ClusterSnapshot,
+) -> Vec<WorkspacePeerInfo> {
+    use crate::cluster;
+    use crate::cluster::membership::registry::NodeState;
+    snapshot
+        .registry
+        .authorized_nodes
+        .into_iter()
+        .filter(|node| !node.node_fp.is_empty() && node.node_fp != snapshot.identity.node_fp)
+        .map(|node| WorkspacePeerInfo {
+            label: snapshot
+                .aliases
+                .get(&node.node_fp)
+                .cloned()
+                .unwrap_or_else(|| cluster::membership::addressing::node_label(&node.node_fp)),
+            fingerprint: node.node_fp,
+            admitted: node.state == NodeState::Admitted,
+        })
+        .collect()
 }
 
 fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
@@ -254,7 +181,7 @@ fn workspace_peer(operation: WorkspacePeerOp) -> Result<Response, String> {
         WorkspacePeerOp::Directory => {
             let peers: Vec<_> = crate::cluster::membership::nodes::snapshot()
                 .map_err(|error| error.to_string())?
-                .map(WorkspacePeerInfo::from_snapshot)
+                .map(workspace_peers)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|peer| peer.admitted)

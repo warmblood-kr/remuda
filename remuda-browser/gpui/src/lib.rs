@@ -8,6 +8,8 @@ mod workspace;
 
 #[cfg(target_os = "android")]
 pub use document::webview::{AndroidDocument, AndroidDocumentHost, AndroidDocumentSurface};
+#[cfg(target_os = "android")]
+pub use remuda_client::pairing::{OperatorGateway, PairedProfile};
 
 /// Device-owned storage for saved cluster profiles and client credentials.
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -52,7 +54,7 @@ pub fn run_android(
 #[cfg(target_os = "android")]
 pub fn import_android_pairing(
     credentials: &dyn PairingCredentials,
-    profile: remuda::net::paired_workspace::PairedProfile,
+    profile: PairedProfile,
     key: &[u8],
 ) -> std::io::Result<()> {
     workspace::import_paired_profile(credentials, profile, key)
@@ -74,8 +76,9 @@ pub fn run() {
     #[cfg(any(target_os = "macos", windows))]
     if std::env::args().nth(1).as_deref() == Some("--browser-auto") {
         use remuda_core::protocol::{Request, Response};
-        let local = remuda::connection::local::request_with_timeout(
-            &remuda::daemon::socket_path("default"),
+        let local = remuda_client::local::request_with_timeout(
+            remuda::distribution::BUILD_VERSION,
+            &remuda_client::ipc::socket_path("default"),
             &Request::Version,
             std::time::Duration::from_secs(1),
         );

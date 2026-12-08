@@ -81,6 +81,7 @@ curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["
 zeroize = "=1.9.0"
 # Already in the graph through snow; used directly to seal credentials at rest (#746).
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+remuda-client = { path = "../remuda-client" }
 remuda-core = { path = "../remuda-core" }
 # Host OSC preprocessing is audited against these exact parser state rules.
 vt100 = { version = "=0.16.2", path = "../vendor/vt100" }

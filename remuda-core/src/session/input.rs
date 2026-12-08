@@ -1,5 +1,8 @@
 //! Idempotent, bounded byte batches for one session.
 
+/// Largest batch accepted by both the sequenced sender and cluster gateway.
+pub const MAX_REMOTE_INPUT_BATCH_BYTES: usize = 12 * 1024;
+
 use crate::session::agent::AgentError;
 use core::fmt;
 use core::time::Duration;

@@ -16,7 +16,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const MAX_BLOB_BYTES: u64 = 64 * 1024 * 1024;
+pub use remuda_core::drive::MAX_BLOB_BYTES;
 /// Live paths (files) the store holds. Tombstones do not count.
 pub const MAX_ENTRIES: usize = 10_000;
 /// Index entries, live and tombstone. Tombstones are never removed yet, so

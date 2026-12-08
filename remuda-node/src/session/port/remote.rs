@@ -633,7 +633,7 @@ mod tests {
         release.send(()).unwrap();
         let result = capture.join().unwrap();
         assert!(
-            matches!(result, Err(ref error) if crate::session::preview::CaptureFailure::from_io(error) == crate::session::preview::CaptureFailure::Replaced),
+            matches!(result, Err(ref error) if crate::session::preview::capture_failure(error) == crate::session::preview::CaptureFailure::Replaced),
             "newer catalog must veto the old frame: {result:?}"
         );
     }

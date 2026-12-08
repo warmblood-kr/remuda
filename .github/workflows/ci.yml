@@ -10,6 +10,10 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'remuda-browser/**'
+      - 'docs/browser-latest.json'
+      - 'docs/tui-latest.json'
   pull_request:
   merge_group:
 

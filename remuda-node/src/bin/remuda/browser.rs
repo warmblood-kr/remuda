@@ -1,9 +1,8 @@
-use remuda::cluster::operator::browser::{
-    ssh_arguments, valid_ssh_destination as valid_destination,
-};
-use remuda::connection::ssh::{BootstrapFailure, SshWorkspace};
+use remuda_client::ssh::valid_ssh_destination as valid_destination;
 use std::io::{self, IsTerminal};
-use std::process::{Command, ExitCode};
+#[cfg(any(target_os = "macos", windows))]
+use std::process::Command;
+use std::process::ExitCode;
 
 const USAGE: &str =
     "Usage: remuda browser [[USER@]HOST]\n       remuda browser --gui [[USER@]HOST]\n       remuda browser open-document [--session] [REQUEST_ID] URI\n       remuda browser link URI [LABEL]";
@@ -68,27 +67,7 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
         return super::fail("remuda browser requires an interactive terminal");
     }
 
-    match SshWorkspace::connect(destination) {
-        Ok(workspace) => match remuda::tui_workspace::run_ssh_browser(workspace) {
-            Ok(()) => return ExitCode::SUCCESS,
-            Err(error) => return super::fail(format!("remuda browser: {error}")),
-        },
-        Err(BootstrapFailure::LegacyHelperMissing) => (),
-        Err(error) => return super::fail(format!("remuda browser: {error}")),
-    }
-
-    // Keep the command on the server fixed. Host trust and user authentication
-    // use the user's SSH configuration and known_hosts.
-    match Command::new("ssh")
-        .args(ssh_arguments(destination))
-        .status()
-    {
-        Ok(status) => status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .map_or(ExitCode::FAILURE, ExitCode::from),
-        Err(error) => super::fail(format!("remuda browser: could not run ssh: {error}")),
-    }
+    super::workspace_tui::open_ssh(destination)
 }
 
 #[cfg(any(target_os = "macos", windows))]

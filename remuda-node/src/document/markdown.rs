@@ -218,7 +218,7 @@ enum ExtensionBlock<'a> {
     },
 }
 
-pub(super) fn options() -> Options {
+pub fn options() -> Options {
     Options::ENABLE_GFM
         | Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -229,7 +229,7 @@ pub(super) fn options() -> Options {
 
 /// Accept an unambiguous Remuda shorthand in addition to standard GFM. Only a
 /// paragraph beginning with two complete, equal-width pipe rows qualifies.
-pub(super) fn pipe_tables(source: &str) -> Cow<'_, str> {
+pub fn pipe_tables(source: &str) -> Cow<'_, str> {
     let mut insertions = Vec::new();
     for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
         if !matches!(event, Event::Start(Tag::Paragraph)) {
