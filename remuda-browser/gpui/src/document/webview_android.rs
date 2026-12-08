@@ -29,7 +29,7 @@ impl AndroidDocument {
     }
 
     pub fn content_policy(&self) -> String {
-        self.origin.policy(self.page.script)
+        self.origin.policy(&self.page)
     }
 
     pub fn interaction_script(&self) -> String {

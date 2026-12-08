@@ -97,7 +97,7 @@ impl Preview {
         std::thread::Builder::new()
             .name("remuda-webview-assets".into())
             .spawn(move || {
-                let policy = worker_origin.policy(page.script);
+                let policy = worker_origin.policy(&page);
                 while let Ok((url, head, responder)) = receive.recv() {
                     let reply = match read(&worker_origin, &url, &page, &asset) {
                         Some((mime, bytes)) => Response::builder()

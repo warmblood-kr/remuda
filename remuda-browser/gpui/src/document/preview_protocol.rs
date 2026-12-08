@@ -74,7 +74,7 @@ fn only_declared_absolute_drive_images_are_mapped_to_the_view_origin() {
         b"![Chart](remuda:///charts/summary.png)\n\n[Text](remuda:///charts/summary.md)",
     )
     .unwrap();
-    assert!(!page.script);
+    assert!(origin.policy(&page).contains("script-src 'none'"));
     let html = String::from_utf8_lossy(&page.bytes);
     assert!(html.contains("src=\"?remuda-inline-image=0\""));
     assert!(html.contains("href=\"remuda:///charts/summary.md\""));
@@ -126,7 +126,7 @@ fn svg_assets_use_the_existing_vector_image_routes_and_permissions() {
         b"![Diagram](remuda:///reports/diagram.SVG)",
     )
     .unwrap();
-    assert!(!md.script);
+    assert!(origin.policy(&md).contains("script-src 'none'"));
     let mapped = origin
         .https_url()
         .unwrap()
@@ -138,4 +138,37 @@ fn svg_assets_use_the_existing_vector_image_routes_and_permissions() {
     );
     let no_access: ReadAsset = Arc::new(|_| None);
     assert!(read(&origin, mapped.as_str(), &md, &no_access).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn mermaid_preview_permits_only_its_app_script_and_keeps_markdown_code() {
+    let plain = web::prepare("plain.md", b"~~~text\nmermaid\n~~~").unwrap();
+    let plain_origin = Origin::new("remuda:///plain.md", "remuda-preview", true).unwrap();
+    assert!(plain_origin.policy(&plain).contains("script-src 'none'"));
+
+    let source = b"~~~mermaid\nflowchart LR\n A --> B\n~~~\n\n<script src=bad.js></script>";
+    let diagram = web::prepare("diagram.md", source).unwrap();
+    let origin = Origin::new("remuda:///diagram.md", "remuda-preview", true).unwrap();
+    let rendered = String::from_utf8_lossy(&diagram.bytes);
+    assert!(rendered.contains("class=\"language-mermaid\""));
+    assert!(rendered.contains("&lt;script src=bad.js&gt;"));
+    let nonce = rendered
+        .split_once("<script nonce=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(origin
+        .policy(&diagram)
+        .contains(&format!("script-src 'nonce-{nonce}';")));
+    let another = web::prepare("diagram.md", source).unwrap();
+    assert!(!origin.policy(&another).contains(nonce));
+    let bundle = origin.https_url().unwrap().join("?remuda-mermaid").unwrap();
+    let no_drive_access: ReadAsset = Arc::new(|_| panic!("app bundle is not a Drive read"));
+    let (mime, js) = read(&origin, bundle.as_str(), &diagram, &no_drive_access).unwrap();
+    assert_eq!(mime, "text/javascript; charset=utf-8");
+    assert!(js.ends_with(include_bytes!("web/mermaid_preview.js")));
+    assert!(read(&plain_origin, bundle.as_str(), &plain, &no_drive_access).is_none());
 }
