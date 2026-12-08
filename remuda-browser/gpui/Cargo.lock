@@ -7307,6 +7307,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "remuda-client"
+version = "0.1.0"
+dependencies = [
+ "remuda-core",
+ "serde",
+ "unicode-width 0.2.2",
+]
+
+[[package]]
 name = "remuda-core"
 version = "0.1.0"
 dependencies = [
@@ -7334,6 +7343,7 @@ dependencies = [
  "portable-pty",
  "pulldown-cmark",
  "regex",
+ "remuda-client",
  "remuda-core",
  "rusqlite",
  "rustls",

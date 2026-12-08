@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["remuda-core", "remuda-node"]
+members = ["remuda-client", "remuda-core", "remuda-node"]
 exclude = ["vendor/portable-pty", "vendor/vt100"]
 
 [patch.crates-io]

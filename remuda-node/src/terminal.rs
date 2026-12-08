@@ -5,7 +5,10 @@ pub mod keybindings;
 pub mod links;
 pub mod mouse;
 pub(crate) mod output;
-pub mod text;
+pub mod text {
+    pub(crate) use remuda_client::terminal_text::is_terminal_control;
+    pub use remuda_client::terminal_text::strip_terminal_controls;
+}
 
 use remuda_core::session::agent::Size;
 
