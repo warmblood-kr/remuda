@@ -1,11 +1,10 @@
 //! Shared, read-only session previews. A preview never grants authority to act.
-pub(crate) mod rows;
+mod rows;
 
 use remuda_core::protocol::Response;
 use remuda_core::session::agent::{Cursor, StyledCell};
-use rows::expand_preview_rows;
-pub use rows::PreviewOutput;
-use std::{fmt, io, sync::Arc};
+pub use rows::{expand_preview_rows, PreviewOutput};
+use std::fmt;
 
 /// The proof a connector requires for a read-only capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,40 +46,6 @@ impl CaptureFailure {
 
     pub const fn is_transient(self) -> bool {
         matches!(self, Self::Busy | Self::TimedOut | Self::Unavailable)
-    }
-
-    pub fn from_io(error: &io::Error) -> Self {
-        use crate::cluster::remote::ClientError;
-        let source = error.get_ref();
-        if let Some(error) = source.and_then(|error| error.downcast_ref::<Arc<io::Error>>()) {
-            return Self::from_io(error);
-        }
-        if let Some(failure) = source.and_then(|error| error.downcast_ref::<Self>()) {
-            return *failure;
-        }
-        if let Some(client_error) = source.and_then(|error| error.downcast_ref::<ClientError>()) {
-            return match client_error {
-                ClientError::Timeout => Self::TimedOut,
-                ClientError::Refused(401 | 403) => Self::Refused,
-                ClientError::Refused(429 | 503) => Self::Busy,
-                ClientError::BadResponse | ClientError::PeerTooNew => Self::Incompatible,
-                _ => Self::Unavailable,
-            };
-        }
-        match error.kind() {
-            io::ErrorKind::PermissionDenied => Self::Refused,
-            io::ErrorKind::TimedOut => Self::TimedOut,
-            io::ErrorKind::WouldBlock => Self::Busy,
-            io::ErrorKind::InvalidData => {
-                let detail = error.to_string();
-                if detail.starts_with("daemon reply exceeds the ") {
-                    Self::TooLarge
-                } else {
-                    Self::Incompatible
-                }
-            }
-            _ => Self::Unavailable,
-        }
     }
 
     fn from_reply(response: &Response) -> Self {
@@ -126,6 +91,19 @@ pub struct CaptureError {
 }
 
 impl CaptureError {
+    /// Preserve the transport diagnostic only for the full terminal.
+    pub fn from_transport(
+        failure: CaptureFailure,
+        error: &std::io::Error,
+        output: PreviewOutput,
+    ) -> Self {
+        match (output, failure) {
+            (PreviewOutput::Compact, _)
+            | (_, CaptureFailure::Replaced | CaptureFailure::UnverifiedInstance) => failure.into(),
+            (PreviewOutput::Terminal, _) => Self::detail(failure, format!("Err({error:?})")),
+        }
+    }
+
     fn detail(failure: CaptureFailure, detail: String) -> Self {
         Self {
             failure,
@@ -165,14 +143,14 @@ pub struct PreviewFrame {
 
 /// Validate a captured frame; the proof applies only to that frame.
 pub fn decode_capture(
-    response: std::io::Result<Response>,
+    response: Response,
     expected: Option<&str>,
     identity: CaptureIdentity,
     output: PreviewOutput,
     remote: bool,
 ) -> Result<PreviewFrame, CaptureError> {
     match response {
-        Ok(Response::StyledScreen {
+        Response::StyledScreen {
             rows,
             wrapped,
             cursor,
@@ -180,7 +158,7 @@ pub fn decode_capture(
             scrollback_total,
             instance_id,
             output_version,
-        }) => {
+        } => {
             verify_identity(expected, instance_id.as_deref(), identity, remote)?;
             let cells = expand_preview_rows(&rows, &wrapped, output, remote)
                 .map_err(|_| CaptureFailure::TooLarge)?;
@@ -203,7 +181,7 @@ pub fn decode_capture(
                 output_version,
             })
         }
-        Ok(response) => {
+        response => {
             let failure = CaptureFailure::from_reply(&response);
             Err(match (output, response) {
                 (PreviewOutput::Terminal, Response::Error(reason)) => {
@@ -211,19 +189,6 @@ pub fn decode_capture(
                 }
                 (PreviewOutput::Terminal, other) => {
                     CaptureError::detail(failure, format!("Ok({other:?})"))
-                }
-                (PreviewOutput::Compact, _) => failure.into(),
-            })
-        }
-        Err(error) => {
-            let failure = CaptureFailure::from_io(&error);
-            Err(match (output, failure) {
-                (
-                    PreviewOutput::Terminal,
-                    CaptureFailure::Replaced | CaptureFailure::UnverifiedInstance,
-                ) => failure.into(),
-                (PreviewOutput::Terminal, _) => {
-                    CaptureError::detail(failure, format!("Err({error:?})"))
                 }
                 (PreviewOutput::Compact, _) => failure.into(),
             })
@@ -251,7 +216,6 @@ fn verify_identity(
 mod tests {
     use super::*;
     use remuda_core::protocol::{collapse_runs, StyledRun};
-    use std::io;
 
     struct Capture {
         remote: bool,
@@ -265,7 +229,7 @@ mod tests {
             output: PreviewOutput,
         ) -> Result<PreviewFrame, CaptureError> {
             decode_capture(
-                Ok(self.response.clone()),
+                self.response.clone(),
                 expected,
                 identity,
                 output,
@@ -357,21 +321,6 @@ mod tests {
                 response,
             };
             assert!(matches!(strict(&capture), Err(error) if error.failure == expected));
-        }
-    }
-
-    #[test]
-    fn cached_transport_failures_keep_their_kind() {
-        use crate::cluster::remote::ClientError;
-
-        for (cause, expected) in [
-            (ClientError::Timeout, CaptureFailure::TimedOut),
-            (ClientError::Refused(403), CaptureFailure::Refused),
-            (ClientError::Refused(429), CaptureFailure::Busy),
-        ] {
-            let source = Arc::new(io::Error::other(cause));
-            let error = io::Error::new(source.kind(), source);
-            assert_eq!(CaptureFailure::from_io(&error), expected);
         }
     }
 

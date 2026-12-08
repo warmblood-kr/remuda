@@ -26,6 +26,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'remuda-core/**'
+      - 'remuda-client/**'
       - 'remuda-node/**'
       - 'vendor/**'
       - 'docs/install.sh'

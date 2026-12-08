@@ -12,7 +12,7 @@ pub enum PreviewOutput {
 
 /// Bound the materialized cells before expanding any run. A hyperlink on
 /// the wire is shared by its entire run but copied into every cell.
-pub(crate) fn expand_preview_rows(
+pub fn expand_preview_rows(
     rows: &[Vec<StyledRun>],
     wrapped: &[bool],
     output: PreviewOutput,
@@ -73,7 +73,7 @@ pub(crate) fn expand_preview_rows(
     if remote || strict {
         for cell in cells.iter_mut().flatten() {
             if let std::borrow::Cow::Owned(text) =
-                crate::terminal::text::strip_terminal_controls(&cell.text)
+                crate::terminal_text::strip_terminal_controls(&cell.text)
             {
                 cell.text = text;
             }

@@ -4510,7 +4510,7 @@ fn screen(
             instance_id,
             ..
         } => {
-            use crate::session::preview::rows::{expand_preview_rows, PreviewOutput};
+            use crate::session::preview::{expand_preview_rows, PreviewOutput};
             let cells = expand_preview_rows(&rows, &wrapped, PreviewOutput::Terminal, false)
                 .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
             Ok((
