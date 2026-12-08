@@ -99,14 +99,7 @@ impl PairedInvitation {
     }
 }
 
-/// Persisted routing metadata contains no client private key.
-pub struct PairedProfile {
-    pub address: SocketAddr,
-    pub issuer: String,
-    pub issuer_key: [u8; 32],
-    pub standby: Option<OperatorGateway>,
-    pub standby_fingerprint: Option<String>,
-}
+pub use remuda_client::pairing::PairedProfile;
 
 #[derive(Clone)]
 pub struct PairedConnection(Arc<Connection>);
