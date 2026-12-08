@@ -121,6 +121,10 @@ remuda mod remove butler
 The default output is reStructuredText, and the JSON form is intended for
 project-site tooling and other consumers that need structured metadata.
 
+Run `remuda mod` to see the recommended Butler mod alongside installed mods.
+It reports installed versions and checks the upstream manifest at each
+mod's recorded GitHub branch or tag.
+
 `remuda mod list` reports installed mod manifests with name, version, API,
 entry, lifecycle API, source, and installation status. `remuda mod info NAME`
 shows one manifest. Both use the same RST/Markdown/JSON format selector.
