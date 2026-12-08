@@ -7,6 +7,11 @@ on:
     paths:
       - '.github/workflows/browser-release.yml'
       - 'scripts/browser-release-index.jq'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'remuda-core/**'
+      - 'remuda-client/**'
+      - 'vendor/**'
       - 'remuda-browser/gpui/**'
       - '!remuda-browser/gpui/ios/**'
       - '!remuda-browser/gpui/README.md'

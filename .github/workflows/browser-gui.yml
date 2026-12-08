@@ -6,6 +6,7 @@ on:
       - '.github/workflows/browser-gui.yml'
       - 'remuda-browser/gpui/**'
       - 'remuda-core/**'
+      - 'remuda-client/**'
       - 'remuda-node/**'
       - 'vendor/**'
       - 'Cargo.*'
