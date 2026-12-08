@@ -14,4 +14,6 @@ pub mod preview;
 pub mod reply_limit;
 pub mod ssh;
 pub mod ssh_wire;
+pub mod terminal_links;
+pub mod terminal_output;
 pub mod terminal_text;

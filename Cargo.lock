@@ -1192,10 +1192,12 @@ dependencies = [
  "getrandom 0.3.4",
  "interprocess",
  "nix",
+ "percent-encoding",
  "remuda-core",
  "serde",
  "serde_json",
  "unicode-width 0.2.2",
+ "url",
  "windows-sys 0.61.2",
 ]
 
