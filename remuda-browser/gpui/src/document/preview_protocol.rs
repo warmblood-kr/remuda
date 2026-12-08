@@ -1,6 +1,6 @@
 //! Resource policy shared by native document surfaces.
 
-use remuda::document::web::{self, Navigation, Origin, Page};
+use crate::document::web::{self, Navigation, Origin, Page};
 use remuda::drive::store::MAX_BLOB_BYTES;
 use std::sync::Arc;
 

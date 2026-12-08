@@ -28,7 +28,7 @@ use super::webview as native_document;
 use crate::terminal::view::{self as terminal_view, Screen, Viewport};
 use crate::workspace::layout::DocumentSplit;
 #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-use remuda::document::web::{self, Navigation};
+use crate::document::web::{self, Navigation};
 
 const SPLIT_WIDTH: f32 = 1120.;
 const SIDEBAR_WIDTH: f32 = 208.;

@@ -1,12 +1,13 @@
 //! The document viewer's presentation and origin policy, shared by desktop and mobile.
 
-use crate::drive::store::MAX_BLOB_BYTES;
-use crate::terminal::links::{decoded_path, DriveLink, Target};
 use pulldown_cmark::{
     html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream,
 };
+use remuda::drive::store::MAX_BLOB_BYTES;
+use remuda::terminal::links::{decoded_path, DriveLink, Target};
 use remuda_core::drive::VfsUri;
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
@@ -14,7 +15,7 @@ const MAX_MARKDOWN_BYTES: u64 = 1024 * 1024;
 const HTML: &str = "text/html; charset=utf-8";
 const IMAGE_QUERY: &str = "remuda-image";
 const INLINE_IMAGE_QUERY: &str = "remuda-inline-image=";
-pub const IMAGE_PAN_SCRIPT: &str = include_str!("image_pan.js");
+pub(super) const IMAGE_PAN_SCRIPT: &str = include_str!("image_pan.js");
 const IMAGE_VIEWER: &str = r#"<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -159,15 +160,13 @@ fn project_inline_images(bytes: Vec<u8>) -> (Vec<u8>, Vec<String>) {
         .select(&images)
         .filter_map(|image| {
             let uri = image.attr("src")?;
-            let Some(crate::terminal::links::Target::Drive(target)) =
-                crate::terminal::links::Target::parse(uri)
-            else {
+            let Some(Target::Drive(target)) = Target::parse(uri) else {
                 return None;
             };
             asset_type(&target.document.path).filter(|mime| mime.starts_with("image/"))?;
             Some((image.id(), uri.to_owned()))
         })
-        .take(super::html::MAX_IMAGES)
+        .take(remuda::document::html::MAX_IMAGES)
         .collect();
     if sources.is_empty() {
         return (bytes, Vec::new());
@@ -224,10 +223,10 @@ pub struct MarkdownHtml {
 
 /// Generate inert markup for document and conversation views.
 pub fn markdown_html(source: &str) -> MarkdownHtml {
-    let source = super::markdown::pipe_tables(source);
+    let source = remuda::document::markdown::pipe_tables(source);
     let events = Parser::new_ext(
         &source,
-        super::markdown::options() | Options::ENABLE_HEADING_ATTRIBUTES,
+        remuda::document::markdown::options() | Options::ENABLE_HEADING_ATTRIBUTES,
     );
     render_markdown(heading_anchors(events), false)
 }
@@ -297,8 +296,8 @@ fn heading_slug(title: &str) -> String {
 
 /// Render chat Markdown with line breaks and bare conversation links.
 pub fn conversation_html(source: &str) -> MarkdownHtml {
-    let source = super::markdown::pipe_tables(source);
-    let parser = Parser::new_ext(&source, super::markdown::options());
+    let source = remuda::document::markdown::pipe_tables(source);
+    let parser = Parser::new_ext(&source, remuda::document::markdown::options());
     let mut protected = 0;
     let events = TextMergeStream::new(parser).flat_map(|event| match event {
         Event::Start(
@@ -326,11 +325,7 @@ pub fn conversation_html(source: &str) -> MarkdownHtml {
             vec![event]
         }
         Event::Start(Tag::Image { dest_url, .. })
-            if !inside_link
-                && matches!(
-                    crate::terminal::links::Target::parse(dest_url),
-                    Some(crate::terminal::links::Target::Drive(_))
-                ) =>
+            if !inside_link && matches!(Target::parse(dest_url), Some(Target::Drive(_))) =>
         {
             linked_image = true;
             vec![
@@ -352,13 +347,45 @@ pub fn conversation_html(source: &str) -> MarkdownHtml {
     render_markdown(events, true)
 }
 
+fn in_plain_text(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let separator = |ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '`');
+    let mut offset = 0;
+    text.split_inclusive(separator).filter_map(move |word| {
+        let start = offset;
+        offset += word.len();
+        let word = word.trim_end_matches(separator);
+        let candidate = word.trim_start_matches(['(', '[', '\'', '“', '‘']);
+        let prefix = word.len() - candidate.len();
+        let uri = trim_sentence_end(candidate);
+        matches!(Target::parse(uri), Some(Target::Drive(_) | Target::Web(_)))
+            .then_some(start + prefix..start + prefix + uri.len())
+    })
+}
+
+fn trim_sentence_end(mut uri: &str) -> &str {
+    loop {
+        uri = uri.trim_end_matches(['.', ',', '!', '?', ':', ';', '\'', '”', '’']);
+        let (open, close) = match uri.as_bytes().last() {
+            Some(b')') => (b'(', b')'),
+            Some(b']') => (b'[', b']'),
+            _ => return uri,
+        };
+        if uri.bytes().filter(|&ch| ch == close).count()
+            <= uri.bytes().filter(|&ch| ch == open).count()
+        {
+            return uri;
+        }
+        uri = &uri[..uri.len() - 1];
+    }
+}
+
 fn linkify_text(text: CowStr<'_>) -> Vec<Event<'_>> {
     if !text.contains("://") {
         return vec![Event::Text(text)];
     }
     let mut events = Vec::new();
     let mut end_of_link = 0;
-    for range in super::links::in_plain_text(&text) {
+    for range in in_plain_text(&text) {
         if end_of_link < range.start {
             events.push(Event::Text(
                 text[end_of_link..range.start].to_owned().into(),
@@ -410,10 +437,7 @@ fn render_markdown<'a>(
                 if let Event::Start(Tag::Image { dest_url, .. }) = &other {
                     if images.len() < 4
                         && !images.iter().any(|uri| uri == dest_url.as_ref())
-                        && matches!(
-                            crate::terminal::links::Target::parse(dest_url),
-                            Some(crate::terminal::links::Target::Drive(_))
-                        )
+                        && matches!(Target::parse(dest_url), Some(Target::Drive(_)))
                     {
                         images.push(dest_url.to_string());
                     }
