@@ -16,6 +16,7 @@ A zero-job run is the tell, and nothing was watching for it. This is.
 Run it yourself:  python3 scripts/check-workflows.py
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 problems: list[str] = []
+workflows = {}
 files = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
 
 # A glob that finds nothing must fail rather than pass: zero files would
@@ -45,6 +47,7 @@ for path in files:
         problems.append(f"{name}: does not parse as YAML — top level is not a mapping")
         continue
 
+    workflows[path.name] = document
     jobs = document.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         problems.append(f"{name}: defines no jobs — a run of it would do nothing at all")
@@ -54,8 +57,45 @@ for path in files:
         if not isinstance(body, dict) or not body.get("steps"):
             problems.append(f"{name}: job `{job}` has no steps")
 
+
+def publishes(workflow, path):
+    # PyYAML reads the plain YAML 1.1 spelling 'on' as a bool.
+    triggers = workflow.get("on", workflow.get(True, {}))
+    patterns = triggers["push"]["paths"]
+    selected = False
+    for pattern in patterns:
+        exclude = pattern.startswith("!")
+        parts = re.split(r"(\*\*|\*)", pattern.removeprefix("!"))
+        regex = "".join(
+            ".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
+            for part in parts
+        )
+        if re.fullmatch(regex, path):
+            selected = not exclude
+    return selected
+
+
+release_workflows = ("release.yml", "browser-release.yml")
+if all(name in workflows for name in release_workflows):
+    for path, expected in {
+        "remuda-browser/gpui/src/document/web.rs": (False, True),
+        "remuda-browser/gpui/Cargo.lock": (False, True),
+        "remuda-browser/gpui/ios/dictation.m": (False, False),
+        "remuda-browser/android/src/lib.rs": (False, False),
+        "remuda-node/src/session/host.rs": (True, False),
+        "remuda-core/src/protocol.rs": (True, True),
+        "remuda-client/src/preview.rs": (True, True),
+        "docs/latest.json": (False, False),
+        "docs/browser-latest.json": (False, False),
+    }.items():
+        selected = tuple(publishes(workflows[name], path) for name in release_workflows)
+        if selected != expected:
+            problems.append(
+                f"{path}: expected Node/Browser publish triggers {expected}, found {selected}"
+            )
+
 if problems:
-    print("a workflow file would not run as written:\n", file=sys.stderr)
+    print("workflow validation failed:\n", file=sys.stderr)
     for p in problems:
         print(f"  - {p}", file=sys.stderr)
     print(
