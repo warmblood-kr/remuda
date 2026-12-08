@@ -1,9 +1,10 @@
 //! Document publication, window subscriptions and presentation receipts.
 
-mod subscription;
 pub mod wire;
 
-pub use subscription::{subscribe, trace_request, DocumentSource, Receipt};
+pub use remuda_client::document::{
+    subscribe, trace_request, DocumentSource, Receipt, DELIVERY_TTL,
+};
 
 pub use remuda_core::protocol::{BrowserDocumentOrigin, BrowserDocumentOutcome as Outcome};
 use std::collections::{HashMap, VecDeque};
@@ -11,8 +12,6 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const SINK_TTL: Duration = Duration::from_secs(5);
-// Allow the pinned read budget plus time for the native view to present.
-pub const DELIVERY_TTL: Duration = Duration::from_secs(210);
 const MAX_RESULTS: usize = 64;
 const MAX_SUBSCRIBERS: usize = 16;
 const MAX_PENDING: usize = 8;

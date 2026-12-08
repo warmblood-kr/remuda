@@ -487,6 +487,7 @@ impl Origin {
         &self.url
     }
 
+    #[cfg(any(windows, target_os = "android", test))]
     pub fn https_url(&self) -> Option<Url> {
         if !self.windows_https {
             return None;

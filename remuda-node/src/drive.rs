@@ -5,7 +5,7 @@ pub mod chunk;
 pub mod commands;
 pub mod directory_sync;
 pub mod http;
-pub mod listing;
+pub use remuda_client::drive_listing as listing;
 pub mod publish;
 pub mod replication;
 pub mod status;
