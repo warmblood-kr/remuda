@@ -164,6 +164,22 @@ pub fn may_start_daemon(_path: &Path, error: &io::Error) -> bool {
     }
 }
 
+/// Resolve an existing daemon without starting, restarting, or modifying it.
+pub fn require_existing(server: &str, path: &Path) -> Result<(), String> {
+    match connect(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error.to_string()),
+        Err(error) if may_start_daemon(path, &error) => Err(format!(
+            "no daemon running for {server:?} (socket {}); run `remuda -s {server} daemon start` or use `remuda browser HOST`",
+            path.display(),
+        )),
+        Err(error) => Err(format!(
+            "cannot connect to remuda daemon at {}: {error}; refusing to start a second daemon",
+            path.display(),
+        )),
+    }
+}
+
 /// Bind, after clearing what a crashed daemon left behind. That cleanup is the
 /// one genuinely platform-shaped step: a unix socket is a file in a directory
 /// that may not exist yet, and a named pipe is neither.
