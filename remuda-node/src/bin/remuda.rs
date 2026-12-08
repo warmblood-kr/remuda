@@ -5549,8 +5549,9 @@ mod cluster_cli_tests {
 
     #[test]
     fn remote_node_label_falls_back_to_local_when_os_lookup_fails() {
-        let label =
-            remuda::workspace::tui::entry::remote_node_label(|| Err(std::io::Error::other("hostname lookup failed")));
+        let label = remuda::workspace::tui::entry::remote_node_label(|| {
+            Err(std::io::Error::other("hostname lookup failed"))
+        });
         assert_eq!(label, "local");
     }
 
