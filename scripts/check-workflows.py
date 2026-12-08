@@ -58,20 +58,25 @@ for path in files:
             problems.append(f"{name}: job `{job}` has no steps")
 
 
-def publishes(workflow, path):
+def pattern_matches(pattern, path):
+    parts = re.split(r"(\*\*|\*)", pattern)
+    regex = "".join(
+        ".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
+        for part in parts
+    )
+    return re.fullmatch(regex, path) is not None
+
+
+def push_triggers(workflow):
     # PyYAML reads the plain YAML 1.1 spelling 'on' as a bool.
-    triggers = workflow.get("on", workflow.get(True, {}))
-    patterns = triggers["push"]["paths"]
+    return workflow.get("on", workflow.get(True, {}))["push"]
+
+
+def publishes(workflow, path):
     selected = False
-    for pattern in patterns:
-        exclude = pattern.startswith("!")
-        parts = re.split(r"(\*\*|\*)", pattern.removeprefix("!"))
-        regex = "".join(
-            ".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
-            for part in parts
-        )
-        if re.fullmatch(regex, path):
-            selected = not exclude
+    for pattern in push_triggers(workflow)["paths"]:
+        if pattern_matches(pattern.removeprefix("!"), path):
+            selected = not pattern.startswith("!")
     return selected
 
 
@@ -93,6 +98,21 @@ if all(name in workflows for name in release_workflows):
             problems.append(
                 f"{path}: expected Node/Browser publish triggers {expected}, found {selected}"
             )
+
+if "ci.yml" in workflows:
+    paths_ignored_by_node_ci = push_triggers(workflows["ci.yml"])["paths-ignore"]
+    for path, should_skip in {
+        "remuda-browser/gpui/src/document/web.rs": True,
+        "remuda-browser/android/src/lib.rs": True,
+        "remuda-browser/tui/src/main.rs": True,
+        "docs/browser-latest.json": True,
+        "remuda-client/src/preview.rs": False,
+        "remuda-node/src/session/host.rs": False,
+    }.items():
+        suppressed = any(pattern_matches(pattern, path) for pattern in paths_ignored_by_node_ci)
+        if suppressed != should_skip:
+            problems.append(f"{path}: expected main Node CI suppression={should_skip}")
+
 
 if problems:
     print("workflow validation failed:\n", file=sys.stderr)
