@@ -6,12 +6,10 @@ use remuda_core::drive::validate_sha256;
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    time::Duration,
 };
 
-pub(crate) const DOCUMENT_READ_TIMEOUT: Duration = Duration::from_secs(180);
-pub(crate) const CHUNK_BYTES: usize = 32 * 1024;
 pub use remuda_client::drive_chunk::{DriveChunk, DriveReadError, OPEN_DOCUMENT_MAX_BYTES};
+pub(crate) use remuda_client::drive_chunk::{CHUNK_BYTES, DOCUMENT_READ_TIMEOUT};
 
 pub(crate) fn read_regular_chunk(
     file: &mut File,

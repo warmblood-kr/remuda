@@ -452,26 +452,7 @@ pub fn read_workspace_open_document(
     read_workspace_document_using(uri, OPEN_DOCUMENT_MAX_BYTES, request)
 }
 
-pub(crate) fn read_workspace_document_using(
-    uri: &str,
-    max_bytes: u64,
-    mut request: impl FnMut(remuda_core::protocol::WorkspaceDocumentOp) -> io::Result<Reply>,
-) -> Result<Vec<u8>, DriveReadError> {
-    use remuda_core::protocol::WorkspaceDocumentOp;
-    drive::read_file_using_limit(uri, max_bytes, |op| match op {
-        Operation::ReadChunk {
-            uri,
-            offset,
-            revision,
-        } => request(WorkspaceDocumentOp::ReadChunk {
-            uri: uri.clone(),
-            offset: *offset,
-            revision: revision.clone(),
-        })
-        .map_err(|_| ClientError::Unreachable),
-        _ => Err(ClientError::BadResponse),
-    })
-}
+use remuda_client::document::wire::read_workspace as read_workspace_document_using;
 
 pub(crate) fn workspace_document_read(uri: &str, offset: u64, revision: Option<&str>) -> Reply {
     read_reply(drive::read_local_chunk(uri, offset, revision).map(Reply::Chunk))
