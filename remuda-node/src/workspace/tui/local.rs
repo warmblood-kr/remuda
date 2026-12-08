@@ -3699,7 +3699,7 @@ impl NodeEndpoint<'_> {
     fn keymap(self) -> Result<crate::terminal::keybindings::Snapshot, String> {
         match self {
             Self::Daemon(path) => crate::terminal::keybindings::fetch(path, Duration::from_secs(3)),
-            Self::Ssh(workspace) => workspace.keymap(),
+            Self::Ssh(workspace) => crate::connection::ssh::keymap(workspace),
         }
     }
 
