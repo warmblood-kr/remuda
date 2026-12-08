@@ -57,13 +57,13 @@ fn push_color(out: &mut String, color: Color, fg: bool) {
 
 /// One row of styled cells as text plus minimal SGR — see docs/steps/020 for the
 /// shape this has to satisfy (byte-identity when plain; minimal when not).
-pub(crate) fn render_styled_row(cells: &[StyledCell]) -> String {
+pub fn render_styled_row(cells: &[StyledCell]) -> String {
     render_preview_row(cells, false)
 }
 
 /// File targets may travel inside a Remuda frame, where Remuda can resolve the
 /// originating node. Do not emit them back out as host-terminal hyperlinks.
-pub(crate) fn render_preview_row(cells: &[StyledCell], file_links: bool) -> String {
+pub fn render_preview_row(cells: &[StyledCell], file_links: bool) -> String {
     let mut out = String::new();
     let mut current: Option<&StyledCell> = None;
     let mut styled_at_all = false;
@@ -73,7 +73,7 @@ pub(crate) fn render_preview_row(cells: &[StyledCell], file_links: bool) -> Stri
             let candidate = cell.hyperlink.as_deref();
             if candidate != link {
                 let next = candidate.filter(|uri| {
-                    use crate::terminal::links::Target;
+                    use crate::terminal_links::Target;
                     match Target::parse(uri) {
                         Some(Target::Drive(_) | Target::Web(_)) => true,
                         Some(Target::File(_)) => file_links,
@@ -134,7 +134,7 @@ fn char_width(c: char) -> usize {
 /// A styled row's display width, ignoring the SGR bytes riding along with
 /// it, and counting a wide (CJK) character as the 2 columns it actually
 /// draws — `fit`'s plain char count would under-count it by 1. See docs/steps/023.
-pub(crate) fn visible_width(s: &str) -> usize {
+pub fn visible_width(s: &str) -> usize {
     let mut width = 0;
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -241,22 +241,5 @@ mod tests {
         let mut bright = String::new();
         push_color(&mut bright, Color::Idx(9), true);
         assert_eq!(bright, "\x1b[91m");
-    }
-
-    #[test]
-    fn parsed_links_pass_through_styled_wire_and_render_with_the_same_width() {
-        use remuda_core::{
-            protocol::{collapse_runs, expand_runs, StyledRun},
-            session::agent::Size,
-        };
-        let uri = "https://github.com/org/repo";
-        let mut parser = vt100::Parser::new(2, 5, 0);
-        parser.process(format!("\x1b]8;;{uri}\x07Hi\x1b]8;;\x07!").as_bytes());
-        let cells = crate::session::pty::styled_cells(parser.screen(), Size::new(5, 2));
-        let serialized = serde_json::to_string(&collapse_runs(&cells[0][..3])).unwrap();
-        let runs: Vec<StyledRun> = serde_json::from_str(&serialized).unwrap();
-        let rendered = render_styled_row(&expand_runs(&runs));
-        assert_eq!(rendered, format!("\x1b]8;;{uri}\x1b\\Hi\x1b]8;;\x1b\\!"));
-        assert_eq!(visible_width(&rendered), 3);
     }
 }
