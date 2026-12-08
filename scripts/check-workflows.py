@@ -81,23 +81,25 @@ def publishes(workflow, path):
     return selected
 
 
-release_workflows = ("release.yml", "browser-release.yml")
+release_workflows = ("release.yml", "browser-release.yml", "tui-release.yml")
 if all(name in workflows for name in release_workflows):
     for path, expected in {
-        "remuda-browser/gpui/src/document/web.rs": (False, True),
-        "remuda-browser/gpui/Cargo.lock": (False, True),
-        "remuda-browser/gpui/ios/dictation.m": (False, False),
-        "remuda-browser/android/src/lib.rs": (False, False),
-        "remuda-node/src/session/host.rs": (True, False),
-        "remuda-core/src/protocol.rs": (True, True),
-        "remuda-client/src/preview.rs": (True, True),
-        "docs/latest.json": (False, False),
-        "docs/browser-latest.json": (False, False),
+        "remuda-browser/gpui/src/document/web.rs": (False, True, False),
+        "remuda-browser/gpui/Cargo.lock": (False, True, False),
+        "remuda-browser/gpui/ios/dictation.m": (False, False, False),
+        "remuda-browser/android/src/lib.rs": (False, False, False),
+        "remuda-node/src/session/host.rs": (True, False, True),
+        "remuda-core/src/protocol.rs": (True, True, True),
+        "remuda-client/src/preview.rs": (True, True, True),
+        "docs/latest.json": (False, False, False),
+        "docs/browser-latest.json": (False, False, False),
+        "docs/tui-latest.json": (False, False, False),
+        "remuda-browser/tui/src/main.rs": (False, False, True),
     }.items():
         selected = tuple(publishes(workflows[name], path) for name in release_workflows)
         if selected != expected:
             problems.append(
-                f"{path}: expected Node/Browser publish triggers {expected}, found {selected}"
+                f"{path}: expected Node/GUI/TUI publish triggers {expected}, found {selected}"
             )
 
 if "ci.yml" in workflows:
@@ -108,6 +110,7 @@ if "ci.yml" in workflows:
         "remuda-browser/android/src/lib.rs": True,
         "remuda-browser/tui/src/main.rs": True,
         "docs/browser-latest.json": True,
+        "docs/tui-latest.json": True,
         "remuda-client/src/preview.rs": False,
         "remuda-node/src/session/host.rs": False,
     }.items():

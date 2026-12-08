@@ -1,7 +1,8 @@
-//! Delegate workspace entry to a separately installed TUI when present.
+//! Launch the independently managed Browser TUI from the existing CLI routes.
 
-use remuda::workspace::tui::entry;
+use remuda::{distribution::browser::tui, workspace::tui::entry};
 use std::ffi::OsStr;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -29,21 +30,64 @@ pub(super) fn open_ssh(destination: &str) -> ExitCode {
 }
 
 fn launch(args: &[&OsStr], extra: Option<&str>, legacy: impl FnOnce() -> ExitCode) -> ExitCode {
-    let mut command = match companion() {
+    let mut command = match installed().and_then(|path| {
+        if path.is_some() {
+            Ok(path)
+        } else {
+            offer_install()
+        }
+    }) {
         Ok(Some(path)) => Command::new(path),
         Ok(None) => return legacy(),
         Err(error) => return super::fail(format!("cannot locate the Browser TUI: {error}")),
     };
-    command.arg("--workspace-entry-v1").args(args).args(extra);
+    let cli = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => return super::fail(format!("cannot locate the Remuda CLI: {error}")),
+    };
+    command
+        .env(entry::CLI_ENV, cli)
+        .arg("--workspace-entry-v1")
+        .args(args)
+        .args(extra);
     run(command)
 }
 
-fn companion() -> std::io::Result<Option<PathBuf>> {
-    let cli = std::env::current_exe()?;
-    let executable = cli.with_file_name(format!("remuda-tui{}", std::env::consts::EXE_SUFFIX));
+fn installed() -> Result<Option<PathBuf>, String> {
+    if let Some(path) = tui::selected()? {
+        return Ok(Some(path));
+    }
+    let cli = std::env::current_exe().map_err(|error| error.to_string())?;
+    let executable = cli.with_file_name(tui::EXECUTABLE);
     executable
         .try_exists()
         .map(|exists| exists.then_some(executable))
+        .map_err(|error| error.to_string())
+}
+
+fn offer_install() -> Result<Option<PathBuf>, String> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !tui::can_install() {
+        return Ok(None);
+    }
+    eprint!("Install Remuda TUI and open it? [y/N] ");
+    io::stderr().flush().map_err(|error| error.to_string())?;
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| error.to_string())?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(None);
+    }
+    match tui::install(None) {
+        Ok(message) => eprintln!("{message}"),
+        Err(error) => {
+            eprintln!(
+                "remuda: {error}\nUsing the bundled TUI. Retry with `remuda app tui install`."
+            );
+            return Ok(None);
+        }
+    }
+    tui::selected()
 }
 
 #[cfg(unix)]
