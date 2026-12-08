@@ -2,6 +2,7 @@
 
 pub mod cluster;
 mod conversation;
+pub mod entry;
 pub(crate) mod documents;
 pub mod local;
 pub mod permissions;
