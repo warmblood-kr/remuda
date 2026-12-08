@@ -53,6 +53,8 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
+#[path = "remuda/workspace_tui.rs"]
+mod workspace_tui;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
@@ -414,7 +416,7 @@ fn dispatch_cli_command(
     match command {
         "" if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
             with_existing_daemon(server, path, |path| {
-                remuda::workspace::tui::entry::open_local(server, path, skew.clone())
+                workspace_tui::open_local(server, path, skew.clone())
             })
         }
         "" | "-h" | "--help" => help_command(),
@@ -1846,7 +1848,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             }
         }
         ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
-            remuda::workspace::tui::entry::open_cluster(server, path, target.as_deref())
+            workspace_tui::open_cluster(server, path, target.as_deref())
         }),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
