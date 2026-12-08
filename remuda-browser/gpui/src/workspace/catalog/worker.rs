@@ -59,13 +59,14 @@ impl SessionCatalogSource for WorkerCatalog {
 pub(in crate::workspace) fn list_worker(abi: Option<&str>) -> i32 {
     let tagged = abi == Some(WORKER_ABI);
     worker_deadline();
-    let path = remuda::daemon::socket_path("default");
+    let path = remuda_client::ipc::socket_path("default");
     let rows =
         match remuda::connection::local::request(&path, &remuda_core::protocol::Request::List) {
             Ok(remuda_core::protocol::Response::Sessions(rows)) => rows,
             _ => return 1,
         };
-    let view = match remuda::connection::local::request_with_timeout(
+    let view = match remuda_client::local::request_with_timeout(
+        remuda::distribution::BUILD_VERSION,
         &path,
         &remuda_core::protocol::Request::RenderedSessionList {
             width: SESSION_VIEW_WIDTH,

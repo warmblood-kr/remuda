@@ -130,7 +130,7 @@ fn serve<T: InputTransport>(
 
 pub(crate) fn mouse_state(name: &str) -> Option<remuda_core::session::agent::MouseState> {
     use remuda_core::protocol::{Request, Response};
-    match LocalInput(remuda::daemon::socket_path("default"))
+    match LocalInput(remuda_client::ipc::socket_path("default"))
         .send(&Request::MouseState { name: name.into() })
     {
         Ok(Response::MouseState(state)) => Some(state),
@@ -196,7 +196,7 @@ pub fn worker(args: &[String]) -> i32 {
     let instance = args[3].clone();
     match args[0].as_str() {
         "local" | "line-local" if args[1].is_empty() => StrictInput::new(
-            LocalInput(remuda::daemon::socket_path("default")),
+            LocalInput(remuda_client::ipc::socket_path("default")),
             name.clone(),
             instance,
         )

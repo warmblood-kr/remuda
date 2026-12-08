@@ -154,7 +154,7 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => decode_capture(
             remuda::connection::local::request(
-                remuda::daemon::socket_path("default").as_path(),
+                remuda_client::ipc::socket_path("default").as_path(),
                 &Request::CaptureStyled {
                     name: s.name.clone(),
                     scrollback: scroll,
@@ -296,7 +296,7 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
     };
     let response = match &selection.peer {
         Some(peer) => PeerInput::new(peer.clone()).and_then(|mut peer| peer.send(&request)),
-        None => LocalInput(remuda::daemon::socket_path("default")).send(&request),
+        None => LocalInput(remuda_client::ipc::socket_path("default")).send(&request),
     };
     matches!(response, Ok(Response::Ok))
 }

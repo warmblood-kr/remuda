@@ -31,7 +31,7 @@ impl PrimaryWindow {
     /// A second launch raises the first GUI, including launches from a tray
     /// or an executable belonging to a different installed nightly.
     pub(crate) fn acquire() -> io::Result<Option<Self>> {
-        Self::acquire_in(&remuda::daemon::runtime_dir())
+        Self::acquire_in(&remuda_client::ipc::runtime_dir())
     }
 
     fn acquire_in(runtime: &Path) -> io::Result<Option<Self>> {

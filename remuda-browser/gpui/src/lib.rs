@@ -74,8 +74,9 @@ pub fn run() {
     #[cfg(any(target_os = "macos", windows))]
     if std::env::args().nth(1).as_deref() == Some("--browser-auto") {
         use remuda_core::protocol::{Request, Response};
-        let local = remuda::connection::local::request_with_timeout(
-            &remuda::daemon::socket_path("default"),
+        let local = remuda_client::local::request_with_timeout(
+            remuda::distribution::BUILD_VERSION,
+            &remuda_client::ipc::socket_path("default"),
             &Request::Version,
             std::time::Duration::from_secs(1),
         );

@@ -22,7 +22,7 @@ impl NodeTarget {
 
     fn native(self) -> Node {
         match self {
-            Self::Primary => Node::Local(remuda::daemon::socket_path("default")),
+            Self::Primary => Node::Local(remuda_client::ipc::socket_path("default")),
             Self::Peer(fingerprint) => Node::Peer(fingerprint),
         }
     }
@@ -65,7 +65,7 @@ pub(super) fn status_worker(abi: Option<&str>, peer: Option<String>) -> i32 {
     }
     worker_deadline();
     let node = peer.map_or_else(
-        || Node::Local(remuda::daemon::socket_path("default")),
+        || Node::Local(remuda_client::ipc::socket_path("default")),
         Node::Peer,
     );
     match node.request() {
