@@ -769,37 +769,7 @@ impl Client {
     }
 }
 
-/// Arguments shared by Browser's native and terminal SSH clients.
-pub fn ssh_arguments(destination: &str) -> [&str; 8] {
-    [
-        "-a",
-        "-x",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-t",
-        "--",
-        destination,
-        "remuda",
-    ]
-}
-
-pub fn valid_ssh_destination(destination: &str) -> bool {
-    fn name(value: &str) -> bool {
-        value
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    }
-    let host = match destination.split_once('@') {
-        Some((user, host)) if name(user) => host,
-        Some(_) => return false,
-        None => destination,
-    };
-    name(host) || host.parse::<std::net::Ipv6Addr>().is_ok()
-}
+pub use remuda_client::ssh::{ssh_arguments, valid_ssh_destination};
 
 #[cfg(test)]
 mod drive_role_tests {
