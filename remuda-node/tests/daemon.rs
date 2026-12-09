@@ -4998,7 +4998,13 @@ fn mouse_off_knob_and_toggle_pass_reports_to_the_child_and_restore_host_modes() 
     let dir = scratch_dir("attach-mouse-toggle");
     let path = daemon::socket_path_in(&dir, "default");
     let _daemon = daemon_at(&path);
-    let script = "stty raw -echo; printf 'child-ready\\n'; cat";
+    let script = concat!(
+        "stty raw -echo; printf 'child-ready\\r\\n'; ",
+        "wheel=$(dd bs=1 count=12 2>/dev/null | od -An -v -tx1 | tr -d ' \\n'); ",
+        "printf 'wheel:%s\\r\\n' \"$wheel\"; ",
+        "toggle=$(dd bs=1 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \\n'); ",
+        "printf 'toggle:%s\\r\\n' \"$toggle\"; cat",
+    );
     let created = client::request(
         &path,
         &Request::New {
@@ -5034,16 +5040,11 @@ fn mouse_off_knob_and_toggle_pass_reports_to_the_child_and_restore_host_modes() 
     let wheel = b"\x1b[<64;10;10M";
     held.write_raw(wheel)
         .expect("wheel reaches child while disabled");
-    let received = collect_until_bytes(&output, wheel);
-    assert!(received.windows(wheel.len()).any(|w| w == wheel));
+    collect_until_bytes(&output, b"wheel:1b5b3c36343b31303b31304d");
 
     held.write_raw(&[0x1d])
         .expect("Ctrl-] reaches child when disabled");
-    let received_toggle = collect_until_bytes(&output, &[0x1d]);
-    assert!(
-        received_toggle.contains(&0x1d),
-        "disabled toggle key must reach the child"
-    );
+    let received_toggle = collect_until_bytes(&output, b"toggle:1d");
     assert!(!received_toggle
         .windows(b"\x1b[?1000h".len())
         .any(|w| w == b"\x1b[?1000h"));

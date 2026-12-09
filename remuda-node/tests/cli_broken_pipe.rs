@@ -158,7 +158,7 @@ fn listing_commands_allow_the_reader_to_stop_after_one_line() {
         "the test did not observe the batch preflight line"
     );
     assert!(
-        stderr(&failed_batch).contains("update --all --reload` is disabled"),
+        stderr(&failed_batch).contains("upgrade --all --reload` is disabled"),
         "the batch's real failure was not reported: {}",
         stderr(&failed_batch)
     );

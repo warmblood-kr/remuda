@@ -237,12 +237,7 @@ impl LocalGui {
         .children(rows)
     }
 
-    fn schedule_recipient(
-        &self,
-        draft: &Draft,
-        view: &View,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn schedule_recipient(&self, draft: &Draft, view: &View) -> impl IntoElement {
         let catalog = &self.catalog_state;
         let rows = match &view.destination {
             NodeTarget::Peer(peer) if catalog.primary_fingerprint.as_ref() != Some(peer) => catalog
@@ -335,7 +330,7 @@ impl LocalGui {
                         .text_sm()
                         .child(display_label(alias))
                         .into_any_element(),
-                    None => self.schedule_recipient(draft, view, cx).into_any_element(),
+                    None => self.schedule_recipient(draft, view).into_any_element(),
                 },
             ))
             .child(

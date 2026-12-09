@@ -193,53 +193,7 @@ fn create_stream_socket() -> io::Result<OwnedFd> {
 /// Mode change that never follows the leaf; fails closed when unsupported.
 fn fchmodat_nofollow(parent: &File, name: &OsStr, mode: u32) -> io::Result<()> {
     let name = component_cstr(name)?;
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86",
-            all(target_arch = "x86_64", target_pointer_width = "64"),
-            target_arch = "arm",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
-        )
-    ))]
-    let result = unsafe {
-        libc::syscall(
-            452 as libc::c_long,
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            mode as libc::mode_t,
-            libc::AT_SYMLINK_NOFOLLOW,
-        ) as libc::c_int
-    };
-    #[cfg(target_os = "macos")]
-    let result = unsafe {
-        libc::fchmodat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            mode as libc::mode_t,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        not(any(
-            target_arch = "x86",
-            all(target_arch = "x86_64", target_pointer_width = "64"),
-            target_arch = "arm",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
-        ))
-    ))]
-    let result: libc::c_int = return Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "fchmodat2 syscall number is unsupported on this architecture",
-    ));
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let result: libc::c_int = return Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "no-follow socket permissions are unsupported on this platform",
-    ));
+    let result = platform_fchmodat_nofollow(parent, &name, mode)?;
     if result < 0 {
         let error = io::Error::last_os_error();
         // ENOSYS is a kernel capability gap, not a generic failure.
@@ -252,6 +206,69 @@ fn fchmodat_nofollow(parent: &File, name: &OsStr, mode: u32) -> io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+fn platform_fchmodat_nofollow(
+    parent: &File,
+    name: &std::ffi::CStr,
+    mode: u32,
+) -> io::Result<libc::c_int> {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            all(target_arch = "x86_64", target_pointer_width = "64"),
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))]
+    {
+        Ok(unsafe {
+            libc::syscall(
+                452 as libc::c_long,
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                mode as libc::mode_t,
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) as libc::c_int
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(unsafe {
+            libc::fchmodat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                mode as libc::mode_t,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86",
+                all(target_arch = "x86_64", target_pointer_width = "64"),
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        ))
+    ))]
+    {
+        let _ = (parent, name, mode);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            if cfg!(any(target_os = "linux", target_os = "android")) {
+                "fchmodat2 syscall number is unsupported on this architecture"
+            } else {
+                "no-follow socket permissions are unsupported on this platform"
+            },
+        ))
+    }
 }
 
 /// Receipt-checked no-follow chmod of a socket or directory leaf.

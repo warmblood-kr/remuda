@@ -185,21 +185,6 @@ impl TuiPty {
         parser.screen().contents()
     }
 
-    fn output_len(&self) -> usize {
-        self.output.lock().unwrap().len()
-    }
-
-    fn screens_from(&self, offset: usize) -> (String, String) {
-        let output = self.output.lock().unwrap();
-        let offset = offset.min(output.len());
-        let mut parser = vt100::Parser::new(24, 100, 0);
-        parser.process(&output[..offset]);
-        let before = parser.screen().contents();
-        parser.process(&output[offset..]);
-        let after = parser.screen().contents();
-        (before, after)
-    }
-
     fn wait_for(&self, needle: &str, timeout: Duration) -> String {
         let deadline = Instant::now() + timeout;
         loop {
@@ -232,7 +217,7 @@ impl Drop for TuiPty {
 
 #[cfg(unix)]
 #[test]
-fn stopped_daemon_input_becomes_uncertain_and_later_input_recovers() {
+fn stale_local_catalog_keeps_the_draft_until_the_daemon_recovers() {
     use std::io::Write;
 
     let mut daemon = PrivateDaemon::start();
@@ -271,41 +256,15 @@ fn stopped_daemon_input_becomes_uncertain_and_later_input_recovers() {
     tui.wait_for("first line", Duration::from_secs(5));
 
     daemon.stop();
-    let redraw_start = tui.output_len();
+    tui.wait_for("catalog stale", Duration::from_secs(10));
     tui.writer.write_all(b"\r").unwrap();
-    tui.wait_for("sending   · first line", Duration::from_secs(3));
-    let started = Instant::now();
-    // InputLine gets an eight-second response budget and three bounded retries.
-    let uncertain_bound = Duration::from_secs(36);
-    let deadline = started + uncertain_bound;
-    let mut progress_screens = std::collections::HashSet::new();
-    let screen_after = loop {
-        let screen = tui.screen_text();
-        if screen.contains("delivery uncertain") {
-            break screen;
-        }
-        if screen.contains("sending   ·") {
-            progress_screens.insert(screen.clone());
-        }
-        assert!(
-            Instant::now() < deadline,
-            "uncertain state was not rendered within 36s while daemon was SIGSTOPped; screen:\n{screen}"
-        );
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    let (screen_before, _) = tui.screens_from(redraw_start);
-    assert!(
-        started.elapsed() <= uncertain_bound && !screen_before.contains("delivery uncertain"),
-        "uncertain state was already visible before the retry: screen at offset:\n{screen_before}\ncurrent screen:\n{screen_after}"
-    );
-    assert!(
-        !progress_screens.is_empty(),
-        "TUI did not render the pending line before its response became uncertain; saw {} progress snapshots:\n{}",
-        progress_screens.len(),
-        progress_screens.into_iter().collect::<Vec<_>>().join("\n---\n")
-    );
+    let screen = tui.wait_for("local session catalog is stale", Duration::from_secs(3));
+    assert!(screen.contains("Remuda > first line"), "{screen}");
 
     daemon.resume();
+    tui.wait_for("tui-session · live", Duration::from_secs(15));
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("got:first line", Duration::from_secs(5));
     tui.writer.write_all(b"second line\r").unwrap();
     tui.wait_for("got:second line", Duration::from_secs(15));
     let close = remuda::connection::local::request(

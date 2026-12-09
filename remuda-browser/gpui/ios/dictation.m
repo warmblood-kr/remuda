@@ -181,9 +181,13 @@ void remuda_dictation_start(uint64_t token, const char *locale) {
             authorize_speech(token, granted);
         }];
     } else {
+        // iOS 15 and 16 require the legacy API.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
             authorize_speech(token, granted);
         }];
+#pragma clang diagnostic pop
     }
 }
 

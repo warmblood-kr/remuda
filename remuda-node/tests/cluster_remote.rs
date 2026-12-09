@@ -2277,8 +2277,8 @@ fn assert_remote_screen_columns(tui: &RemoteTui, cols: u16, server_label: &str) 
         screen.join("\n")
     );
     assert_eq!(
-        column_of(&format!("{server_label} ")),
-        3,
+        column_of(server_label),
+        5,
         "{cols} columns:\n{}",
         screen.join("\n")
     );
