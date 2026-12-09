@@ -57,7 +57,11 @@ pub fn executable(operation: &str, path: &std::path::Path) -> std::io::Result<()
             lifecycle::entry::command(path, operation)
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        lifecycle::windows_host::execute(operation, path)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (operation, path);
         Err(std::io::Error::new(
