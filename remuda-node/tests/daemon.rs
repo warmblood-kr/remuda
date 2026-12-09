@@ -2400,21 +2400,29 @@ fn start_shell_session(socket: &Path, script: &str) {
 fn session_output_wakes_coalesce_while_lua_is_busy_and_list_stays_responsive() {
     let path = scratch("session-output-coalescing");
     let _daemon = daemon_at(&path);
-    eval(
-        &path,
+    let dir = path.parent().unwrap();
+    let entered = dir.join("output-hook-entered");
+    let release = dir.join("release-output-hook");
+    let code = format!(
         r#"
-            remuda._session_output_test_calls = 0
-            remuda.on("session_output", function(name)
-                if name == "chatty" then
-                    remuda._session_output_test_calls = remuda._session_output_test_calls + 1
-                    if remuda._session_output_test_calls == 1 then
-                        local busy_until = remuda.clock() + 500
-                        while remuda.clock() < busy_until do end
-                    end
-                end
-            end, { group = "session-output-test", id = "coalesce" })
+        remuda._session_output_test_calls = 0
+        remuda.on("session_output", function(name)
+            if name ~= "chatty" then return end
+            remuda._session_output_test_calls = remuda._session_output_test_calls + 1
+            if remuda._session_output_test_calls ~= 1 then return end
+            assert(io.open({entered}, "w")):close()
+            local deadline = remuda.clock() + 6000
+            while remuda.clock() < deadline do
+                local ready = io.open({release}, "r")
+                if ready then ready:close(); return end
+            end
+            error("output hook was never released")
+        end, {{ group = "session-output-test", id = "coalesce" }})
         "#,
+        entered = lua_raw_string(&entered.to_string_lossy()),
+        release = lua_raw_string(&release.to_string_lossy()),
     );
+    eval(&path, &code);
     let response = client::request(
         &path,
         &Request::New {
@@ -2422,49 +2430,26 @@ fn session_output_wakes_coalesce_while_lua_is_busy_and_list_stays_responsive() {
             command: vec![
                 "sh".into(),
                 "-c".into(),
-                "yes x & writer=$!; sleep 0.4; kill $writer 2>/dev/null; wait $writer 2>/dev/null; sleep 5".into(),
+                concat!(
+                    "printf 'starting\\n'; while [ ! -e \"$OUTPUT_HOOK_ENTERED\" ]; do sleep 0.01; done; ",
+                    "i=0; while [ \"$i\" -lt 2000 ]; do printf 'noise\\n'; i=$((i+1)); done; ",
+                    "printf 'burst-complete\\n'; sleep 30",
+                ).into(),
             ],
             size: Size::new(80, 24),
             cwd: None,
-            env: None,
+            env: Some([("OUTPUT_HOOK_ENTERED".into(), entered.to_string_lossy().into_owned())].into()),
         },
     )
     .expect("start chatty session");
     assert_eq!(response, Response::Value("chatty".into()));
 
-    // List until the hook has run, however late output starts under load
-    // (#645): an eval queued behind the busy hook only returns after it.
-    let hook_ran = {
-        let path = path.clone();
-        std::thread::spawn(move || {
-            let calls = Request::Eval {
-                code: "return remuda._session_output_test_calls".into(),
-                name: None,
-            };
-            let deadline = Instant::now() + PATIENCE;
-            loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                assert!(!remaining.is_zero(), "the output hook never ran");
-                match client::request_with_timeout(&path, &calls, remaining) {
-                    Ok(Response::Value(count)) if count != "0" => break,
-                    _ => std::thread::sleep(Duration::from_millis(20)),
-                }
-            }
-        })
-    };
-    let mut max_list_latency = Duration::ZERO;
-    while !hook_ran.is_finished() {
-        let started = Instant::now();
-        let response = client::request(&path, &Request::List).expect("list during output hook");
-        max_list_latency = max_list_latency.max(started.elapsed());
-        assert!(matches!(response, Response::Sessions(_)));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    hook_ran.join().expect("wait for the output hook");
-    assert!(
-        max_list_latency < Duration::from_millis(100),
-        "session list stalled behind output hook: {max_list_latency:?}"
-    );
+    // The burst cannot begin until the hook is waiting. List must answer
+    // while that same hook is still blocked on the release file.
+    wait_for(&path, "chatty", "burst-complete");
+    let result = client::request_with_timeout(&path, &Request::List, Duration::from_secs(2));
+    std::fs::write(&release, "ready").expect("release the output hook");
+    assert!(matches!(result, Ok(Response::Sessions(_))), "{result:?}");
     let calls: u32 = eval(&path, "return remuda._session_output_test_calls")
         .parse()
         .expect("output hook call count");

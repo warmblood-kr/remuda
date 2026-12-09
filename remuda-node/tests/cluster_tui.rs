@@ -265,6 +265,7 @@ fn stale_local_catalog_keeps_the_draft_until_the_daemon_recovers() {
     tui.wait_for("tui-session · live", Duration::from_secs(15));
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("got:first line", Duration::from_secs(5));
+    tui.wait_for("Remuda >  ", Duration::from_secs(5));
     tui.writer.write_all(b"second line\r").unwrap();
     tui.wait_for("got:second line", Duration::from_secs(15));
     let close = remuda::connection::local::request(
