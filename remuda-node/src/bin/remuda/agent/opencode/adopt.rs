@@ -338,6 +338,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const CONVERSATION: &str = "ses_0123456789abcdefghijklmnop";
@@ -381,6 +382,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn target_ok() -> HttpResponse {
         response(200, &format!(r#"{{"data":{{"id":"{CONVERSATION}"}}}}"#))
     }

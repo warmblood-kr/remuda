@@ -4,12 +4,10 @@ use super::input_worker::InputHelper;
 use crate::workspace::session::Selection;
 use gpui::Keystroke;
 use remuda_client::input::MAX_BATCH;
-use std::{
-    cell::RefCell,
-    io,
-    sync::{atomic::AtomicBool, Arc},
-    time::Duration,
-};
+use std::{cell::RefCell, io, time::Duration};
+
+#[cfg(any(test, not(target_os = "android")))]
+use std::sync::{atomic::AtomicBool, Arc};
 
 pub(crate) use crate::terminal::input_worker::{Event, Submit};
 
@@ -21,6 +19,7 @@ pub(crate) struct LiveSession {
 }
 
 impl LiveSession {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     pub(crate) fn new(selection: &Selection, compose: bool) -> io::Result<Self> {
         if selection.name.is_empty() || selection.instance.is_empty() {
             return Err(io::Error::new(
@@ -51,6 +50,7 @@ impl LiveSession {
         })
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     pub(crate) fn ssh(
         connection: crate::connection::ssh::SshWorkspace,
         selection: &Selection,

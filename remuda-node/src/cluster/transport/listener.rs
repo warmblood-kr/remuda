@@ -1547,7 +1547,7 @@ fn dispatch_payload(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn dispatch_payload_with_control_source(
     payload: &[u8],
     daemon_path: &Path,
@@ -1850,6 +1850,18 @@ fn paired_client_may_read_documents(state: &ListenerState, client: &[u8]) -> boo
         || paired_operator_may_read_documents(state, client)
 }
 
+fn paired_drive_access(
+    state: &ListenerState,
+    client: &[u8],
+) -> Option<crate::cluster::operator::browser::PairedDriveAccess> {
+    use crate::cluster::operator::browser::PairedDriveAccess;
+    if state.join_tokens.client_owns_workspace(client) {
+        Some(PairedDriveAccess::Owner)
+    } else {
+        paired_client_may_read_documents(state, client).then_some(PairedDriveAccess::Shared)
+    }
+}
+
 fn paired_operator_may_read_documents(state: &ListenerState, client: &[u8]) -> bool {
     if state.join_tokens.operator_may_read_documents(client) {
         return true;
@@ -2139,13 +2151,13 @@ fn paired_workspace_reply(
     if let Some(payload) = payload.strip_prefix(crate::cluster::membership::join::CLIENT_DRIVE) {
         use crate::cluster::operator::browser::Reply;
         let mut reply = Reply::Denied;
-        if paired_client_may_read_documents(state, key) {
+        if let Some(access) = paired_drive_access(state, key) {
             if let (Some(_permit), Ok(operation)) = (
                 state.limiter.acquire_peer(peer_fp),
                 serde_json::from_slice(payload),
             ) {
-                reply = crate::cluster::operator::browser::paired_drive(operation);
-                if !paired_client_may_read_documents(state, key) {
+                reply = crate::cluster::operator::browser::paired_drive(operation, access);
+                if paired_drive_access(state, key) != Some(access) {
                     reply = Reply::Denied;
                 }
             }
@@ -6108,6 +6120,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn is_busy(response: &Response) -> bool {
         matches!(response, Response::Error(m) if m.contains("busy"))
     }

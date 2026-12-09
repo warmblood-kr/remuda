@@ -74,16 +74,17 @@ pub fn run() {
         return;
     }
     #[cfg(any(target_os = "macos", windows))]
-    if std::env::args().nth(1).as_deref() == Some("--browser-auto") {
-        use remuda_core::protocol::{Request, Response};
-        let local = remuda_client::local::request_with_timeout(
-            remuda::distribution::BUILD_VERSION,
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        None | Some("--browser-auto")
+    ) {
+        use remuda::workspace::onboarding::{self, LocalNode};
+        let node = onboarding::local_node(
             &remuda_client::ipc::socket_path("default"),
-            &Request::Version,
-            std::time::Duration::from_secs(1),
+            onboarding::desktop_cli().as_deref(),
         );
-        if !matches!(local, Ok(Response::Value(_))) {
-            platform::tray::pick_browser();
+        if !matches!(node, LocalNode::Running(_)) {
+            platform::tray::pick_workspace(node);
             return;
         }
     }
@@ -95,6 +96,11 @@ pub fn run() {
     #[cfg(any(target_os = "macos", windows))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--browser-invite")) {
         platform::tray::invite_window();
+        return;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--updates")) {
+        platform::tray::updates_window();
         return;
     }
     #[cfg(any(target_os = "macos", windows))]

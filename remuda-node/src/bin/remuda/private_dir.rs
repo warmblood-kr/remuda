@@ -490,7 +490,7 @@ pub use imp::{CreateError, CreatedFile, PrivateDir};
 #[cfg(not(unix))]
 mod unsupported {
     use std::fs::File;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct EntryId {
@@ -498,27 +498,8 @@ mod unsupported {
         pub ino: u64,
     }
 
-    #[derive(Debug)]
-    pub enum CreateError {
-        AlreadyExists,
-        Refused(String),
-    }
-
-    impl std::fmt::Display for CreateError {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                Self::AlreadyExists => {
-                    write!(formatter, "cannot create binding manifest: File exists")
-                }
-                Self::Refused(reason) => write!(formatter, "{reason}"),
-            }
-        }
-    }
-
     #[derive(Clone, Debug)]
-    pub struct PrivateDir {
-        path: PathBuf,
-    }
+    pub struct PrivateDir;
 
     #[derive(Clone, Debug)]
     pub struct CreatedFile;
@@ -528,22 +509,7 @@ mod unsupported {
             Err("OpenCode native binding requires macOS or Linux".into())
         }
 
-        #[cfg(test)]
-        pub fn path(&self) -> &Path {
-            &self.path
-        }
-
-        pub fn create_new_checked(&self, _name: &str) -> Result<(File, EntryId), CreateError> {
-            Err(CreateError::Refused(
-                "OpenCode native binding requires macOS or Linux".into(),
-            ))
-        }
-
         pub fn create_new(&self, _name: &str) -> Result<(File, EntryId), String> {
-            Err("OpenCode native binding requires macOS or Linux".into())
-        }
-
-        pub fn open_existing(&self, _name: &str) -> Result<(File, EntryId), String> {
             Err("OpenCode native binding requires macOS or Linux".into())
         }
 
@@ -553,18 +519,6 @@ mod unsupported {
 
         pub fn leaf_absent(&self, _name: &str) -> Result<bool, String> {
             Err("OpenCode native binding requires macOS or Linux".into())
-        }
-
-        pub fn sync(&self) -> Result<(), String> {
-            Err("OpenCode native binding requires macOS or Linux".into())
-        }
-
-        pub fn link_new(&self, _from: &str, _to: &str) -> Result<(), String> {
-            Err("OpenCode native binding requires macOS or Linux".into())
-        }
-
-        pub fn remove_if_matches(&self, _name: &str, _id: EntryId) -> bool {
-            false
         }
     }
 
@@ -578,4 +532,4 @@ mod unsupported {
 }
 
 #[cfg(not(unix))]
-pub use unsupported::{CreateError, CreatedFile, PrivateDir};
+pub use unsupported::{CreatedFile, PrivateDir};

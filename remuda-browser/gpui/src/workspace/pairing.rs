@@ -151,7 +151,7 @@ pub(super) fn open(
     platform: crate::platform::WorkspacePlatform,
 ) {
     crate::widgets::init_kit(cx);
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
@@ -196,8 +196,11 @@ pub(super) fn open(
                 }
             })
         },
-    )
-    .expect("open mobile pairing window");
+    );
+    super::activate_when_opened(cx, opening, |cx, error| {
+        eprintln!("remuda gui: cannot open cluster pairing: {error}");
+        cx.quit();
+    });
 }
 
 impl Pairing {

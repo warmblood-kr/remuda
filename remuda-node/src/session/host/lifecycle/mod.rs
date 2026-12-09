@@ -19,4 +19,6 @@ pub(super) mod reaper;
 #[cfg(unix)]
 pub(super) mod recovery;
 #[cfg(windows)]
+pub(super) mod windows_host;
+#[cfg(windows)]
 pub mod windows_process;

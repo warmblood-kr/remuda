@@ -3,13 +3,16 @@
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) mod paired;
 pub(super) mod reachability;
+#[cfg(any(test, not(target_os = "android")))]
 pub(crate) mod worker;
 
 use self::reachability::{PeerStatus, Reachability};
+#[cfg(any(test, not(target_os = "android")))]
 use crate::connection::ssh::SshWorkspace;
 use crate::workspace::node_operations::NodeTarget;
 use crate::workspace::session::{Selection, Session};
-use crate::workspace::worker::STALE_HELPER;
+#[cfg(any(test, not(target_os = "android")))]
+use crate::workspace::STALE_HELPER;
 use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use remuda::session::identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
@@ -17,12 +20,16 @@ use remuda::session::identity::{
 };
 use remuda_client::catalog::{CatalogSnapshot, ObservedCatalog, REMOTE_RETENTION};
 use remuda_core::session::registry::RemoteTeamLeader;
-use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
+use remuda_core::workspace::refresh::RefreshLane;
+#[cfg(any(test, not(target_os = "android")))]
+use remuda_core::workspace::refresh::{RefreshCadence, RefreshTicket};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    sync::mpsc,
-    time::{Duration, Instant, SystemTime},
+    collections::{HashMap, HashSet},
+    time::{Instant, SystemTime},
 };
+
+#[cfg(any(test, not(target_os = "android")))]
+use std::{collections::VecDeque, sync::mpsc, time::Duration};
 
 pub(crate) fn peer_is_unique(peers: &[Peer], fingerprint: &str) -> bool {
     !fingerprint.is_empty()
@@ -36,15 +43,21 @@ pub(crate) fn peer_is_unique(peers: &[Peer], fingerprint: &str) -> bool {
             .any(|p| p.fingerprint == fingerprint && p.admitted)
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 const DIRECTORY_PERIOD: Duration = Duration::from_secs(2);
+#[cfg(any(test, not(target_os = "android")))]
 const SESSION_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
+#[cfg(any(test, not(target_os = "android")))]
 pub(super) struct CatalogDirectory {
+    #[serde(default)]
+    pub(super) primary_alias: Option<String>,
     pub(super) primary_fingerprint: Option<String>,
     pub(super) peers: Vec<Peer>,
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 pub(super) trait SessionCatalogSource: Send + Sync {
     fn sessions(&self) -> Result<Vec<Session>, String>;
     fn directory(&self) -> Result<CatalogDirectory, String>;
@@ -78,10 +91,14 @@ impl<'a> CatalogInterest<'a> {
 }
 
 pub(super) enum CatalogEffect {
+    #[cfg(any(test, not(target_os = "android")))]
     InvalidatePreview,
+    #[cfg(any(test, not(target_os = "android")))]
     ClearSelection,
     ReconcileSelection,
+    #[cfg(any(test, not(target_os = "android")))]
     PruneExpanded,
+    #[cfg(any(test, not(target_os = "android")))]
     StaleHelper,
     #[cfg(any(target_os = "ios", target_os = "android", test))]
     ExpandPeer(String),
@@ -135,8 +152,10 @@ pub(super) trait CatalogCoordinator {
 }
 
 /// A disconnected SSH workspace has no local or remote catalog to poll.
+#[cfg(any(test, not(target_os = "android")))]
 pub(super) struct DisconnectedCatalog;
 
+#[cfg(any(test, not(target_os = "android")))]
 impl CatalogCoordinator for DisconnectedCatalog {
     fn refresh(
         &mut self,
@@ -158,8 +177,10 @@ impl CatalogCoordinator for DisconnectedCatalog {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 pub(super) struct SplitCatalog<T>(pub(super) T);
 
+#[cfg(any(test, not(target_os = "android")))]
 impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCatalog<T> {
     fn refresh(
         &mut self,
@@ -227,7 +248,9 @@ impl<T: SessionCatalogSource + Clone + 'static> CatalogCoordinator for SplitCata
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 type PeerJob = (RefreshTicket, String);
+#[cfg(any(test, not(target_os = "android")))]
 type RemoteResult = (PeerJob, Result<Vec<Session>, String>);
 
 #[derive(Default)]
@@ -239,6 +262,7 @@ pub(super) struct PeerSessions {
 }
 
 impl PeerSessions {
+    #[cfg(any(test, not(target_os = "android")))]
     fn mark_stale(&mut self) {
         self.rows.mark_stale();
         if self.status.state == Reachability::Reachable {
@@ -262,6 +286,7 @@ impl PeerSessions {
         Ok(())
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn observe(&mut self, result: Result<Vec<Session>, String>) -> Result<(), String> {
         let result = self.observe_rows(result);
         if result.is_ok() {
@@ -280,53 +305,84 @@ impl PeerSessions {
 pub(super) struct CatalogState {
     pub(super) sessions: CatalogSnapshot<Session>,
     pub(super) loading: bool,
+    #[cfg(any(test, not(target_os = "android")))]
     pub(super) session_refresh: RefreshLane,
+    #[cfg(any(test, not(target_os = "android")))]
     pub(super) sender: mpsc::Sender<(RefreshTicket, Result<Vec<Session>, String>)>,
+    #[cfg(any(test, not(target_os = "android")))]
     results: mpsc::Receiver<(RefreshTicket, Result<Vec<Session>, String>)>,
     pub(super) peers: Vec<Peer>,
     pub(super) primary_fingerprint: Option<String>,
+    pub(super) primary_alias: Option<String>,
     paired: bool,
     pub(super) nodes_loading: bool,
     pub(super) nodes_error: bool,
+    #[cfg(any(test, not(target_os = "android")))]
     pub(super) node_refresh: RefreshLane,
+    #[cfg(any(test, not(target_os = "android")))]
     pub(super) nodes_sender: mpsc::Sender<(RefreshTicket, Result<CatalogDirectory, String>)>,
+    #[cfg(any(test, not(target_os = "android")))]
     nodes_results: mpsc::Receiver<(RefreshTicket, Result<CatalogDirectory, String>)>,
     pub(super) remote_sessions: HashMap<String, PeerSessions>,
+    #[cfg(any(test, not(target_os = "android")))]
     remote_active: Option<PeerJob>,
+    #[cfg(any(test, not(target_os = "android")))]
     remote_pending: VecDeque<PeerJob>,
+    #[cfg(any(test, not(target_os = "android")))]
     pub(super) remote_sender: mpsc::Sender<RemoteResult>,
+    #[cfg(any(test, not(target_os = "android")))]
     remote_results: mpsc::Receiver<RemoteResult>,
+    #[cfg(any(test, not(target_os = "android")))]
     node_cadence: RefreshCadence<Instant>,
+    #[cfg(any(test, not(target_os = "android")))]
     peer_cadence: RefreshCadence<Instant>,
+    #[cfg(any(test, not(target_os = "android")))]
     session_cadence: RefreshCadence<Instant>,
 }
 
 impl CatalogState {
     pub(super) fn new() -> Self {
+        #[cfg(any(test, not(target_os = "android")))]
         let (sender, results) = mpsc::channel();
+        #[cfg(any(test, not(target_os = "android")))]
         let (nodes_sender, nodes_results) = mpsc::channel();
+        #[cfg(any(test, not(target_os = "android")))]
         let (remote_sender, remote_results) = mpsc::channel();
         Self {
             sessions: Default::default(),
             loading: false,
+            #[cfg(any(test, not(target_os = "android")))]
             session_refresh: RefreshLane::default(),
+            #[cfg(any(test, not(target_os = "android")))]
             sender,
+            #[cfg(any(test, not(target_os = "android")))]
             results,
             peers: vec![],
             primary_fingerprint: None,
+            primary_alias: None,
             paired: false,
             nodes_loading: false,
             nodes_error: false,
+            #[cfg(any(test, not(target_os = "android")))]
             node_refresh: RefreshLane::default(),
+            #[cfg(any(test, not(target_os = "android")))]
             nodes_sender,
+            #[cfg(any(test, not(target_os = "android")))]
             nodes_results,
             remote_sessions: HashMap::new(),
+            #[cfg(any(test, not(target_os = "android")))]
             remote_active: None,
+            #[cfg(any(test, not(target_os = "android")))]
             remote_pending: VecDeque::new(),
+            #[cfg(any(test, not(target_os = "android")))]
             remote_sender,
+            #[cfg(any(test, not(target_os = "android")))]
             remote_results,
+            #[cfg(any(test, not(target_os = "android")))]
             node_cadence: RefreshCadence::new(Instant::now()),
+            #[cfg(any(test, not(target_os = "android")))]
             peer_cadence: RefreshCadence::new(Instant::now()),
+            #[cfg(any(test, not(target_os = "android")))]
             session_cadence: RefreshCadence::new(Instant::now()),
         }
     }
@@ -520,6 +576,7 @@ impl CatalogState {
         .then_some(label)
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn invalidate_peer_rows(&mut self) {
         self.remote_pending.clear();
         for sessions in self.remote_sessions.values_mut() {
@@ -529,6 +586,7 @@ impl CatalogState {
         }
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn refresh_nodes(
         &mut self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -541,12 +599,14 @@ impl CatalogState {
         self.launch_nodes(catalog);
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn launch_nodes(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
         if let Some(ticket) = self.node_refresh.start() {
             self.load_nodes(catalog, ticket);
         }
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn load_nodes(
         &self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -580,6 +640,7 @@ impl CatalogState {
         Some(status)
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn refresh_peer_rows(
         &mut self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -597,6 +658,7 @@ impl CatalogState {
         }
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn queue_peer_refresh(
         &mut self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -624,6 +686,7 @@ impl CatalogState {
         self.launch_peer(catalog);
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn take_peer_job(&mut self) -> Option<PeerJob> {
         if self.remote_active.is_some() {
             return None;
@@ -647,6 +710,7 @@ impl CatalogState {
         None
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn launch_peer(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
         let Some(job) = self.take_peer_job() else {
             return;
@@ -658,16 +722,19 @@ impl CatalogState {
             let _ = sender.send((job, result));
         });
     }
+    #[cfg(any(test, not(target_os = "android")))]
     fn refresh_sessions(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
         self.session_refresh.request();
         self.loading = true;
         self.launch(catalog);
     }
+    #[cfg(any(test, not(target_os = "android")))]
     fn launch(&mut self, catalog: &(impl SessionCatalogSource + Clone + 'static)) {
         if let Some(ticket) = self.session_refresh.start() {
             self.load_sessions(catalog, ticket);
         }
     }
+    #[cfg(any(test, not(target_os = "android")))]
     fn load_sessions(
         &self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -697,6 +764,7 @@ impl CatalogState {
     pub(super) fn peer_work_is_idle(&self) -> bool {
         self.remote_active.is_none() && self.remote_pending.is_empty()
     }
+    #[cfg(any(test, not(target_os = "android")))]
     fn drain_split(
         &mut self,
         catalog: &(impl SessionCatalogSource + Clone + 'static),
@@ -725,9 +793,11 @@ impl CatalogState {
                 self.nodes_loading = false;
                 match result {
                     Ok(CatalogDirectory {
+                        primary_alias,
                         primary_fingerprint,
                         peers,
                     }) => {
+                        self.primary_alias = primary_alias;
                         self.primary_fingerprint = primary_fingerprint;
                         let new_member = peers.iter().any(|peer| {
                             peer.admitted && !peer_is_unique(&self.peers, &peer.fingerprint)
@@ -790,6 +860,7 @@ impl CatalogState {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 impl SessionCatalogSource for SshWorkspace {
     fn sessions(&self) -> Result<Vec<Session>, String> {
         SshWorkspace::sessions(self)
@@ -797,6 +868,7 @@ impl SessionCatalogSource for SshWorkspace {
 
     fn directory(&self) -> Result<CatalogDirectory, String> {
         Ok(CatalogDirectory {
+            primary_alias: None,
             primary_fingerprint: self.source_node().map(str::to_owned),
             peers: self.peers()?,
         })

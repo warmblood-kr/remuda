@@ -193,6 +193,8 @@ impl SessionPort for std::path::PathBuf {
 }
 
 pub(crate) fn daemon_is_definitively_gone(path: &Path, error: &std::io::Error) -> bool {
+    #[cfg(not(unix))]
+    let _ = path;
     if error.kind() == std::io::ErrorKind::NotFound {
         return true;
     }

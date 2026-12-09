@@ -253,7 +253,28 @@ impl SshWorkspace {
     }
 
     pub fn request_keymap(&self, timeout: Duration) -> io::Result<Response> {
-        self.dispatch_frame_with_timeout(WORKSPACE_KEYMAP_REQUEST.to_vec(), None, timeout)
+        let deadline = Instant::now() + timeout;
+        let mut remaining = timeout;
+        loop {
+            let reply = self.dispatch_frame_with_timeout(
+                WORKSPACE_KEYMAP_REQUEST.to_vec(),
+                None,
+                remaining,
+            );
+            // Directory and document workers can fill the queue before the
+            // TUI reads its bindings. Refusal guarantees no exchange started.
+            match reply {
+                Err(error) if is_queue_refusal(&error) => {
+                    let pause = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(Duration::from_millis(20).min(pause));
+                    remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error);
+                    }
+                }
+                result => return result,
+            }
+        }
     }
 
     /// End an owned client session even if its polling workers have clones.

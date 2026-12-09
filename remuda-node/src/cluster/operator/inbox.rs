@@ -145,14 +145,10 @@ fn read_grants(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn route_allowed(device: &str, home: &str, is_owner: bool) -> bool {
-    Grants::load().is_ok_and(|grants| {
-        (!is_owner && grants.routes.get(device).is_some_and(|route| route == home))
-            || grants
-                .destinations
-                .get(device)
-                .is_some_and(|destinations| destinations.iter().any(|node| node == home))
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairedRoute {
+    DeviceGrant,
+    OwnerPeer,
 }
 
 fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
@@ -178,6 +174,10 @@ fn native_mailbox(gateway: &str) -> io::Result<String> {
             .then(|| mailbox.clone())
             .ok_or_else(denied);
     }
+    ensure_owner_mailbox()
+}
+
+pub(crate) fn ensure_owner_mailbox() -> io::Result<String> {
     configured_or_provisioned_owner(|| {
         let directory = storage::cluster_state_dir()?.join("cluster");
         provision_owner_mailbox(&directory)
@@ -209,16 +209,23 @@ pub(in crate::cluster) fn paired_routes(
 ) -> io::Result<InboxRoutes> {
     let grants = Grants::load_or_empty()?;
     let device = fingerprint(device_key);
-    let mut destinations = grants
-        .destinations
-        .get(&device)
-        .cloned()
-        .unwrap_or_default();
+    let mut destinations = grants.destinations.get(&device).cloned();
     let local_home = if is_owner {
-        Some(membership::nodes::load()?.ok_or_else(denied)?.0.node_fp)
+        let (local, registry) = membership::nodes::load()?.ok_or_else(denied)?;
+        destinations.get_or_insert_with(|| {
+            registry
+                .authorized_nodes
+                .into_iter()
+                .filter(|peer| peer.state == membership::registry::NodeState::Admitted)
+                .filter(|peer| grants.native_permits(&peer.node_fp))
+                .map(|peer| peer.node_fp)
+                .collect()
+        });
+        Some(local.node_fp)
     } else {
         None
     };
+    let mut destinations = destinations.unwrap_or_default();
     let legacy_home = local_home
         .clone()
         .or_else(|| grants.routes.get(&device).cloned());
@@ -234,6 +241,19 @@ pub(in crate::cluster) fn paired_routes(
 }
 
 impl Grants {
+    fn paired_route(&self, device: &str, home: &str, is_owner: bool) -> Option<PairedRoute> {
+        if !is_owner && self.routes.get(device).is_some_and(|route| route == home) {
+            return Some(PairedRoute::DeviceGrant);
+        }
+        match self.destinations.get(device) {
+            Some(destinations) => destinations
+                .iter()
+                .any(|node| node == home)
+                .then_some(PairedRoute::DeviceGrant),
+            None => (is_owner && self.native_permits(home)).then_some(PairedRoute::OwnerPeer),
+        }
+    }
+
     fn native_permits(&self, home: &str) -> bool {
         self.native_destinations
             .as_ref()
@@ -486,21 +506,34 @@ pub(in crate::cluster) fn route(
     }
     let device = fingerprint(device_key);
     let is_owner = owner.is_some();
-    if !route_allowed(&device, request.home, is_owner) {
-        return Err(denied());
-    }
     let home = request.home;
-    let forwarded = encode_relay(&RelayRequest {
-        device: &device,
-        request,
-    })?;
-    let reply = if home == local.node_fp {
-        let bytes = local_relay(&forwarded, &local.static_pubkey)?;
-        serde_json::from_slice(&bytes).map(PairedReply::Outcome)?
-    } else {
-        relay_to_peer(home, &forwarded, false)?
+    let allowed_route = || {
+        Grants::load_or_empty()
+            .ok()
+            .and_then(|grants| grants.paired_route(&device, home, is_owner))
     };
-    if !route_allowed(&device, home, is_owner) {
+    let access = allowed_route().ok_or_else(denied)?;
+    let reply = match access {
+        PairedRoute::DeviceGrant => {
+            let forwarded = encode_relay(&RelayRequest {
+                device: &device,
+                request,
+            })?;
+            if home == local.node_fp {
+                let bytes = local_relay(&forwarded, &local.static_pubkey)?;
+                serde_json::from_slice(&bytes).map(PairedReply::Outcome)?
+            } else {
+                relay_to_peer(home, &forwarded, false)?
+            }
+        }
+        PairedRoute::OwnerPeer => {
+            if matches!(request.operation, InboxOp::ScheduledMail { .. }) {
+                return Err(denied());
+            }
+            relay_native_request(request)?
+        }
+    };
+    if allowed_route() != Some(access) {
         return Err(denied());
     }
     Ok(reply)
@@ -517,14 +550,11 @@ pub(crate) fn route_native(
         return Err(denied());
     }
     let write = operation.is_write();
-    let forwarded = encode_relay(&NativeRelayRequest {
-        request: InboxRequest {
-            home,
-            operation,
-            request_id,
-        },
+    let reply = relay_native_request(InboxRequest {
+        home,
+        operation,
+        request_id,
     })?;
-    let reply = relay_to_peer(home, &forwarded, write)?;
     if !allowed() {
         return Err(denied());
     }
@@ -536,6 +566,13 @@ pub(crate) fn route_native(
             "lost the connection to the configured mailbox home",
         )),
     }
+}
+
+fn relay_native_request(request: InboxRequest<'_>) -> io::Result<PairedReply> {
+    let home = request.home;
+    let write = request.operation.is_write();
+    let forwarded = encode_relay(&NativeRelayRequest { request })?;
+    relay_to_peer(home, &forwarded, write)
 }
 
 fn encode_relay(request: &impl Serialize) -> io::Result<Vec<u8>> {

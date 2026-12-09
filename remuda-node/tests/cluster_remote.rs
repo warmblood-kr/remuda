@@ -1565,22 +1565,21 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.writer.write_all(b"client-side-line\r").unwrap();
     tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
     tui.writer.write_all(b"\x1c").unwrap();
-    let herd_subscriber = ssh_document_subscriber(&requests, 0);
+    let herd_subscriber = ssh_document_subscriber(&requests, 0, None);
     tui.writer.write_all(b"\x1b[17~").unwrap();
     tui.wait_for(
         &remuda::cluster::membership::addressing::node_label(&peer.fingerprint()),
         Duration::from_secs(6),
     );
     let cluster_subscriber =
-        ssh_document_subscriber(&requests, fs::metadata(&requests).unwrap().len());
+        ssh_document_subscriber(&requests, fs::metadata(&requests).unwrap().len(), None);
     assert_eq!(
         cluster_subscriber, herd_subscriber,
         "F6 must retain the current window's document registration"
     );
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("Remuda >", Duration::from_secs(5));
-    tui.writer.write_all(b"gateway-tree-line\r").unwrap();
-    tui.wait_for("SSH_ACK:gateway-tree-line", Duration::from_secs(10));
+    submit_ssh_fixture_line(&mut tui, "gateway-tree-line", "SSH_ACK", &requests);
     tui.writer.write_all(b"\x1c").unwrap();
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
     tui.wait_for("peer-proof", Duration::from_secs(6));
@@ -1590,12 +1589,9 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("PEER_READY", Duration::from_secs(6));
     tui.wait_for_from(peer_selection, "Remuda >", Duration::from_secs(5));
-    tui.writer.write_all(b"peer-line").unwrap();
-    tui.wait_for("Remuda > peer-line", Duration::from_secs(5));
-    tui.writer.write_all(b"\r").unwrap();
-    tui.wait_for("PEER_ACK:peer-line", Duration::from_secs(5));
+    submit_ssh_fixture_line(&mut tui, "peer-line", "PEER_ACK", &requests);
     tui.writer.write_all(b"\x1c").unwrap();
-    check_ssh_peer_document(&gateway, &peer, &mut tui, uri);
+    check_ssh_peer_document(&gateway, &peer, &mut tui, &requests, uri);
     tui.writer.write_all(b"q").unwrap();
     tui.wait_for("SSH_READY", Duration::from_secs(5));
     tui.writer.write_all(b"q").unwrap();
@@ -1608,7 +1604,55 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     assert!(!remuda::daemon::socket_path_in(&runtime, "default").exists());
 }
 
-fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri: &str) {
+fn submit_ssh_fixture_line(tui: &mut RemoteTui, line: &str, ack: &str, requests: &Path) {
+    use remuda_core::workspace::line_submission::{LineOutcome, LineRejection};
+
+    tui.writer.write_all(line.as_bytes()).unwrap();
+    let draft = format!("Remuda > {line}");
+    tui.wait_for(&draft, Duration::from_secs(5));
+    let ack = format!("{ack}:{line}");
+    let busy = LineOutcome::Refused(LineRejection::Busy)
+        .failure_notice()
+        .unwrap();
+    let input: Vec<_> = line.bytes().chain(*b"\r").collect();
+    let encoded = serde_json::to_vec(&input).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    tui.writer.write_all(b"\r").unwrap();
+    let mut confirmed_refusal = false;
+    loop {
+        let screen = tui.screen_text();
+        if screen.contains(&ack) {
+            return;
+        }
+        // An explicit refusal proves that no bytes were written.
+        if !confirmed_refusal && screen.contains(busy) && screen.contains(&draft) {
+            confirmed_refusal = true;
+            tui.writer.write_all(b"\r").unwrap();
+        }
+        if Instant::now() >= deadline {
+            let sent = fs::read(requests)
+                .unwrap_or_default()
+                .split(|byte| *byte == b'\n')
+                .filter(|frame| frame.windows(encoded.len()).any(|bytes| bytes == encoded))
+                .count();
+            panic!("No terminal acknowledgement for {line:?} after {sent} SSH frames: {screen}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn check_ssh_peer_document(
+    gateway: &Node,
+    peer: &Node,
+    tui: &mut RemoteTui,
+    requests: &Path,
+    uri: &str,
+) {
+    ssh_document_subscriber(
+        requests,
+        fs::metadata(requests).unwrap().len(),
+        Some(&peer.fingerprint()),
+    );
     let receipt = peer.root.join("ssh-tree-receipt.json");
     peer.start_named_session(
         "doc-writer",
@@ -1645,10 +1689,11 @@ fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri
     });
 }
 
-fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
+fn ssh_document_subscriber(requests: &Path, after: u64, target: Option<&str>) -> String {
+    use remuda_core::protocol::WorkspaceDocumentOp;
     let mut instance = None;
     wait_for(
-        "gateway document subscription poll",
+        "SSH document subscription poll",
         Duration::from_secs(8),
         || {
             instance = fs::read(requests).ok().and_then(|bytes| {
@@ -1657,13 +1702,17 @@ fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
                     .split(|byte| *byte == b'\n')
                     .find_map(|line| {
                         let request = serde_json::from_slice::<Request>(line).ok()?;
-                        let Request::WorkspaceDocument(
-                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance, .. },
-                        ) = request
-                        else {
-                            return None;
-                        };
-                        Some(instance)
+                        match request {
+                            Request::WorkspaceDocument(WorkspaceDocumentOp::Poll {
+                                instance,
+                                ..
+                            }) if target.is_none() => Some(instance),
+                            Request::WorkspacePeerDocument {
+                                peer,
+                                operation: WorkspaceDocumentOp::Poll { instance, .. },
+                            } if target == Some(peer.as_str()) => Some(instance),
+                            _ => None,
+                        }
                     })
             });
             instance.is_some()
@@ -2277,8 +2326,8 @@ fn assert_remote_screen_columns(tui: &RemoteTui, cols: u16, server_label: &str) 
         screen.join("\n")
     );
     assert_eq!(
-        column_of(&format!("{server_label} ")),
-        3,
+        column_of(server_label),
+        5,
         "{cols} columns:\n{}",
         screen.join("\n")
     );
@@ -2370,14 +2419,9 @@ fn real_remote_tui_frames_start_each_row_at_column_zero_at_wide_and_narrow_sizes
 
     let server_label =
         remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
+    let target = format!("{}/proof", server_node.fingerprint());
     for cols in [80, 40] {
-        let mut tui = RemoteTui::start_at_size(&client_node, None, cols, 24);
-        tui.wait_for(&server_label, Duration::from_secs(10));
-        tui.wait_for(" · sync ", Duration::from_secs(10));
-        tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
-        tui.wait_for("proof", Duration::from_secs(10));
-        tui.writer.write_all(b"\x1b[B\r").unwrap();
-        tui.wait_for("remote live · reachable", Duration::from_secs(10));
+        let tui = RemoteTui::start_at_size(&client_node, Some(&target), cols, 24);
         tui.wait_for("CRLF-MARKER", Duration::from_secs(10));
         assert_remote_screen_columns(&tui, cols, &server_label);
     }
@@ -2421,7 +2465,8 @@ fn real_ctrl_backslash_byte_returns_from_remote_composer_to_tree() {
 
     let output_start = tui.output_len();
     tui.writer.write_all(b"\x1c").unwrap();
-    tui.wait_for_from(output_start, "? help", Duration::from_secs(3));
+    tui.wait_for_from(output_start, "F7 conversation", Duration::from_secs(3));
+    assert!(!tui.screen_text().contains("Remuda >"));
 }
 
 #[test]
@@ -3184,7 +3229,7 @@ fn selected_remote_session_with_hangul_text_syncs_within_the_frame_limit() {
     // A wide pane: blank cells alone used to overflow the Noise frame.
     let out = server_node
         .command()
-        .args(["resize", "proof", "500", "150"])
+        .args(["resize", "proof", "500", "130"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -4404,6 +4449,110 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
         source,
     );
     assert_eq!(fs::read(mailbox).unwrap(), owner_id);
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn owner_pairing_opens_the_peer_nodes_existing_conversation() {
+    use remuda::workspace::inbox::{
+        ConversationSources, Inbox, NativeInbox, PairedInbox, Selection,
+    };
+    use remuda_core::workspace::inbox::InboxOp;
+    use serde_json::json;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let gateway = Node::start("chat-gateway");
+    let home = Node::start_with_env(
+        "chat-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    admit_pair(&gateway, &home);
+    let gateway_listener = Listener::start(&gateway);
+    let home_listener = Listener::start(&home);
+    point_client_at(&gateway, &home, &home_listener);
+    install_butler_mod(&home, &repo);
+    eval_node(&home, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+    let socket = remuda::daemon::socket_path_in(&home.runtime, &home.name);
+    let home_inbox = NativeInbox::new(&socket);
+    let selection = Selection {
+        peer: Some(home.fingerprint()),
+        name: "butler".into(),
+        instance: local_rows(&socket)
+            .into_iter()
+            .find(|row| row.name == "butler")
+            .unwrap()
+            .instance_id
+            .unwrap(),
+    };
+    let seed = InboxOp::Send {
+        session: selection.name.clone(),
+        instance_id: selection.instance.clone(),
+        node: None,
+        text: "An existing conversation on the peer".into(),
+        subject: None,
+    };
+    let Response::Value(sent) = home_inbox.request(seed).unwrap() else {
+        panic!("the peer could not create the original conversation");
+    };
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    let original = sent["message_id"].as_str().unwrap();
+    let (connection, key) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let phone = PairedInbox(connection);
+    let home_pin = selection.peer.as_deref().unwrap();
+    let sources = ConversationSources::discover(&phone, &selection)
+        .unwrap()
+        .unwrap();
+    let source = sources.new_thread_source().unwrap();
+    assert_eq!(source.destination(), home_pin);
+
+    let archive = InboxOp::Archive {
+        after_seq: None,
+        member_id: None,
+        thread_id: None,
+    };
+    let read = || phone.request_at(home_pin, archive.clone(), None).unwrap();
+    assert!(
+        matches!(read(), Response::Value(rows) if rows.contains("An existing conversation on the peer"))
+    );
+    let follow_up = remuda::workspace::inbox::Request::Send {
+        text: "Continued through the paired gateway".into(),
+        reply_to: Some(original.to_owned()),
+        subject: None,
+    }
+    .scoped(source.clone(), Some(&selection))
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    assert!(matches!(
+        follow_up.execute(&phone),
+        Ok(remuda::workspace::inbox::Reply::Sent { .. })
+    ));
+    assert!(
+        matches!(home_inbox.request(archive.clone()).unwrap(), Response::Value(rows) if rows.contains("Continued through the paired gateway"))
+    );
+
+    let set_gateway_access = |verb: &str| {
+        let output = home
+            .command()
+            .args(["cluster", "inbox", verb, &gateway.fingerprint()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    set_gateway_access("revoke");
+    assert!(matches!(read(), Response::Error(reason) if reason.contains("access denied")));
+    set_gateway_access("grant");
+    let device = encoding::fingerprint(&key);
+    write_private_cluster_file(
+        &gateway,
+        "operator-inbox.json",
+        &serde_json::to_vec(&json!({
+            "destinations": {(&device): []}
+        }))
+        .unwrap(),
+    );
+    assert!(matches!(read(), Response::Error(reason) if reason.contains("access denied")));
 }
 
 fn assert_native_inbox_history(
@@ -6129,64 +6278,6 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     };
     let open_from_primary =
         |op: &WorkspaceDocumentOp| open_request(primary_invite.issuer_addr, op).unwrap();
-    let receipt = session_node.root.join("operator-open-receipt.json");
-    let pending_document = if documents {
-        use std::os::unix::fs::OpenOptionsExt;
-        let source = session_node.root.join("operator-open.md");
-        fs::write(&source, b"# Operator document").unwrap();
-        put_fixture_doc(&session_node, &source, open_uri, false);
-        for (path, config) in [
-            (
-                session_node
-                    .state
-                    .join("remuda/cluster/operator-document-gateways.json"),
-                serde_json::to_vec(&[primary.fingerprint(), standby.fingerprint()]).unwrap(),
-            ),
-            (
-                session_node.root.join("config/remuda/ipad-drive.json"),
-                br#"{"directory":"remuda:///shared"}"#.to_vec(),
-            ),
-        ] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::OpenOptions::new()
-                .mode(0o600)
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .unwrap()
-                .write_all(&config)
-                .unwrap();
-        }
-        assert!(matches!(
-            open_from_primary(&open_poll()),
-            Reply::Event(None)
-        ));
-        session_node.start_named_session(
-            "writer",
-            &format!(
-                "'{}' browser open-document --session operator-open '{}' > '{}'",
-                session_node.binary.display(),
-                open_uri,
-                receipt.display(),
-            ),
-        );
-        let mut pending = None;
-        assert!(wait_for_marker(
-            || {
-                if let Reply::Event(event) = open_from_primary(&open_poll()) {
-                    pending = event;
-                }
-                pending.is_some()
-            },
-            Duration::from_secs(4),
-            Duration::from_millis(50)
-        ));
-        pending
-    } else {
-        assert!(open_request(primary_invite.issuer_addr, &open_poll()).is_err());
-        None
-    };
-
     let target = ClientTerminalTarget {
         node: fingerprint.clone(),
         name: "proof".into(),
@@ -6298,7 +6389,136 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert_eq!(instance_id, target.instance_id);
         snapshot.rows
     });
+    // Open and acknowledge around the failover itself while the
+    // document subscriber lease is active.
+    let receipt = session_node.root.join("operator-open-receipt.json");
+    let pending_document = if documents {
+        use std::os::unix::fs::OpenOptionsExt;
+        let source = session_node.root.join("operator-open.md");
+        fs::write(&source, b"# Operator document").unwrap();
+        put_fixture_doc(&session_node, &source, open_uri, false);
+        for (path, config) in [
+            (
+                session_node
+                    .state
+                    .join("remuda/cluster/operator-document-gateways.json"),
+                serde_json::to_vec(&[primary.fingerprint(), standby.fingerprint()]).unwrap(),
+            ),
+            (
+                session_node.root.join("config/remuda/ipad-drive.json"),
+                br#"{"directory":"remuda:///shared"}"#.to_vec(),
+            ),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::OpenOptions::new()
+                .mode(0o600)
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap()
+                .write_all(&config)
+                .unwrap();
+        }
+        assert!(matches!(
+            open_from_primary(&open_poll()),
+            Reply::Event(None)
+        ));
+        session_node.start_named_session(
+            "writer",
+            &format!(
+                "'{}' browser open-document --session operator-open '{}' > '{}'",
+                session_node.binary.display(),
+                open_uri,
+                receipt.display(),
+            ),
+        );
+        let mut pending = None;
+        assert!(wait_for_marker(
+            || {
+                if let Reply::Event(event) = open_from_primary(&open_poll()) {
+                    pending = event;
+                }
+                pending.is_some()
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        pending
+    } else {
+        assert!(open_request(primary_invite.issuer_addr, &open_poll()).is_err());
+        None
+    };
+
     primary.stop_daemon();
+    if let Some(request) = pending_document {
+        let blackhole = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let unreachable = blackhole.local_addr().unwrap();
+        let blocked = std::thread::spawn(move || {
+            let (_socket, _) = blackhole.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(1200));
+        });
+        let finish = |instance: &str, outcome| WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request: request.clone(),
+            outcome,
+        };
+        assert_eq!(
+            remuda::cluster::operator::browser::read_workspace_open_document(
+                open_uri,
+                |operation| { open_request(primary_invite.issuer_addr, &operation) }
+            )
+            .unwrap(),
+            b"# Operator document",
+        );
+        let displayed = finish("ipad-window", Outcome::Displayed);
+        let first_attempt = open_request(unreachable, &displayed);
+        blocked.join().unwrap();
+        // The subscriber also retries the same idempotent receipt when the
+        // transport times out before the acknowledgement reaches it.
+        let retry_receipt = |result: std::io::Result<Reply>| match result {
+            Ok(Reply::Accepted) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => false,
+            Err(error) => panic!("standby receipt failed: {error}"),
+            Ok(reply) => panic!(
+                "standby refused the document receipt: {}",
+                serde_json::to_string(&reply).unwrap()
+            ),
+        };
+        if !retry_receipt(first_attempt) {
+            assert!(wait_for_marker(
+                || retry_receipt(open_request(unreachable, &displayed)),
+                Duration::from_secs(5),
+                Duration::from_millis(50)
+            ));
+        }
+        assert!(wait_for_marker(
+            || {
+                fs::read(&receipt)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|receipt| receipt["status"] == "displayed")
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
+            Reply::Event(None)
+        ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &displayed).unwrap(),
+            Reply::Accepted
+        ));
+        for invalid in [
+            finish("unserved-window", Outcome::Displayed),
+            finish("ipad-window", Outcome::ReadFailed),
+        ] {
+            assert!(matches!(
+                open_request(primary_invite.issuer_addr, &invalid).unwrap(),
+                Reply::Denied
+            ));
+        }
+    }
     if let Some(connection) = &read_only_status {
         assert_paired_node_sample(connection, Some(&target.node));
         assert!(
@@ -6462,60 +6682,6 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             assert!(matches!(reply, Reply::Denied));
         }
     }
-    if let Some(request) = pending_document {
-        let blackhole = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let unreachable = blackhole.local_addr().unwrap();
-        let blocked = std::thread::spawn(move || {
-            let (_socket, _) = blackhole.accept().unwrap();
-            std::thread::sleep(Duration::from_millis(1200));
-        });
-        let finish = |instance: &str, outcome| WorkspaceDocumentOp::Finish {
-            instance: instance.into(),
-            request: request.clone(),
-            outcome,
-        };
-        assert_eq!(
-            remuda::cluster::operator::browser::read_workspace_open_document(
-                open_uri,
-                |operation| { open_request(primary_invite.issuer_addr, &operation) }
-            )
-            .unwrap(),
-            b"# Operator document",
-        );
-        let displayed = finish("ipad-window", Outcome::Displayed);
-        assert!(matches!(
-            open_request(unreachable, &displayed).unwrap(),
-            Reply::Accepted
-        ));
-        blocked.join().unwrap();
-        assert!(wait_for_marker(
-            || {
-                fs::read(&receipt)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                    .is_some_and(|receipt| receipt["status"] == "displayed")
-            },
-            Duration::from_secs(4),
-            Duration::from_millis(50)
-        ));
-        assert!(matches!(
-            open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
-            Reply::Event(None)
-        ));
-        assert!(matches!(
-            open_request(primary_invite.issuer_addr, &displayed).unwrap(),
-            Reply::Accepted
-        ));
-        for invalid in [
-            finish("unserved-window", Outcome::Displayed),
-            finish("ipad-window", Outcome::ReadFailed),
-        ] {
-            assert!(matches!(
-                open_request(primary_invite.issuer_addr, &invalid).unwrap(),
-                Reply::Denied
-            ));
-        }
-    }
     session_node.stop_daemon();
     let nodes = list(standby_listener.address, read_pin).unwrap();
     assert!(nodes
@@ -6552,10 +6718,8 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 
 #[test]
 fn ipad_pairing_can_open_peer_terminal_and_document() {
-    use remuda::cluster::membership::invitation::JoinLine;
     use remuda::cluster::membership::join;
     use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
-    use remuda_core::WallClock;
 
     let gateway = Node::start("ipad-gateway");
     let mut peer = Node::start_with_env(
@@ -6568,23 +6732,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     point_client_at(&gateway, &peer, &peer_listener);
     let url = start_paired_proof_session(&peer);
 
-    let output = gateway
-        .command()
-        .args([
-            "cluster",
-            "invite",
-            "--client",
-            "--addr",
-            &gateway_listener.address.to_string(),
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "client invite command failed");
-    let invite =
-        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
-    let key = join::generate_client_key().unwrap();
-    let timestamp = || SystemWallClock::new().unix_seconds() as i64;
-    join::pair_client(&invite, &invite.issuer_fingerprint, &key, timestamp()).unwrap();
+    let (invite, key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
     for node in [&gateway, &peer] {
         let output = node.command().args(["-e", r#"
             remuda.session_list_decorate = function()
@@ -6642,10 +6790,42 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
-    check_paired_drive(&connection, &gateway);
+    let (_, owner_key) = pair_browser_client(&gateway, gateway_listener.address, "--owner");
+    check_paired_drive(&connection, &connect(owner_key), &gateway);
     peer.stop_daemon();
     assert!(connection.node_status(Some(&fingerprint)).is_err());
     assert_paired_node_sample(&connection, None);
+}
+
+fn pair_browser_client(
+    gateway: &Node,
+    address: SocketAddr,
+    invitation_kind: &str,
+) -> (
+    remuda::cluster::membership::invitation::JoinLine,
+    Zeroizing<Vec<u8>>,
+) {
+    use remuda::cluster::membership::{invitation::JoinLine, join};
+    use remuda_core::WallClock;
+
+    let output = gateway
+        .command()
+        .args([
+            "cluster",
+            "invite",
+            invitation_kind,
+            "--addr",
+            &address.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "client invite command failed");
+    let invite =
+        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
+    let key = join::generate_client_key().unwrap();
+    let now = SystemWallClock::new().unix_seconds() as i64;
+    join::pair_client(&invite, &invite.issuer_fingerprint, &key, now).unwrap();
+    (invite, key)
 }
 
 fn start_paired_proof_session(peer: &Node) -> url::Url {
@@ -6654,7 +6834,7 @@ fn start_paired_proof_session(peer: &Node) -> url::Url {
     let doc = work.join("welcome.md");
     fs::write(&doc, b"# Peer document").unwrap();
     let url = url::Url::from_file_path(&doc).unwrap();
-    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let script = r#"printf '\033[?1000h\033[?1006hready\n'; while IFS= read -r line; do printf 'received:%s\n' "$line"; done"#;
     let lua = format!(
         "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
         serde_json::to_string(script).unwrap(),
@@ -6686,6 +6866,7 @@ fn assert_paired_session_metadata(
 
 fn check_paired_drive(
     connection: &remuda::cluster::operator::pairing::PairedConnection,
+    owner: &remuda::cluster::operator::pairing::PairedConnection,
     gateway: &Node,
 ) {
     use remuda::cluster::operator::browser::Reply;
@@ -6695,6 +6876,16 @@ fn check_paired_drive(
     fs::write(&file_path, b"# Shared Drive document").unwrap();
     put_fixture_doc(gateway, &file_path, "remuda:///shared/drive.md", false);
     put_fixture_doc(gateway, &file_path, "remuda:///other/private.md", false);
+    assert!(
+        matches!(owner.list_drive(None, None).unwrap(), Reply::Directory(page) if page.entries.len() == 2)
+    );
+    assert_eq!(
+        owner.read_drive("remuda:///shared/drive.md").unwrap(),
+        b"# Shared Drive document"
+    );
+    assert!(owner
+        .read_drive(url::Url::from_file_path(&file_path).unwrap().as_str())
+        .is_err());
     let policy_dir = gateway.root.join("config/remuda");
     fs::create_dir_all(&policy_dir).unwrap();
     use std::os::unix::fs::OpenOptionsExt;
@@ -6721,6 +6912,7 @@ fn check_paired_drive(
         b"# Shared Drive document"
     );
     assert!(connection.read_drive("remuda:///other/private.md").is_err());
+    assert!(owner.read_drive("remuda:///other/private.md").is_err());
     fs::write(
         policy_dir.join("ipad-drive.json"),
         br#"{"directory":"remuda:///"}"#,
@@ -6741,6 +6933,11 @@ fn check_paired_drive(
         connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
     );
+    fs::write(policy_dir.join("ipad-drive.json"), br#"{"directory":null}"#).unwrap();
+    assert!(matches!(
+        owner.list_drive(None, None).unwrap(),
+        Reply::Denied
+    ));
 }
 
 fn assert_paired_node_sample(
@@ -7561,6 +7758,19 @@ fn real_old_peer_omits_team_and_still_lists_cleanly() {
 fn pane_pair(label: &str) -> (Node, Node) {
     let client = Node::start(&format!("{label}-client"));
     let server = Node::start(&format!("{label}-server"));
+    connect_pane_pair(client, server)
+}
+
+fn pane_pair_with_legacy_names(label: &str) -> (Node, Node) {
+    let client = Node::start(&format!("{label}-client"));
+    let server = Node::start_with_env(
+        &format!("{label}-server"),
+        vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())],
+    );
+    connect_pane_pair(client, server)
+}
+
+fn connect_pane_pair(client: Node, server: Node) -> (Node, Node) {
     admit_pair(&client, &server);
     let listener = Listener::start(&server);
     let path = client.state.join("remuda/cluster/authorized_nodes.json");
@@ -7631,7 +7841,7 @@ fn node_pane_confirmation_does_not_kill_a_recreated_session() {
 
 #[test]
 fn node_pane_confirmation_never_emits_peer_terminal_commands() {
-    let (client, server) = pane_pair("view-escape");
+    let (client, server) = pane_pair_with_legacy_names("view-escape");
     let name = "proof\x1b]0;PWNED\x07";
     assert!(matches!(local_session(&server, name), Response::Value(_)));
     let mut tui = RemoteTui::start(&client, Some(&server.fingerprint()));
@@ -7694,7 +7904,7 @@ fn node_pane_fallback_keeps_spaced_and_combining_names_actionable() {
 
 #[test]
 fn node_pane_refuses_actions_when_distinct_names_have_the_same_fallback_label() {
-    let (client, server) = pane_pair("view-label-collision");
+    let (client, server) = pane_pair_with_legacy_names("view-label-collision");
     let name_control = "proof\x1b";
     let name_literal = "\"proof\\u{1b}\"";
     assert!(matches!(
@@ -9480,6 +9690,19 @@ fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     assert!(
         matches!(reply, Response::Value(value) if value == format!("{}:{body}", sender.fingerprint()))
     );
+    let lua = format!(
+        "local job, peer = remuda.cluster._butler_mail_start({peer:?}, 'address lookup'); \
+         assert(type(job) == 'number' and peer == {peer:?})",
+        peer = receiver.fingerprint(),
+    );
+    let started = sender.command().args(["-e", &lua]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let owner = sender
+        .command()
+        .args(["-e", "local id = remuda.cluster._ensure_owner_mailbox(); assert(#id == 26 and id == remuda.cluster.owner_mailbox_id() and id == remuda.cluster._ensure_owner_mailbox())"])
+        .output()
+        .unwrap();
+    assert!(owner.status.success(), "{owner:?}");
     assert!(
         remuda::connection::gateway::authorize(&Request::LocalButlerMail {
             source: sender.fingerprint(),

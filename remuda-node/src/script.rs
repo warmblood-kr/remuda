@@ -2468,13 +2468,13 @@ fn mkdir_new(path: &Path, raw_path: &str) -> std::io::Result<()> {
         ));
     }
 
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        std::fs::DirBuilder::new().mode(0o700).create(path)
     }
-    builder.create(path)
+    #[cfg(not(unix))]
+    std::fs::create_dir(path)
 }
 
 /// The `Ticker`'s own skip counters, read-only — no threshold or alarm here,
@@ -2998,9 +2998,10 @@ mod binding_tests {
             assert!(parsed.validate().is_err(), "{bad}");
         }
     }
+    #[cfg(unix)]
+    use super::fs_bindings;
     use super::{
-        cli_parse_bindings, cli_spec_from_lua, fs_bindings, lua_steps_to_wire, new_binding, value,
-        BINDINGS,
+        cli_parse_bindings, cli_spec_from_lua, lua_steps_to_wire, new_binding, value, BINDINGS,
     };
     use mlua::{Lua, Table};
     use remuda_core::protocol::{Request, Response, Step};

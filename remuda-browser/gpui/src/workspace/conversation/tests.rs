@@ -3891,3 +3891,41 @@ fn chat_discovers_admitted_mailboxes_while_the_first_page_is_loading(cx: &mut Te
         assert_eq!(timeline.scroll.max_offset().y, px(0.));
     });
 }
+#[gpui::test]
+fn conversation_labels_use_known_node_aliases_without_guessing_collisions(cx: &mut TestAppContext) {
+    use remuda_client::ssh_wire::WorkspacePeerInfo;
+
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.peers = vec![
+            WorkspacePeerInfo {
+                fingerprint: "SHA256:ABCDEFGHfirst".into(),
+                label: "office-mac".into(),
+                admitted: true,
+            },
+            WorkspacePeerInfo {
+                fingerprint: "SHA256:BCDEFGHIsecond".into(),
+                label: "home-pc".into(),
+                admitted: true,
+            },
+            WorkspacePeerInfo {
+                fingerprint: "SHA256:BCDEFGHIthird".into(),
+                label: "home-spare".into(),
+                admitted: true,
+            },
+        ];
+        gui
+    });
+    view.read_with(cx, |gui, _| {
+        assert_eq!(
+            gui.conversation_node_label("cluster:SHA256:ABCDEFGHfirst"),
+            "office-mac"
+        );
+        assert_eq!(gui.conversation_node_label("node-abcdefgh"), "office-mac");
+        assert_eq!(
+            gui.conversation_node_label("node-bcdefghi"),
+            "node-bcdefghi"
+        );
+        assert_eq!(gui.conversation_node_label("node-unknown"), "node-unknown");
+    });
+}

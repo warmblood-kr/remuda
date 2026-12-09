@@ -74,12 +74,14 @@ pub(super) fn open(root: &Path) -> VfsResult<Connection> {
 }
 
 /// How many schema steps this build knows: the newest `index.db` it reads.
+#[cfg(unix)]
 pub(crate) fn known_steps() -> u32 {
     STEPS.len() as u32
 }
 
 /// This node's `index.db` schema, read without creating or migrating
 /// anything. `Ok(None)` when there is no index, so no VFS to warn about.
+#[cfg(unix)]
 pub(crate) fn schema_on_disk() -> Result<Option<u32>, String> {
     let Ok(dir) = storage::cluster_state_dir() else {
         return Ok(None);

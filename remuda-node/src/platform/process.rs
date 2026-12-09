@@ -660,6 +660,11 @@ fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
 
 #[cfg(test)]
 mod run_tests {
+    #[cfg(windows)]
+    fn helper_name(function: &str) -> String {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        format!("{module}::{function}")
+    }
     use super::{BoundedCapture, RUN_OUTPUT_LIMIT, RUN_OUTPUT_MARKER};
     use std::io::Cursor;
 
@@ -757,7 +762,7 @@ mod run_tests {
             vec![
                 helper.to_string_lossy().into_owned(),
                 "--exact".into(),
-                "process::run_tests::timeout_grandchild_launcher".into(),
+                helper_name("timeout_grandchild_launcher"),
                 "--nocapture".into(),
                 "--test-threads=1".into(),
             ],
@@ -804,7 +809,8 @@ mod run_tests {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
 
-        if !std::env::args().any(|arg| arg == "process::run_tests::timeout_grandchild_launcher") {
+        let launcher = helper_name("timeout_grandchild_launcher");
+        if !std::env::args().any(|arg| arg == launcher) {
             return;
         }
 
@@ -819,7 +825,7 @@ mod run_tests {
         let _grandchild = Command::new(helper)
             .args([
                 "--exact",
-                "process::run_tests::timeout_grandchild_sleeper",
+                &helper_name("timeout_grandchild_sleeper"),
                 "--nocapture",
                 "--test-threads=1",
             ])

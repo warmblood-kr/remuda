@@ -1,7 +1,6 @@
-use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
-    WindowOptions,
-};
+use gpui::{div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window};
+#[cfg(any(test, not(target_os = "android")))]
+use gpui::{WindowBounds, WindowOptions};
 use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use remuda::daemon::status::Status as NodeMetricsStatus;
 use remuda::session::identity::SelectedSession;
@@ -16,6 +15,7 @@ pub(crate) mod catalog;
 mod composer;
 mod conversation;
 pub(crate) mod layout;
+mod node_membership;
 mod node_operations;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod pairing;
@@ -25,9 +25,13 @@ mod schedule;
 pub(crate) mod session;
 mod session_tree;
 mod sidebar;
+#[cfg(any(test, not(target_os = "android")))]
 pub(crate) mod worker;
 
-use crate::connection::ssh::{BootstrapFailure, SshWorkspace};
+pub(crate) const STALE_HELPER: &str = "GUI helper version changed; restart the GUI";
+
+#[cfg(any(test, not(target_os = "android")))]
+use crate::connection::ssh::SshWorkspace;
 use crate::document::browser;
 #[cfg(windows)]
 use crate::document::webview;
@@ -46,15 +50,20 @@ use crate::theme::theme;
 use catalog::reachability as cluster_status;
 #[cfg(not(target_os = "android"))]
 use catalog::worker as catalog_worker;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 use catalog::worker::WorkerCatalog;
 #[cfg(test)]
 use catalog::PeerSessions;
 use catalog::{
-    peer_is_unique, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState,
-    CatalogTarget, DisconnectedCatalog, SplitCatalog,
+    peer_is_unique, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
 };
+#[cfg(any(test, not(target_os = "android")))]
+use catalog::{DisconnectedCatalog, SplitCatalog};
 use layout as document_split;
-use node_operations::{NativeNodeOperations, NodeOperations, NodeTarget};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use node_operations::NativeNodeOperations;
+use node_operations::{NodeOperations, NodeTarget};
+use remuda_client::ssh::BootstrapFailure;
 use session::{Selection, Session};
 use terminal_view::Screen;
 use workspace_terminal::{PreviewFailure, WorkspaceTerminal};
@@ -150,7 +159,8 @@ struct LocalGui {
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
     schedules: schedule::SchedulePane,
-    force_close_notice: Option<String>,
+    workspace_notice: Option<String>,
+    membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
     live: Option<live_session::LiveSession>,
     live_focus: Option<gpui::FocusHandle>,
@@ -191,10 +201,12 @@ struct LocalGui {
     preview_results: mpsc::Receiver<PreviewResult>,
 }
 impl LocalGui {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn new() -> Self {
         Self::with_platform(WorkspacePlatform::current())
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn with_platform(platform: WorkspacePlatform) -> Self {
         let mut gui = Self::with_components(
             platform,
@@ -208,6 +220,7 @@ impl LocalGui {
         gui
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh(connection: &SshWorkspace) -> Self {
         Self::with_components(
             WorkspacePlatform::current(),
@@ -250,7 +263,8 @@ impl LocalGui {
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
             schedules: Default::default(),
-            force_close_notice: None,
+            workspace_notice: None,
+            membership: Default::default(),
             session_menu: None,
             live: None,
             live_focus: None,
@@ -291,6 +305,7 @@ impl LocalGui {
             preview_results,
         }
     }
+    #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh_failure(destination: String, failure: BootstrapFailure) -> Self {
         let mut gui = Self::with_components(
             WorkspacePlatform::current(),
@@ -1072,18 +1087,23 @@ impl LocalGui {
     fn apply_catalog_effects(&mut self, effects: Vec<CatalogEffect>) {
         for effect in effects {
             match effect {
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::InvalidatePreview => {
                     self.cancel_preview_request();
                     if self.live.is_some() || self.line_input.is_some() {
                         self.suspend_input();
                     }
                 }
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::ClearSelection => self.clear_preview(),
                 CatalogEffect::ReconcileSelection => self.reconcile_selected_session(),
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::PruneExpanded => {
                     let peers = &self.catalog_state.peers;
                     self.expanded_peers.retain(|fp| peer_is_unique(peers, fp));
+                    self.reconcile_focused_peer();
                 }
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::StaleHelper => self.helper_changed = true,
                 #[cfg(any(target_os = "ios", target_os = "android", test))]
                 CatalogEffect::ExpandPeer(fp) => {
@@ -1097,6 +1117,17 @@ impl LocalGui {
 
     fn peer_current(&self, fingerprint: &str) -> bool {
         self.catalog_state.peer_current(fingerprint)
+    }
+
+    fn reconcile_focused_peer(&mut self) {
+        if matches!(
+            &self.focused_row,
+            TreeRow::Node(Some(fp)) | TreeRow::Session(Some(fp), _, _)
+                if !peer_is_unique(&self.catalog_state.peers, fp)
+        ) {
+            self.focused_row = TreeRow::Node(None);
+            self.node_details_requested = false;
+        }
     }
 
     fn set_expanded(&mut self, peer: Option<String>, expanded: bool) {
@@ -1146,7 +1177,7 @@ impl LocalGui {
         const STALE_CLOSE: &str =
             "Force close not sent · session catalog no longer confirms this instance";
         if !self.can_force_close(&selected) {
-            self.force_close_notice = Some(STALE_CLOSE.into());
+            self.workspace_notice = Some(STALE_CLOSE.into());
             return;
         }
         let peer = selected.peer.clone();
@@ -1184,7 +1215,7 @@ impl LocalGui {
                 if this.can_force_close(&selected) {
                     return this.node_operations.clone();
                 }
-                this.force_close_notice = Some(STALE_CLOSE.into());
+                this.workspace_notice = Some(STALE_CLOSE.into());
                 cx.notify();
                 None
             }) else {
@@ -1212,7 +1243,7 @@ impl LocalGui {
                 })
                 .await;
             let _ = view.update(cx, |this, cx| {
-                this.force_close_notice = Some(result);
+                this.workspace_notice = Some(result);
                 if let Some(peer) = peer {
                     this.refresh_peer(peer);
                 } else {
@@ -1334,9 +1365,7 @@ pub(super) fn run() {
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
-            Some(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
-                Some(host)
-            }
+            Some(host) if remuda_client::ssh::valid_ssh_destination(&host) => Some(host),
             _ => {
                 eprintln!("Expected a Browser SSH hostname, IP address or config alias");
                 std::process::exit(2);
@@ -1385,19 +1414,19 @@ fn open_app() {
                 std::process::exit(1);
             }
         };
-        let window = Rc::new(Cell::new(None));
+        let window = Rc::new(Cell::new(LocalWindow::Closed));
         let app = gpui_kit::application().with_assets(WorkspaceIcons);
         let reopen = window.clone();
-        app.on_reopen(move |cx| show_local_window(&reopen, cx));
+        app.on_reopen(move |cx| show_local_window(reopen.clone(), cx));
         app.run(move |cx| {
             macos_lifecycle::install_menu(cx, macos_lifecycle::WindowKind::Remuda);
-            show_local_window(&window, cx);
+            show_local_window(window.clone(), cx);
             cx.spawn(async move |cx| loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
                 if primary.take_open_request() {
-                    cx.update(|cx| show_local_window(&window, cx));
+                    cx.update(|cx| show_local_window(window.clone(), cx));
                 }
             })
             .detach();
@@ -1444,16 +1473,24 @@ fn open_app() {
                         }
                         Err(failure) => WorkspaceEntry::Failed(destination, failure),
                     };
-                    open_workspace(cx, bounds, entry);
-                    cx.activate(true);
+                    let opening = open_workspace(cx, bounds, entry);
+                    activate_when_opened(cx, opening, |cx, error| {
+                        eprintln!("remuda gui: cannot open the Browser window: {error}");
+                        cx.quit();
+                    });
                 });
             })
             .detach();
             return;
         }
         #[cfg(not(target_os = "ios"))]
-        open_local_window(cx, bounds);
-        cx.activate(true);
+        {
+            let opening = open_workspace(cx, bounds, WorkspaceEntry::Local);
+            activate_when_opened(cx, opening, |cx, error| {
+                eprintln!("remuda gui: cannot open the Remuda window: {error}");
+                cx.quit();
+            });
+        }
     });
 }
 
@@ -1469,7 +1506,6 @@ pub(crate) fn run_paired(
     app.run(move |cx| {
         prepare(cx);
         pairing::open(cx, default_window_bounds(cx), events, credentials, platform);
-        cx.activate(true);
     });
 }
 
@@ -1501,18 +1537,55 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(target_os = "macos")]
-fn show_local_window(window: &std::cell::Cell<Option<gpui::AnyWindowHandle>>, cx: &mut App) {
-    let handle = window
-        .get()
-        .filter(|handle| cx.windows().contains(handle))
-        .unwrap_or_else(|| open_local_window(cx, default_window_bounds(cx)));
-    window.set(Some(handle));
-    macos_lifecycle::activate(handle, cx);
+#[derive(Clone, Copy)]
+enum LocalWindow {
+    Closed,
+    Opening,
+    Open(gpui::AnyWindowHandle),
 }
 
-#[cfg(not(target_os = "ios"))]
-fn open_local_window(cx: &mut App, bounds: Bounds<gpui::Pixels>) -> gpui::AnyWindowHandle {
-    open_workspace(cx, bounds, WorkspaceEntry::Local)
+#[cfg(target_os = "macos")]
+fn show_local_window(state: std::rc::Rc<std::cell::Cell<LocalWindow>>, cx: &mut App) {
+    match state.get() {
+        LocalWindow::Opening => return,
+        LocalWindow::Open(window) if cx.windows().contains(&window) => {
+            macos_lifecycle::activate(window, cx);
+            return;
+        }
+        LocalWindow::Open(_) | LocalWindow::Closed => {}
+    }
+    state.set(LocalWindow::Opening);
+    let opening = open_workspace(cx, default_window_bounds(cx), WorkspaceEntry::Local);
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| match result {
+            Ok(window) => {
+                let window = window.into();
+                state.set(LocalWindow::Open(window));
+                macos_lifecycle::activate(window, cx);
+            }
+            Err(error) => {
+                state.set(LocalWindow::Closed);
+                eprintln!("remuda gui: cannot open the Remuda window: {error}");
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn activate_when_opened<T: 'static>(
+    cx: &mut App,
+    opening: gpui::Task<gpui::Result<T>>,
+    on_failure: impl FnOnce(&mut App, String) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| match result {
+            Ok(_) => cx.activate(true),
+            Err(error) => on_failure(cx, error.to_string()),
+        });
+    })
+    .detach();
 }
 
 /// The window's root owns the task. A nested platform message pump can make
@@ -1531,6 +1604,7 @@ pub(crate) fn refresh_window<T: 'static>(
     })
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 enum WorkspaceEntry {
     #[cfg(not(target_os = "ios"))]
     Local,
@@ -1541,83 +1615,81 @@ enum WorkspaceEntry {
     Failed(String, BootstrapFailure),
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 fn open_workspace(
     cx: &mut App,
     bounds: Bounds<gpui::Pixels>,
     entry: WorkspaceEntry,
-) -> gpui::AnyWindowHandle {
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<LocalGui>>> {
     #[cfg(any(target_os = "macos", windows))]
     let browser = !matches!(&entry, WorkspaceEntry::Local);
-    let window = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                #[cfg(target_os = "macos")]
-                macos_lifecycle::install_window(
-                    window,
-                    cx,
-                    if browser {
-                        macos_lifecycle::WindowKind::Browser
-                    } else {
-                        macos_lifecycle::WindowKind::Remuda
-                    },
-                );
-                #[cfg(windows)]
-                {
-                    window.set_window_title(if browser { "Remuda Browser" } else { "Remuda" });
-                    windows_icon::install(window);
-                    windows_input::install(window);
-                }
-                apply_theme(window, cx);
-                let focus = cx.focus_handle();
-                focus.focus(window, cx);
-                let window = window.window_handle();
-                cx.new(move |cx| {
-                    let mut gui = match &entry {
-                        WorkspaceEntry::Connected(connection, _) => LocalGui::with_ssh(connection),
-                        WorkspaceEntry::Failed(destination, failure) => {
-                            LocalGui::with_ssh_failure(destination.clone(), *failure)
-                        }
-                        #[cfg(not(target_os = "ios"))]
-                        WorkspaceEntry::Local => LocalGui::new(),
-                    };
-                    gui.tree_focus = Some(focus);
-                    let live_focus = cx.focus_handle();
-                    gui.live_focus = Some(live_focus.clone());
-                    match entry {
-                        WorkspaceEntry::Connected(connection, client) => {
-                            gui.documents = Some(cx.new(|cx| {
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |window, cx| {
+            #[cfg(target_os = "macos")]
+            macos_lifecycle::install_window(
+                window,
+                cx,
+                if browser {
+                    macos_lifecycle::WindowKind::Browser
+                } else {
+                    macos_lifecycle::WindowKind::Remuda
+                },
+            );
+            #[cfg(windows)]
+            {
+                window.set_window_title(if browser { "Remuda Browser" } else { "Remuda" });
+                windows_icon::install(window);
+                windows_input::install(window);
+            }
+            apply_theme(window, cx);
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let window = window.window_handle();
+            cx.new(move |cx| {
+                let mut gui = match &entry {
+                    WorkspaceEntry::Connected(connection, _) => LocalGui::with_ssh(connection),
+                    WorkspaceEntry::Failed(destination, failure) => {
+                        LocalGui::with_ssh_failure(destination.clone(), *failure)
+                    }
+                    #[cfg(not(target_os = "ios"))]
+                    WorkspaceEntry::Local => LocalGui::new(),
+                };
+                gui.tree_focus = Some(focus);
+                let live_focus = cx.focus_handle();
+                gui.live_focus = Some(live_focus.clone());
+                match entry {
+                    WorkspaceEntry::Connected(connection, client) => {
+                        gui.documents =
+                            Some(cx.new(|cx| {
                                 browser::Browser::ssh(connection, client, live_focus, cx)
                             }));
-                        }
-                        WorkspaceEntry::Failed(..) => {}
-                        #[cfg(not(target_os = "ios"))]
-                        WorkspaceEntry::Local => {
-                            let client =
-                                match remuda::cluster::operator::browser::Client::from_env() {
-                                    Ok(client) => client,
-                                    Err(error) => {
-                                        eprintln!("Remuda Drive credentials: {error}");
-                                        None
-                                    }
-                                };
-                            gui.documents =
-                                Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
-                        }
                     }
+                    WorkspaceEntry::Failed(..) => {}
+                    #[cfg(not(target_os = "ios"))]
+                    WorkspaceEntry::Local => {
+                        let client = match remuda::cluster::operator::browser::Client::from_env() {
+                            Ok(client) => client,
+                            Err(error) => {
+                                eprintln!("Remuda Drive credentials: {error}");
+                                None
+                            }
+                        };
+                        gui.documents =
+                            Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
+                    }
+                }
 
-                    gui.refresh();
-                    gui.refresh_nodes();
-                    gui.start_refresh(window, cx);
-                    gui
-                })
-            },
-        )
-        .unwrap();
-    window.into()
+                gui.refresh();
+                gui.refresh_nodes();
+                gui.start_refresh(window, cx);
+                gui
+            })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1625,7 +1697,7 @@ mod tests {
     use super::*;
     use crate::workspace::catalog::CatalogDirectory;
     use crate::workspace::session::session_rows;
-    use crate::workspace::worker::STALE_HELPER;
+    use crate::workspace::STALE_HELPER;
 
     fn pause_preview_worker(gui: &mut LocalGui) -> RefreshTicket {
         gui.preview_refresh.select(&Selection {
@@ -1645,18 +1717,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn workspace_refresh_survives_a_reentrant_window_update(cx: &mut gpui::TestAppContext) {
+    async fn workspace_refresh_survives_a_reentrant_window_update(cx: &mut gpui::TestAppContext) {
         // Use the production ticker with a disconnected workspace so that no
         // daemon or network requests are needed for this scheduler test.
-        let window = cx.update(|app| {
+        let opening = cx.update(|app| {
             open_workspace(
                 app,
                 default_window_bounds(app),
                 WorkspaceEntry::Failed("fixture".into(), BootstrapFailure::SshConnection),
             )
-            .downcast::<LocalGui>()
-            .unwrap()
         });
+        let window = opening.await.unwrap();
         cx.run_until_parked();
 
         let executor = cx.background_executor.clone();
@@ -1716,12 +1787,20 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn local_gui_reuses_the_open_window_and_recreates_a_closed_one(cx: &mut gpui::TestAppContext) {
-        let window = std::cell::Cell::new(None);
+        use std::{cell::Cell, rc::Rc};
+        let state = Rc::new(Cell::new(LocalWindow::Closed));
+        cx.update(|app| {
+            show_local_window(state.clone(), app);
+            show_local_window(state.clone(), app);
+            assert!(matches!(state.get(), LocalWindow::Opening));
+        });
+        cx.run_until_parked();
         let first = cx.update(|app| {
-            show_local_window(&window, app);
-            let first = window.get().unwrap();
-            show_local_window(&window, app);
-            assert!(window.get() == Some(first));
+            let LocalWindow::Open(first) = state.get() else {
+                panic!("Remuda window did not open");
+            };
+            show_local_window(state.clone(), app);
+            assert!(matches!(state.get(), LocalWindow::Open(window) if window == first));
             assert_eq!(app.windows().len(), 1);
             first
                 .update(app, |_, window, _| window.remove_window())
@@ -1731,8 +1810,11 @@ mod tests {
         cx.run_until_parked();
         cx.update(|app| {
             assert!(app.windows().is_empty());
-            show_local_window(&window, app);
-            assert!(window.get() != Some(first));
+            show_local_window(state.clone(), app);
+        });
+        cx.run_until_parked();
+        cx.update(|app| {
+            assert!(matches!(state.get(), LocalWindow::Open(window) if window != first));
             assert_eq!(app.windows().len(), 1);
         });
     }
@@ -2389,7 +2471,7 @@ mod tests {
         let action = cx.debug_bounds("session-menu-force-close").unwrap();
         assert!(cx.read(|app| {
             let gui = view.read(app);
-            gui.force_close_notice.is_none()
+            gui.workspace_notice.is_none()
                 && gui.selection.is_none()
                 && gui.catalog_state.sessions.len() == 1
                 && gui
@@ -2401,7 +2483,7 @@ mod tests {
         assert!(cx.has_pending_prompt());
         assert!(cx.debug_bounds("session-context-menu").is_none());
         cx.simulate_prompt_answer("Cancel");
-        assert!(cx.read(|app| view.read(app).force_close_notice.is_none()));
+        assert!(cx.read(|app| view.read(app).workspace_notice.is_none()));
 
         view.update_in(cx, |gui, window, cx| {
             gui.confirm_force_close(
@@ -2418,7 +2500,7 @@ mod tests {
         });
         cx.simulate_prompt_answer("Force Close");
         cx.run_until_parked();
-        assert!(cx.read(|app| view.read(app).force_close_notice.as_deref()
+        assert!(cx.read(|app| view.read(app).workspace_notice.as_deref()
             == Some("Force close not sent · session catalog no longer confirms this instance")));
     }
 

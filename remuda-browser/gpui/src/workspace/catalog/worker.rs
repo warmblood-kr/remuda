@@ -1,19 +1,24 @@
 //! Daemon catalog requests on either side of the GUI worker process.
 
-use crate::workspace::catalog::{peer_is_unique, CatalogDirectory, SessionCatalogSource};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use crate::workspace::catalog::SessionCatalogSource;
+use crate::workspace::catalog::{peer_is_unique, CatalogDirectory};
 use crate::workspace::session::{session_rows, Session, SESSION_VIEW_WIDTH};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use crate::workspace::worker::{self as provider, read_worker_reply, read_worker_reply_with_abi};
 use crate::workspace::worker::{
-    self as provider, read_worker_reply, read_worker_reply_with_abi, worker_deadline,
-    write_worker_reply, write_worker_reply_with_abi, WORKER_ABI,
+    worker_deadline, write_worker_reply, write_worker_reply_with_abi, WORKER_ABI,
 };
 use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use std::time::Duration;
 
 const DIRECTORY_ABI: &str = "--remuda-gui-directory-abi-2";
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 #[derive(Clone)]
 pub(in crate::workspace) struct WorkerCatalog;
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 impl WorkerCatalog {
     fn fetch<T: serde::de::DeserializeOwned>(
         path: std::path::PathBuf,
@@ -23,6 +28,7 @@ impl WorkerCatalog {
     }
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 impl SessionCatalogSource for WorkerCatalog {
     fn sessions(&self) -> Result<Vec<Session>, String> {
         #[cfg(test)]
@@ -149,6 +155,7 @@ fn directory_from_snapshot(
     snapshot: Option<remuda::cluster::membership::nodes::ClusterSnapshot>,
 ) -> CatalogDirectory {
     snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
+        primary_alias: snapshot.aliases.get(&snapshot.identity.node_fp).cloned(),
         primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
         peers: remuda::connection::gateway::workspace_peers(snapshot),
     })

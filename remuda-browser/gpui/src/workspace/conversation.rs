@@ -1326,6 +1326,35 @@ impl Timeline {
 }
 
 impl LocalGui {
+    fn conversation_node_label(&self, node: &str) -> String {
+        let node = node.strip_prefix("cluster:").unwrap_or(node);
+        let catalog = &self.catalog_state;
+        if catalog.primary_fingerprint.as_deref() == Some(node) {
+            return self.primary_node_label();
+        }
+        if let Some(peer) = catalog.peers.iter().find(|peer| peer.fingerprint == node) {
+            return peer.label.clone();
+        }
+        if node.starts_with("node-") {
+            let mut labels = catalog
+                .primary_fingerprint
+                .iter()
+                .filter(|fingerprint| remuda::cluster::node_label(fingerprint) == node)
+                .map(|_| self.primary_node_label())
+                .chain(
+                    catalog
+                        .peers
+                        .iter()
+                        .filter(|peer| remuda::cluster::node_label(&peer.fingerprint) == node)
+                        .map(|peer| peer.label.clone()),
+                );
+            if let Some(label) = labels.next().filter(|_| labels.next().is_none()) {
+                return label;
+            }
+        }
+        node.to_owned()
+    }
+
     pub(super) fn configure_operator_inbox(&mut self, inbox: impl Inbox + 'static) {
         let client: Arc<dyn Inbox> = Arc::new(inbox);
         self.schedules.set_client(client.clone());
@@ -2069,13 +2098,7 @@ impl LocalGui {
                     pane.child(roster::panel(
                         state,
                         busy || !current || state.unconfirmed,
-                        |node| {
-                            self.catalog_state
-                                .peers
-                                .iter()
-                                .find(|peer| peer.fingerprint == node)
-                                .map_or_else(|| node.to_owned(), |peer| peer.label.clone())
-                        },
+                        |node| self.conversation_node_label(node),
                         cx,
                     ))
                 },
@@ -2110,9 +2133,9 @@ impl LocalGui {
                     })
                     .when(in_thread, |pane| {
                         pane.child(presentation::thread_messages(
+                            self,
                             state,
                             busy || !current,
-                            self.documents.as_ref().map(gpui::Entity::downgrade),
                             |message| {
                                 !archive
                                     && if overview || group::can_reply_all(message) {
@@ -2121,7 +2144,6 @@ impl LocalGui {
                                         exact_session.is_none_or(|name| name == message.from.alias)
                                     }
                             },
-                            self.platform.mobile,
                             layout,
                             cx,
                         ))
@@ -2130,9 +2152,9 @@ impl LocalGui {
                         !new_topic && !in_thread && state.timeline.opened.is_none() && !archive,
                         |pane| {
                             pane.child(presentation::topic_list(
+                                self,
                                 state,
                                 busy || !current,
-                                self.documents.as_ref().map(gpui::Entity::downgrade),
                                 layout,
                                 cx,
                             ))
@@ -2142,11 +2164,10 @@ impl LocalGui {
                         !new_topic && !in_thread && (state.timeline.opened.is_some() || archive),
                         |pane| {
                             pane.child(conversation_messages(
+                                self,
                                 state,
                                 busy || !current,
-                                self.documents.as_ref().map(gpui::Entity::downgrade),
                                 !archive,
-                                self.platform.mobile,
                                 cx,
                             ))
                         },
@@ -2601,13 +2622,13 @@ fn conversation_toolbar(
 }
 
 fn conversation_messages(
+    gui: &LocalGui,
     state: &Conversation,
     disabled: bool,
-    reader: Option<gpui::WeakEntity<crate::document::browser::Browser>>,
     can_reply: bool,
-    touch: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let reader = gui.documents.as_ref().map(gpui::Entity::downgrade);
     let timeline = &state.timeline;
     let content = div()
         .id("conversation-messages")
@@ -2712,11 +2733,11 @@ fn conversation_messages(
                             )
                         })
                         .child(group::message_actions(
+                            gui,
                             message,
                             can_reply.then_some("conversation-reply".into()),
                             disabled,
                             state.unconfirmed,
-                            touch,
                             cx,
                         ))
                         .child(message_body::MessageBody {

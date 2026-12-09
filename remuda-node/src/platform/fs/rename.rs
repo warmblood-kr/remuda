@@ -31,6 +31,7 @@ pub(crate) fn rename_noreplace(parent: &File, from: &OsStr, to: &OsStr) -> io::R
     rename_noreplace_between(parent, from, parent, to)
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) fn rename_noreplace_between(
     from_dir: &File,
     from: &OsStr,
@@ -60,11 +61,6 @@ pub(crate) fn rename_noreplace_between(
             0x0000_0004,
         )
     };
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let result: libc::c_int = return Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "exclusive rename is unsupported on this platform",
-    ));
     if result < 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ENOSYS) {
@@ -77,6 +73,21 @@ pub(crate) fn rename_noreplace_between(
     } else {
         Ok(())
     }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+pub(crate) fn rename_noreplace_between(
+    _from_dir: &File,
+    from: &OsStr,
+    _to_dir: &File,
+    to: &OsStr,
+) -> io::Result<()> {
+    component_cstr(from)?;
+    component_cstr(to)?;
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exclusive rename is unsupported on this platform",
+    ))
 }
 
 #[cfg(target_os = "macos")]

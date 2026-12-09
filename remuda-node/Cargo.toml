@@ -74,7 +74,7 @@ regex = "1.12.3"
 base64 = "0.22"
 url = "2.5.9"
 serde_json = { version = "1.0.140", features = ["raw_value"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 getrandom = "=0.3.4"
 snow = { version = "=0.10.2", default-features = false, features = ["ring-resolver"] }
 curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["zeroize"] }

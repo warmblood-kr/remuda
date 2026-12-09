@@ -63,11 +63,11 @@ byte, so it carries no inter-key timing for a stack of nested ttys to mangle.
 agent's own TUI — can swallow `Ctrl-\` before remuda sees it. `remuda attach`
 has always had that ceiling and this shares it.
 
-On macOS and Windows, **Open Browser…** in the tray and
-`remuda browser --gui` open the same local workspace as `remuda gui` when
-the local daemon responds. Otherwise they prompt for a remote host and
-connect without starting a local daemon. `remuda browser --gui HOST`
-selects a remote host directly.
+Run `remuda` in a terminal or open the desktop app to start. If the local
+daemon is ready, Remuda opens the workspace. Otherwise choose **Use this device**
+to install or start the daemon, or choose **Connect to another device** to open
+an existing SSH workspace. The local and SSH workspaces share the desktop
+layout. `remuda browser --gui HOST` selects a remote host directly.
 
 Use `remuda browser user@host` to browse gateway sessions in your terminal.
 On a clustered gateway, press `F6` or `c` to browse admitted cluster nodes.
@@ -275,9 +275,16 @@ remuda app browser install --channel nightly
 remuda browser --gui
 ```
 
-Use `remuda app browser upgrade` or **Update Browser** in the Tray to update
-the macOS or Windows app. Use `remuda app browser rollback` to activate the
-previous installed app. The GUI follows its own release channel.
+Open **Updates** in the desktop workspace or tray to see installed and
+available versions, the running daemon, and any pending activation. The
+terminal equivalent is `remuda upgrade --status`. The GUI follows its own
+release channel. Use `remuda app browser rollback` to activate the previous
+installed app.
+
+On macOS and Windows, select **Start tray at login** in Updates to register the
+tray for your next login. The tray highlights confirmed updates and opens the
+same Updates window. Choose **Remove tray login registration** in Updates
+before removing a manual installation.
 
 Install the terminal workspace separately on macOS ARM64, Windows x64,
 Linux x64, or Termux ARM64 when a TUI release is available for your channel.

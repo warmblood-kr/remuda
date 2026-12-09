@@ -4,6 +4,8 @@
 //! any sibling test that starts a daemon in-process would load the sentinel
 //! config and write the marker, failing this test for the wrong reason.
 
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -96,7 +98,6 @@ fn assert_marker_never_appears(marker: &Path, helper: &str) {
 /// exercised in turn, each against its own fresh marker path, and none of
 /// them may ever cause that marker to appear.
 #[test]
-#[cfg(unix)]
 fn daemon_spawn_helpers_never_read_the_real_developer_home() {
     let fake_home = scratch_dir("home-isolation-fake-developer-home");
     let config_dir = fake_home.join(".config").join("remuda");

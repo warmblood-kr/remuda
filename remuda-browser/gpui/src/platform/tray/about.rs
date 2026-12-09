@@ -14,7 +14,7 @@ pub(super) fn open(details: String) {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 window.set_window_title("About Remuda");
                 crate::workspace::apply_theme(window, cx);
                 #[cfg(windows)]
@@ -24,13 +24,11 @@ pub(super) fn open(details: String) {
                 cx.new(|cx| About::new(details, window, cx))
             },
         );
-        if let Err(error) = opened {
+        app.on_window_closed(|app, _| app.quit()).detach();
+        crate::workspace::activate_when_opened(app, opened, |app, error| {
             eprintln!("remuda tray: cannot open About Remuda: {error}");
             app.quit();
-            return;
-        }
-        app.on_window_closed(|app, _| app.quit()).detach();
-        app.activate(true);
+        });
     });
 }
 

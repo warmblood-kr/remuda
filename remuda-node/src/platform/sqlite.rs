@@ -356,8 +356,13 @@ mod tests {
         let first = open(&dir, "index.db").unwrap();
         write_rows(&first);
         let second = open(&dir, "index.db").unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "sqlite::tests::lock_probe_child", "--nocapture"])
+            .args([
+                "--exact",
+                &format!("{module}::lock_probe_child"),
+                "--nocapture",
+            ])
             .env(LOCK_PROBE, dir.join("index.db-shm"))
             .output()
             .unwrap();

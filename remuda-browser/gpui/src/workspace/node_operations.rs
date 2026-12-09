@@ -1,12 +1,21 @@
 //! Node operations selected with the workspace connection.
 
+use super::node_membership::MemberAdministration;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use super::node_membership::NativeMembership;
+#[cfg(any(test, not(target_os = "android")))]
 use crate::connection::ssh::SshWorkspace;
-use crate::workspace::worker::{
-    self as provider, read_worker_reply, worker_deadline, write_worker_reply, WORKER_ABI,
-};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use crate::workspace::worker::{self as provider, read_worker_reply};
+#[cfg(any(test, not(target_os = "android")))]
+use crate::workspace::worker::{worker_deadline, write_worker_reply, WORKER_ABI};
+#[cfg(any(test, not(target_os = "android")))]
 use remuda::connection::gateway::WorkspacePeerSessionOp;
+#[cfg(any(test, not(target_os = "android")))]
 use remuda::daemon::status::Node;
-use remuda_core::protocol::{NodeMetrics, Request, Response};
+#[cfg(any(test, not(target_os = "android")))]
+use remuda_core::protocol::Request;
+use remuda_core::protocol::{NodeMetrics, Response};
 use std::io;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -20,6 +29,7 @@ impl NodeTarget {
         peer.map_or(Self::Primary, |fingerprint| Self::Peer(fingerprint.into()))
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn native(self) -> Node {
         match self {
             Self::Primary => Node::Local(remuda_client::ipc::socket_path("default")),
@@ -28,11 +38,13 @@ impl NodeTarget {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 pub(super) enum NodeOperation {
     Status,
     ForceClose { name: String, instance_id: String },
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 impl NodeOperation {
     pub(super) fn request(self) -> Request {
         match self {
@@ -47,6 +59,10 @@ impl NodeOperation {
 }
 
 pub(super) trait NodeOperations: Send + Sync {
+    fn membership(&self) -> Option<&dyn MemberAdministration> {
+        None
+    }
+
     fn can_force_close(&self, target: &NodeTarget) -> bool;
     fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>>;
     fn force_close(
@@ -57,8 +73,10 @@ pub(super) trait NodeOperations: Send + Sync {
     ) -> io::Result<Response>;
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub(super) struct NativeNodeOperations;
 
+#[cfg(any(test, not(target_os = "android")))]
 pub(super) fn status_worker(abi: Option<&str>, peer: Option<String>) -> i32 {
     if abi != Some(WORKER_ABI) {
         return 1;
@@ -74,6 +92,7 @@ pub(super) fn status_worker(abi: Option<&str>, peer: Option<String>) -> i32 {
     }
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn fetch_node_status(node: Node) -> std::io::Result<Option<remuda_core::protocol::NodeMetrics>> {
     #[cfg(test)]
     let path = std::env::var_os("REMUDA_GUI_ACCEPTANCE_WORKER")
@@ -90,7 +109,12 @@ fn fetch_node_status(node: Node) -> std::io::Result<Option<remuda_core::protocol
     read_worker_reply(&bytes).map_err(std::io::Error::other)
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 impl NodeOperations for NativeNodeOperations {
+    fn membership(&self) -> Option<&dyn MemberAdministration> {
+        Some(&NativeMembership)
+    }
+
     fn can_force_close(&self, target: &NodeTarget) -> bool {
         cfg!(target_os = "macos") || matches!(target, NodeTarget::Peer(_))
     }
@@ -109,6 +133,7 @@ impl NodeOperations for NativeNodeOperations {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 impl NodeOperations for SshWorkspace {
     fn can_force_close(&self, _target: &NodeTarget) -> bool {
         self.supports_node_operations()
@@ -132,6 +157,7 @@ impl NodeOperations for SshWorkspace {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 impl SshWorkspace {
     fn node_operations_request(
         &self,

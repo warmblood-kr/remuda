@@ -7,14 +7,28 @@ use std::{
 
 mod about;
 mod invitation;
+mod login;
 #[cfg(target_os = "macos")]
 mod macos;
 mod picker;
+mod updates;
 #[cfg(windows)]
 mod windows;
 
 pub fn pick_browser() {
-    picker::open();
+    picker::open(None);
+}
+
+pub fn pick_workspace(node: remuda::workspace::onboarding::LocalNode) {
+    picker::open(Some(node));
+}
+
+pub fn updates_window() {
+    updates::open();
+}
+
+pub(crate) fn open_updates() {
+    launch(&["--updates"]);
 }
 
 pub fn invite_window() {
@@ -52,6 +66,7 @@ fn run() -> io::Result<()> {
         Outcome::Acquired(file) => file,
         Outcome::Held(_) => return Ok(()),
     };
+    updates::watch();
     #[cfg(target_os = "macos")]
     let action = macos::run()?;
     #[cfg(windows)]
@@ -220,7 +235,7 @@ fn open_remuda() {
 }
 
 fn open_browser() {
-    launch(&["--browser-auto"]);
+    launch(&["--browser-picker"]);
 }
 
 fn invite_browser() {

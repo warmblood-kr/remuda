@@ -1194,7 +1194,7 @@ mod tests {
 
     static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
-    struct TestDirectory(PathBuf);
+    struct TestDirectory(PathBuf, PathBuf);
 
     impl TestDirectory {
         fn new() -> Self {
@@ -1204,13 +1204,15 @@ mod tests {
                 NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
             ));
             storage::create_private_directory(&path).unwrap();
-            Self(path)
+            let cluster = path.join("cluster");
+            storage::create_private_directory(&cluster).unwrap();
+            Self(cluster, path)
         }
     }
 
     impl Drop for TestDirectory {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(&self.1);
         }
     }
 

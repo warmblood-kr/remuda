@@ -2,18 +2,27 @@ use crate::theme::{sidebar_theme, theme};
 use crate::workspace::session::Selection;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
-    WindowBounds, WindowOptions,
 };
+#[cfg(any(test, not(target_os = "android")))]
+use gpui::{WindowBounds, WindowOptions};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
-use remuda::cluster::operator::browser::{ssh_arguments, Client, Operation};
+#[cfg(any(test, not(target_os = "android")))]
+use remuda::cluster::operator::browser::ssh_arguments;
+use remuda::cluster::operator::browser::{Client, Operation};
+use remuda::terminal::links::{DriveLink, Target};
+#[cfg(any(test, not(target_os = "android")))]
+use remuda::CommandBuilder;
+use remuda::PtyAgent;
 use remuda_client::document::wire::{self, Reply};
-use remuda_client::document::{self as delivery, DocumentRequest, DocumentSource, Outcome, Receipt};
+use remuda_client::document::{
+    self as delivery, DocumentRequest, DocumentSource, Outcome, Receipt,
+};
 use remuda_client::drive_chunk::DriveReadError;
 use remuda_client::drive_listing::{DriveEntry, DriveListing};
-use remuda::terminal::links::{DriveLink, Target};
-use remuda::{CommandBuilder, PtyAgent};
-use remuda_core::session::agent::{AgentProcess, Size};
+use remuda_core::session::agent::AgentProcess;
+#[cfg(any(test, not(target_os = "android")))]
+use remuda_core::session::agent::Size;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use std::{
@@ -25,10 +34,10 @@ use std::{
 use super::media as browser_media;
 #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 use super::webview as native_document;
-use crate::terminal::view::{self as terminal_view, Screen, Viewport};
-use crate::workspace::layout::DocumentSplit;
 #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 use crate::document::web::{self, Navigation};
+use crate::terminal::view::{self as terminal_view, Screen, Viewport};
+use crate::workspace::layout::DocumentSplit;
 
 const SPLIT_WIDTH: f32 = 1120.;
 const SIDEBAR_WIDTH: f32 = 208.;
@@ -53,7 +62,9 @@ enum DriveSource {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::PairedConnection),
     Remote(Arc<Client>),
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     Local,
+    #[cfg(any(test, not(target_os = "android")))]
     Workspace(DeliveryConnection),
 }
 
@@ -64,6 +75,7 @@ impl DriveSource {
 
     fn read_bounded(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         match self {
+            #[cfg(any(test, not(target_os = "android")))]
             Self::Workspace(connection) => {
                 remuda::cluster::operator::browser::read_workspace_document_bounded(
                     uri,
@@ -78,6 +90,7 @@ impl DriveSource {
                     .map_err(|error| error.to_string())
             }
             Self::Remote(client) => client.read_file_bounded(uri, max_bytes),
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Local => {
                 remuda::cluster::operator::browser::read_local_drive_bounded(uri, max_bytes)
             }
@@ -90,6 +103,7 @@ impl DriveSource {
         after: Option<String>,
     ) -> Result<DriveListing, String> {
         match self {
+            #[cfg(any(test, not(target_os = "android")))]
             Self::Workspace(connection) => {
                 let op = remuda_core::protocol::WorkspaceDocumentOp::List { directory, after };
                 match connection.workspace_request(op) {
@@ -113,6 +127,7 @@ impl DriveSource {
                     None => Operation::List { directory },
                 },
             ),
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Local => remuda::cluster::operator::browser::list_local_drive(
                 directory.as_deref(),
                 after.as_deref(),
@@ -126,17 +141,21 @@ impl DriveSource {
 enum FileLinkOrigin {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::BoundPairedSession),
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     Local,
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     ClusterPeer {
         peer: String,
         session: String,
         instance: String,
     },
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     LocalSession {
         node: String,
         session: String,
         instance: String,
     },
+    #[cfg(any(test, not(target_os = "android")))]
     BrowserPeer {
         workspace: crate::connection::ssh::SshWorkspace,
         session: String,
@@ -612,8 +631,7 @@ impl DocumentTab {
         }
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if self.native_preview.selected {
-            self.native_preview.receipt_deadline =
-                Some(Instant::now() + delivery::DELIVERY_TTL);
+            self.native_preview.receipt_deadline = Some(Instant::now() + delivery::DELIVERY_TTL);
         }
         delivery::trace_request(&request.id, format_args!("opened tab {}", self.generation));
         self.pending_presentations.push(request);
@@ -657,6 +675,7 @@ pub(crate) struct Browser {
     maximized: Option<Content>,
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 pub fn open(
     app: &mut App,
     bounds: Bounds<gpui::Pixels>,
@@ -682,12 +701,12 @@ pub fn open(
             },
         ),
     };
-    app.open_window(
+    let opening = app.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         },
-        |window, app| {
+        move |window, app| {
             window.set_window_title("Remuda Browser");
             #[cfg(windows)]
             crate::platform::windows::icon::install(window);
@@ -723,9 +742,11 @@ pub fn open(
                 browser
             })
         },
-    )
-    .expect("open native Browser window");
-    app.activate(true);
+    );
+    crate::workspace::activate_when_opened(app, opening, |app, error| {
+        eprintln!("remuda gui: cannot open the Browser window: {error}");
+        app.quit();
+    });
 }
 
 impl Browser {
@@ -786,6 +807,7 @@ impl Browser {
         }
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     pub(crate) fn local(client: Option<Client>, focus: FocusHandle, cx: &mut App) -> Self {
         Self::new(
             String::new(),
@@ -813,6 +835,7 @@ impl Browser {
         )
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     pub(crate) fn ssh(
         workspace: crate::connection::ssh::SshWorkspace,
         client: Option<Client>,
@@ -2320,8 +2343,12 @@ impl Browser {
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
-                                        tab.pan_start = Some((event.position, tab.scroll.offset()));
-                                        cx.notify();
+                                        let extent = tab.scroll.max_offset();
+                                        if extent.x > px(0.) || extent.y > px(0.) {
+                                            tab.pan_start =
+                                                Some((event.position, tab.scroll.offset()));
+                                            cx.notify();
+                                        }
                                     }
                                 }),
                             )
@@ -2490,8 +2517,11 @@ impl Drop for Browser {
 enum DeliveryConnection {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::PairedConnection),
+    #[cfg(any(test, not(target_os = "android")))]
     Unsupported,
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     Local,
+    #[cfg(any(test, not(target_os = "android")))]
     Ssh(crate::connection::ssh::SshWorkspace),
     Peer {
         via: Arc<DeliveryConnection>,
@@ -2517,6 +2547,14 @@ impl From<String> for OpenReadError {
 }
 
 impl DeliveryConnection {
+    fn needs_serial_poll(&self) -> bool {
+        match self {
+            #[cfg(any(test, not(target_os = "android")))]
+            Self::Ssh(_) => true,
+            _ => false,
+        }
+    }
+
     fn workspace_request(
         &self,
         op: remuda_core::protocol::WorkspaceDocumentOp,
@@ -2528,7 +2566,7 @@ impl DeliveryConnection {
                 fingerprint,
                 poll_gate,
             } => {
-                let _guard = if matches!(via.as_ref(), Self::Ssh(_))
+                let _guard = if via.needs_serial_poll()
                     && matches!(op, remuda_core::protocol::WorkspaceDocumentOp::Poll { .. })
                 {
                     match poll_gate.try_lock() {
@@ -2553,12 +2591,14 @@ impl DeliveryConnection {
         request: &remuda_core::protocol::Request,
     ) -> std::io::Result<remuda_core::protocol::Response> {
         match self {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Local => remuda_client::local::request_with_timeout(
                 remuda::distribution::BUILD_VERSION,
                 &remuda_client::ipc::socket_path("default"),
                 request,
                 Duration::from_secs(3),
             ),
+            #[cfg(any(test, not(target_os = "android")))]
             Self::Ssh(workspace) => workspace.request(request),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => drive.workspace_request(request),
@@ -2593,6 +2633,7 @@ impl DeliveryConnection {
         let session = origin.session.clone();
         let instance = origin.instance_id.clone();
         let origin = match self {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Local
                 if origin.node == "local"
                     || remuda::cluster::membership::nodes::load()
@@ -2606,11 +2647,13 @@ impl DeliveryConnection {
                     instance,
                 }
             }
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Local => FileLinkOrigin::ClusterPeer {
                 peer: origin.node.clone(),
                 session,
                 instance,
             },
+            #[cfg(any(test, not(target_os = "android")))]
             Self::Ssh(workspace) if workspace.source_node() == Some(&origin.node) => {
                 FileLinkOrigin::BrowserPeer {
                     workspace: workspace.clone(),
@@ -2643,9 +2686,7 @@ impl DeliveryConnection {
                 .bind_document(origin)
                 .map(FileLinkOrigin::Paired)
                 .ok_or_else(|| String::from("Document source is not connected."))?,
-            Self::Ssh(_) | Self::Peer { .. } | Self::Unsupported => {
-                return Err(String::from("Document source is not connected.").into())
-            }
+            _ => return Err(String::from("Document source is not connected.").into()),
         };
         let Some(remuda::terminal::links::Target::File(url)) =
             remuda::terminal::links::Target::parse(&request.uri)
@@ -2676,17 +2717,24 @@ impl DocumentAccess {
     }
 
     fn embedded(&self) -> bool {
-        !matches!(self.connection, DeliveryConnection::Unsupported)
+        match &self.connection {
+            #[cfg(any(test, not(target_os = "android")))]
+            DeliveryConnection::Unsupported => false,
+            _ => true,
+        }
     }
 
     fn subscribes(&self) -> bool {
         self.client.is_some()
             || (!cfg!(test)
                 && match &self.connection {
-                    DeliveryConnection::Local | DeliveryConnection::Ssh(_) => true,
+                    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+                    DeliveryConnection::Local => true,
+                    #[cfg(any(test, not(target_os = "android")))]
+                    DeliveryConnection::Ssh(_) => true,
                     #[cfg(any(target_os = "ios", target_os = "android"))]
                     DeliveryConnection::Paired(drive) => drive.is_operator(),
-                    DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => false,
+                    _ => false,
                 })
     }
 
@@ -2695,11 +2743,13 @@ impl DocumentAccess {
             return Some(DriveSource::Remote(client.clone()));
         }
         match &self.connection {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             DeliveryConnection::Local => Some(DriveSource::Local),
+            #[cfg(any(test, not(target_os = "android")))]
             DeliveryConnection::Ssh(_) => Some(DriveSource::Workspace(self.connection.clone())),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             DeliveryConnection::Paired(drive) => Some(DriveSource::Paired(drive.clone())),
-            DeliveryConnection::Unsupported | DeliveryConnection::Peer { .. } => None,
+            _ => None,
         }
     }
 
@@ -2711,17 +2761,21 @@ impl DocumentAccess {
         let name = &selection.name;
         let id = &selection.instance;
         match (&self.connection, peer) {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             (DeliveryConnection::Local, None) => FileLinkOrigin::Local,
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             (DeliveryConnection::Local, Some(peer)) => FileLinkOrigin::ClusterPeer {
                 peer: peer.to_owned(),
                 session: name.clone(),
                 instance: id.clone(),
             },
+            #[cfg(any(test, not(target_os = "android")))]
             (DeliveryConnection::Ssh(workspace), None) => FileLinkOrigin::BrowserPeer {
                 workspace: workspace.clone(),
                 session: name.clone(),
                 instance: id.clone(),
             },
+            #[cfg(any(test, not(target_os = "android")))]
             (DeliveryConnection::Ssh(_), Some(peer)) => FileLinkOrigin::WorkspacePeer {
                 connection: self.peer_connection(peer.to_owned()),
                 peer: peer.to_owned(),
@@ -2822,8 +2876,10 @@ impl DocumentSource for DocumentAccess {
 }
 
 fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, String> {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     use std::io::Read as _;
     let (source_node, bytes) = match origin {
+        #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
         FileLinkOrigin::Local => {
             let path = url.to_file_path().map_err(|_| "Invalid local file path")?;
             let mut options = std::fs::OpenOptions::new();
@@ -2849,6 +2905,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             }
             (None, bytes)
         }
+        #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
         FileLinkOrigin::LocalSession {
             node,
             session,
@@ -2864,6 +2921,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             .map_err(|error| error.to_string())?;
             (Some(node), bytes)
         }
+        #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
         FileLinkOrigin::ClusterPeer {
             peer,
             session,
@@ -2878,6 +2936,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
             .map_err(|error| error.to_string())?;
             (Some(peer), bytes)
         }
+        #[cfg(any(test, not(target_os = "android")))]
         FileLinkOrigin::BrowserPeer {
             workspace,
             session,
@@ -2970,6 +3029,7 @@ fn document_filename(uri: &str) -> String {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 fn save_download(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let directory = path
@@ -3832,7 +3892,8 @@ mod tests {
             1
         );
 
-        let image = image::DynamicImage::new_rgba8(32, 24);
+        // At 125%, this raster overflows the document viewport on both axes.
+        let image = image::DynamicImage::new_rgba8(1600, 1000);
         let mut png = std::io::Cursor::new(Vec::new());
         image.write_to(&mut png, image::ImageFormat::Png).unwrap();
         view.update_in(cx, |browser, window, cx| {
@@ -3856,6 +3917,10 @@ mod tests {
             view.read_with(cx, |browser, _| browser.document_tab().unwrap().zoom),
             1.25
         );
+        let extent = view.read_with(cx, |browser, _| {
+            browser.document_tab().unwrap().scroll.max_offset()
+        });
+        assert!(extent.x > px(0.) && extent.y > px(0.), "{extent:?}");
         let image_panel = cx.debug_bounds("browser-document-scroll").unwrap();
         let from = image_panel.center();
         let to = gpui::point(from.x - px(48.), from.y - px(48.));
@@ -3874,9 +3939,13 @@ mod tests {
             position: to,
             ..Default::default()
         });
-        assert!(
-            view.read_with(cx, |b, _| b.document_tab().unwrap().scroll.offset().x
-                < px(0.))
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser
+                .document_tab()
+                .unwrap()
+                .scroll
+                .offset()),
+            gpui::point(-extent.x.min(px(48.)), -extent.y.min(px(48.))),
         );
         let first = cx.debug_bounds("document-tab-1").unwrap();
         let third = cx.debug_bounds("document-tab-3").unwrap();
