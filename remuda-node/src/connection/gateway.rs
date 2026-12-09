@@ -1344,11 +1344,11 @@ mod tests {
         crate::daemon::socket_path_in(&base, "front")
     }
 
-    fn cleanup_test_socket(path: &Path) {
+    fn cleanup_test_socket(_path: &Path) {
         #[cfg(unix)]
         {
-            let _ = std::fs::remove_file(path);
-            if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_file(_path);
+            if let Some(parent) = _path.parent() {
                 let _ = std::fs::remove_dir(parent);
                 if let Some(base) = parent.parent() {
                     let _ = std::fs::remove_dir(base);

@@ -354,7 +354,10 @@ fn exited_host_without_unspawned_proof_keeps_reservation() {
         Duration::from_secs(20),
     )
     .unwrap();
-    assert!(matches!(answer, Response::Error(message) if message.contains("still held")));
+    assert!(
+        matches!(&answer, Response::Error(message) if message.contains("still reserved in the host inventory")),
+        "the ambiguous launch must keep its reservation: {answer:?}"
+    );
     assert!(hosts(&root.0).is_empty());
 }
 

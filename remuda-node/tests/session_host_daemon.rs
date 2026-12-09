@@ -201,7 +201,7 @@ fn without_the_opt_in_new_sessions_stay_in_process() {
 }
 
 #[test]
-fn a_launch_flag_protects_a_hosted_instance() {
+fn a_legacy_remote_opt_out_still_accepts_input_to_a_hosted_instance() {
     let root = Root::new();
     let _daemon = Daemon::spawn(&root, true);
     let path = root.socket();
@@ -227,8 +227,8 @@ fn a_launch_flag_protects_a_hosted_instance() {
     assert!(
         listed
             .iter()
-            .any(|row| row.name == name && row.remote_input_disabled),
-        "the launch-time opt-out is missing from the hosted listing: {listed:?}"
+            .any(|row| row.name == name && !row.remote_input_disabled),
+        "the legacy opt-out should be advisory in the hosted listing: {listed:?}"
     );
     assert_eq!(
         request(
@@ -238,11 +238,11 @@ fn a_launch_flag_protects_a_hosted_instance() {
                 instance_id: instance,
                 client_id: "00000000000000000000000000000005".into(),
                 seq: 1,
-                bytes: b"blocked".to_vec(),
+                bytes: b"remote".to_vec(),
                 line: true,
             }
         ),
-        Response::RemoteControlDisabled
+        Response::Ack { duplicate: false }
     );
     assert_eq!(
         request(

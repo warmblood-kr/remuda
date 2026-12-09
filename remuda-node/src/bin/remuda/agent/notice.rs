@@ -277,7 +277,7 @@ fn read_binding(path: &str) -> Result<Vec<u8>, &'static str> {
         .map_err(|_| "invalid_binding")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn load_manifest(path: &str) -> Result<Manifest, &'static str> {
     match load_binding(path)? {
         Binding::Owned(manifest) => Ok(manifest),
@@ -544,7 +544,9 @@ mod tests {
     use remuda::connection::http::HttpResponse;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const CONVERSATION: &str = "ses_00000000000000000000000000000000";
@@ -620,6 +622,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
     fn manifest_text() -> Vec<u8> {
         json!({
             "schema": 1,

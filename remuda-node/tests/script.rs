@@ -95,7 +95,12 @@ fn session_list_exposes_bounded_program_status() {
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
     let command: Vec<String> = if cfg!(windows) {
-        vec!["cmd.exe".into(), "/c".into(), "echo off".into()]
+        vec![
+            "powershell.exe".into(),
+            "-NoProfile".into(),
+            "-Command".into(),
+            "[Console]::Write([string]::Concat([char]27, ']7501;state=working:app=codex:title=UmV2aWV3IE9TQyB0YXNr:msg=c2VjcmV0', [char]7)); Start-Sleep -Seconds 5".into(),
+        ]
     } else {
         vec![
             "sh".into(),
@@ -103,8 +108,28 @@ fn session_list_exposes_bounded_program_status() {
             "printf '\\033]7501;state=working:app=codex:title=UmV2aWV3IE9TQyB0YXNr:msg=c2VjcmV0\\033\\\\'; sleep 5".into(),
         ]
     };
-    new_with_instance(&path, "status", command).expect("new status session");
-    std::thread::sleep(Duration::from_millis(200));
+    let response = new_with_instance(&path, "status", command).expect("new status session");
+    assert!(
+        matches!(response, Response::SessionStarted { .. }),
+        "{response:?}"
+    );
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let Response::Sessions(rows) = client::request(&path, &Request::List).expect("list") else {
+            panic!("list did not return sessions");
+        };
+        if rows
+            .iter()
+            .any(|row| row.name == "status" && row.program_status.is_some())
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no OS terminal program status: {rows:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let source = r#"
         for _, row in ipairs(remuda.session.list()) do
           if row.name == "status" then
@@ -1843,7 +1868,7 @@ fn team_metadata_round_trips_through_the_lua_setter() {
     run_lua(
         "team-metadata",
         r#"
-        local name, instance = remuda.session.new("team-lua", {"/bin/sh", "-c", "sleep 30"})
+        local name, instance = remuda.session.new("team-lua", {})
         assert(name == "team-lua", "session.new name")
         assert(type(instance) == "string" and #instance > 0, "session.new instance")
         assert(remuda.session.team(name, instance, {

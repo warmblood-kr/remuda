@@ -25,6 +25,8 @@ impl Scratch {
     fn remuda(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_remuda"))
             .args(args)
+            // Long synthetic names make the listing exceed the pipe buffer.
+            .env("REMUDA_EXPERIMENTAL_SESSION_HOST", "0")
             .env("REMUDA_RUNTIME_DIR", &self.0)
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env("HOME", &self.0)
@@ -156,7 +158,7 @@ fn listing_commands_allow_the_reader_to_stop_after_one_line() {
         "the test did not observe the batch preflight line"
     );
     assert!(
-        stderr(&failed_batch).contains("update --all --reload` is disabled"),
+        stderr(&failed_batch).contains("upgrade --all --reload` is disabled"),
         "the batch's real failure was not reported: {}",
         stderr(&failed_batch)
     );

@@ -18,6 +18,7 @@ use crate::private_dir::{CreatedFile, PrivateDir};
 const SCHEMA: u64 = 1;
 const PROTOCOL: &str = "opencode-http-v1";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
 const WATCHER_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// OpenCode resolves `OPENCODE_PASSWORD` before `OPENCODE_SERVER_PASSWORD`
 /// (packages/cli/src/env.ts), so an inherited primary password would win over
@@ -755,11 +756,6 @@ fn start_parent_watch(server_pid: u32) -> Result<Child, String> {
             Err("OpenCode server watcher did not acknowledge startup".into())
         }
     }
-}
-
-#[cfg(not(unix))]
-fn start_parent_watch(_server_pid: u32) -> Result<Child, String> {
-    Err(UNSUPPORTED.into())
 }
 
 #[cfg(unix)]

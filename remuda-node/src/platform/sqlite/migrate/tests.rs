@@ -556,8 +556,9 @@ fn crash_migrator_child() {
 fn a_kill_midway_leaves_the_old_schema_and_the_next_run_applies_all() {
     use std::io::BufRead;
     let scratch = Scratch::new();
+    let (_, module) = module_path!().split_once("::").unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "sqlite_migrate::tests::crash_migrator_child"])
+        .args(["--exact", &format!("{module}::crash_migrator_child")])
         .args(["--nocapture", "--test-threads=1"])
         .env(CRASH_ROOT, &scratch.0)
         .stdout(std::process::Stdio::piped())

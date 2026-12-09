@@ -2070,6 +2070,7 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[cfg(unix)]
     fn contains_regular_file(path: &Path) -> io::Result<bool> {
         for entry in fs::read_dir(path)? {
             let child = entry?.path();

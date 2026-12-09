@@ -1547,7 +1547,7 @@ fn dispatch_payload(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn dispatch_payload_with_control_source(
     payload: &[u8],
     daemon_path: &Path,
@@ -6120,6 +6120,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn is_busy(response: &Response) -> bool {
         matches!(response, Response::Error(m) if m.contains("busy"))
     }

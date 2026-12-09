@@ -2118,9 +2118,11 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    #[cfg(unix)]
     #[derive(Debug)]
     struct WaitErrorChild;
 
+    #[cfg(unix)]
     impl portable_pty::ChildKiller for WaitErrorChild {
         fn kill(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -2131,6 +2133,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl portable_pty::Child for WaitErrorChild {
         fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
             Ok(None)
@@ -2141,11 +2144,6 @@ mod tests {
         }
 
         fn process_id(&self) -> Option<u32> {
-            None
-        }
-
-        #[cfg(windows)]
-        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
             None
         }
     }

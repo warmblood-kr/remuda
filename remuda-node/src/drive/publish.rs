@@ -382,10 +382,9 @@ mod tests {
         std::fs::write(root.join("a"), b"a").unwrap();
         std::fs::write(root.join("b"), b"a").unwrap();
         let a = std::fs::metadata(root.join("a")).unwrap();
-        let b = std::fs::metadata(root.join("b")).unwrap();
         assert!(same_file(&a, &a));
         #[cfg(unix)]
-        assert!(!same_file(&a, &b));
+        assert!(!same_file(&a, &std::fs::metadata(root.join("b")).unwrap()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

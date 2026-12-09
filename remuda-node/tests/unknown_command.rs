@@ -69,6 +69,7 @@ fn unsafe_unknown_name_never_looks_up_or_reports_half_installed_mod_paths() {
     let dir = std::env::temp_dir().join(format!("remuda-unsafe-mod-path-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let data = dir.join("data");
+    #[cfg(unix)]
     let mods = data.join("remuda/mods");
 
     // ../x resolves to a deliberately half-installed sibling of mods. The

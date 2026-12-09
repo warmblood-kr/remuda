@@ -6,8 +6,11 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, VecDeque};
 #[path = "publication.rs"]
 mod publication;
+#[cfg(unix)]
+pub(crate) use publication::Settled;
+#[cfg(unix)]
 pub(crate) use publication::TerminalEnd;
-pub(crate) use publication::{Birth, Lease, Publication, Settled};
+pub(crate) use publication::{Birth, Lease, Publication};
 
 pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 128;
