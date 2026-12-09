@@ -41,6 +41,8 @@ const SESSION_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CatalogDirectory {
+    #[serde(default)]
+    pub(super) primary_alias: Option<String>,
     pub(super) primary_fingerprint: Option<String>,
     pub(super) peers: Vec<Peer>,
 }
@@ -285,6 +287,7 @@ pub(super) struct CatalogState {
     results: mpsc::Receiver<(RefreshTicket, Result<Vec<Session>, String>)>,
     pub(super) peers: Vec<Peer>,
     pub(super) primary_fingerprint: Option<String>,
+    pub(super) primary_alias: Option<String>,
     paired: bool,
     pub(super) nodes_loading: bool,
     pub(super) nodes_error: bool,
@@ -314,6 +317,7 @@ impl CatalogState {
             results,
             peers: vec![],
             primary_fingerprint: None,
+            primary_alias: None,
             paired: false,
             nodes_loading: false,
             nodes_error: false,
@@ -725,9 +729,11 @@ impl CatalogState {
                 self.nodes_loading = false;
                 match result {
                     Ok(CatalogDirectory {
+                        primary_alias,
                         primary_fingerprint,
                         peers,
                     }) => {
+                        self.primary_alias = primary_alias;
                         self.primary_fingerprint = primary_fingerprint;
                         let new_member = peers.iter().any(|peer| {
                             peer.admitted && !peer_is_unique(&self.peers, &peer.fingerprint)
@@ -797,6 +803,7 @@ impl SessionCatalogSource for SshWorkspace {
 
     fn directory(&self) -> Result<CatalogDirectory, String> {
         Ok(CatalogDirectory {
+            primary_alias: None,
             primary_fingerprint: self.source_node().map(str::to_owned),
             peers: self.peers()?,
         })

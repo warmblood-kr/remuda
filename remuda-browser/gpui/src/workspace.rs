@@ -16,6 +16,7 @@ pub(crate) mod catalog;
 mod composer;
 mod conversation;
 pub(crate) mod layout;
+mod node_membership;
 mod node_operations;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod pairing;
@@ -150,7 +151,8 @@ struct LocalGui {
     selected_node_status: NodeMetricsStatus<NodeTarget>,
     node_details_requested: bool,
     schedules: schedule::SchedulePane,
-    force_close_notice: Option<String>,
+    workspace_notice: Option<String>,
+    membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
     live: Option<live_session::LiveSession>,
     live_focus: Option<gpui::FocusHandle>,
@@ -250,7 +252,8 @@ impl LocalGui {
             selected_node_status: NodeMetricsStatus::default(),
             node_details_requested: false,
             schedules: Default::default(),
-            force_close_notice: None,
+            workspace_notice: None,
+            membership: Default::default(),
             session_menu: None,
             live: None,
             live_focus: None,
@@ -1083,6 +1086,7 @@ impl LocalGui {
                 CatalogEffect::PruneExpanded => {
                     let peers = &self.catalog_state.peers;
                     self.expanded_peers.retain(|fp| peer_is_unique(peers, fp));
+                    self.reconcile_focused_peer();
                 }
                 CatalogEffect::StaleHelper => self.helper_changed = true,
                 #[cfg(any(target_os = "ios", target_os = "android", test))]
@@ -1097,6 +1101,17 @@ impl LocalGui {
 
     fn peer_current(&self, fingerprint: &str) -> bool {
         self.catalog_state.peer_current(fingerprint)
+    }
+
+    fn reconcile_focused_peer(&mut self) {
+        if matches!(
+            &self.focused_row,
+            TreeRow::Node(Some(fp)) | TreeRow::Session(Some(fp), _, _)
+                if !peer_is_unique(&self.catalog_state.peers, fp)
+        ) {
+            self.focused_row = TreeRow::Node(None);
+            self.node_details_requested = false;
+        }
     }
 
     fn set_expanded(&mut self, peer: Option<String>, expanded: bool) {
@@ -1146,7 +1161,7 @@ impl LocalGui {
         const STALE_CLOSE: &str =
             "Force close not sent · session catalog no longer confirms this instance";
         if !self.can_force_close(&selected) {
-            self.force_close_notice = Some(STALE_CLOSE.into());
+            self.workspace_notice = Some(STALE_CLOSE.into());
             return;
         }
         let peer = selected.peer.clone();
@@ -1184,7 +1199,7 @@ impl LocalGui {
                 if this.can_force_close(&selected) {
                     return this.node_operations.clone();
                 }
-                this.force_close_notice = Some(STALE_CLOSE.into());
+                this.workspace_notice = Some(STALE_CLOSE.into());
                 cx.notify();
                 None
             }) else {
@@ -1212,7 +1227,7 @@ impl LocalGui {
                 })
                 .await;
             let _ = view.update(cx, |this, cx| {
-                this.force_close_notice = Some(result);
+                this.workspace_notice = Some(result);
                 if let Some(peer) = peer {
                     this.refresh_peer(peer);
                 } else {
@@ -1334,9 +1349,7 @@ pub(super) fn run() {
 fn open_app() {
     let destination = if std::env::args().nth(1).as_deref() == Some("--browser") {
         match std::env::args().nth(2) {
-            Some(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
-                Some(host)
-            }
+            Some(host) if remuda_client::ssh::valid_ssh_destination(&host) => Some(host),
             _ => {
                 eprintln!("Expected a Browser SSH hostname, IP address or config alias");
                 std::process::exit(2);
@@ -2389,7 +2402,7 @@ mod tests {
         let action = cx.debug_bounds("session-menu-force-close").unwrap();
         assert!(cx.read(|app| {
             let gui = view.read(app);
-            gui.force_close_notice.is_none()
+            gui.workspace_notice.is_none()
                 && gui.selection.is_none()
                 && gui.catalog_state.sessions.len() == 1
                 && gui
@@ -2401,7 +2414,7 @@ mod tests {
         assert!(cx.has_pending_prompt());
         assert!(cx.debug_bounds("session-context-menu").is_none());
         cx.simulate_prompt_answer("Cancel");
-        assert!(cx.read(|app| view.read(app).force_close_notice.is_none()));
+        assert!(cx.read(|app| view.read(app).workspace_notice.is_none()));
 
         view.update_in(cx, |gui, window, cx| {
             gui.confirm_force_close(
@@ -2418,7 +2431,7 @@ mod tests {
         });
         cx.simulate_prompt_answer("Force Close");
         cx.run_until_parked();
-        assert!(cx.read(|app| view.read(app).force_close_notice.as_deref()
+        assert!(cx.read(|app| view.read(app).workspace_notice.as_deref()
             == Some("Force close not sent · session catalog no longer confirms this instance")));
     }
 
