@@ -119,6 +119,7 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
 
     assert_offline_mod_inventory(&root.0, run);
     assert!(!root.0.join("run").exists());
+    assert_companion_probe(&root.0, run);
     assert_update_status_with_older_daemon(&root.0, run);
 }
 
@@ -156,6 +157,35 @@ fn assert_update_status_without_daemon(run: impl Fn(&[&str]) -> String) {
         .components
         .iter()
         .any(|row| row.component == "app tui" && row.source == "nightly"));
+}
+
+fn assert_companion_probe(root: &Path, run: impl Fn(&[&str]) -> String) {
+    let daemon = root.join("remuda-daemon");
+    fs::copy(env!("CARGO_BIN_EXE_remuda-daemon"), &daemon).unwrap();
+    assert!(run(&["upgrade", "--status"]).contains("Daemon state: Installed, not running"));
+    let status: remuda::workspace::onboarding::UpdateStatus =
+        serde_json::from_str(&run(&["upgrade", "--status-json"])).unwrap();
+    assert_eq!(
+        status.installed_daemon.as_deref(),
+        Some(remuda::distribution::BUILD_VERSION)
+    );
+    fs::remove_file(&daemon).unwrap();
+
+    for body in ["echo refused >&2; exit 1", "sleep 10"] {
+        fs::write(&daemon, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&daemon, fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let status: remuda::workspace::onboarding::UpdateStatus =
+            serde_json::from_str(&run(&["upgrade", "--status-json"])).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(8));
+        assert!(status.installed_daemon.is_none());
+        assert!(status
+            .components
+            .iter()
+            .any(|row| row.component == "daemon" && row.status == "installation unavailable"));
+    }
+    fs::remove_file(&daemon).unwrap();
+    assert!(!root.join("run").exists());
 }
 
 fn assert_update_status_with_older_daemon(root: &Path, run: impl Fn(&[&str]) -> String) {

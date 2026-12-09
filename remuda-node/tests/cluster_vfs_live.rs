@@ -537,6 +537,58 @@ fn put_one_copy(node: &Node, uri: &str, body: &[u8]) {
 }
 
 #[test]
+fn drive_no_clobber_preserves_existing_destinations() {
+    let _serial = live_test_guard();
+    let node = Node::start();
+    let uri = "remuda:///no-clobber.txt";
+    let body = b"published\0bytes\n";
+    put_one_copy(&node, uri, body);
+
+    let target = node.root.join("download");
+    let dest = target.to_str().unwrap();
+    std::fs::write(&target, b"local version").unwrap();
+    let refused = node.run(&["drive", "get", uri, dest, "--no-clobber"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("was left intact"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"local version");
+
+    let missing = node.root.join("missing");
+    let link = node.root.join("link");
+    std::os::unix::fs::symlink(&missing, &link).unwrap();
+    let refused = node.run(&["vfs", "get", uri, link.to_str().unwrap(), "--no-clobber"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(std::fs::read_link(&link).unwrap(), missing);
+    assert!(!missing.exists());
+
+    std::fs::remove_file(&target).unwrap();
+    let (left, right) = thread::scope(|scope| {
+        let left = scope.spawn(|| node.run(&["drive", "get", uri, dest, "--no-clobber"]));
+        let right = node.run(&["drive", "get", uri, dest, "--no-clobber"]);
+        (left.join().unwrap(), right)
+    });
+    assert_ne!(
+        left.status.success(),
+        right.status.success(),
+        "{left:?} {right:?}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), body);
+
+    for args in [&["drive", "get", uri][..], &["vfs", "get", uri, "-"][..]] {
+        let output = node.run(args);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, body);
+    }
+    let invalid = node.run(&["drive", "get", uri, "-", "--no-clobber"]);
+    assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
+
+    std::fs::write(&target, b"another version").unwrap();
+    let legacy = node.run(&["drive", "get", uri, dest]);
+    assert!(legacy.status.success(), "{legacy:?}");
+    assert!(legacy.stdout.is_empty());
+    assert_eq!(std::fs::read(&target).unwrap(), body);
+}
+
+#[test]
 fn drive_is_primary_and_the_vfs_alias_reads_the_same_store() {
     let _serial = live_test_guard();
     let node = Node::start();
