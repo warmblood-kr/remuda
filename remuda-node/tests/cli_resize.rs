@@ -19,6 +19,34 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn run_without_a_terminal_does_not_start_a_daemon_or_create_a_session() {
+    let dir = std::env::temp_dir().join(format!("remuda-run-tty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create private runtime directory");
+    let command = ["run", "-n", "tty-required", "--", "sh"];
+
+    for args in [["run", "--help"], ["run", "-n"]] {
+        let output = run(&dir, &args);
+        assert_eq!(output.status.success(), args[1] == "--help", "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("interactive stdin"));
+    }
+    let output = run(&dir, &command);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No session created."));
+    assert!(!remuda::daemon::socket_path_in(&dir, "s").exists());
+
+    let daemon = Daemon::spawn(&dir);
+    let output = run(&dir, &command);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No session created."));
+    let sessions = run(&dir, &["ls", "--json"]);
+    assert!(sessions.status.success(), "{sessions:?}");
+    assert_eq!(sessions.stdout, b"[]\n");
+    drop(daemon);
+    std::fs::remove_dir_all(&dir).expect("remove private runtime directory");
+}
+
+#[test]
 fn resize_command_updates_session_and_rejects_bad_requests() {
     let dir = std::env::temp_dir().join(format!("remuda-cli-resize-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
