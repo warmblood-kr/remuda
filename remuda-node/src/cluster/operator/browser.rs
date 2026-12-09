@@ -501,23 +501,25 @@ pub fn read_cluster_source(fingerprint: &str, uri: &str) -> Result<Vec<u8>, Driv
     })
 }
 
-/// Serve only VFS reads within the folder explicitly shared with paired iPads.
-pub(crate) fn paired_drive(operation: Operation) -> Reply {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairedDriveAccess {
+    Owner,
+    Shared,
+}
+
+fn paired_drive_grant(access: PairedDriveAccess) -> Option<DriveGrant> {
     use std::io::Read as _;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PairedDrivePolicy {
-        directory: String,
+        directory: Option<String>,
     }
 
-    let Ok(directory) =
-        crate::platform::storage::resolve_dir_for("config", cfg!(windows), &|key| {
-            std::env::var_os(key)
-        })
-    else {
-        return Reply::Denied;
-    };
+    let directory = crate::platform::storage::resolve_dir_for("config", cfg!(windows), &|key| {
+        std::env::var_os(key)
+    })
+    .ok()?;
     let path = directory.join("ipad-drive.json");
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -526,20 +528,29 @@ pub(crate) fn paired_drive(operation: Operation) -> Reply {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let Ok(mut policy) = options.open(&path) else {
-        return Reply::Denied;
+    let mut policy = match options.open(&path) {
+        Ok(policy) => policy,
+        Err(error)
+            if access == PairedDriveAccess::Owner
+                && error.kind() == io::ErrorKind::NotFound
+                && matches!(std::fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound) =>
+        {
+            return DriveGrant::for_paired_directory("remuda:///").ok();
+        }
+        Err(_) => return None,
     };
-    if storage_private_policy(&policy, &path).is_err() {
-        return Reply::Denied;
-    }
+    storage_private_policy(&policy, &path).ok()?;
     let mut bytes = Vec::new();
     if policy.by_ref().take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
-        return Reply::Denied;
+        return None;
     }
-    let Ok(policy) = serde_json::from_slice::<PairedDrivePolicy>(&bytes) else {
-        return Reply::Denied;
-    };
-    let Ok(grant) = DriveGrant::for_paired_directory(&policy.directory) else {
+    let policy = serde_json::from_slice::<PairedDrivePolicy>(&bytes).ok()?;
+    DriveGrant::for_paired_directory(&policy.directory?).ok()
+}
+
+/// Serve VFS reads within the authenticated device's workspace or shared folder.
+pub(crate) fn paired_drive(operation: Operation, access: PairedDriveAccess) -> Reply {
+    let Some(grant) = paired_drive_grant(access) else {
         return Reply::Denied;
     };
     let result = match operation {
