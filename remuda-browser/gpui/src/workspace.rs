@@ -54,11 +54,11 @@ use catalog::worker as catalog_worker;
 use catalog::worker::WorkerCatalog;
 #[cfg(test)]
 use catalog::PeerSessions;
-#[cfg(any(test, not(target_os = "android")))]
-use catalog::{DisconnectedCatalog, SplitCatalog};
 use catalog::{
     peer_is_unique, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
 };
+#[cfg(any(test, not(target_os = "android")))]
+use catalog::{DisconnectedCatalog, SplitCatalog};
 use layout as document_split;
 #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 use node_operations::NativeNodeOperations;
@@ -1414,19 +1414,19 @@ fn open_app() {
                 std::process::exit(1);
             }
         };
-        let window = Rc::new(Cell::new(None));
+        let window = Rc::new(Cell::new(LocalWindow::Closed));
         let app = gpui_kit::application().with_assets(WorkspaceIcons);
         let reopen = window.clone();
-        app.on_reopen(move |cx| show_local_window(&reopen, cx));
+        app.on_reopen(move |cx| show_local_window(reopen.clone(), cx));
         app.run(move |cx| {
             macos_lifecycle::install_menu(cx, macos_lifecycle::WindowKind::Remuda);
-            show_local_window(&window, cx);
+            show_local_window(window.clone(), cx);
             cx.spawn(async move |cx| loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
                 if primary.take_open_request() {
-                    cx.update(|cx| show_local_window(&window, cx));
+                    cx.update(|cx| show_local_window(window.clone(), cx));
                 }
             })
             .detach();
@@ -1473,16 +1473,24 @@ fn open_app() {
                         }
                         Err(failure) => WorkspaceEntry::Failed(destination, failure),
                     };
-                    open_workspace(cx, bounds, entry);
-                    cx.activate(true);
+                    let opening = open_workspace(cx, bounds, entry);
+                    activate_when_opened(cx, opening, |cx, error| {
+                        eprintln!("remuda gui: cannot open the Browser window: {error}");
+                        cx.quit();
+                    });
                 });
             })
             .detach();
             return;
         }
         #[cfg(not(target_os = "ios"))]
-        open_local_window(cx, bounds);
-        cx.activate(true);
+        {
+            let opening = open_workspace(cx, bounds, WorkspaceEntry::Local);
+            activate_when_opened(cx, opening, |cx, error| {
+                eprintln!("remuda gui: cannot open the Remuda window: {error}");
+                cx.quit();
+            });
+        }
     });
 }
 
@@ -1498,7 +1506,6 @@ pub(crate) fn run_paired(
     app.run(move |cx| {
         prepare(cx);
         pairing::open(cx, default_window_bounds(cx), events, credentials, platform);
-        cx.activate(true);
     });
 }
 
@@ -1530,19 +1537,55 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(target_os = "macos")]
-fn show_local_window(window: &std::cell::Cell<Option<gpui::AnyWindowHandle>>, cx: &mut App) {
-    let handle = window
-        .get()
-        .filter(|handle| cx.windows().contains(handle))
-        .unwrap_or_else(|| open_local_window(cx, default_window_bounds(cx)));
-    window.set(Some(handle));
-    macos_lifecycle::activate(handle, cx);
+#[derive(Clone, Copy)]
+enum LocalWindow {
+    Closed,
+    Opening,
+    Open(gpui::AnyWindowHandle),
 }
 
-#[cfg(not(target_os = "ios"))]
-#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
-fn open_local_window(cx: &mut App, bounds: Bounds<gpui::Pixels>) -> gpui::AnyWindowHandle {
-    open_workspace(cx, bounds, WorkspaceEntry::Local)
+#[cfg(target_os = "macos")]
+fn show_local_window(state: std::rc::Rc<std::cell::Cell<LocalWindow>>, cx: &mut App) {
+    match state.get() {
+        LocalWindow::Opening => return,
+        LocalWindow::Open(window) if cx.windows().contains(&window) => {
+            macos_lifecycle::activate(window, cx);
+            return;
+        }
+        LocalWindow::Open(_) | LocalWindow::Closed => {}
+    }
+    state.set(LocalWindow::Opening);
+    let opening = open_workspace(cx, default_window_bounds(cx), WorkspaceEntry::Local);
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| match result {
+            Ok(window) => {
+                let window = window.into();
+                state.set(LocalWindow::Open(window));
+                macos_lifecycle::activate(window, cx);
+            }
+            Err(error) => {
+                state.set(LocalWindow::Closed);
+                eprintln!("remuda gui: cannot open the Remuda window: {error}");
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn activate_when_opened<T: 'static>(
+    cx: &mut App,
+    opening: gpui::Task<gpui::Result<T>>,
+    on_failure: impl FnOnce(&mut App, String) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| match result {
+            Ok(_) => cx.activate(true),
+            Err(error) => on_failure(cx, error.to_string()),
+        });
+    })
+    .detach();
 }
 
 /// The window's root owns the task. A nested platform message pump can make
@@ -1577,79 +1620,76 @@ fn open_workspace(
     cx: &mut App,
     bounds: Bounds<gpui::Pixels>,
     entry: WorkspaceEntry,
-) -> gpui::AnyWindowHandle {
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<LocalGui>>> {
     #[cfg(any(target_os = "macos", windows))]
     let browser = !matches!(&entry, WorkspaceEntry::Local);
-    let window = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                #[cfg(target_os = "macos")]
-                macos_lifecycle::install_window(
-                    window,
-                    cx,
-                    if browser {
-                        macos_lifecycle::WindowKind::Browser
-                    } else {
-                        macos_lifecycle::WindowKind::Remuda
-                    },
-                );
-                #[cfg(windows)]
-                {
-                    window.set_window_title(if browser { "Remuda Browser" } else { "Remuda" });
-                    windows_icon::install(window);
-                    windows_input::install(window);
-                }
-                apply_theme(window, cx);
-                let focus = cx.focus_handle();
-                focus.focus(window, cx);
-                let window = window.window_handle();
-                cx.new(move |cx| {
-                    let mut gui = match &entry {
-                        WorkspaceEntry::Connected(connection, _) => LocalGui::with_ssh(connection),
-                        WorkspaceEntry::Failed(destination, failure) => {
-                            LocalGui::with_ssh_failure(destination.clone(), *failure)
-                        }
-                        #[cfg(not(target_os = "ios"))]
-                        WorkspaceEntry::Local => LocalGui::new(),
-                    };
-                    gui.tree_focus = Some(focus);
-                    let live_focus = cx.focus_handle();
-                    gui.live_focus = Some(live_focus.clone());
-                    match entry {
-                        WorkspaceEntry::Connected(connection, client) => {
-                            gui.documents = Some(cx.new(|cx| {
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |window, cx| {
+            #[cfg(target_os = "macos")]
+            macos_lifecycle::install_window(
+                window,
+                cx,
+                if browser {
+                    macos_lifecycle::WindowKind::Browser
+                } else {
+                    macos_lifecycle::WindowKind::Remuda
+                },
+            );
+            #[cfg(windows)]
+            {
+                window.set_window_title(if browser { "Remuda Browser" } else { "Remuda" });
+                windows_icon::install(window);
+                windows_input::install(window);
+            }
+            apply_theme(window, cx);
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let window = window.window_handle();
+            cx.new(move |cx| {
+                let mut gui = match &entry {
+                    WorkspaceEntry::Connected(connection, _) => LocalGui::with_ssh(connection),
+                    WorkspaceEntry::Failed(destination, failure) => {
+                        LocalGui::with_ssh_failure(destination.clone(), *failure)
+                    }
+                    #[cfg(not(target_os = "ios"))]
+                    WorkspaceEntry::Local => LocalGui::new(),
+                };
+                gui.tree_focus = Some(focus);
+                let live_focus = cx.focus_handle();
+                gui.live_focus = Some(live_focus.clone());
+                match entry {
+                    WorkspaceEntry::Connected(connection, client) => {
+                        gui.documents =
+                            Some(cx.new(|cx| {
                                 browser::Browser::ssh(connection, client, live_focus, cx)
                             }));
-                        }
-                        WorkspaceEntry::Failed(..) => {}
-                        #[cfg(not(target_os = "ios"))]
-                        WorkspaceEntry::Local => {
-                            let client =
-                                match remuda::cluster::operator::browser::Client::from_env() {
-                                    Ok(client) => client,
-                                    Err(error) => {
-                                        eprintln!("Remuda Drive credentials: {error}");
-                                        None
-                                    }
-                                };
-                            gui.documents =
-                                Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
-                        }
                     }
+                    WorkspaceEntry::Failed(..) => {}
+                    #[cfg(not(target_os = "ios"))]
+                    WorkspaceEntry::Local => {
+                        let client = match remuda::cluster::operator::browser::Client::from_env() {
+                            Ok(client) => client,
+                            Err(error) => {
+                                eprintln!("Remuda Drive credentials: {error}");
+                                None
+                            }
+                        };
+                        gui.documents =
+                            Some(cx.new(|cx| browser::Browser::local(client, live_focus, cx)));
+                    }
+                }
 
-                    gui.refresh();
-                    gui.refresh_nodes();
-                    gui.start_refresh(window, cx);
-                    gui
-                })
-            },
-        )
-        .unwrap();
-    window.into()
+                gui.refresh();
+                gui.refresh_nodes();
+                gui.start_refresh(window, cx);
+                gui
+            })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1677,18 +1717,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn workspace_refresh_survives_a_reentrant_window_update(cx: &mut gpui::TestAppContext) {
+    async fn workspace_refresh_survives_a_reentrant_window_update(cx: &mut gpui::TestAppContext) {
         // Use the production ticker with a disconnected workspace so that no
         // daemon or network requests are needed for this scheduler test.
-        let window = cx.update(|app| {
+        let opening = cx.update(|app| {
             open_workspace(
                 app,
                 default_window_bounds(app),
                 WorkspaceEntry::Failed("fixture".into(), BootstrapFailure::SshConnection),
             )
-            .downcast::<LocalGui>()
-            .unwrap()
         });
+        let window = opening.await.unwrap();
         cx.run_until_parked();
 
         let executor = cx.background_executor.clone();
@@ -1748,12 +1787,20 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn local_gui_reuses_the_open_window_and_recreates_a_closed_one(cx: &mut gpui::TestAppContext) {
-        let window = std::cell::Cell::new(None);
+        use std::{cell::Cell, rc::Rc};
+        let state = Rc::new(Cell::new(LocalWindow::Closed));
+        cx.update(|app| {
+            show_local_window(state.clone(), app);
+            show_local_window(state.clone(), app);
+            assert!(matches!(state.get(), LocalWindow::Opening));
+        });
+        cx.run_until_parked();
         let first = cx.update(|app| {
-            show_local_window(&window, app);
-            let first = window.get().unwrap();
-            show_local_window(&window, app);
-            assert!(window.get() == Some(first));
+            let LocalWindow::Open(first) = state.get() else {
+                panic!("Remuda window did not open");
+            };
+            show_local_window(state.clone(), app);
+            assert!(matches!(state.get(), LocalWindow::Open(window) if window == first));
             assert_eq!(app.windows().len(), 1);
             first
                 .update(app, |_, window, _| window.remove_window())
@@ -1763,8 +1810,11 @@ mod tests {
         cx.run_until_parked();
         cx.update(|app| {
             assert!(app.windows().is_empty());
-            show_local_window(&window, app);
-            assert!(window.get() != Some(first));
+            show_local_window(state.clone(), app);
+        });
+        cx.run_until_parked();
+        cx.update(|app| {
+            assert!(matches!(state.get(), LocalWindow::Open(window) if window != first));
             assert_eq!(app.windows().len(), 1);
         });
     }

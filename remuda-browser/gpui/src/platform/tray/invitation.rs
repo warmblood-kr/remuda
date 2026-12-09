@@ -50,17 +50,15 @@ pub(super) fn open() {
                 })
             },
         );
-        if let Err(error) = opened {
+        app.on_window_closed(|app, _| app.quit()).detach();
+        crate::workspace::activate_when_opened(app, opened, |app, error| {
             super::show_dialog(
                 TITLE,
                 &format!("Could not open the invitation window. {error}"),
                 true,
             );
             app.quit();
-            return;
-        }
-        app.on_window_closed(|app, _| app.quit()).detach();
-        app.activate(true);
+        });
     });
 }
 
