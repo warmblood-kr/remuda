@@ -17,6 +17,16 @@ The standby renews its lease through the issuer while the app is connected. Each
 
 Legacy client invitations keep their existing permissions. Use an operator invitation to enroll a device for standby access.
 
+## Drive with an Owner pairing
+
+**Invite Remuda Browser** from the tray issues an Owner pairing. The paired
+device can list and open the gateway's published `remuda:///` Drive by default.
+The gateway can restrict it with a private `ipad-drive.json` in the Remuda
+config directory. Use `{"directory":"remuda:///shared"}` to share one folder
+or `{"directory":null}` to turn off paired Drive. A configured policy applies
+to Owner pairings as well as scoped clients. Standby and legacy client
+invitations still require an explicit shared folder.
+
 For the macOS and Windows workspace over local or SSH connections, see the
 [desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md).
 

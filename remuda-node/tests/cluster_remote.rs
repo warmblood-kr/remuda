@@ -6552,10 +6552,8 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 
 #[test]
 fn ipad_pairing_can_open_peer_terminal_and_document() {
-    use remuda::cluster::membership::invitation::JoinLine;
     use remuda::cluster::membership::join;
     use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
-    use remuda_core::WallClock;
 
     let gateway = Node::start("ipad-gateway");
     let mut peer = Node::start_with_env(
@@ -6568,23 +6566,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     point_client_at(&gateway, &peer, &peer_listener);
     let url = start_paired_proof_session(&peer);
 
-    let output = gateway
-        .command()
-        .args([
-            "cluster",
-            "invite",
-            "--client",
-            "--addr",
-            &gateway_listener.address.to_string(),
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "client invite command failed");
-    let invite =
-        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
-    let key = join::generate_client_key().unwrap();
-    let timestamp = || SystemWallClock::new().unix_seconds() as i64;
-    join::pair_client(&invite, &invite.issuer_fingerprint, &key, timestamp()).unwrap();
+    let (invite, key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
     for node in [&gateway, &peer] {
         let output = node.command().args(["-e", r#"
             remuda.session_list_decorate = function()
@@ -6642,10 +6624,42 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
-    check_paired_drive(&connection, &gateway);
+    let (_, owner_key) = pair_browser_client(&gateway, gateway_listener.address, "--owner");
+    check_paired_drive(&connection, &connect(owner_key), &gateway);
     peer.stop_daemon();
     assert!(connection.node_status(Some(&fingerprint)).is_err());
     assert_paired_node_sample(&connection, None);
+}
+
+fn pair_browser_client(
+    gateway: &Node,
+    address: SocketAddr,
+    invitation_kind: &str,
+) -> (
+    remuda::cluster::membership::invitation::JoinLine,
+    Zeroizing<Vec<u8>>,
+) {
+    use remuda::cluster::membership::{invitation::JoinLine, join};
+    use remuda_core::WallClock;
+
+    let output = gateway
+        .command()
+        .args([
+            "cluster",
+            "invite",
+            invitation_kind,
+            "--addr",
+            &address.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "client invite command failed");
+    let invite =
+        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
+    let key = join::generate_client_key().unwrap();
+    let now = SystemWallClock::new().unix_seconds() as i64;
+    join::pair_client(&invite, &invite.issuer_fingerprint, &key, now).unwrap();
+    (invite, key)
 }
 
 fn start_paired_proof_session(peer: &Node) -> url::Url {
@@ -6686,6 +6700,7 @@ fn assert_paired_session_metadata(
 
 fn check_paired_drive(
     connection: &remuda::cluster::operator::pairing::PairedConnection,
+    owner: &remuda::cluster::operator::pairing::PairedConnection,
     gateway: &Node,
 ) {
     use remuda::cluster::operator::browser::Reply;
@@ -6695,6 +6710,16 @@ fn check_paired_drive(
     fs::write(&file_path, b"# Shared Drive document").unwrap();
     put_fixture_doc(gateway, &file_path, "remuda:///shared/drive.md", false);
     put_fixture_doc(gateway, &file_path, "remuda:///other/private.md", false);
+    assert!(
+        matches!(owner.list_drive(None, None).unwrap(), Reply::Directory(page) if page.entries.len() == 2)
+    );
+    assert_eq!(
+        owner.read_drive("remuda:///shared/drive.md").unwrap(),
+        b"# Shared Drive document"
+    );
+    assert!(owner
+        .read_drive(url::Url::from_file_path(&file_path).unwrap().as_str())
+        .is_err());
     let policy_dir = gateway.root.join("config/remuda");
     fs::create_dir_all(&policy_dir).unwrap();
     use std::os::unix::fs::OpenOptionsExt;
@@ -6721,6 +6746,7 @@ fn check_paired_drive(
         b"# Shared Drive document"
     );
     assert!(connection.read_drive("remuda:///other/private.md").is_err());
+    assert!(owner.read_drive("remuda:///other/private.md").is_err());
     fs::write(
         policy_dir.join("ipad-drive.json"),
         br#"{"directory":"remuda:///"}"#,
@@ -6741,6 +6767,11 @@ fn check_paired_drive(
         connection.read_drive("remuda:///other/private.md").unwrap(),
         b"# Shared Drive document"
     );
+    fs::write(policy_dir.join("ipad-drive.json"), br#"{"directory":null}"#).unwrap();
+    assert!(matches!(
+        owner.list_drive(None, None).unwrap(),
+        Reply::Denied
+    ));
 }
 
 fn assert_paired_node_sample(
