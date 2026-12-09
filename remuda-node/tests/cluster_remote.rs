@@ -1565,14 +1565,14 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.writer.write_all(b"client-side-line\r").unwrap();
     tui.wait_for("SSH_ACK:client-side-line", Duration::from_secs(10));
     tui.writer.write_all(b"\x1c").unwrap();
-    let herd_subscriber = ssh_document_subscriber(&requests, 0);
+    let herd_subscriber = ssh_document_subscriber(&requests, 0, None);
     tui.writer.write_all(b"\x1b[17~").unwrap();
     tui.wait_for(
         &remuda::cluster::membership::addressing::node_label(&peer.fingerprint()),
         Duration::from_secs(6),
     );
     let cluster_subscriber =
-        ssh_document_subscriber(&requests, fs::metadata(&requests).unwrap().len());
+        ssh_document_subscriber(&requests, fs::metadata(&requests).unwrap().len(), None);
     assert_eq!(
         cluster_subscriber, herd_subscriber,
         "F6 must retain the current window's document registration"
@@ -1591,7 +1591,7 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.wait_for_from(peer_selection, "Remuda >", Duration::from_secs(5));
     submit_ssh_fixture_line(&mut tui, "peer-line", "PEER_ACK", &requests);
     tui.writer.write_all(b"\x1c").unwrap();
-    check_ssh_peer_document(&gateway, &peer, &mut tui, uri);
+    check_ssh_peer_document(&gateway, &peer, &mut tui, &requests, uri);
     tui.writer.write_all(b"q").unwrap();
     tui.wait_for("SSH_READY", Duration::from_secs(5));
     tui.writer.write_all(b"q").unwrap();
@@ -1641,7 +1641,18 @@ fn submit_ssh_fixture_line(tui: &mut RemoteTui, line: &str, ack: &str, requests:
     }
 }
 
-fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri: &str) {
+fn check_ssh_peer_document(
+    gateway: &Node,
+    peer: &Node,
+    tui: &mut RemoteTui,
+    requests: &Path,
+    uri: &str,
+) {
+    ssh_document_subscriber(
+        requests,
+        fs::metadata(requests).unwrap().len(),
+        Some(&peer.fingerprint()),
+    );
     let receipt = peer.root.join("ssh-tree-receipt.json");
     peer.start_named_session(
         "doc-writer",
@@ -1678,10 +1689,11 @@ fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri
     });
 }
 
-fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
+fn ssh_document_subscriber(requests: &Path, after: u64, target: Option<&str>) -> String {
+    use remuda_core::protocol::WorkspaceDocumentOp;
     let mut instance = None;
     wait_for(
-        "gateway document subscription poll",
+        "SSH document subscription poll",
         Duration::from_secs(8),
         || {
             instance = fs::read(requests).ok().and_then(|bytes| {
@@ -1690,13 +1702,17 @@ fn ssh_document_subscriber(requests: &Path, after: u64) -> String {
                     .split(|byte| *byte == b'\n')
                     .find_map(|line| {
                         let request = serde_json::from_slice::<Request>(line).ok()?;
-                        let Request::WorkspaceDocument(
-                            remuda_core::protocol::WorkspaceDocumentOp::Poll { instance, .. },
-                        ) = request
-                        else {
-                            return None;
-                        };
-                        Some(instance)
+                        match request {
+                            Request::WorkspaceDocument(WorkspaceDocumentOp::Poll {
+                                instance,
+                                ..
+                            }) if target.is_none() => Some(instance),
+                            Request::WorkspacePeerDocument {
+                                peer,
+                                operation: WorkspaceDocumentOp::Poll { instance, .. },
+                            } if target == Some(peer.as_str()) => Some(instance),
+                            _ => None,
+                        }
                     })
             });
             instance.is_some()
@@ -6262,64 +6278,6 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     };
     let open_from_primary =
         |op: &WorkspaceDocumentOp| open_request(primary_invite.issuer_addr, op).unwrap();
-    let receipt = session_node.root.join("operator-open-receipt.json");
-    let pending_document = if documents {
-        use std::os::unix::fs::OpenOptionsExt;
-        let source = session_node.root.join("operator-open.md");
-        fs::write(&source, b"# Operator document").unwrap();
-        put_fixture_doc(&session_node, &source, open_uri, false);
-        for (path, config) in [
-            (
-                session_node
-                    .state
-                    .join("remuda/cluster/operator-document-gateways.json"),
-                serde_json::to_vec(&[primary.fingerprint(), standby.fingerprint()]).unwrap(),
-            ),
-            (
-                session_node.root.join("config/remuda/ipad-drive.json"),
-                br#"{"directory":"remuda:///shared"}"#.to_vec(),
-            ),
-        ] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::OpenOptions::new()
-                .mode(0o600)
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .unwrap()
-                .write_all(&config)
-                .unwrap();
-        }
-        assert!(matches!(
-            open_from_primary(&open_poll()),
-            Reply::Event(None)
-        ));
-        session_node.start_named_session(
-            "writer",
-            &format!(
-                "'{}' browser open-document --session operator-open '{}' > '{}'",
-                session_node.binary.display(),
-                open_uri,
-                receipt.display(),
-            ),
-        );
-        let mut pending = None;
-        assert!(wait_for_marker(
-            || {
-                if let Reply::Event(event) = open_from_primary(&open_poll()) {
-                    pending = event;
-                }
-                pending.is_some()
-            },
-            Duration::from_secs(4),
-            Duration::from_millis(50)
-        ));
-        pending
-    } else {
-        assert!(open_request(primary_invite.issuer_addr, &open_poll()).is_err());
-        None
-    };
-
     let target = ClientTerminalTarget {
         node: fingerprint.clone(),
         name: "proof".into(),
@@ -6431,7 +6389,136 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert_eq!(instance_id, target.instance_id);
         snapshot.rows
     });
+    // Open and acknowledge around the failover itself while the
+    // document subscriber lease is active.
+    let receipt = session_node.root.join("operator-open-receipt.json");
+    let pending_document = if documents {
+        use std::os::unix::fs::OpenOptionsExt;
+        let source = session_node.root.join("operator-open.md");
+        fs::write(&source, b"# Operator document").unwrap();
+        put_fixture_doc(&session_node, &source, open_uri, false);
+        for (path, config) in [
+            (
+                session_node
+                    .state
+                    .join("remuda/cluster/operator-document-gateways.json"),
+                serde_json::to_vec(&[primary.fingerprint(), standby.fingerprint()]).unwrap(),
+            ),
+            (
+                session_node.root.join("config/remuda/ipad-drive.json"),
+                br#"{"directory":"remuda:///shared"}"#.to_vec(),
+            ),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::OpenOptions::new()
+                .mode(0o600)
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap()
+                .write_all(&config)
+                .unwrap();
+        }
+        assert!(matches!(
+            open_from_primary(&open_poll()),
+            Reply::Event(None)
+        ));
+        session_node.start_named_session(
+            "writer",
+            &format!(
+                "'{}' browser open-document --session operator-open '{}' > '{}'",
+                session_node.binary.display(),
+                open_uri,
+                receipt.display(),
+            ),
+        );
+        let mut pending = None;
+        assert!(wait_for_marker(
+            || {
+                if let Reply::Event(event) = open_from_primary(&open_poll()) {
+                    pending = event;
+                }
+                pending.is_some()
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        pending
+    } else {
+        assert!(open_request(primary_invite.issuer_addr, &open_poll()).is_err());
+        None
+    };
+
     primary.stop_daemon();
+    if let Some(request) = pending_document {
+        let blackhole = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let unreachable = blackhole.local_addr().unwrap();
+        let blocked = std::thread::spawn(move || {
+            let (_socket, _) = blackhole.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(1200));
+        });
+        let finish = |instance: &str, outcome| WorkspaceDocumentOp::Finish {
+            instance: instance.into(),
+            request: request.clone(),
+            outcome,
+        };
+        assert_eq!(
+            remuda::cluster::operator::browser::read_workspace_open_document(
+                open_uri,
+                |operation| { open_request(primary_invite.issuer_addr, &operation) }
+            )
+            .unwrap(),
+            b"# Operator document",
+        );
+        let displayed = finish("ipad-window", Outcome::Displayed);
+        let first_attempt = open_request(unreachable, &displayed);
+        blocked.join().unwrap();
+        // The subscriber also retries the same idempotent receipt when the
+        // transport times out before the acknowledgement reaches it.
+        let retry_receipt = |result: std::io::Result<Reply>| match result {
+            Ok(Reply::Accepted) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => false,
+            Err(error) => panic!("standby receipt failed: {error}"),
+            Ok(reply) => panic!(
+                "standby refused the document receipt: {}",
+                serde_json::to_string(&reply).unwrap()
+            ),
+        };
+        if !retry_receipt(first_attempt) {
+            assert!(wait_for_marker(
+                || retry_receipt(open_request(unreachable, &displayed)),
+                Duration::from_secs(5),
+                Duration::from_millis(50)
+            ));
+        }
+        assert!(wait_for_marker(
+            || {
+                fs::read(&receipt)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|receipt| receipt["status"] == "displayed")
+            },
+            Duration::from_secs(4),
+            Duration::from_millis(50)
+        ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
+            Reply::Event(None)
+        ));
+        assert!(matches!(
+            open_request(primary_invite.issuer_addr, &displayed).unwrap(),
+            Reply::Accepted
+        ));
+        for invalid in [
+            finish("unserved-window", Outcome::Displayed),
+            finish("ipad-window", Outcome::ReadFailed),
+        ] {
+            assert!(matches!(
+                open_request(primary_invite.issuer_addr, &invalid).unwrap(),
+                Reply::Denied
+            ));
+        }
+    }
     if let Some(connection) = &read_only_status {
         assert_paired_node_sample(connection, Some(&target.node));
         assert!(
@@ -6593,75 +6680,6 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             )
             .unwrap();
             assert!(matches!(reply, Reply::Denied));
-        }
-    }
-    if let Some(request) = pending_document {
-        let blackhole = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let unreachable = blackhole.local_addr().unwrap();
-        let blocked = std::thread::spawn(move || {
-            let (_socket, _) = blackhole.accept().unwrap();
-            std::thread::sleep(Duration::from_millis(1200));
-        });
-        let finish = |instance: &str, outcome| WorkspaceDocumentOp::Finish {
-            instance: instance.into(),
-            request: request.clone(),
-            outcome,
-        };
-        assert_eq!(
-            remuda::cluster::operator::browser::read_workspace_open_document(
-                open_uri,
-                |operation| { open_request(primary_invite.issuer_addr, &operation) }
-            )
-            .unwrap(),
-            b"# Operator document",
-        );
-        let displayed = finish("ipad-window", Outcome::Displayed);
-        let first_attempt = open_request(unreachable, &displayed);
-        blocked.join().unwrap();
-        // The subscriber also retries the same idempotent receipt when the
-        // transport times out before the acknowledgement reaches it.
-        let retry_receipt = |result: std::io::Result<Reply>| match result {
-            Ok(Reply::Accepted) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => false,
-            Err(error) => panic!("standby receipt failed: {error}"),
-            Ok(reply) => panic!(
-                "standby refused the document receipt: {}",
-                serde_json::to_string(&reply).unwrap()
-            ),
-        };
-        if !retry_receipt(first_attempt) {
-            assert!(wait_for_marker(
-                || retry_receipt(open_request(unreachable, &displayed)),
-                Duration::from_secs(5),
-                Duration::from_millis(50)
-            ));
-        }
-        assert!(wait_for_marker(
-            || {
-                fs::read(&receipt)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                    .is_some_and(|receipt| receipt["status"] == "displayed")
-            },
-            Duration::from_secs(4),
-            Duration::from_millis(50)
-        ));
-        assert!(matches!(
-            open_request(primary_invite.issuer_addr, &open_poll()).unwrap(),
-            Reply::Event(None)
-        ));
-        assert!(matches!(
-            open_request(primary_invite.issuer_addr, &displayed).unwrap(),
-            Reply::Accepted
-        ));
-        for invalid in [
-            finish("unserved-window", Outcome::Displayed),
-            finish("ipad-window", Outcome::ReadFailed),
-        ] {
-            assert!(matches!(
-                open_request(primary_invite.issuer_addr, &invalid).unwrap(),
-                Reply::Denied
-            ));
         }
     }
     session_node.stop_daemon();
