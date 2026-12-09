@@ -143,14 +143,18 @@ fn butler_mail_bindings(lua: &Lua, cluster: &Table) -> mlua::Result<()> {
                     "Butler message exceeds the cluster frame limit",
                 ));
             }
-            jobs.start("Butler cluster mail queue is full", move || {
+            let peer = fingerprint.clone();
+            let job = jobs.start("Butler cluster mail queue is full", move || {
                 match crate::daemon::status::request_peer(&fingerprint, &request, PEER_TIMEOUT) {
                     Ok(Response::Value(receipt)) => Ok(receipt),
                     Ok(Response::Error(reason)) => Err(reason),
                     Ok(_) => Err("unexpected Butler cluster mail response".into()),
                     Err(error) => Err(error.to_string()),
                 }
-            })
+            })?;
+            // A caller may use the response to prepare a follow-up operation.
+            // Return the exact peer that was selected for this request.
+            Ok((job, peer))
         })?,
     )?;
     cluster.set(
@@ -314,6 +318,12 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
         "owner_mailbox_id",
         lua.create_function(|_, ()| {
             cluster::operator::inbox::owner_mailbox_id().map_err(mlua::Error::external)
+        })?,
+    )?;
+    cluster_table.set(
+        "_ensure_owner_mailbox",
+        lua.create_function(|_, ()| {
+            cluster::operator::inbox::ensure_owner_mailbox().map_err(mlua::Error::external)
         })?,
     )?;
     cluster_table.set(

@@ -178,6 +178,10 @@ fn native_mailbox(gateway: &str) -> io::Result<String> {
             .then(|| mailbox.clone())
             .ok_or_else(denied);
     }
+    ensure_owner_mailbox()
+}
+
+pub(crate) fn ensure_owner_mailbox() -> io::Result<String> {
     configured_or_provisioned_owner(|| {
         let directory = storage::cluster_state_dir()?.join("cluster");
         provision_owner_mailbox(&directory)
