@@ -337,3 +337,101 @@ fn checked_direct_termination_observes_real_exit_and_invalid_job_never_runs_chil
     );
     assert!(!scratch.0.join("unexpected-child").exists());
 }
+
+#[test]
+fn standalone_host_reconnects_to_the_same_pty_after_temp_file_cleanup() {
+    const HOST: &str = env!("CARGO_BIN_EXE_remuda-session-host");
+
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let scratch = Scratch::new();
+    let temp = scratch.0.join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let temporary_file = temp.join("old-secret");
+    std::fs::write(&temporary_file, b"disposable").unwrap();
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+        .join("remuda-session-hosts")
+        .join(format!(
+            "test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+    let comspec = PathBuf::from(std::env::var_os("ComSpec").unwrap());
+    let launch = serde_json::to_vec(&serde_json::json!({
+        "argv": [comspec.to_str().unwrap(), "/d", "/q", "/k"],
+        "cwd": scratch.0,
+        "cols": 100,
+        "rows": 30,
+    }))
+    .unwrap();
+    let mut host = Host(
+        Command::new(HOST)
+            .arg("run")
+            .arg(&path)
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut bootstrap = host.0.stdin.take().unwrap();
+    bootstrap
+        .write_all(&(launch.len() as u32).to_be_bytes())
+        .unwrap();
+    bootstrap.write_all(&launch).unwrap();
+    drop(bootstrap);
+
+    let client = |operation: &str| {
+        let mut command = Command::new(HOST);
+        command.arg(operation).arg(&path);
+        command
+    };
+    let poll = |operation: &str, expected: &dyn Fn(&str) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = client(operation).output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            if output.status.success() && expected(&stdout) {
+                break stdout;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{operation}: {stdout}; {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let first_pid = poll("inspect", &|s| s.trim().parse::<u32>().is_ok());
+    std::fs::remove_file(temporary_file).unwrap();
+    let mut sender = client("send").stdin(Stdio::piped()).spawn().unwrap();
+    sender
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"set /a 12345+67890\r")
+        .unwrap();
+    assert!(sender.wait().unwrap().success());
+    poll("capture", &|screen| screen.contains("80235"));
+    assert_eq!(poll("inspect", &|s| s == first_pid), first_pid);
+    assert!(client("stop").status().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = host.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < deadline, "standalone host did not stop");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !path.exists(),
+        "stopped host should remove its state directory"
+    );
+}
