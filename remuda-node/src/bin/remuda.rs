@@ -170,6 +170,13 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         |code| vec!["-e", code],
     );
 
+    if matches!(argv.as_slice(), ["upgrade", "--status" | "--status-json"]) {
+        if stdin_enabled {
+            return fail("--stdin is not supported for remuda upgrade --status");
+        }
+        let path = daemon::socket_path(server);
+        return component_inventory::status(server, &path, argv[1] == "--status-json");
+    }
     if argv.as_slice() == ["upgrade", "--list"] {
         return if stdin_enabled {
             fail("--stdin is not supported for remuda upgrade --list")
@@ -1190,6 +1197,7 @@ remuda — terminal orchestration for coding agents
   remuda doctor                             show daemon and host storage diagnostics
   remuda force-close NAME --yes             force-close a local macOS session
   remuda upgrade --list          show installable components and available upgrades
+  remuda upgrade --status        show installed and running versions
   remuda upgrade [--channel stable|nightly]  replace the CLI binary, then reload
   remuda reload [--check]        move the daemon onto this build; host-backed sessions keep running
   remuda stop [-f|--force]          stop the daemon and end its sessions

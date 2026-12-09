@@ -16,8 +16,8 @@ pub(super) fn open(server: &str, socket: &Path) -> ExitCode {
 
     println!("Remuda {} · {server}", remuda::dist::BUILD_VERSION);
     println!("Local daemon: {}", node.description());
-    println!("  1. Use this device\n  2. Connect to another device");
-    match prompt("Choose 1 or 2 (Enter to close): ") {
+    println!("  1. Use this device\n  2. Connect to another device\n  3. Versions and updates");
+    match prompt("Choose an option (Enter to close): ") {
         Ok(choice) if choice == "1" => setup(server, socket, cli.as_deref(), node),
         Ok(choice) if choice == "2" => match prompt("SSH host or alias: ") {
             Ok(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
@@ -26,6 +26,7 @@ pub(super) fn open(server: &str, socket: &Path) -> ExitCode {
             Ok(_) => super::fail("Enter a valid SSH hostname, address, or alias."),
             Err(error) => super::fail(error),
         },
+        Ok(choice) if choice == "3" => super::component_inventory::status(server, socket, false),
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => super::fail(error),
     }
