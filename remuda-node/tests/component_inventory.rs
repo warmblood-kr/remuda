@@ -95,26 +95,7 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
             .any(|line| line.starts_with("mod sample ") && line.contains("upgrade available")),
         "{overview}"
     );
-    let report: remuda::workspace::onboarding::UpdateStatus =
-        serde_json::from_str(&run(&["upgrade", "--status-json"])).unwrap();
-    assert_eq!(report.server, "default");
-    assert_eq!(report.running_daemon, "Installed, not running");
-    assert!(report.activation.is_none());
-    assert_eq!(
-        report.installed_daemon.as_deref(),
-        Some(remuda::distribution::BUILD_VERSION)
-    );
-    let daemon = report
-        .components
-        .iter()
-        .find(|row| row.component == "daemon")
-        .unwrap();
-    assert_eq!(daemon.source, "stable");
-    assert!(report
-        .components
-        .iter()
-        .any(|row| row.component == "app tui" && row.source == "nightly"));
-
+    assert_update_status_without_daemon(run);
     assert_eq!(
         run(&["mod", "update", "--help"]),
         run(&["mod", "upgrade", "--help"])
@@ -136,7 +117,13 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
         "{current}"
     );
 
-    fs::remove_file(root.0.join("sample.toml")).unwrap();
+    assert_offline_mod_inventory(&root.0, run);
+    assert!(!root.0.join("run").exists());
+    assert_update_status_with_older_daemon(&root.0, run);
+}
+
+fn assert_offline_mod_inventory(root: &Path, run: impl Fn(&[&str]) -> String) {
+    fs::remove_file(root.join("sample.toml")).unwrap();
     let offline = run(&["mod"]);
     let sample = offline
         .lines()
@@ -147,9 +134,33 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
         "{offline}"
     );
     assert!(run(&["mod", "list", "--format", "json"]).contains("\"name\":\"sample\""));
-    assert!(!root.0.join("run").exists());
+}
+
+fn assert_update_status_without_daemon(run: impl Fn(&[&str]) -> String) {
+    let report: remuda::workspace::onboarding::UpdateStatus =
+        serde_json::from_str(&run(&["upgrade", "--status-json"])).unwrap();
+    assert_eq!(report.server, "default");
+    assert_eq!(report.running_daemon, "Installed, not running");
+    assert!(report.activation.is_none());
+    assert_eq!(
+        report.installed_daemon.as_deref(),
+        Some(remuda::distribution::BUILD_VERSION)
+    );
+    let daemon = report
+        .components
+        .iter()
+        .find(|row| row.component == "daemon")
+        .unwrap();
+    assert_eq!(daemon.source, "stable");
+    assert!(report
+        .components
+        .iter()
+        .any(|row| row.component == "app tui" && row.source == "nightly"));
+}
+
+fn assert_update_status_with_older_daemon(root: &Path, run: impl Fn(&[&str]) -> String) {
     use std::io::{BufRead, Write};
-    let socket = remuda::daemon::socket_path_in(&root.0.join("run"), "default");
+    let socket = remuda::daemon::socket_path_in(&root.join("run"), "default");
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
     let old_node = std::thread::spawn(move || {
