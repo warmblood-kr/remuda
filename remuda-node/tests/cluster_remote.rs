@@ -1579,8 +1579,7 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     );
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("Remuda >", Duration::from_secs(5));
-    tui.writer.write_all(b"gateway-tree-line\r").unwrap();
-    tui.wait_for("SSH_ACK:gateway-tree-line", Duration::from_secs(10));
+    submit_ssh_fixture_line(&mut tui, "gateway-tree-line", "SSH_ACK", &requests);
     tui.writer.write_all(b"\x1c").unwrap();
     tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
     tui.wait_for("peer-proof", Duration::from_secs(6));
@@ -1590,10 +1589,7 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("PEER_READY", Duration::from_secs(6));
     tui.wait_for_from(peer_selection, "Remuda >", Duration::from_secs(5));
-    tui.writer.write_all(b"peer-line").unwrap();
-    tui.wait_for("Remuda > peer-line", Duration::from_secs(5));
-    tui.writer.write_all(b"\r").unwrap();
-    tui.wait_for("PEER_ACK:peer-line", Duration::from_secs(5));
+    submit_ssh_fixture_line(&mut tui, "peer-line", "PEER_ACK", &requests);
     tui.writer.write_all(b"\x1c").unwrap();
     check_ssh_peer_document(&gateway, &peer, &mut tui, uri);
     tui.writer.write_all(b"q").unwrap();
@@ -1606,6 +1602,43 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
     });
     assert!(exit.unwrap().success());
     assert!(!remuda::daemon::socket_path_in(&runtime, "default").exists());
+}
+
+fn submit_ssh_fixture_line(tui: &mut RemoteTui, line: &str, ack: &str, requests: &Path) {
+    use remuda_core::workspace::line_submission::{LineOutcome, LineRejection};
+
+    tui.writer.write_all(line.as_bytes()).unwrap();
+    let draft = format!("Remuda > {line}");
+    tui.wait_for(&draft, Duration::from_secs(5));
+    let ack = format!("{ack}:{line}");
+    let busy = LineOutcome::Refused(LineRejection::Busy)
+        .failure_notice()
+        .unwrap();
+    let input: Vec<_> = line.bytes().chain([b'\r']).collect();
+    let encoded = serde_json::to_vec(&input).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    tui.writer.write_all(b"\r").unwrap();
+    let mut confirmed_refusal = false;
+    loop {
+        let screen = tui.screen_text();
+        if screen.contains(&ack) {
+            return;
+        }
+        // An explicit refusal proves that no bytes were written.
+        if !confirmed_refusal && screen.contains(busy) && screen.contains(&draft) {
+            confirmed_refusal = true;
+            tui.writer.write_all(b"\r").unwrap();
+        }
+        if Instant::now() >= deadline {
+            let sent = fs::read(requests)
+                .unwrap_or_default()
+                .split(|byte| *byte == b'\n')
+                .filter(|frame| frame.windows(encoded.len()).any(|bytes| bytes == encoded))
+                .count();
+            panic!("No terminal acknowledgement for {line:?} after {sent} SSH frames: {screen}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 fn check_ssh_peer_document(gateway: &Node, peer: &Node, tui: &mut RemoteTui, uri: &str) {
@@ -6583,11 +6616,26 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             b"# Operator document",
         );
         let displayed = finish("ipad-window", Outcome::Displayed);
-        assert!(matches!(
-            open_request(unreachable, &displayed).unwrap(),
-            Reply::Accepted
-        ));
+        let first_attempt = open_request(unreachable, &displayed);
         blocked.join().unwrap();
+        // The subscriber also retries the same idempotent receipt when the
+        // transport times out before the acknowledgement reaches it.
+        let retry_receipt = |result: std::io::Result<Reply>| match result {
+            Ok(Reply::Accepted) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => false,
+            Err(error) => panic!("standby receipt failed: {error}"),
+            Ok(reply) => panic!(
+                "standby refused the document receipt: {}",
+                serde_json::to_string(&reply).unwrap()
+            ),
+        };
+        if !retry_receipt(first_attempt) {
+            assert!(wait_for_marker(
+                || retry_receipt(open_request(unreachable, &displayed)),
+                Duration::from_secs(5),
+                Duration::from_millis(50)
+            ));
+        }
         assert!(wait_for_marker(
             || {
                 fs::read(&receipt)
@@ -6768,7 +6816,7 @@ fn start_paired_proof_session(peer: &Node) -> url::Url {
     let doc = work.join("welcome.md");
     fs::write(&doc, b"# Peer document").unwrap();
     let url = url::Url::from_file_path(&doc).unwrap();
-    let script = r#"printf '\033[?1000h\033[?1006hready\n'; read line; printf 'received:%s\n' "$line"; sleep 5"#;
+    let script = r#"printf '\033[?1000h\033[?1006hready\n'; while IFS= read -r line; do printf 'received:%s\n' "$line"; done"#;
     let lua = format!(
         "remuda.session.new('proof', {{'/bin/sh', '-c', {}}}, {})",
         serde_json::to_string(script).unwrap(),
