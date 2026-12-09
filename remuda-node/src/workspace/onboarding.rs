@@ -30,6 +30,9 @@ pub fn local_node(socket: &Path, cli: Option<&Path>) -> LocalNode {
         connection::local::request_with_timeout(socket, &Request::Version, Duration::from_secs(1));
     match connection {
         Ok(Response::Value(build)) => LocalNode::Running(Some(build)),
+        Ok(Response::Error(reason)) if reason == remuda_client::local::EMPTY_REPLY_ERROR => {
+            LocalNode::Unknown(reason)
+        }
         Ok(_) => LocalNode::Running(None),
         Err(error) if connection::ipc::may_start_daemon(socket, &error) => {
             match cli.map(daemon::executable::companion) {
@@ -135,4 +138,59 @@ fn run_daemon_action(cli: &Path, server: &str, action: &str) -> Result<(), Strin
         .filter(|line| !line.is_empty())
         .unwrap_or("no diagnostic returned");
     Err(format!("Could not {action} the local daemon: {reason}"))
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct UpdateStatus {
+    pub server: String,
+    pub installed_daemon: Option<String>,
+    pub running_daemon: String,
+    pub activation: Option<String>,
+    pub components: Vec<UpdateRow>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct UpdateRow {
+    pub component: String,
+    pub status: String,
+    pub installed: String,
+    pub available: String,
+    pub source: String,
+}
+
+impl UpdateRow {
+    pub fn from_columns([component, status, installed, available, source]: [String; 5]) -> Self {
+        Self {
+            component,
+            status,
+            installed,
+            available,
+            source,
+        }
+    }
+
+    pub fn into_columns(self) -> [String; 5] {
+        [
+            self.component,
+            self.status,
+            self.installed,
+            self.available,
+            self.source,
+        ]
+    }
+
+    pub fn upgrade_args(&self) -> Option<Vec<&str>> {
+        if self.status != "upgrade available" {
+            return None;
+        }
+        match self.component.as_str() {
+            "cli" => Some(vec!["upgrade"]),
+            "daemon" => Some(vec!["daemon", "upgrade"]),
+            "app browser" => Some(vec!["app", "browser", "upgrade"]),
+            "app tui" => Some(vec!["app", "tui", "upgrade"]),
+            name => name
+                .strip_prefix("mod ")
+                .map(|name| vec!["mod", "upgrade", name]),
+        }
+    }
 }

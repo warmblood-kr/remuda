@@ -19,7 +19,12 @@ impl Drop for Scratch {
 #[test]
 fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node() {
     let root = Scratch(
-        std::env::temp_dir().join(format!("remuda-component-inventory-{}", std::process::id())),
+        if cfg!(target_os = "macos") {
+            PathBuf::from("/private/tmp")
+        } else {
+            std::env::temp_dir()
+        }
+        .join(format!("rm-components-{}", std::process::id())),
     );
     fs::create_dir(&root.0).unwrap();
     let cli = root.0.join("remuda");
@@ -90,6 +95,26 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
             .any(|line| line.starts_with("mod sample ") && line.contains("upgrade available")),
         "{overview}"
     );
+    let report: remuda::workspace::onboarding::UpdateStatus =
+        serde_json::from_str(&run(&["upgrade", "--status-json"])).unwrap();
+    assert_eq!(report.server, "default");
+    assert_eq!(report.running_daemon, "Installed, not running");
+    assert!(report.activation.is_none());
+    assert_eq!(
+        report.installed_daemon.as_deref(),
+        Some(remuda::distribution::BUILD_VERSION)
+    );
+    let daemon = report
+        .components
+        .iter()
+        .find(|row| row.component == "daemon")
+        .unwrap();
+    assert_eq!(daemon.source, "stable");
+    assert!(report
+        .components
+        .iter()
+        .any(|row| row.component == "app tui" && row.source == "nightly"));
+
     assert_eq!(
         run(&["mod", "update", "--help"]),
         run(&["mod", "upgrade", "--help"])
@@ -123,6 +148,33 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
     );
     assert!(run(&["mod", "list", "--format", "json"]).contains("\"name\":\"sample\""));
     assert!(!root.0.join("run").exists());
+    use std::io::{BufRead, Write};
+    let socket = remuda::daemon::socket_path_in(&root.0.join("run"), "default");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let old_node = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let mut request = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut request)
+            .unwrap();
+        assert_eq!(request.trim(), "\"Version\"");
+        writeln!(stream, "{{\"Value\":\"0.0.1+old-fixture\"}}").unwrap();
+    });
+    let mixed: remuda::workspace::onboarding::UpdateStatus =
+        serde_json::from_str(&run(&["upgrade", "--status-json"])).unwrap();
+    old_node.join().unwrap();
+    assert_eq!(mixed.running_daemon, "0.0.1+old-fixture");
+    assert!(mixed.activation.unwrap().contains("pending"));
+    assert!(mixed
+        .components
+        .iter()
+        .any(|row| row.component == "mod sample"
+            && row.status == "unavailable"
+            && row.upgrade_args().is_none()));
 }
 
 fn assert_app_inventory(root: &Path, apps: &str) {

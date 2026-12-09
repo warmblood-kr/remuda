@@ -68,14 +68,16 @@ pub fn upgrade(channel: Option<&str>) -> Result<(), String> {
     install_component(&channel, component)
 }
 
+pub fn daemon_channel() -> String {
+    std::fs::read_to_string(channel_path().with_file_name("daemon-channel"))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| is_channel(value))
+        .unwrap_or_else(channel)
+}
+
 pub fn install_daemon(channel: Option<&str>) -> Result<(), String> {
-    let channel = channel.map(str::to_owned).unwrap_or_else(|| {
-        std::fs::read_to_string(channel_path().with_file_name("daemon-channel"))
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| is_channel(value))
-            .unwrap_or_else(self::channel)
-    });
+    let channel = channel.map(str::to_owned).unwrap_or_else(daemon_channel);
     install_component(&channel, Some("daemon"))
 }
 

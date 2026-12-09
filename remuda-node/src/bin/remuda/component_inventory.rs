@@ -1,5 +1,6 @@
 //! Concise, read-only inventories shared by the bare component commands.
 
+use remuda::workspace::onboarding::{self, LocalNode, UpdateRow, UpdateStatus};
 use remuda::{
     distribution::{
         self,
@@ -7,7 +8,7 @@ use remuda::{
     },
     packages,
 };
-use std::process::ExitCode;
+use std::{path::Path, process::ExitCode};
 
 pub(super) fn apps() -> ExitCode {
     let cli = match std::env::current_exe() {
@@ -67,9 +68,25 @@ pub(super) fn upgrades() -> ExitCode {
         Ok(path) => path,
         Err(error) => return super::fail(format!("cannot locate the Remuda CLI: {error}")),
     };
+    print_table(
+        [
+            "COMPONENT",
+            "STATUS",
+            "INSTALLED",
+            "AVAILABLE",
+            "CHANNEL OR SOURCE",
+        ],
+        upgrade_rows(&cli),
+    );
+    println!("Upgrade with remuda upgrade, remuda app NAME upgrade, or remuda mod upgrade NAME.");
+    println!("See remuda app or remuda mod for installation commands.");
+    ExitCode::SUCCESS
+}
+
+fn upgrade_rows(cli: &Path) -> Vec<[String; 5]> {
     let channel = distribution::channel();
     let (apps, mods, latest_cli) = std::thread::scope(|scope| {
-        let apps = scope.spawn(|| inventory::entries(&cli));
+        let apps = scope.spawn(|| inventory::entries(cli));
         let mods = scope.spawn(packages::inventory::entries);
         let latest = cli_latest(&channel);
         (
@@ -109,19 +126,109 @@ pub(super) fn upgrades() -> ExitCode {
         })),
         Err(error) => eprintln!("remuda: mod inventory: {error}"),
     }
-    print_table(
-        [
-            "COMPONENT",
-            "STATUS",
-            "INSTALLED",
-            "AVAILABLE",
-            "CHANNEL OR SOURCE",
-        ],
-        rows,
-    );
-    println!("Upgrade with remuda upgrade, remuda app NAME upgrade, or remuda mod upgrade NAME.");
-    println!("See remuda app or remuda mod for installation commands.");
+    rows
+}
+
+pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
+    let cli = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => return super::fail(error),
+    };
+    let report = update_status(server, socket, &cli);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&report).expect("update status is serializable")
+        );
+    } else {
+        println!("Remuda updates · {server}");
+        println!(
+            "Daemon (installed): {}",
+            report.installed_daemon.as_deref().unwrap_or("unknown")
+        );
+        println!("Daemon (running): {}", report.running_daemon);
+        if let Some(next) = report.activation.as_deref() {
+            println!("{next}");
+        }
+        print_table(
+            [
+                "COMPONENT",
+                "STATUS",
+                "INSTALLED",
+                "AVAILABLE",
+                "CHANNEL OR SOURCE",
+            ],
+            report.components.into_iter().map(UpdateRow::into_columns),
+        );
+        println!("Use remuda upgrade, remuda daemon upgrade, remuda app NAME upgrade, or remuda mod upgrade NAME.");
+    }
     ExitCode::SUCCESS
+}
+
+fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
+    let node = onboarding::local_node(socket, Some(cli));
+    let (installed_daemon, daemon_row) = daemon_inventory(cli);
+    let activation = match (&node, installed_daemon.as_deref()) {
+        (LocalNode::Running(Some(build)), Some(installed)) if build != installed => Some(
+            if cfg!(windows) {
+                "Restart pending. The running daemon and its sessions are still on the old build."
+            } else {
+                "Activation pending. Run remuda reload --check to check if sessions can stay open."
+            }
+            .into(),
+        ),
+        _ => None,
+    };
+    let mut components: Vec<_> = upgrade_rows(cli)
+        .into_iter()
+        .map(UpdateRow::from_columns)
+        .collect();
+    components.insert(1, daemon_row);
+    UpdateStatus {
+        server: server.to_owned(),
+        running_daemon: node.description().to_owned(),
+        installed_daemon,
+        activation,
+        components,
+    }
+}
+
+fn daemon_inventory(cli: &Path) -> (Option<String>, UpdateRow) {
+    let channel = distribution::daemon_channel();
+    let latest = cli_latest(&channel);
+    let companion = remuda::daemon::executable::companion(cli);
+    let installed = match &companion {
+        Ok(Some(path)) => remuda::process::run_sync(
+            vec![path.to_str().unwrap_or_default().into(), "--version".into()],
+            None,
+            2.0,
+            None,
+            None,
+        )
+        .ok()
+        .filter(|output| output.code == 0)
+        .and_then(|output| {
+            let line = std::str::from_utf8(&output.stdout).ok()?.lines().next()?;
+            Some(line.strip_prefix("remuda ")?.to_owned())
+        }),
+        Ok(None) if !distribution::cli_only() => Some(distribution::BUILD_VERSION.to_owned()),
+        _ => None,
+    };
+    let version = installed
+        .as_deref()
+        .map(|build| build.split_once('+').map_or(build, |(version, _)| version));
+    let status = match (&companion, version) {
+        (Err(_) | Ok(Some(_)), None) => "installation unavailable",
+        _ => version_status(version, &latest),
+    };
+    let row = UpdateRow::from_columns([
+        "daemon".into(),
+        status.into(),
+        installed.clone().unwrap_or_else(|| "-".into()),
+        latest.label().into(),
+        channel,
+    ]);
+    (installed, row)
 }
 
 fn cli_latest(channel: &str) -> Latest {
