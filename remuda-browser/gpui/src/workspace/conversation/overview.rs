@@ -86,19 +86,10 @@ impl LocalGui {
             }
         }
         let participant_label = |selection: &super::Selection| {
-            let node = selection
-                .peer
-                .as_ref()
-                .and_then(|node| {
-                    self.catalog_state
-                        .peers
-                        .iter()
-                        .find(|peer| &peer.fingerprint == node)
-                })
-                .map_or_else(
-                    || self.terminal.primary_name().into_owned(),
-                    |peer| peer.label.clone(),
-                );
+            let node = selection.peer.as_deref().map_or_else(
+                || self.primary_node_label(),
+                |node| self.conversation_node_label(node),
+            );
             (selection.name.clone(), node)
         };
         let labels: Vec<_> = participants.iter().map(participant_label).collect();
@@ -266,20 +257,12 @@ impl LocalGui {
                 .filter(|node| !node.is_empty())
                 .or(mailbox);
             let node = node.map(|node| {
-                self.catalog_state
-                    .peers
-                    .iter()
-                    .find(|peer| peer.fingerprint == node)
-                    .map_or_else(
-                        || {
-                            if self.catalog_state.primary_fingerprint.as_deref() == Some(node) {
-                                self.terminal.primary_name().into_owned()
-                            } else {
-                                node.chars().take(10).collect()
-                            }
-                        },
-                        |peer| peer.label.clone(),
-                    )
+                let label = self.conversation_node_label(node);
+                if label == node && node.starts_with("SHA256:") {
+                    node.chars().take(10).collect()
+                } else {
+                    label
+                }
             });
             let people = author.map_or("Conversation", |address| {
                 address
