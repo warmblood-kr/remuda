@@ -4406,6 +4406,110 @@ fn native_desktop_discovers_existing_operator_history_without_local_configuratio
     assert_eq!(fs::read(mailbox).unwrap(), owner_id);
 }
 
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn owner_pairing_opens_the_peer_nodes_existing_conversation() {
+    use remuda::workspace::inbox::{
+        ConversationSources, Inbox, NativeInbox, PairedInbox, Selection,
+    };
+    use remuda_core::workspace::inbox::InboxOp;
+    use serde_json::json;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let gateway = Node::start("chat-gateway");
+    let home = Node::start_with_env(
+        "chat-home",
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    );
+    admit_pair(&gateway, &home);
+    let gateway_listener = Listener::start(&gateway);
+    let home_listener = Listener::start(&home);
+    point_client_at(&gateway, &home, &home_listener);
+    install_butler_mod(&home, &repo);
+    eval_node(&home, "remuda._butler_argv={'sh','-c','sleep 60'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+    let socket = remuda::daemon::socket_path_in(&home.runtime, &home.name);
+    let home_inbox = NativeInbox::new(&socket);
+    let selection = Selection {
+        peer: Some(home.fingerprint()),
+        name: "butler".into(),
+        instance: local_rows(&socket)
+            .into_iter()
+            .find(|row| row.name == "butler")
+            .unwrap()
+            .instance_id
+            .unwrap(),
+    };
+    let seed = InboxOp::Send {
+        session: selection.name.clone(),
+        instance_id: selection.instance.clone(),
+        node: None,
+        text: "An existing conversation on the peer".into(),
+        subject: None,
+    };
+    let Response::Value(sent) = home_inbox.request(seed).unwrap() else {
+        panic!("the peer could not create the original conversation");
+    };
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    let original = sent["message_id"].as_str().unwrap();
+    let (connection, key) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let phone = PairedInbox(connection);
+    let home_pin = selection.peer.as_deref().unwrap();
+    let sources = ConversationSources::discover(&phone, &selection)
+        .unwrap()
+        .unwrap();
+    let source = sources.new_thread_source().unwrap();
+    assert_eq!(source.destination(), home_pin);
+
+    let archive = InboxOp::Archive {
+        after_seq: None,
+        member_id: None,
+        thread_id: None,
+    };
+    let read = || phone.request_at(home_pin, archive.clone(), None).unwrap();
+    assert!(
+        matches!(read(), Response::Value(rows) if rows.contains("An existing conversation on the peer"))
+    );
+    let follow_up = remuda::workspace::inbox::Request::Send {
+        text: "Continued through the paired gateway".into(),
+        reply_to: Some(original.to_owned()),
+        subject: None,
+    }
+    .scoped(source.clone(), Some(&selection))
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    assert!(matches!(
+        follow_up.execute(&phone),
+        Ok(remuda::workspace::inbox::Reply::Sent { .. })
+    ));
+    assert!(
+        matches!(home_inbox.request(archive.clone()).unwrap(), Response::Value(rows) if rows.contains("Continued through the paired gateway"))
+    );
+
+    let set_gateway_access = |verb: &str| {
+        let output = home
+            .command()
+            .args(["cluster", "inbox", verb, &gateway.fingerprint()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    set_gateway_access("revoke");
+    assert!(matches!(read(), Response::Error(reason) if reason.contains("access denied")));
+    set_gateway_access("grant");
+    let device = encoding::fingerprint(&key);
+    write_private_cluster_file(
+        &gateway,
+        "operator-inbox.json",
+        &serde_json::to_vec(&json!({
+            "destinations": {(&device): []}
+        }))
+        .unwrap(),
+    );
+    assert!(matches!(read(), Response::Error(reason) if reason.contains("access denied")));
+}
+
 fn assert_native_inbox_history(
     tablet: &remuda::workspace::inbox::PairedInbox,
     native: &remuda::workspace::inbox::NativeInbox,
