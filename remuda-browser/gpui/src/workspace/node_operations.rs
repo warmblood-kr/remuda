@@ -1,5 +1,6 @@
 //! Node operations selected with the workspace connection.
 
+use super::node_membership::{MemberAdministration, NativeMembership};
 use crate::connection::ssh::SshWorkspace;
 use crate::workspace::worker::{
     self as provider, read_worker_reply, worker_deadline, write_worker_reply, WORKER_ABI,
@@ -47,6 +48,10 @@ impl NodeOperation {
 }
 
 pub(super) trait NodeOperations: Send + Sync {
+    fn membership(&self) -> Option<&dyn MemberAdministration> {
+        None
+    }
+
     fn can_force_close(&self, target: &NodeTarget) -> bool;
     fn status(&self, target: NodeTarget) -> io::Result<Option<NodeMetrics>>;
     fn force_close(
@@ -91,6 +96,10 @@ fn fetch_node_status(node: Node) -> std::io::Result<Option<remuda_core::protocol
 }
 
 impl NodeOperations for NativeNodeOperations {
+    fn membership(&self) -> Option<&dyn MemberAdministration> {
+        Some(&NativeMembership)
+    }
+
     fn can_force_close(&self, target: &NodeTarget) -> bool {
         cfg!(target_os = "macos") || matches!(target, NodeTarget::Peer(_))
     }

@@ -398,10 +398,16 @@ impl LocalGui {
     fn entries(&self) -> Vec<Entry<'_>> {
         let query = self.search.as_deref().unwrap_or("").to_lowercase();
         let filtering = !query.is_empty() || self.attention_only;
-        let primary_name = self.terminal.primary_name();
+        let primary_name = self.primary_node_label();
         let mut entries = Vec::new();
-        let groups =
-            std::iter::once(None).chain(self.catalog_state.peers.iter().enumerate().map(Some));
+        let groups = std::iter::once(None).chain(
+            self.catalog_state
+                .peers
+                .iter()
+                .enumerate()
+                .filter(|(_, peer)| peer.admitted)
+                .map(Some),
+        );
         for peer in groups {
             let (name, expanded, rows, loading, unavailable, flagged) =
                 if let Some((_, peer)) = peer {
@@ -427,7 +433,7 @@ impl LocalGui {
                     )
                 } else {
                     (
-                        primary_name.as_ref(),
+                        primary_name.as_str(),
                         self.local_expanded,
                         self.catalog_state.sessions.rows(),
                         self.catalog_state.loading,
@@ -664,7 +670,10 @@ impl LocalGui {
     }
 
     pub(super) fn primary_node_label(&self) -> String {
-        display_label(&self.terminal.primary_name())
+        self.catalog_state.primary_alias.as_deref().map_or_else(
+            || display_label(&self.terminal.primary_name()),
+            display_label,
+        )
     }
 
     fn selected_node_panel(
@@ -903,6 +912,7 @@ impl LocalGui {
                 let focused = self.focused_row == TreeRow::Node(fp.clone());
                 let debug = key.clone();
                 let full_name = format!("{name} · {status}");
+                let membership = self.membership_target(fp.as_deref(), &name);
                 let glyph = match status.split(" · ").next() {
                     Some("Online" | "Local") => "●",
                     Some("Connecting" | "Unknown") => "○",
@@ -937,6 +947,14 @@ impl LocalGui {
                     .child(div().flex_none().text_color(rgb(color)).child(glyph))
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .tooltip(move |_, app| app.new(|_| FullName(full_name.clone())).into())
+                    .when_some(membership, |row, member| {
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.show_membership_menu(member.clone(), event.position, cx);
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(focus) = &this.tree_focus {
                             focus.focus(window, cx);
@@ -1065,6 +1083,7 @@ impl LocalGui {
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             if this.can_force_close(&target) {
+                                this.membership.menu = None;
                                 this.session_menu = Some((event.position, target.clone()));
                                 cx.notify();
                             }
@@ -2237,7 +2256,11 @@ impl Render for LocalGui {
                             }))),
                 )))
             })
-            .when_some(self.force_close_notice.as_ref(), |root, notice| {
+            .when_some(self.membership.menu.clone(), |root, (position, member)| {
+                root.child(self.render_membership_menu(position, member, cx))
+            })
+            .when_some(self.render_alias_editor(cx), |root, dialog| root.child(dialog))
+            .when_some(self.workspace_notice.as_ref(), |root, notice| {
                 root.child(div().absolute().bottom_2().left_2().px_2().py_1()
                     .bg(rgb(theme().surface)).text_sm().child(notice.clone()))
             })

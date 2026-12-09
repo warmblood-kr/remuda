@@ -149,6 +149,7 @@ fn directory_from_snapshot(
     snapshot: Option<remuda::cluster::membership::nodes::ClusterSnapshot>,
 ) -> CatalogDirectory {
     snapshot.map_or_else(CatalogDirectory::default, |snapshot| CatalogDirectory {
+        primary_alias: snapshot.aliases.get(&snapshot.identity.node_fp).cloned(),
         primary_fingerprint: Some(snapshot.identity.node_fp.clone()),
         peers: remuda::connection::gateway::workspace_peers(snapshot),
     })

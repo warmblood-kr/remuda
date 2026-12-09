@@ -72,6 +72,7 @@ jobs:
           composer_keys_edit_lines_and_restore_draft_after_recalling_history
           session_sidebar_scrolls_without_scrolling_the_terminal
           compact_threads_return_to_both_origins_with_one_draft
+          node_membership_edits_by_fingerprint_and_confirms_revocation
       - run: cargo build --locked -p remuda-node --bin remuda
       - name: Read sessions through the Windows local node
         if: runner.os == 'Windows'
@@ -104,6 +105,7 @@ jobs:
           -- drive_and_bus_open_the_same_reader_across_layouts
           peer_branches_fold_independently_and_preserve_the_preview
           compact_threads_return_to_both_origins_with_one_draft
+          node_membership_edits_by_fingerprint_and_confirms_revocation
       - if: runner.os == 'macOS'
         shell: bash
         run: |
