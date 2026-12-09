@@ -29,3 +29,13 @@ index b602f37..6110999 100644
 @@ -1405 +1406 @@ impl AndroidWindow {
 -        gpui_wgpu::WgpuContext::new(instance, &surface, None)
 +        gpui_wgpu::WgpuContext::new(instance, &surface, config, None)
+@@ -1697,4 +1697,6 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                            // Apply any last IME update to the old input before a tap can
+-                            // change focus. A new native session rejects late IME callbacks.
++                            // Keep composition when interacting outside the focused editor.
++                            // A gesture in the editor can reposition the caret under the IME.
+                             super::text_input::drain(&input_handler, &mut callback);
+-                            super::text_input::finish_composition(&input_handler);
++                            if tap_hits_focused_input(&input_handler, touch.position) {
++                                super::text_input::finish_composition(&input_handler);
++                            }
