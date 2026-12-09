@@ -9487,6 +9487,12 @@ fn cluster_butler_mail_transport_binds_the_peer_and_keeps_mail_as_data() {
     );
     let started = sender.command().args(["-e", &lua]).output().unwrap();
     assert!(started.status.success(), "{started:?}");
+    let owner = sender
+        .command()
+        .args(["-e", "local id = remuda.cluster._ensure_owner_mailbox(); assert(#id == 26 and id == remuda.cluster.owner_mailbox_id() and id == remuda.cluster._ensure_owner_mailbox())"])
+        .output()
+        .unwrap();
+    assert!(owner.status.success(), "{owner:?}");
     assert!(
         remuda::connection::gateway::authorize(&Request::LocalButlerMail {
             source: sender.fingerprint(),

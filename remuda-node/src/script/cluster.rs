@@ -321,6 +321,12 @@ pub fn bindings(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     cluster_table.set(
+        "_ensure_owner_mailbox",
+        lua.create_function(|_, ()| {
+            cluster::operator::inbox::ensure_owner_mailbox().map_err(mlua::Error::external)
+        })?,
+    )?;
+    cluster_table.set(
         "nodes",
         lua.create_function(|lua, ()| -> mlua::Result<(Value, Option<String>)> {
             let snapshot = match cluster::membership::nodes::snapshot() {
