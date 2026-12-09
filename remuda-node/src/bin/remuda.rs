@@ -7460,9 +7460,13 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
-            let executable = daemon::executable::companion(&cli)
+            let executable = match daemon::executable::companion(&cli)
                 .map_err(|error| format!("cannot inspect installed daemon: {error}"))?
-                .ok_or("no remuda-daemon executable beside the CLI; run `remuda daemon install`")?;
+            {
+                Some(executable) => executable,
+                None if !daemon::executable::explicit_start_required(&cli) => cli,
+                None => return Err("no remuda-daemon executable beside the CLI; run `remuda daemon install`".into()),
+            };
             start_daemon_binary(server, path, executable)
         }) {
             Ok(()) => ExitCode::SUCCESS,

@@ -65,3 +65,74 @@ pub fn desktop_cli() -> Option<std::path::PathBuf> {
         .chain(std::iter::once(sibling))
         .find(|path| path.is_absolute() && path.is_file())
 }
+
+#[derive(Clone, Copy)]
+pub enum LocalAction {
+    Install,
+    Start,
+}
+
+impl LocalAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Install => "Install and start local daemon",
+            Self::Start => "Start local daemon",
+        }
+    }
+}
+
+impl LocalNode {
+    pub fn action(&self) -> Option<LocalAction> {
+        match self {
+            Self::Missing => Some(LocalAction::Install),
+            Self::Stopped => Some(LocalAction::Start),
+            _ => None,
+        }
+    }
+}
+
+/// Apply the user's decision through the regular selected-installation commands.
+pub fn setup_local(cli: &Path, server: &str, action: LocalAction) -> Result<(), String> {
+    let socket = connection::ipc::socket_path(server);
+    match local_node(&socket, Some(cli)) {
+        LocalNode::Running(_) => return Ok(()),
+        LocalNode::Unknown(reason) => return Err(reason),
+        LocalNode::Missing if matches!(action, LocalAction::Start) => {
+            return Err("The local daemon is no longer installed.".into());
+        }
+        LocalNode::Missing => run_daemon_action(cli, server, "install")?,
+        LocalNode::Stopped => {}
+    }
+    run_daemon_action(cli, server, "start")?;
+    match local_node(&socket, Some(cli)) {
+        LocalNode::Running(Some(_)) => Ok(()),
+        node => Err(format!(
+            "Could not confirm the running daemon: {}",
+            node.description()
+        )),
+    }
+}
+
+fn run_daemon_action(cli: &Path, server: &str, action: &str) -> Result<(), String> {
+    let mut command = std::process::Command::new(cli);
+    command.args(["-s", server, "daemon", action]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("Cannot {action} daemon: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let details = String::from_utf8_lossy(&output.stderr);
+    let reason = details
+        .lines()
+        .last()
+        .filter(|line| !line.is_empty())
+        .unwrap_or("no diagnostic returned");
+    Err(format!("Could not {action} the local daemon: {reason}"))
+}

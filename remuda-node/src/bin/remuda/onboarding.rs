@@ -18,14 +18,7 @@ pub(super) fn open(server: &str, socket: &Path) -> ExitCode {
     println!("Local daemon: {}", node.description());
     println!("  1. Use this device\n  2. Connect to another device");
     match prompt("Choose 1 or 2 (Enter to close): ") {
-        Ok(choice) if choice == "1" => {
-            match node {
-                LocalNode::Stopped => println!("Next: remuda -s {server} daemon start"),
-                LocalNode::Missing => println!("Next: remuda -s {server} daemon install"),
-                _ => println!("Next: remuda -s {server} doctor"),
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(choice) if choice == "1" => setup(server, socket, cli.as_deref(), node),
         Ok(choice) if choice == "2" => match prompt("SSH host or alias: ") {
             Ok(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
                 super::workspace_tui::open_ssh(&host)
@@ -36,6 +29,28 @@ pub(super) fn open(server: &str, socket: &Path) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => super::fail(error),
     }
+}
+
+fn setup(server: &str, socket: &Path, cli: Option<&Path>, node: LocalNode) -> ExitCode {
+    let (Some(cli), Some(action)) = (cli, node.action()) else {
+        println!("Next: remuda -s {server} doctor");
+        return ExitCode::SUCCESS;
+    };
+    match prompt(&format!("{}? [y/N] ", action.label())) {
+        Ok(answer) if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") => {}
+        Ok(_) => return ExitCode::SUCCESS,
+        Err(error) => return super::fail(error),
+    }
+    println!("{}…", action.label());
+    if let Err(error) = onboarding::setup_local(cli, server, action) {
+        return super::fail(format!("{error}\nRun remuda again to retry."));
+    }
+    if let LocalNode::Running(Some(build)) = onboarding::local_node(socket, Some(cli)) {
+        println!("Local daemon is running {build}.");
+        let notice = super::skew_notice(Ok(Response::Value(build)));
+        return super::workspace_tui::open_local(server, socket, notice);
+    }
+    super::fail("The local daemon is no longer responding. Run remuda again to retry.")
 }
 
 fn prompt(label: &str) -> io::Result<String> {

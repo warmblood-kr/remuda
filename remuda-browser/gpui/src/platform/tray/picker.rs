@@ -3,7 +3,7 @@ use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
 };
-use remuda::workspace::onboarding::LocalNode;
+use remuda::workspace::onboarding::{self, LocalNode};
 use remuda_client::ssh::valid_ssh_destination;
 use std::{path::Path, process::Command};
 
@@ -11,7 +11,7 @@ pub(super) fn open(node: Option<LocalNode>) {
     gpui_kit::application().run(move |app: &mut App| {
         let bounds = Bounds::centered(
             None,
-            size(px(440.), px(if node.is_some() { 250. } else { 175. })),
+            size(px(480.), px(if node.is_some() { 310. } else { 175. })),
             app,
         );
         let opened = app.open_window(
@@ -31,6 +31,7 @@ pub(super) fn open(node: Option<LocalNode>) {
                 focus.focus(window, cx);
                 cx.new(|_| Picker {
                     node,
+                    setting_up: false,
                     host: String::new(),
                     replace: false,
                     error: None,
@@ -48,6 +49,7 @@ pub(super) fn open(node: Option<LocalNode>) {
 
 struct Picker {
     node: Option<LocalNode>,
+    setting_up: bool,
     host: String,
     replace: bool,
     error: Option<String>,
@@ -61,6 +63,15 @@ fn browser_command(gui: &Path, host: &str) -> Option<Command> {
     let mut command = Command::new(gui);
     command.args(["--browser", host]);
     Some(command)
+}
+
+fn open_local() -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    Command::new(executable)
+        .arg("--browser-auto")
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Cannot open the Remuda workspace: {error}"))
 }
 
 impl Picker {
@@ -81,6 +92,42 @@ impl Picker {
             },
         }
         cx.notify();
+    }
+
+    fn setup_local(&mut self, cx: &mut Context<Self>) {
+        if self.setting_up {
+            return;
+        }
+        let Some(action) = self.node.as_ref().and_then(LocalNode::action) else {
+            return;
+        };
+        let Some(cli) = onboarding::desktop_cli() else {
+            self.error = Some("Cannot locate the Remuda CLI.".into());
+            cx.notify();
+            return;
+        };
+        self.setting_up = true;
+        self.error = None;
+        cx.notify();
+        let setup = cx.background_executor().spawn(async move {
+            let result = onboarding::setup_local(&cli, "default", action);
+            let node =
+                onboarding::local_node(&remuda_client::ipc::socket_path("default"), Some(&cli));
+            (result, node)
+        });
+        cx.spawn(async move |view, cx| {
+            let (result, node) = setup.await;
+            let _ = view.update(cx, |view, cx| {
+                view.setting_up = false;
+                view.node = Some(node);
+                match result.and_then(|()| open_local()) {
+                    Ok(()) => cx.quit(),
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn append(&mut self, text: &str) {
@@ -159,17 +206,32 @@ impl Render for Picker {
             .text_color(rgb(theme().fg))
             .when(cfg!(target_os = "macos"), |root| root.font_family("Menlo"))
             .when_some(self.node.as_ref(), |root, node| {
-                let action = match node {
-                    LocalNode::Missing => "Run remuda daemon install",
-                    LocalNode::Stopped => "Run remuda daemon start",
-                    _ => "Run remuda doctor",
-                };
                 root.child(
-                    div().mb_3().child("Use this device").child(
-                        div()
-                            .text_sm()
-                            .child(format!("{} · {action}", node.description())),
-                    ),
+                    div()
+                        .mb_3()
+                        .child("Use this device")
+                        .child(div().text_sm().child(node.description().to_owned()))
+                        .when(self.setting_up, |section| {
+                            section.child("Preparing local daemon…")
+                        })
+                        .when_some(
+                            node.action().filter(|_| !self.setting_up),
+                            |section, action| {
+                                section.child(
+                                    div()
+                                        .id("prepare-local")
+                                        .mt_1()
+                                        .px_2()
+                                        .py_1()
+                                        .bg(rgb(theme().selected))
+                                        .cursor_pointer()
+                                        .child(action.label())
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.setup_local(cx)),
+                                        ),
+                                )
+                            },
+                        ),
                 )
             })
             .child("SSH host or alias")
