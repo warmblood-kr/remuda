@@ -10,6 +10,7 @@ mod invitation;
 #[cfg(target_os = "macos")]
 mod macos;
 mod picker;
+mod updates;
 #[cfg(windows)]
 mod windows;
 
@@ -19,6 +20,14 @@ pub fn pick_browser() {
 
 pub fn pick_workspace(node: remuda::workspace::onboarding::LocalNode) {
     picker::open(Some(node));
+}
+
+pub fn updates_window() {
+    updates::open();
+}
+
+pub(crate) fn open_updates() {
+    launch(&["--updates"]);
 }
 
 pub fn invite_window() {

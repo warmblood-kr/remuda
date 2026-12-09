@@ -37,6 +37,11 @@ define_class!(
             super::about();
         }
 
+        #[unsafe(method(openRemudaUpdates:))]
+        fn updates(&self, _sender: &AnyObject) {
+            super::open_updates();
+        }
+
         #[unsafe(method(upgradeRemuda:))]
         fn upgrade(&self, _sender: &AnyObject) {
             self.ivars().set(super::Action::Upgrade);
@@ -89,6 +94,12 @@ pub(super) fn run() -> io::Result<super::Action> {
             ns_string!(""),
         );
         invite.setTarget(Some(&target));
+        let updates = menu.addItemWithTitle_action_keyEquivalent(
+            ns_string!("Updates…"),
+            Some(sel!(openRemudaUpdates:)),
+            ns_string!(""),
+        );
+        updates.setTarget(Some(&target));
         let upgrade = menu.addItemWithTitle_action_keyEquivalent(
             ns_string!("Update Browser"),
             Some(sel!(upgradeRemuda:)),
