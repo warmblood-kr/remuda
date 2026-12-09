@@ -64,6 +64,7 @@ jobs:
           cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
           -- workspace::worker::windows_tests line_input::tests
           workspace_refresh_survives_a_reentrant_window_update
+          drive_and_bus_open_the_same_reader_across_layouts
           selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback
           conversation_renders_markdown_in_the_thread
           pasted_conversation_image_is_attached_and_sent_with_its_draft
@@ -103,6 +104,7 @@ jobs:
         run: >-
           cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
           -- drive_and_bus_open_the_same_reader_across_layouts
+          local_gui_reuses_the_open_window_and_recreates_a_closed_one
           peer_branches_fold_independently_and_preserve_the_preview
           compact_threads_return_to_both_origins_with_one_draft
           node_membership_edits_by_fingerprint_and_confirms_revocation

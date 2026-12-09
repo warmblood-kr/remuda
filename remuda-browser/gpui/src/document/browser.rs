@@ -701,12 +701,12 @@ pub fn open(
             },
         ),
     };
-    app.open_window(
+    let opening = app.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         },
-        |window, app| {
+        move |window, app| {
             window.set_window_title("Remuda Browser");
             #[cfg(windows)]
             crate::platform::windows::icon::install(window);
@@ -742,9 +742,11 @@ pub fn open(
                 browser
             })
         },
-    )
-    .expect("open native Browser window");
-    app.activate(true);
+    );
+    crate::workspace::activate_when_opened(app, opening, |app, error| {
+        eprintln!("remuda gui: cannot open the Browser window: {error}");
+        app.quit();
+    });
 }
 
 impl Browser {
@@ -2341,8 +2343,12 @@ impl Browser {
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                                     if let Some(tab) = this.document_tab_mut() {
-                                        tab.pan_start = Some((event.position, tab.scroll.offset()));
-                                        cx.notify();
+                                        let extent = tab.scroll.max_offset();
+                                        if extent.x > px(0.) || extent.y > px(0.) {
+                                            tab.pan_start =
+                                                Some((event.position, tab.scroll.offset()));
+                                            cx.notify();
+                                        }
                                     }
                                 }),
                             )
@@ -3886,7 +3892,8 @@ mod tests {
             1
         );
 
-        let image = image::DynamicImage::new_rgba8(32, 24);
+        // At 125%, this raster overflows the document viewport on both axes.
+        let image = image::DynamicImage::new_rgba8(1600, 1000);
         let mut png = std::io::Cursor::new(Vec::new());
         image.write_to(&mut png, image::ImageFormat::Png).unwrap();
         view.update_in(cx, |browser, window, cx| {
@@ -3910,6 +3917,10 @@ mod tests {
             view.read_with(cx, |browser, _| browser.document_tab().unwrap().zoom),
             1.25
         );
+        let extent = view.read_with(cx, |browser, _| {
+            browser.document_tab().unwrap().scroll.max_offset()
+        });
+        assert!(extent.x > px(0.) && extent.y > px(0.), "{extent:?}");
         let image_panel = cx.debug_bounds("browser-document-scroll").unwrap();
         let from = image_panel.center();
         let to = gpui::point(from.x - px(48.), from.y - px(48.));
@@ -3928,9 +3939,13 @@ mod tests {
             position: to,
             ..Default::default()
         });
-        assert!(
-            view.read_with(cx, |b, _| b.document_tab().unwrap().scroll.offset().x
-                < px(0.))
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser
+                .document_tab()
+                .unwrap()
+                .scroll
+                .offset()),
+            gpui::point(-extent.x.min(px(48.)), -extent.y.min(px(48.))),
         );
         let first = cx.debug_bounds("document-tab-1").unwrap();
         let third = cx.debug_bounds("document-tab-3").unwrap();

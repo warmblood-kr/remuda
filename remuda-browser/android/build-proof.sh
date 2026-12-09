@@ -45,7 +45,7 @@ fi
 backend="$stage/gpui-mobile"
 mkdir "$backend"
 git -C "$source_repo" archive "$revision" | tar -x -C "$backend"
-(cd "$backend" && git apply --unidiff-zero "$here/gpui-0.3.14.patch")
+(cd "$backend" && git apply --unidiff-zero "$here/gpui-0.3.16.patch")
 toml_path=$(printf '%s' "$backend" | sed 's/\\/\\\\/g; s/"/\\"/g')
 printf '[patch.crates-io.gpui-pre-mobile]\npath = "%s"\n' "$toml_path" > "$stage/cargo-config.toml"
 
