@@ -1614,7 +1614,7 @@ fn submit_ssh_fixture_line(tui: &mut RemoteTui, line: &str, ack: &str, requests:
     let busy = LineOutcome::Refused(LineRejection::Busy)
         .failure_notice()
         .unwrap();
-    let input: Vec<_> = line.bytes().chain([b'\r']).collect();
+    let input: Vec<_> = line.bytes().chain(*b"\r").collect();
     let encoded = serde_json::to_vec(&input).unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
     tui.writer.write_all(b"\r").unwrap();
