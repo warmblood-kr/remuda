@@ -1,4 +1,4 @@
-//! Atomic replacement of one file for trusted Lua callers and local state.
+//! Atomic publication of one file for trusted Lua callers and local state.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -8,21 +8,27 @@ use std::path::Path;
 /// Existing regular-file permissions are preserved; `mode` is applied to new
 /// files at creation on Unix and is ignored on Windows.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    write_atomic_inner(path, bytes, mode, true)
+    write_atomic_inner(path, bytes, mode, Destination::PreserveMode)
+}
+
+/// Publish a complete new file without following or replacing an existing
+/// destination. The same-directory hard link arbitrates concurrent writers.
+pub(crate) fn write_atomic_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, 0o666, Destination::New)
 }
 
 /// Atomically replace a file with the requested mode instead of preserving an
 /// existing regular file's mode.
 #[cfg(not(windows))]
 pub(crate) fn write_atomic_exact_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    write_atomic_inner(path, bytes, mode, false)
+    write_atomic_inner(path, bytes, mode, Destination::ExactMode)
 }
 
 /// Write an owner-only Lua state file: mode 0600 on Unix, an owner-only ACL
 /// on Windows.
 #[cfg(not(windows))]
 pub(crate) fn write_atomic_lua_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_inner(path, bytes, 0o600, false)
+    write_atomic_inner(path, bytes, 0o600, Destination::ExactMode)
 }
 
 #[cfg(windows)]
@@ -30,15 +36,23 @@ pub(crate) fn write_atomic_lua_private(path: &Path, bytes: &[u8]) -> io::Result<
     write_atomic_private(path, bytes)
 }
 
+#[derive(PartialEq, Eq)]
+enum Destination {
+    PreserveMode,
+    #[cfg(not(windows))]
+    ExactMode,
+    New,
+}
+
 fn write_atomic_inner(
     path: &Path,
     bytes: &[u8],
     mode: u32,
-    preserve_existing_mode: bool,
+    destination: Destination,
 ) -> io::Result<()> {
     use std::fmt::Write as _;
     #[cfg(not(unix))]
-    let _ = (mode, preserve_existing_mode);
+    let _ = mode;
 
     let parent = path
         .parent()
@@ -54,7 +68,7 @@ fn write_atomic_inner(
     #[cfg(unix)]
     let existing_mode = {
         use std::os::unix::fs::PermissionsExt;
-        if !preserve_existing_mode {
+        if destination != Destination::PreserveMode {
             None
         } else {
             match fs::symlink_metadata(path) {
@@ -91,12 +105,9 @@ fn write_atomic_inner(
     let mut file = options.open(&temporary)?;
     let written = file.write_all(bytes).and_then(|()| {
         #[cfg(unix)]
-        if preserve_existing_mode {
-            if let Some(existing_mode) = existing_mode {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(fs::Permissions::from_mode(existing_mode))?;
-            }
-        } else {
+        if let Some(mode) =
+            existing_mode.or((destination == Destination::ExactMode).then_some(mode))
+        {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
@@ -108,7 +119,11 @@ fn write_atomic_inner(
         return Err(error);
     }
 
-    if let Err(error) = fs::rename(&temporary, path) {
+    if destination == Destination::New {
+        let published = fs::hard_link(&temporary, path);
+        let _ = fs::remove_file(&temporary);
+        published?;
+    } else if let Err(error) = fs::rename(&temporary, path) {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }

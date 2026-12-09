@@ -97,9 +97,10 @@ fn spec(command: &str) -> Spec {
                      option("min-copies", Some("K"), "Wait until K nodes hold it, this one included; exit 75 if not in 60 s")],
                 "remuda drive put SOURCE URI [--replicas N] [--wait | --min-copies K]"),
             verb(command, "get", "Print a file, or write it to DEST. Example: remuda drive get remuda:///notes.md notes.md",
-                vec![arg("URI", "remuda:// URI", true), arg("DEST", "Local file; omit or - for stdout", false)],
-                vec![option("local", None, "Do not ask other nodes")],
-                "remuda drive get URI [DEST] [--local]"),
+                vec![arg("URI", "remuda:// URI", true), arg("DEST", "Local file (can replace an existing file); omit or - for stdout", false)],
+                vec![option("local", None, "Do not ask other nodes"),
+                     option("no-clobber", None, "Require a new local destination and keep an existing file intact")],
+                "remuda drive get URI [DEST [--no-clobber]] [--local]"),
             verb(command, "resolve", "Keep a copy on this node and print its local path. Example: remuda drive resolve remuda:///notes.md",
                 vec![arg("URI", "remuda:// URI", true)], vec![option("local", None, "Do not ask other nodes")],
                 "remuda drive resolve URI [--local]"),
@@ -368,6 +369,16 @@ pub fn run(server: &str, socket: &Path, args: &[&str], command: &str) -> ExitCod
         Ok(parsed) => parsed,
         Err(code) => return finish(out, code),
     };
+    if verb == "get"
+        && flag(&values, "no-clobber")
+        && value(&values, "DEST").is_none_or(|dest| dest == "-")
+    {
+        warn!(
+            out,
+            "remuda: {command} get: --no-clobber requires a local destination file"
+        );
+        return finish(out, 2);
+    }
     if crate::connection::ipc::connect(socket).is_err() {
         eprintln!(
             "remuda: {command} {verb} needs the remuda daemon, and none is running for {server:?}; start it with `remuda run ...` or `remuda -e 1`, then retry"
@@ -439,14 +450,32 @@ pub fn run(server: &str, socket: &Path, args: &[&str], command: &str) -> ExitCod
     let _ = std::io::stderr().lock().write_all(&stderr);
     if verb == "get" && code == 0 {
         if let Some(dest) = value(&values, "DEST").filter(|dest| *dest != "-") {
-            return match std::fs::write(dest, &stdout) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => finish_fail(command, &verb, error),
-            };
+            return save_download(command, dest, &stdout, flag(&values, "no-clobber"));
         }
     }
     let _ = std::io::stdout().lock().write_all(&stdout);
     ExitCode::from(code)
+}
+
+fn save_download(command: &str, dest: &str, bytes: &[u8], no_clobber: bool) -> ExitCode {
+    let status = if no_clobber {
+        crate::platform::fs::atomic::write_atomic_new(Path::new(dest), bytes)
+    } else {
+        std::fs::write(dest, bytes)
+    };
+    match status {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if no_clobber && error.kind() == std::io::ErrorKind::AlreadyExists => {
+            finish_fail(
+                command,
+                "get",
+                format!(
+                    "destination {dest:?} already exists and was left intact. Choose a new path."
+                ),
+            )
+        }
+        Err(error) => finish_fail(command, "get", format!("cannot save to {dest:?}: {error}")),
+    }
 }
 
 /// Run `remuda drive drain` in the daemon at `socket` and print what it said;
@@ -490,6 +519,9 @@ fn forward(verb: &str, values: &Map<String, Value>) -> Vec<String> {
         }
     }
     for option in &command.options {
+        if verb == "get" && option.long == "no-clobber" {
+            continue;
+        }
         match values.get(&option.long) {
             Some(Value::Bool(true)) => args.push(format!("--{}", option.long)),
             Some(Value::String(text)) => args.extend([format!("--{}", option.long), text.clone()]),
@@ -2486,7 +2518,7 @@ mod tests {
             ["put", "-", "remuda:///n.md", "--replicas", "2", "--wait"]
         );
         assert_eq!(
-            forwarded(&["get", "remuda:///n.md", "out.md", "--local"]),
+            forwarded(&["get", "remuda:///n.md", "out.md", "--local", "--no-clobber"]),
             ["get", "remuda:///n.md", "--local"]
         );
         assert_eq!(forwarded(&["ls", "--json"]), ["ls", "--json"]);
