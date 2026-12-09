@@ -1,14 +1,19 @@
 //! Bounded subprocess adapter, called only from background workers.
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use std::time::Instant;
 
 pub const TIMEOUT: Duration = Duration::from_secs(8);
 pub const DEADLINE_EXIT: i32 = 124;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub const TIMEOUT_ERROR: &str = "Provider request timed out";
 
 pub(crate) const WORKER_ABI: &str = "--remuda-gui-worker-abi-1";
-pub(crate) const STALE_HELPER: &str = "GUI helper version changed; restart the GUI";
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use super::STALE_HELPER;
 
 #[derive(Serialize, Deserialize)]
 struct WorkerReply<T> {
@@ -35,10 +40,12 @@ pub(crate) fn write_worker_reply_with_abi<T: Serialize>(payload: &T, abi: Option
     i32::from(result.is_err())
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub(crate) fn read_worker_reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     read_worker_reply_with_abi(bytes, WORKER_ABI)
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub(crate) fn read_worker_reply_with_abi<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     abi: &str,
@@ -58,6 +65,7 @@ pub(crate) fn worker_deadline() {
     });
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 #[cfg(any(unix, windows))]
 fn process_failure(status: std::process::ExitStatus, stderr: &[u8]) -> String {
     match status.code() {
@@ -66,9 +74,12 @@ fn process_failure(status: std::process::ExitStatus, stderr: &[u8]) -> String {
         _ => String::from_utf8_lossy(stderr).into_owned(),
     }
 }
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 const STDOUT_LIMIT: usize = 1024 * 1024;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 const STDERR_LIMIT: usize = 64 * 1024;
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 #[cfg(unix)]
 pub fn output(
     program: impl AsRef<std::ffi::OsStr>,

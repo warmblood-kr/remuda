@@ -2,7 +2,7 @@ use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
 use crate::theme::{sidebar_theme, Theme};
 use crate::widgets::FullName;
-use crate::workspace::worker::STALE_HELPER;
+use crate::workspace::STALE_HELPER;
 use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton, NavigationDirection};
 use gpui_kit::assets::IconName;

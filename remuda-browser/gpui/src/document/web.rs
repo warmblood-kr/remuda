@@ -501,6 +501,7 @@ impl Origin {
         })
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     pub fn url(&self) -> &Url {
         &self.url
     }

@@ -136,14 +136,13 @@ impl CatalogCoordinator for PairedCatalog {
         &mut self,
         _state: &mut CatalogState,
         target: CatalogTarget,
-        _interest: CatalogInterest<'_>,
+        interest: CatalogInterest<'_>,
         now: Instant,
     ) -> Vec<CatalogEffect> {
-        if matches!(
-            target,
-            CatalogTarget::Sessions | CatalogTarget::SessionsSoon
-        ) {
-            self.start(now);
+        match target {
+            CatalogTarget::Sessions | CatalogTarget::SessionsSoon => self.start(now),
+            CatalogTarget::Peer(peer) if interest.includes(&peer) => self.start(now),
+            _ => {}
         }
         Vec::new()
     }

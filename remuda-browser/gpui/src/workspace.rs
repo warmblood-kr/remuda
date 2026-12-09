@@ -1,7 +1,6 @@
-use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
-    WindowOptions,
-};
+use gpui::{div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window};
+#[cfg(any(test, not(target_os = "android")))]
+use gpui::{WindowBounds, WindowOptions};
 use remuda::connection::gateway::WorkspacePeerInfo as Peer;
 use remuda::daemon::status::Status as NodeMetricsStatus;
 use remuda::session::identity::SelectedSession;
@@ -26,9 +25,13 @@ mod schedule;
 pub(crate) mod session;
 mod session_tree;
 mod sidebar;
+#[cfg(any(test, not(target_os = "android")))]
 pub(crate) mod worker;
 
-use crate::connection::ssh::{BootstrapFailure, SshWorkspace};
+pub(crate) const STALE_HELPER: &str = "GUI helper version changed; restart the GUI";
+
+#[cfg(any(test, not(target_os = "android")))]
+use crate::connection::ssh::SshWorkspace;
 use crate::document::browser;
 #[cfg(windows)]
 use crate::document::webview;
@@ -47,15 +50,20 @@ use crate::theme::theme;
 use catalog::reachability as cluster_status;
 #[cfg(not(target_os = "android"))]
 use catalog::worker as catalog_worker;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 use catalog::worker::WorkerCatalog;
 #[cfg(test)]
 use catalog::PeerSessions;
+#[cfg(any(test, not(target_os = "android")))]
+use catalog::{DisconnectedCatalog, SplitCatalog};
 use catalog::{
-    peer_is_unique, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState,
-    CatalogTarget, DisconnectedCatalog, SplitCatalog,
+    peer_is_unique, CatalogCoordinator, CatalogEffect, CatalogInterest, CatalogState, CatalogTarget,
 };
 use layout as document_split;
-use node_operations::{NativeNodeOperations, NodeOperations, NodeTarget};
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+use node_operations::NativeNodeOperations;
+use node_operations::{NodeOperations, NodeTarget};
+use remuda_client::ssh::BootstrapFailure;
 use session::{Selection, Session};
 use terminal_view::Screen;
 use workspace_terminal::{PreviewFailure, WorkspaceTerminal};
@@ -193,10 +201,12 @@ struct LocalGui {
     preview_results: mpsc::Receiver<PreviewResult>,
 }
 impl LocalGui {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn new() -> Self {
         Self::with_platform(WorkspacePlatform::current())
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn with_platform(platform: WorkspacePlatform) -> Self {
         let mut gui = Self::with_components(
             platform,
@@ -210,6 +220,7 @@ impl LocalGui {
         gui
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh(connection: &SshWorkspace) -> Self {
         Self::with_components(
             WorkspacePlatform::current(),
@@ -294,6 +305,7 @@ impl LocalGui {
             preview_results,
         }
     }
+    #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh_failure(destination: String, failure: BootstrapFailure) -> Self {
         let mut gui = Self::with_components(
             WorkspacePlatform::current(),
@@ -1075,19 +1087,23 @@ impl LocalGui {
     fn apply_catalog_effects(&mut self, effects: Vec<CatalogEffect>) {
         for effect in effects {
             match effect {
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::InvalidatePreview => {
                     self.cancel_preview_request();
                     if self.live.is_some() || self.line_input.is_some() {
                         self.suspend_input();
                     }
                 }
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::ClearSelection => self.clear_preview(),
                 CatalogEffect::ReconcileSelection => self.reconcile_selected_session(),
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::PruneExpanded => {
                     let peers = &self.catalog_state.peers;
                     self.expanded_peers.retain(|fp| peer_is_unique(peers, fp));
                     self.reconcile_focused_peer();
                 }
+                #[cfg(any(test, not(target_os = "android")))]
                 CatalogEffect::StaleHelper => self.helper_changed = true,
                 #[cfg(any(target_os = "ios", target_os = "android", test))]
                 CatalogEffect::ExpandPeer(fp) => {
@@ -1524,6 +1540,7 @@ fn show_local_window(window: &std::cell::Cell<Option<gpui::AnyWindowHandle>>, cx
 }
 
 #[cfg(not(target_os = "ios"))]
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn open_local_window(cx: &mut App, bounds: Bounds<gpui::Pixels>) -> gpui::AnyWindowHandle {
     open_workspace(cx, bounds, WorkspaceEntry::Local)
 }
@@ -1544,6 +1561,7 @@ pub(crate) fn refresh_window<T: 'static>(
     })
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 enum WorkspaceEntry {
     #[cfg(not(target_os = "ios"))]
     Local,
@@ -1554,6 +1572,7 @@ enum WorkspaceEntry {
     Failed(String, BootstrapFailure),
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 fn open_workspace(
     cx: &mut App,
     bounds: Bounds<gpui::Pixels>,
@@ -1638,7 +1657,7 @@ mod tests {
     use super::*;
     use crate::workspace::catalog::CatalogDirectory;
     use crate::workspace::session::session_rows;
-    use crate::workspace::worker::STALE_HELPER;
+    use crate::workspace::STALE_HELPER;
 
     fn pause_preview_worker(gui: &mut LocalGui) -> RefreshTicket {
         gui.preview_refresh.select(&Selection {

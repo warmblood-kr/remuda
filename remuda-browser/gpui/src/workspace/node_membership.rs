@@ -14,6 +14,7 @@ pub(super) struct Member {
 }
 
 impl Member {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn snapshot(&self) -> io::Result<remuda::cluster::membership::nodes::ClusterSnapshot> {
         use remuda::cluster::membership::{nodes, registry::NodeState};
         nodes::snapshot()?
@@ -37,8 +38,10 @@ pub(super) trait MemberAdministration: Send + Sync {
     fn revoke(&self, member: &Member) -> io::Result<bool>;
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub(super) struct NativeMembership;
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 impl MemberAdministration for NativeMembership {
     fn alias(&self, member: &Member) -> io::Result<String> {
         Ok(member
@@ -67,6 +70,7 @@ impl MemberAdministration for NativeMembership {
     }
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn pushes_pending(results: Vec<remuda::cluster::PeerPushResult>) -> bool {
     let pending = results.iter().any(|peer| !peer.reached);
     if pending {

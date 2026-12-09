@@ -60,20 +60,26 @@ public final class MainActivity extends GpuiInputActivity {
             nativeInsets(bars.left / density, bars.top / density,
                     bars.right / density, bars.bottom / density, keyboardTop);
         } else {
-            float keyboardTop = -1;
-            keyboardVisible = insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom();
-            if (keyboardVisible) {
-                Rect visible = new Rect();
-                decor.getWindowVisibleDisplayFrame(visible);
-                int[] origin = new int[2];
-                decor.getLocationOnScreen(origin);
-                keyboardTop = (visible.bottom - origin[1]) / density;
-            }
-            nativeInsets(insets.getStableInsetLeft() / density,
-                    insets.getStableInsetTop() / density,
-                    insets.getStableInsetRight() / density,
-                    insets.getStableInsetBottom() / density, keyboardTop);
+            reportLegacyInsets(decor, insets, density);
         }
+    }
+
+    // Android 8–10 do not expose typed system-bar or IME insets.
+    @SuppressWarnings("deprecation")
+    private void reportLegacyInsets(View decor, WindowInsets insets, float density) {
+        float keyboardTop = -1;
+        keyboardVisible = insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom();
+        if (keyboardVisible) {
+            Rect visible = new Rect();
+            decor.getWindowVisibleDisplayFrame(visible);
+            int[] origin = new int[2];
+            decor.getLocationOnScreen(origin);
+            keyboardTop = (visible.bottom - origin[1]) / density;
+        }
+        nativeInsets(insets.getStableInsetLeft() / density,
+                insets.getStableInsetTop() / density,
+                insets.getStableInsetRight() / density,
+                insets.getStableInsetBottom() / density, keyboardTop);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -197,6 +203,8 @@ public final class MainActivity extends GpuiInputActivity {
         });
     }
 
+    // Android 8–12 deliver the Back action through this override.
+    @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
         handleBack();
     }
