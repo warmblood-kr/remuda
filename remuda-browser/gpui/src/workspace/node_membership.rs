@@ -1,6 +1,6 @@
 //! Editing membership from a workspace attached to its local cluster node.
 
-use super::{session_tree::display_label, LocalGui, TreeRow};
+use super::{session_tree::display_label, LocalGui};
 use crate::{theme::theme, widgets::editing};
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Entity, MouseButton, Pixels, Point, Window};
 use gpui_kit::base::input::InputState;
