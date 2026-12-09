@@ -402,8 +402,20 @@ mod tests {
     }
     fn wait_for(child: &mut HostChild, expected: &str) {
         let until = Instant::now() + Duration::from_secs(3);
-        while !child.screen_text().unwrap().contains(expected) {
-            assert!(Instant::now() < until, "fixture output did not arrive");
+        loop {
+            let screen = child.screen_text().unwrap();
+            if screen
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(expected)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "fixture output did not arrive: {screen:?}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -413,12 +425,9 @@ mod tests {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args(["-c", "stty raw -echo; printf '\\033[6n\\033]7501;?\\007\\033[c'; dd bs=1 count=23 2>/dev/null | od -An -tx1; sleep 1"]);
         let mut child = Cleanup(HostChild::spawn(command, Size::new(80, 24)).unwrap());
-        wait_for(&mut child.0, "1b  5b  31  3b  31  52");
-        let screen = child.0.screen_text().unwrap();
-        let bytes = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            bytes.contains("1b 5b 31 3b 31 52 1b 5d 37 35 30 31 3b 3f 1b 5c 1b 5b 3f 31 3b 32 63"),
-            "screen: {screen:?}"
+        wait_for(
+            &mut child.0,
+            "1b 5b 31 3b 31 52 1b 5d 37 35 30 31 3b 3f 1b 5c 1b 5b 3f 31 3b 32 63",
         );
     }
 
@@ -428,12 +437,9 @@ mod tests {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args(["-c", "stty raw -echo; printf '\\033]7501;?\\033\\\\\\033[c'; dd bs=1 count=17 2>/dev/null | od -An -tx1; sleep 1"]);
         let mut child = Cleanup(HostChild::spawn(command, Size::new(80, 24)).unwrap());
-        wait_for(&mut child.0, "1b  5d  37  35  30  31  3b  3f");
-        let screen = child.0.screen_text().unwrap();
-        let bytes = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            bytes.contains("1b 5d 37 35 30 31 3b 3f 1b 5c 1b 5b 3f 31 3b 32"),
-            "screen: {screen:?}"
+        wait_for(
+            &mut child.0,
+            "1b 5d 37 35 30 31 3b 3f 1b 5c 1b 5b 3f 31 3b 32 63",
         );
     }
 

@@ -20,9 +20,20 @@ fn pending_handle_count_is_bounded_and_overflow_fails_immediately() {
     ));
 }
 
-#[allow(clippy::too_many_lines)] // The fixture is one Lua module used by the integration cases below.
 fn fixture(
     tag: &str,
+) -> (
+    std::path::PathBuf,
+    impl Fn(&[&str]) -> Output,
+    AutostartDaemonGuard,
+) {
+    fixture_with_hosting(tag, None)
+}
+
+#[allow(clippy::too_many_lines)] // The fixture is one Lua module used by the integration cases below.
+fn fixture_with_hosting(
+    tag: &str,
+    hosting: Option<&'static str>,
 ) -> (
     std::path::PathBuf,
     impl Fn(&[&str]) -> Output,
@@ -204,7 +215,11 @@ end)
     .unwrap();
     let run_dir = dir.clone();
     let run = move |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_remuda"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_remuda"));
+        if let Some(hosting) = hosting {
+            command.env("REMUDA_EXPERIMENTAL_SESSION_HOST", hosting);
+        }
+        command
             .args(["-s", "s"])
             .args(args)
             .env("REMUDA_RUNTIME_DIR", &run_dir)
@@ -848,7 +863,8 @@ fn session_secret_prompt_tag_replaces_brackets_in_the_session_name() {
 fn session_secret_prompt_tag_caps_the_session_name_at_64_chars() {
     use remuda::daemon;
 
-    let (dir, remuda, _daemon_guard) = fixture("secret_session_tag_cap");
+    // Hosted launches reject names longer than 64 bytes before any prompt.
+    let (dir, remuda, _daemon_guard) = fixture_with_hosting("secret_session_tag_cap", Some("0"));
     let boot = remuda(&["exec", "deferred"]);
     assert!(
         boot.status.success(),

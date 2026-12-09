@@ -399,11 +399,15 @@ fn help_flags_write_usage_to_stdout_and_mod_commands_to_stderr() {
 #[test]
 fn mod_verb_help_does_not_start_a_daemon_or_install_a_mod() {
     let dir = scratch("mod-verb-help");
-    for verb in ["install", "list", "info", "test", "update", "remove"] {
+    for verb in [
+        "install", "list", "info", "test", "upgrade", "update", "remove",
+    ] {
         let out = remuda(&dir, &["mod", verb, "--help"]);
         assert!(out.status.success(), "{verb}: {out:?}");
+        let canonical = if verb == "update" { "upgrade" } else { verb };
         assert!(
-            String::from_utf8_lossy(&out.stdout).contains(&format!("Usage: remuda mod {verb}")),
+            String::from_utf8_lossy(&out.stdout)
+                .contains(&format!("Usage: remuda mod {canonical}")),
             "{verb}: {out:?}"
         );
         assert!(out.stderr.is_empty(), "{verb}: {out:?}");

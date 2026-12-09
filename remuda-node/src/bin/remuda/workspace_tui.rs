@@ -30,6 +30,9 @@ pub(super) fn open_ssh(destination: &str) -> ExitCode {
 }
 
 fn launch(args: &[&OsStr], extra: Option<&str>, legacy: impl FnOnce() -> ExitCode) -> ExitCode {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return legacy();
+    }
     let mut command = match installed().and_then(|path| {
         if path.is_some() {
             Ok(path)
@@ -66,7 +69,7 @@ fn installed() -> Result<Option<PathBuf>, String> {
 }
 
 fn offer_install() -> Result<Option<PathBuf>, String> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !tui::can_install() {
+    if std::env::var_os("REMUDA_NO_TUI_INSTALL_PROMPT").is_some() || !tui::can_install() {
         return Ok(None);
     }
     eprint!("Install Remuda TUI and open it? [y/N] ");

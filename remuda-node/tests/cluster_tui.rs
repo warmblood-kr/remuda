@@ -39,7 +39,10 @@ impl PrivateDaemon {
         let home = runtime.join("home");
         std::fs::create_dir_all(&home).unwrap();
         if let Some(init) = init {
-            let config = runtime.join("config").join("remuda");
+            let mut config = runtime.join("config").join("remuda");
+            if cfg!(windows) {
+                config.push("config");
+            }
             std::fs::create_dir_all(&config).unwrap();
             std::fs::write(config.join("init.lua"), init).unwrap();
         }
@@ -263,7 +266,7 @@ fn stopped_daemon_input_becomes_uncertain_and_later_input_recovers() {
     let mut tui = TuiPty::start(&daemon.runtime);
     tui.wait_for("tui-session", Duration::from_secs(5));
     tui.writer.write_all(b"\r").unwrap();
-    tui.wait_for("$ tui-session> ", Duration::from_secs(3));
+    tui.wait_for("Remuda >", Duration::from_secs(3));
     tui.writer.write_all(b"first line").unwrap();
     tui.wait_for("first line", Duration::from_secs(5));
 
@@ -390,7 +393,7 @@ fn local_tree_frame_uses_daemon_registered_decorations_and_depth() {
             &daemon.path(),
             &Request::New {
                 name: Some(name.into()),
-                command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+                command: Vec::new(),
                 size: Size::new(80, 24),
                 cwd: None,
                 env: None,

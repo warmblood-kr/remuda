@@ -19,6 +19,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Node's PTY fixtures start with a fresh app store and need no operator input.
+  REMUDA_NO_TUI_INSTALL_PROMPT: '1'
 
 jobs:
   lua-shell-call-policy:
@@ -35,14 +37,18 @@ jobs:
       - run: sh scripts/test-no-python.sh
 
   test:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --all-targets --no-fail-fast
 
   test-aarch64-linux:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      contains(github.event.pull_request.labels.*.name, 'ci-full')
     # The owner runs remuda on Termux (aarch64 Android). Nothing else here
     # builds for aarch64 Linux, so arch-specific breakage (ring's asm, pty
     # ioctls, atomics) would first show up on the phone. Same arch and kernel
@@ -129,7 +135,9 @@ jobs:
         run: cargo test -p remuda-node --lib session::host::endpoint::windows -- --nocapture
       - name: Windows local GUI launcher
         run: cargo test --locked -p remuda-node --test gui_launcher
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: |
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          contains(github.event.pull_request.labels.*.name, 'ci-full')
         run: cargo test --workspace --all-targets --no-fail-fast
       - run: pwsh -NoProfile -File scripts/check-install-pair.ps1
 
@@ -152,7 +160,9 @@ jobs:
       - run: BUTLER_REPO="$GITHUB_WORKSPACE/remuda-butler" scripts/check-butler-contract.sh
 
   test-hosted:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      contains(github.event.pull_request.labels.*.name, 'ci-full')
     # The native suite with every new session host-backed (#713), the bar for
     # making hosting the default. It also fails when the run leaves a session
     # host alive (leaks use up the machine's pseudo-terminals). Tests of
@@ -176,7 +186,8 @@ jobs:
     # cost ten times a Linux one.
     if: |
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-macos'))
+      contains(github.event.pull_request.labels.*.name, 'ci-macos') ||
+      contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: macos-15
     timeout-minutes: 30
     steps:

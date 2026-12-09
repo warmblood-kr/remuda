@@ -263,7 +263,10 @@ mod tests {
     fn request(body_and_footer: String) -> Request {
         Request {
             version: 1,
-            binding: "/tmp/private-codex/manifest.json".into(),
+            binding: std::env::temp_dir()
+                .join("private-codex/manifest.json")
+                .to_string_lossy()
+                .into_owned(),
             nonce: "frozen-nonce".into(),
             session: "member".into(),
             instance: "active-instance".into(),

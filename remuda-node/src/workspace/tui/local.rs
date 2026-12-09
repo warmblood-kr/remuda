@@ -4781,7 +4781,9 @@ mod test_hosts;
 #[cfg(test)]
 #[must_use = "dropping it stops the daemon's session hosts at once"]
 fn serve_in_scratch(dir: &std::path::Path, path: &std::path::Path) -> test_hosts::HostSweep {
-    use remuda_core::protocol::{Request, Response};
+    use remuda_core::protocol::Request;
+    #[cfg(unix)]
+    use remuda_core::protocol::Response;
     use std::time::{Duration, Instant};
 
     // The daemon reads cluster state under HOME/XDG_STATE_HOME while it starts:

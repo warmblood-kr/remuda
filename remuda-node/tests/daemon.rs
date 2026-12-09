@@ -263,6 +263,7 @@ impl Drop for RemoveDirectoryOnDrop {
     }
 }
 
+#[cfg(unix)]
 struct ClusterListenerTestDaemon {
     _daemon: Daemon,
     _cleanup: RemoveDirectoryOnDrop,
@@ -3178,6 +3179,7 @@ fn capture(path: &Path, name: &str) -> String {
     }
 }
 
+#[cfg(unix)]
 fn capture_styled(path: &Path, name: &str, scrollback: usize) -> String {
     match client::request(
         path,
@@ -3195,6 +3197,7 @@ fn capture_styled(path: &Path, name: &str, scrollback: usize) -> String {
     }
 }
 
+#[cfg(unix)]
 fn capture_styled_snapshot(path: &Path, name: &str, scrollback: usize) -> (String, usize, usize) {
     match client::request(
         path,

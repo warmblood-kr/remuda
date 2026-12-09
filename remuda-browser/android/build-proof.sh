@@ -56,7 +56,7 @@ CARGO_TARGET_DIR="$target_dir" cargo --config "$stage/cargo-config.toml" build -
     --manifest-path "$here/Cargo.toml" --target "$target"
 
 android_glue="$backend/example/android/gradle/app/src/main/java/dev/gpui/mobile"
-"$jdk/bin/javac" -encoding UTF-8 --release 8 -cp "$android_jar" \
+"$jdk/bin/javac" -encoding UTF-8 --release 11 -cp "$android_jar" \
     -d "$stage/classes" "$android_glue/GpuiInputActivity.java" "$android_glue/GpuiClipboard.java" \
     "$android_glue/GpuiPathPicker.java" \
     "$here"/java/dev/remuda/dryfit/*.java

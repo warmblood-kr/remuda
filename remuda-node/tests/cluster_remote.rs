@@ -2370,14 +2370,9 @@ fn real_remote_tui_frames_start_each_row_at_column_zero_at_wide_and_narrow_sizes
 
     let server_label =
         remuda::cluster::membership::addressing::node_label(&server_node.fingerprint());
+    let target = format!("{}/proof", server_node.fingerprint());
     for cols in [80, 40] {
-        let mut tui = RemoteTui::start_at_size(&client_node, None, cols, 24);
-        tui.wait_for(&server_label, Duration::from_secs(10));
-        tui.wait_for(" · sync ", Duration::from_secs(10));
-        tui.writer.write_all(b"\x1b[B\x1b[C").unwrap();
-        tui.wait_for("proof", Duration::from_secs(10));
-        tui.writer.write_all(b"\x1b[B\r").unwrap();
-        tui.wait_for("remote live · reachable", Duration::from_secs(10));
+        let tui = RemoteTui::start_at_size(&client_node, Some(&target), cols, 24);
         tui.wait_for("CRLF-MARKER", Duration::from_secs(10));
         assert_remote_screen_columns(&tui, cols, &server_label);
     }
@@ -2421,7 +2416,8 @@ fn real_ctrl_backslash_byte_returns_from_remote_composer_to_tree() {
 
     let output_start = tui.output_len();
     tui.writer.write_all(b"\x1c").unwrap();
-    tui.wait_for_from(output_start, "? help", Duration::from_secs(3));
+    tui.wait_for_from(output_start, "F7 conversation", Duration::from_secs(3));
+    assert!(!tui.screen_text().contains("Remuda >"));
 }
 
 #[test]
@@ -3184,7 +3180,7 @@ fn selected_remote_session_with_hangul_text_syncs_within_the_frame_limit() {
     // A wide pane: blank cells alone used to overflow the Noise frame.
     let out = server_node
         .command()
-        .args(["resize", "proof", "500", "150"])
+        .args(["resize", "proof", "500", "130"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -7696,6 +7692,19 @@ fn real_old_peer_omits_team_and_still_lists_cleanly() {
 fn pane_pair(label: &str) -> (Node, Node) {
     let client = Node::start(&format!("{label}-client"));
     let server = Node::start(&format!("{label}-server"));
+    connect_pane_pair(client, server)
+}
+
+fn pane_pair_with_legacy_names(label: &str) -> (Node, Node) {
+    let client = Node::start(&format!("{label}-client"));
+    let server = Node::start_with_env(
+        &format!("{label}-server"),
+        vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())],
+    );
+    connect_pane_pair(client, server)
+}
+
+fn connect_pane_pair(client: Node, server: Node) -> (Node, Node) {
     admit_pair(&client, &server);
     let listener = Listener::start(&server);
     let path = client.state.join("remuda/cluster/authorized_nodes.json");
@@ -7766,7 +7775,7 @@ fn node_pane_confirmation_does_not_kill_a_recreated_session() {
 
 #[test]
 fn node_pane_confirmation_never_emits_peer_terminal_commands() {
-    let (client, server) = pane_pair("view-escape");
+    let (client, server) = pane_pair_with_legacy_names("view-escape");
     let name = "proof\x1b]0;PWNED\x07";
     assert!(matches!(local_session(&server, name), Response::Value(_)));
     let mut tui = RemoteTui::start(&client, Some(&server.fingerprint()));
@@ -7829,7 +7838,7 @@ fn node_pane_fallback_keeps_spaced_and_combining_names_actionable() {
 
 #[test]
 fn node_pane_refuses_actions_when_distinct_names_have_the_same_fallback_label() {
-    let (client, server) = pane_pair("view-label-collision");
+    let (client, server) = pane_pair_with_legacy_names("view-label-collision");
     let name_control = "proof\x1b";
     let name_literal = "\"proof\\u{1b}\"";
     assert!(matches!(

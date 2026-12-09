@@ -2808,6 +2808,7 @@ fn cluster_join_with_listener(
     );
     let listener_status = match listener_status {
         JoinListenerStartOutcome::Started(listener_status) => listener_status,
+        #[cfg(unix)]
         JoinListenerStartOutcome::Cancelled(exit_code) => return exit_code,
     };
     let listener_status = match listener_status {
@@ -2848,8 +2849,6 @@ fn cluster_join_with_listener(
     let exit_code = match join_outcome {
         #[cfg(unix)]
         JoinRun::Cancelled => cancel_join_with_restore(&mut restore_guard),
-        #[cfg(not(unix))]
-        JoinRun::Cancelled => ExitCode::from(130),
         JoinRun::Finished(Ok(())) => {
             restore_guard.disarm();
             println!("{}", join_success_message(invitation, fingerprint));
@@ -2943,11 +2942,13 @@ fn restore_join_listener(guard: &mut JoinListenerRestoreGuard) -> Option<String>
 #[derive(Debug)]
 enum JoinRun {
     Finished(std::io::Result<()>),
+    #[cfg(unix)]
     Cancelled,
 }
 
 enum JoinListenerStartOutcome {
     Started(std::io::Result<remuda_core::protocol::ListenerStatus>),
+    #[cfg(unix)]
     Cancelled(ExitCode),
 }
 
@@ -4142,16 +4143,17 @@ mod cluster_cli_tests {
         next_step_join, next_step_listen, next_step_status, parse_addr_default_port,
         parse_cluster_command, remote_control_status_lines, render_cluster_init_lines,
         render_init_listener_lines, render_invite_listener_refusal, render_join_failure,
-        render_join_listener_restore_error, render_join_listener_start_error,
-        render_join_listener_unexpected_on, revoke_confirmation, write_nodes_table,
-        write_revocation_notice, ClusterCommand, NEW_IDENTITY_WARNING,
+        render_join_listener_restore_error, render_join_listener_unexpected_on,
+        revoke_confirmation, write_nodes_table, write_revocation_notice, ClusterCommand,
+        NEW_IDENTITY_WARNING,
     };
     #[cfg(unix)]
     use super::{
         finish_join_listener_start, finish_join_listener_start_with_reporter,
-        restore_join_listener, start_join_listener, start_join_listener_with_config, wait_for_join,
-        with_prepared_join_identity, ExitCode, JoinInterruptHandler, JoinListenerRestoreGuard,
-        JoinListenerStartOutcome, JoinRun, JOIN_INTERRUPTED, JOIN_INTERRUPT_SIGNAL,
+        render_join_listener_start_error, restore_join_listener, start_join_listener,
+        start_join_listener_with_config, wait_for_join, with_prepared_join_identity, ExitCode,
+        JoinInterruptHandler, JoinListenerRestoreGuard, JoinListenerStartOutcome, JoinRun,
+        JOIN_INTERRUPTED, JOIN_INTERRUPT_SIGNAL,
     };
     #[cfg(unix)]
     use remuda::cluster::listener_config::{ListenerBind, ListenerConfig};

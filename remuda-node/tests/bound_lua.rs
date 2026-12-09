@@ -56,15 +56,14 @@ fn scratch_dir() -> ScratchDir {
         std::process::id(),
         NEXT_IMAGE_SOCKET.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder
-        .create(&dir)
-        .expect("create private image scratch dir");
+        fs::DirBuilder::new().mode(0o700).create(&dir)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(&dir);
+    created.expect("create private image scratch dir");
     ScratchDir(dir)
 }
 
