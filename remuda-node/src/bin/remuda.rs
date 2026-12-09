@@ -197,7 +197,7 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         if argv.len() == 1 {
             return component_inventory::mods();
         }
-        println!("Usage: remuda mod [install|list|info|test|upgrade|remove]\nWithout arguments, show known and installed mods with their versions.\nThe update command is an alias for upgrade.");
+        print!("{MOD_HELP}");
         return ExitCode::SUCCESS;
     }
     if argv.first() == Some(&"browser") {
@@ -460,10 +460,7 @@ fn dispatch_cli_command(
     }
     match command {
         "" | "-h" | "--help" => help_command(),
-        "help" => match ensure_no_args("help", rest) {
-            Err(code) => code,
-            Ok(()) => help_command(),
-        },
+        "help" => help_topic(server, path, rest),
         "version" | "--version" | "-V" => version_command(server, path, rest),
         "doctor" => doctor_command(server, path, rest),
         "force-close" => force_close_command(path, rest),
@@ -489,7 +486,8 @@ fn dispatch_cli_command(
             Some("test") => mod_test_command(&rest[1..]),
             Some("upgrade" | "update") => mod_update_command(server, path, &rest[1..]),
             Some("remove") => mod_remove_command(&rest[1..]),
-            _ => unknown_command("mod"),
+            Some(verb) => unknown_mod_command(verb),
+            None => unreachable!("bare mod is handled before dispatch"),
         },
         "doc" => doc_command(server, path, rest),
         "repl" => match ensure_no_args("repl", rest) {
@@ -1184,63 +1182,53 @@ it — a client spawns it and owns both pipes, so there is nothing to type here.
 const USAGE: &str = "\
 remuda — terminal orchestration for coding agents
 
-  remuda                         open the session screen
+Sessions and workspaces
+  remuda                         open the session workspace in a terminal
+  remuda run [-n NAME] COMMAND   start and enter a session in a terminal
+  remuda attach NAME             enter a session; Ctrl-\\ detaches
+  remuda ls [--json]             list sessions
+  remuda send NAME TEXT          send text and Enter to a session
+  remuda resize NAME COLS ROWS   resize a session
+  remuda force-close NAME --yes  force-close a local macOS session
   remuda gui                     open the native node GUI
-  remuda app                     show Browser app inventory
-  remuda app <browser|tui> install|upgrade|rollback  manage a Browser client
-  remuda run [-n NAME] COMMAND   start and enter a session
-  remuda attach NAME             enter a session; Ctrl-\\ detaches (exit 2 if attached elsewhere)
-                                 Ctrl-] toggles mouse; wheel scrolls history
-                                 --mouse=false disables mouse handling (before or after NAME)
-  remuda ls | send NAME TEXT     inspect or message sessions
-  remuda resize NAME COLS ROWS   resize a session (cols 20..1000, rows 24..500)
-  remuda doctor                             show daemon and host storage diagnostics
-  remuda force-close NAME --yes             force-close a local macOS session
-  remuda upgrade --list          show installable components and available upgrades
-  remuda upgrade --status        show installed and running versions
-  remuda upgrade [--channel stable|nightly]  replace the CLI binary, then reload
-  remuda reload [--check]        move the daemon onto this build; host-backed sessions keep running
-  remuda stop [-f|--force]          stop the daemon and end its sessions
-
-  remuda mod                     show known and installed mods with versions
-  remuda mod install OWNER/REPO  install a mod from GitHub
-  remuda mod list | info NAME    inspect installed mods
-  remuda mod upgrade NAME|--all  upgrade a mod (alias: update)
-  remuda mod remove NAME         remove a mod
-  remuda cluster                 show cluster status
-  remuda cluster init            create identity; opens a private-LAN listener on port 7441 by default
-                                  use --no-listen to skip it; listen --off stops it; listen --bind IP[:PORT] limits its address
-  remuda cluster init --new-identity [--yes]
-                                 leave the cluster and create a new identity
-  remuda cluster invite           invite another node
-  remuda cluster join             join another node's cluster
-  remuda cluster nodes           list local cluster membership
-  remuda cluster revoke NODE [--yes] revoke a member locally
-  remuda cluster leave [--yes]    leave the cluster; another node revokes this one
-  remuda browser                 open the local GUI or choose a remote host
-  remuda browser [USER@]HOST      open remote Remuda over SSH
-  remuda browser --gui [HOST]    open the native Remuda client
+  remuda browser [USER@]HOST     browse a remote host over SSH
+  remuda browser                 open a local window or choose a remote host
+  remuda browser --gui HOST      open a remote workspace in a window
   remuda tray                    start the desktop Browser tray
-  remuda daemon start            start the installed local daemon
-  remuda daemon install|upgrade  install or update the daemon and session host
-  remuda cluster remote [node[/session]] a node's session screen, or the cluster tree
-  remuda cluster listen [--bind ADDR] [--allow-public] configure the daemon listener
-                                  --foreground holds the listener in this terminal
-                                  [::] may accept IPv4 too on dual-stack systems
-  remuda drive put|get|ls|stat|rm|resolve  cluster file store at remuda:// URIs
-  remuda drive serve [--root PATH]  read-only browser view of the store on a
-                                  loopback port; scripts blocked by default
-  remuda drive sync [SRC DST]     pull indexes, or copy a directory one way
-                                  to/from remuda:///
-  remuda vfs ...                  the same commands (compatibility alias)
-  remuda db status|upgrade|downgrade  schema migrations of mod databases
 
+Local node and updates
+  remuda doctor                  diagnose the daemon and host storage
+  remuda daemon start            start the installed daemon
+  remuda daemon install|upgrade  manage the daemon and session host
+  remuda upgrade --status        show installed and running versions
+  remuda upgrade --list          show installable components and updates
+  remuda upgrade                 update the CLI, then reload where supported
+  remuda reload [--check]        reload while preserving supported sessions
+  remuda stop [-f|--force]        stop the daemon and end its sessions
+  remuda app                     show installed applications and updates
+  remuda app <browser|tui> install|upgrade|rollback
+  remuda mod                     show known and installed extensions
+  remuda mod install|list|info|test|upgrade|remove
+
+Cluster and Drive
+  remuda cluster                 show the local cluster and listener state
+  remuda cluster init [--no-listen]
+                                 create an identity; opens a private-LAN listener by default
+  remuda cluster invite|join     add another node
+  remuda cluster nodes           list cluster members
+  remuda cluster remote [NODE[/SESSION]]
+  remuda drive put|get|ls|stat   store and inspect files at remuda:// URIs
+  remuda drive sync [SRC DST]    repair peer copies or copy one directory
+  remuda drive publish|serve     publish or view files
+  remuda vfs ...                 compatibility alias for drive
+
+Development
+  remuda db status|upgrade|downgrade
   remuda doc | repl | -e CODE    use the persistent Lua runtime
-  remuda --stdin MOD [ARGS…]     opt in to passing up to 1 MiB of stdin to the mod
-  remuda MOD ... -                a literal '-' argument also opts in to stdin
+  remuda --stdin MOD [ARGS…]     opt in to mod stdin; a literal - also opts in
   remuda --version
 
-Run `remuda mod list` for installed mods and `remuda doc` for the live Lua API.
+Use remuda COMMAND --help for that command's options.
 Next: run `remuda run -n NAME COMMAND` to start a session, or `remuda ls` to inspect sessions.
 ";
 
@@ -1258,6 +1246,35 @@ Windows the daemon keeps the old version until you run `remuda stop`.
 
 Next: run `remuda upgrade` to install the latest version from your channel.
 ";
+
+const MOD_HELP: &str = "\
+Usage: remuda mod [install|list|info|test|upgrade|remove]
+Without arguments, show known and installed mods with their versions.
+The update command is an alias for upgrade.
+";
+
+fn help_topic(server: &str, socket: &Path, args: &[&str]) -> ExitCode {
+    match args {
+        ["cluster"] => cluster_command(server, socket, &["--help"]),
+        [command @ ("drive" | "vfs")] => {
+            remuda::drive::commands::run(server, socket, &["--help"], command)
+        }
+        ["db"] => remuda::db_cli::run(server, socket, &["--help"]),
+        ["browser"] => browser::run(&["--help"], server, false),
+        ["upgrade"] => {
+            print!("{UPGRADE_HELP}");
+            ExitCode::SUCCESS
+        }
+        ["mod"] => {
+            print!("{MOD_HELP}");
+            ExitCode::SUCCESS
+        }
+        _ => match ensure_no_args("help", args) {
+            Err(code) => code,
+            Ok(()) => help_command(),
+        },
+    }
+}
 
 fn help_command() -> ExitCode {
     print!("{USAGE}");
@@ -1335,6 +1352,22 @@ fn is_command_word(word: &str) -> bool {
         && word
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn unknown_mod_command(verb: &str) -> ExitCode {
+    if is_command_word(verb) {
+        eprintln!("remuda: unknown mod command {verb:?}");
+        if let Some(suggestion) = closest_word(
+            verb,
+            &["install", "list", "info", "test", "upgrade", "remove"],
+        ) {
+            eprintln!("Did you mean: remuda mod {suggestion}?");
+        }
+    } else {
+        eprintln!("remuda: unknown mod command");
+    }
+    eprintln!("Help: remuda mod --help");
+    ExitCode::FAILURE
 }
 
 fn suggest_command(word: &str) -> Option<String> {
@@ -1600,7 +1633,7 @@ fn parse_cluster_command(args: &[&str]) -> ClusterCommand {
         }
         // Join lines can contain bearer credentials, so never expose parser diagnostics.
         let reason = if verb == "join" {
-            "quote the whole join line (it contains spaces); FINGERPRINT is optional on a terminal: remuda cluster join [FINGERPRINT] 'remuda-join-v1 …'".into()
+            join_syntax_hint().into()
         } else {
             report.text
         };
@@ -1749,10 +1782,13 @@ fn parse_cluster_join(
         (None, Some(line)) => (None, line),
         (Some(line), None) if line.starts_with("remuda-join-v1") => (None, line),
         (Some(fingerprint), Some(line)) => (Some(fingerprint.to_owned()), line),
-        _ => return Err(join_syntax_hint().into()),
+        (None, None) => {
+            return Err("missing invitation. Paste the join command from the inviting node.".into())
+        }
+        _ => return Err(invalid_join_invitation().into()),
     };
     let invitation = remuda::cluster::membership::invitation::JoinLine::decode(line)
-        .map_err(|_| join_syntax_hint())?;
+        .map_err(|_| invalid_join_invitation())?;
     let bind_addr = cluster_value(values, "bind")
         .map(parse_join_bind)
         .transpose()?;
@@ -1765,6 +1801,10 @@ fn parse_cluster_join(
 
 fn join_syntax_hint() -> &'static str {
     "quote the whole join line (it contains spaces); FINGERPRINT is optional on a terminal: remuda cluster join [FINGERPRINT] 'remuda-join-v1 …'"
+}
+
+fn invalid_join_invitation() -> &'static str {
+    "invalid invitation. Paste the complete join command, or ask the inviting node for a new invitation."
 }
 
 fn parse_cluster_call(
@@ -1885,15 +1925,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Revoke { target, yes } => cluster_revoke(&target, yes),
         ClusterCommand::Leave { yes } => cluster_leave(path, yes),
         ClusterCommand::Alias { target, alias } => cluster_alias(&target, alias.as_deref()),
-        ClusterCommand::Control(enabled) => {
-            match remuda::cluster::configuration::set_enabled(enabled) {
-                Ok(()) => {
-                    println!("Remote resize and close {}.", remote_control_label(enabled));
-                    ExitCode::SUCCESS
-                }
-                Err(error) => fail(format!("cluster control: {error}")),
-            }
-        }
+        ClusterCommand::Control(enabled) => cluster_control(enabled),
         ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
             workspace_tui::open_cluster(server, path, target.as_deref())
         }),
@@ -1928,11 +1960,26 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             ExitCode::from(2)
         }
         ClusterCommand::Invalid { verb, reason } => {
+            if verb == "join" {
+                eprintln!("remuda: cluster join: {reason}\nHelp: remuda cluster join --help");
+                return ExitCode::from(2);
+            }
             eprintln!("remuda: cluster {verb}: {reason}");
             eprint!("{}", cluster_usage(&verb));
             ExitCode::from(2)
         }
     }
+}
+
+fn cluster_control(enabled: bool) -> ExitCode {
+    if let Err(error) = remuda::cluster::configuration::set_enabled(enabled) {
+        return fail(format!("cluster control: {error}"));
+    }
+    println!("Remote resize and close {}.", remote_control_label(enabled));
+    if !enabled {
+        println!("Admitted nodes can still type into sessions.");
+    }
+    ExitCode::SUCCESS
 }
 
 fn cluster_inbox_update(path: &Path, command: &ClusterInboxCommand) -> ExitCode {
@@ -2683,9 +2730,7 @@ fn cluster_join_command(
             )
             .is_err()
             {
-                eprintln!("remuda: fingerprint confirmation requires stdin and stderr terminals");
-                eprint!("{}", cluster_usage("join"));
-                eprintln!("Next: use the two-argument join form with an independently supplied fingerprint.");
+                eprintln!("remuda: cluster join: a noninteractive join requires the issuer fingerprint.\nNext: use `remuda cluster join FINGERPRINT 'JOIN_LINE'` with a fingerprint verified independently.");
                 return ExitCode::from(2);
             }
             match confirm_join(invitation) {
@@ -7465,6 +7510,10 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
+        ["start", "-h" | "--help" | "help"] => {
+            println!("Usage: remuda [-s SERVER] daemon start\nStart the installed daemon for the selected profile. See `remuda doctor` for status.");
+            ExitCode::SUCCESS
+        }
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -8359,7 +8408,11 @@ fn mod_info_command(args: &[&str]) -> ExitCode {
         .unwrap_or("rst");
     let manifest = match remuda::packages::manifest(name) {
         Ok(Some(manifest)) => manifest,
-        Ok(None) => return fail(format!("no such mod: {name}")),
+        Ok(None) => {
+            return fail(format!(
+                "mod {name} is not installed. See `remuda mod list`."
+            ))
+        }
         Err(error) => return fail(error),
     };
     match format {
@@ -8473,7 +8526,11 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
                     name
                 ));
             }
-            Ok(None) => return fail(format!("mod {name} is not installed")),
+            Ok(None) => {
+                return fail(format!(
+                    "mod {name} is not installed. See `remuda mod list`."
+                ))
+            }
             Err(error) => return fail(error),
         }
     } else {
