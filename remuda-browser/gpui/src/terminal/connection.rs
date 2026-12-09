@@ -1,17 +1,22 @@
 //! Terminal transport and preview lifetime configured when the workspace opens.
 
+#[cfg(any(test, not(target_os = "android")))]
+use crate::connection::ssh::SshWorkspace;
 use crate::terminal::live_session::LiveSession;
 use crate::terminal::preview::{self, ViewportPolicy};
 use crate::theme::Theme;
-use crate::{connection::ssh::SshWorkspace, workspace::session::Selection};
+use crate::workspace::session::Selection;
 use remuda_core::workspace::refresh::RefreshCadence;
 use std::borrow::Cow;
 use std::io;
 use std::time::{Duration, Instant};
 
 enum Connection {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     Native,
+    #[cfg(any(test, not(target_os = "android")))]
     Ssh(SshWorkspace),
+    #[cfg(any(test, not(target_os = "android")))]
     Disconnected(String),
     #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::PairedConnection),
@@ -36,10 +41,12 @@ impl WorkspaceTerminal {
         }
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     pub(crate) fn native() -> Self {
         Self::new(Connection::Native, ViewportPolicy::ResizeSession, None)
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     pub(crate) fn ssh(connection: SshWorkspace) -> Self {
         Self::new(
             Connection::Ssh(connection),
@@ -48,6 +55,7 @@ impl WorkspaceTerminal {
         )
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     pub(crate) fn disconnected(destination: String) -> Self {
         Self::new(
             Connection::Disconnected(destination),
@@ -70,8 +78,11 @@ impl WorkspaceTerminal {
 
     pub(crate) fn primary_name(&self) -> Cow<'_, str> {
         match &self.connection {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Connection::Native => "This device".into(),
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Ssh(connection) => connection.destination().into(),
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Disconnected(destination) => destination.as_str().into(),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Connection::Paired(connection) => connection
@@ -83,24 +94,36 @@ impl WorkspaceTerminal {
 
     pub(crate) fn primary_ready_label(&self, palette: &Theme) -> (&'static str, u32) {
         match &self.connection {
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Ssh(_) => ("Online", palette.success),
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Disconnected(_) => ("Offline", palette.unavailable),
             _ => ("Local", palette.subtle),
         }
     }
 
     pub(crate) fn device_clipboard(&self, tree_peer: Option<&str>) -> bool {
-        matches!(&self.connection, Connection::Native) && tree_peer.is_none()
+        self.publishes_drive_attachments() && tree_peer.is_none()
     }
 
     pub(crate) fn publishes_drive_attachments(&self) -> bool {
-        matches!(&self.connection, Connection::Native)
+        match &self.connection {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+            Connection::Native => true,
+            #[cfg(any(test, not(target_os = "android")))]
+            Connection::Ssh(_) | Connection::Disconnected(_) => false,
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Connection::Paired(_) => false,
+        }
     }
 
     pub(crate) fn input(&self, selection: &Selection, compose: bool) -> io::Result<LiveSession> {
         match &self.connection {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Connection::Native => LiveSession::new(selection, compose),
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Ssh(connection) => LiveSession::ssh(connection.clone(), selection, compose),
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Disconnected(_) => Err(io::Error::other("Terminal route unavailable")),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Connection::Paired(connection) => {
@@ -118,8 +141,11 @@ impl WorkspaceTerminal {
 
     pub(crate) fn preview_source(&self, _selection: &Selection) -> preview::Source {
         match &self.connection {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Connection::Native => preview::Source::Worker,
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Ssh(connection) => preview::Source::Ssh(connection.clone()),
+            #[cfg(any(test, not(target_os = "android")))]
             Connection::Disconnected(_) => preview::Source::Unavailable,
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Connection::Paired(connection) => _selection

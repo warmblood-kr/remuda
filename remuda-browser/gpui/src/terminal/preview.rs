@@ -1,15 +1,22 @@
 use crate::terminal::view::{styled, Screen};
+#[cfg(any(test, not(target_os = "android")))]
 use crate::workspace::catalog::peer_is_unique;
+#[cfg(any(test, not(target_os = "android")))]
 use crate::workspace::catalog::worker::discover_peers;
 use crate::workspace::session::Selection;
-use crate::workspace::worker::{self as provider, worker_deadline, STALE_HELPER, WORKER_ABI};
+#[cfg(any(test, not(target_os = "android")))]
+use crate::workspace::worker::{self as provider, worker_deadline, WORKER_ABI};
+use crate::workspace::STALE_HELPER;
+#[cfg(any(test, not(target_os = "android")))]
 use remuda::session::port::{RemotePort, SessionPort};
 use remuda::session::preview::{
     capture_failure, decode_capture, CaptureFailure, CaptureIdentity, PreviewOutput,
 };
+#[cfg(any(test, not(target_os = "android")))]
 use remuda_core::protocol::Request;
 use remuda_core::session::agent::Size;
 use std::borrow::Cow;
+#[cfg(any(test, not(target_os = "android")))]
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Default)]
@@ -59,6 +66,7 @@ impl Failure {
         }
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn from_provider(message: &str) -> Self {
         match message {
             "" => Self::StaleHelper,
@@ -77,7 +85,9 @@ impl From<CaptureFailure> for Failure {
 }
 
 pub(crate) enum Source {
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     Worker,
+    #[cfg(any(test, not(target_os = "android")))]
     Ssh(crate::connection::ssh::SshWorkspace),
     #[cfg(any(target_os = "ios", target_os = "android"))]
     Paired(remuda::cluster::operator::pairing::BoundPairedSession),
@@ -91,8 +101,12 @@ impl Source {
         resize: Option<Size>,
         scroll: usize,
     ) -> Result<Screen, Failure> {
+        #[cfg(all(target_os = "android", not(test)))]
+        let _ = (selection, resize);
         match self {
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Worker => worker_preview(selection, resize, scroll),
+            #[cfg(any(test, not(target_os = "android")))]
             Self::Ssh(ssh) => ssh.preview(selection, resize, scroll).map_err(Into::into),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(transport) => {
@@ -115,6 +129,7 @@ impl Source {
     }
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn worker_preview(
     selection: &Selection,
     resize: Option<Size>,
@@ -150,6 +165,7 @@ fn worker_preview(
         .map_err(Into::into)
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     let result = match &s.peer {
         None => decode_capture(
@@ -220,9 +236,12 @@ fn fetch(s: &Selection, scroll: usize) -> Result<Screen, CaptureFailure> {
     result
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 const PREVIEW_SCREEN_ABI: &str = "--remuda-gui-preview-abi-2";
+#[cfg(any(test, not(target_os = "android")))]
 const PREVIEW_ABI: &str = "--remuda-gui-preview-abi-3";
 
+#[cfg(any(test, not(target_os = "android")))]
 pub(crate) fn run_worker(mut args: Vec<String>) -> i32 {
     let abi = match (args.len(), args.last().map(String::as_str)) {
         (5, Some(WORKER_ABI)) => Some(WORKER_ABI),
@@ -237,6 +256,7 @@ pub(crate) fn run_worker(mut args: Vec<String>) -> i32 {
     worker(&args, abi)
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 fn worker(args: &[String], abi: Option<&str>) -> i32 {
     if !matches!(args.len(), 4..=6) || args[2].is_empty() || args[3].is_empty() {
         return 1;
@@ -275,6 +295,7 @@ fn worker(args: &[String], abi: Option<&str>) -> i32 {
     }
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 fn resize(selection: &Selection, dimensions: &str) -> bool {
     use remuda::session::input::{LocalInput, PeerInput};
     use remuda_client::input::InputTransport;
