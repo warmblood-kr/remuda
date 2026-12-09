@@ -83,7 +83,11 @@ fn launch_gui(args: &[&str]) -> ExitCode {
         }
         Err(error) => return super::fail(format!("cannot locate Remuda Browser: {error}")),
     };
-    match Command::new(&executable).args(args).spawn() {
+    match Command::new(&executable)
+        .env(remuda::workspace::onboarding::CLI_ENV, cli)
+        .args(args)
+        .spawn()
+    {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => super::fail(format!(
             "cannot launch Remuda Browser at {}: {error}",

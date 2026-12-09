@@ -58,6 +58,8 @@ mod component_inventory;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "remuda/gui_managed.rs"]
 mod gui_managed;
+#[path = "remuda/onboarding.rs"]
+mod onboarding;
 #[path = "remuda/private_dir.rs"]
 mod private_dir;
 #[path = "remuda/workspace_tui.rs"]
@@ -232,12 +234,14 @@ fn run_cli(args: Vec<String>) -> ExitCode {
 
     let path = daemon::socket_path(server);
 
-    let skew = match prepare_command(&argv, &path) {
-        Ok(skew) => skew,
-        Err(error) => return fail(error),
-    };
-
-    dispatch_cli_command(server, &path, skew, &argv, stdin_enabled, eval_code)
+    if argv.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        announce_update(&argv);
+        return onboarding::open(server, &path);
+    }
+    if let Err(error) = prepare_command(&argv, &path) {
+        return fail(error);
+    }
+    dispatch_cli_command(server, &path, &argv, stdin_enabled, eval_code)
 }
 
 fn app_command(args: &[&str]) -> ExitCode {
@@ -433,7 +437,6 @@ fn dispatch_native_verb(verb: &str, rest: &[&str]) -> Option<ExitCode> {
 fn dispatch_cli_command(
     server: &str,
     path: &Path,
-    skew: Option<String>,
     argv: &[&str],
     stdin_enabled: bool,
     eval_code: Option<&str>,
@@ -449,11 +452,6 @@ fn dispatch_cli_command(
         return code;
     }
     match command {
-        "" if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
-            with_existing_daemon(server, path, |path| {
-                workspace_tui::open_local(server, path, skew.clone())
-            })
-        }
         "" | "-h" | "--help" => help_command(),
         "help" => match ensure_no_args("help", rest) {
             Err(code) => code,
@@ -6446,9 +6444,9 @@ fn should_announce_update(
     )
 }
 
-fn prepare_command(argv: &[&str], path: &Path) -> Result<Option<String>, String> {
+fn prepare_command(argv: &[&str], path: &Path) -> Result<(), String> {
     if matches!(argv.first(), Some(&"doctor" | &"force-close")) {
-        return Ok(None);
+        return Ok(());
     }
     announce_update(argv);
     // Ask once before dispatch. A running daemon belongs to another binary,
@@ -6457,7 +6455,7 @@ fn prepare_command(argv: &[&str], path: &Path) -> Result<Option<String>, String>
     if let Some(notice) = &skew {
         eprintln!("remuda: {notice}");
     }
-    Ok(skew)
+    Ok(())
 }
 
 /// Split out of `main` for the same reason `list_sessions` was: clippy's line
@@ -7462,9 +7460,13 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
-            let executable = daemon::executable::companion(&cli)
+            let executable = match daemon::executable::companion(&cli)
                 .map_err(|error| format!("cannot inspect installed daemon: {error}"))?
-                .ok_or("no remuda-daemon executable beside the CLI; run `remuda daemon install`")?;
+            {
+                Some(executable) => executable,
+                None if !daemon::executable::explicit_start_required(&cli) => cli,
+                None => return Err("no remuda-daemon executable beside the CLI; run `remuda daemon install`".into()),
+            };
             start_daemon_binary(server, path, executable)
         }) {
             Ok(()) => ExitCode::SUCCESS,
