@@ -63,9 +63,13 @@ existing IDs, particularly the M2 ID that owns the operator's earlier history.
 For an empty test node, set `REMUDA_BUTLER_OPERATOR_MAILBOX_ID` to a distinct
 canonical ULID in the daemon environment before starting it.
 
-Use the following settings when mobile devices need an additional inbox
-through their existing gateway, or a desktop should combine a previous
-inbox with the session owner's history. Merge them into the existing private
+With an Owner pairing, the gateway can open another admitted node's operator
+inbox through the same policy used by admitted desktop nodes. The destination
+can still turn off member inbox access or revoke access for the gateway.
+
+Use the following settings for device-specific mailbox assignments, restricted
+relay pairings, or to combine a desktop's previous inbox with the session
+owner's history. Merge them into the existing private
 `remuda/cluster/operator-inbox.json` under each daemon account's state root.
 On Unix the state root is `$XDG_STATE_HOME` or `~/.local/state` and the file
 uses mode 0600. On Windows it is `%LOCALAPPDATA%` or the profile's
@@ -78,6 +82,9 @@ can stay in the same file.
 | 1 | M1 | Set `mailboxes[DEVICE]` to `{"mailbox_id":"M1_MAILBOX_ID","gateways":["M2_FINGERPRINT"]}` for each paired device that should have access. |
 | 2 | M2 | Add `M1_FINGERPRINT` to `destinations[DEVICE]` for each of the two already paired devices. |
 | 3 | Home | Include M1 and M2 in `native_destinations` and set `native_legacy_home` to `M2_FINGERPRINT`. |
+
+A device's explicit `destinations` entry takes precedence over the Owner
+default. An empty array keeps that device on its gateway's own inbox.
 
 The default applies when `prefer_node_inbox` is omitted on M2 and home.
 An existing explicit `false` continues to opt out. Select an M1 session with
