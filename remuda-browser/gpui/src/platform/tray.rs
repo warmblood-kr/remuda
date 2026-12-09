@@ -7,6 +7,7 @@ use std::{
 
 mod about;
 mod invitation;
+mod login;
 #[cfg(target_os = "macos")]
 mod macos;
 mod picker;
@@ -65,6 +66,7 @@ fn run() -> io::Result<()> {
         Outcome::Acquired(file) => file,
         Outcome::Held(_) => return Ok(()),
     };
+    updates::watch();
     #[cfg(target_os = "macos")]
     let action = macos::run()?;
     #[cfg(windows)]
@@ -233,7 +235,7 @@ fn open_remuda() {
 }
 
 fn open_browser() {
-    launch(&["--browser-auto"]);
+    launch(&["--browser-picker"]);
 }
 
 fn invite_browser() {

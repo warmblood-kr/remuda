@@ -9,16 +9,16 @@ use windows_sys::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
-                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
                 NOTIFYICONDATAW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
                 DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, MessageBoxW,
-                PostMessageW, RegisterClassW, SetForegroundWindow, TrackPopupMenu,
+                PostMessageW, RegisterClassW, SetForegroundWindow, SetTimer, TrackPopupMenu,
                 UnregisterClassW, IDI_APPLICATION, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
                 MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
-                WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+                WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
             },
         },
     },
@@ -106,6 +106,7 @@ fn run_icon(window: HWND) -> io::Result<super::Action> {
         if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
             return Err(io::Error::other("cannot add the Windows notification icon"));
         }
+        SetTimer(window, 1, 5000, None);
         let result = run_message_loop(window);
         Shell_NotifyIconW(NIM_DELETE, &data);
         result
@@ -147,6 +148,26 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == WM_TIMER && wparam == 1 {
+        let label = if super::updates::available() {
+            "Remuda · Updates available"
+        } else {
+            "Remuda"
+        };
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: window,
+            uID: 1,
+            uFlags: NIF_TIP,
+            ..Default::default()
+        };
+        for (slot, value) in data.szTip.iter_mut().zip(label.encode_utf16()) {
+            *slot = value;
+        }
+        // SAFETY: This is the tray window's registered icon ID.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+        return 0;
+    }
     if message == ICON_EVENT
         && matches!(lparam as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU)
     {
@@ -167,15 +188,25 @@ unsafe fn show_menu(window: HWND) {
             return;
         }
         let mut cursor = POINT::default();
+        let updates = if super::updates::available() {
+            w!("Updates available…")
+        } else {
+            w!("Updates…")
+        };
         if AppendMenuW(menu, MF_STRING, OPEN_REMUDA, w!("Open Remuda")) != 0
-            && AppendMenuW(menu, MF_STRING, OPEN_BROWSER, w!("Open Browser…")) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                OPEN_BROWSER,
+                w!("Connect to another device…"),
+            ) != 0
             && AppendMenuW(
                 menu,
                 MF_STRING,
                 INVITE_BROWSER,
                 w!("Invite Remuda Browser…"),
             ) != 0
-            && AppendMenuW(menu, MF_STRING, OPEN_UPDATES, w!("Updates…")) != 0
+            && AppendMenuW(menu, MF_STRING, OPEN_UPDATES, updates) != 0
             && AppendMenuW(menu, MF_STRING, UPGRADE_REMUDA, w!("Update Browser")) != 0
             && AppendMenuW(menu, MF_STRING, ABOUT_REMUDA, w!("About Remuda")) != 0
             && AppendMenuW(menu, MF_STRING, QUIT_TRAY, w!("Quit Tray")) != 0
