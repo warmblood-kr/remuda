@@ -245,6 +245,9 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         announce_update(&argv);
         return onboarding::open(server, &path);
     }
+    if let ["run", args @ ..] = argv.as_slice() {
+        return run_session(server, &path, args);
+    }
     if let Err(error) = prepare_command(&argv, &path) {
         return fail(error);
     }
@@ -473,7 +476,6 @@ fn dispatch_cli_command(
         "reload" => reload_command(server, path, rest),
         "ls" => ls_command(server, path, rest),
         "resize" => resize_command(server, path, rest),
-        "run" => run_session(server, path, rest),
         "send" => send_command(server, path, rest),
         "attach" => attach_command(server, path, rest),
         "lua" => lua_command(server, path, rest),
@@ -5973,6 +5975,14 @@ fn run_session(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let argv = cli_positional_words(&values, "COMMAND");
     if let Some(refusal) = lua_script_refusal(&argv) {
         return fail(refusal);
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return fail(
+            "run requires interactive stdin and stdout to attach. No session created.\nNext: run the same command in an interactive terminal.",
+        );
+    }
+    if let Err(error) = prepare_command(&["run"], path) {
+        return fail(error);
     }
     let command: Vec<String> = argv.iter().map(|a| (*a).to_string()).collect();
     with_daemon(server, path, |path| {
