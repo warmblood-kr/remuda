@@ -621,6 +621,7 @@ fn upgrade_help_flags_explain_channels_and_daemon_lifecycle() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("--channel stable|nightly"), "{stdout}");
+        assert!(stdout.contains("remuda upgrade --status"), "{stdout}");
         assert!(
             stdout.contains("reloads the running daemon")
                 && stdout.contains("sessions keep running")
@@ -636,6 +637,21 @@ fn upgrade_help_flags_explain_channels_and_daemon_lifecycle() {
                 .starts_with("Next:"),
             "{stdout}"
         );
+    }
+}
+
+#[test]
+fn upgrade_inventory_refuses_installer_options_before_connecting() {
+    for args in [
+        &["upgrade", "--status", "--channel", "nightly"][..],
+        &["upgrade", "--channel", "nightly", "--status"],
+        &["upgrade", "--status-json", "--no-reload"],
+        &["upgrade", "--list", "--status"],
+    ] {
+        let (out, touched) = touches_daemon("upgrade-inventory-combination", args);
+        assert!(!touched, "{args:?} connected to the daemon socket");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("read-only"));
     }
 }
 

@@ -170,19 +170,10 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         |code| vec!["-e", code],
     );
 
-    if matches!(argv.as_slice(), ["upgrade", "--status" | "--status-json"]) {
-        if stdin_enabled {
-            return fail("--stdin is not supported for remuda upgrade --status");
+    if let ["upgrade", args @ ..] = argv.as_slice() {
+        if let Some(exit) = upgrade_inventory(args, server, stdin_enabled) {
+            return exit;
         }
-        let path = daemon::socket_path(server);
-        return component_inventory::status(server, &path, argv[1] == "--status-json");
-    }
-    if argv.as_slice() == ["upgrade", "--list"] {
-        return if stdin_enabled {
-            fail("--stdin is not supported for remuda upgrade --list")
-        } else {
-            component_inventory::upgrades()
-        };
     }
     if argv.first() == Some(&"app") {
         if stdin_enabled {
@@ -252,6 +243,31 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         return fail(error);
     }
     dispatch_cli_command(server, &path, &argv, stdin_enabled, eval_code)
+}
+
+fn upgrade_inventory(args: &[&str], server: &str, stdin_enabled: bool) -> Option<ExitCode> {
+    let mode = args
+        .iter()
+        .copied()
+        .find(|mode| matches!(*mode, "--list" | "--status" | "--status-json"))?;
+    if args.iter().any(|arg| matches!(*arg, "--help" | "-h")) {
+        print!("{UPGRADE_HELP}");
+        return Some(ExitCode::SUCCESS);
+    }
+    if args.len() != 1 || stdin_enabled {
+        return Some(fail(format!(
+            "upgrade {mode} is read-only and must be used on its own.\nNext: run `remuda upgrade {mode}` to inspect, or `remuda upgrade --help` for installation options."
+        )));
+    }
+    Some(if mode == "--list" {
+        component_inventory::upgrades()
+    } else {
+        component_inventory::status(
+            server,
+            &daemon::socket_path(server),
+            mode == "--status-json",
+        )
+    })
 }
 
 fn app_command(args: &[&str]) -> ExitCode {
@@ -1249,8 +1265,10 @@ Next: run `remuda run -n NAME COMMAND` to start a session, or `remuda ls` to ins
 const UPGRADE_HELP: &str = "\
 Usage: remuda upgrade [--channel stable|nightly] [--no-reload]
        remuda upgrade --list
+       remuda upgrade --status
 
 With --list, inspect the CLI, apps, and mods without changing installations.
+With --status, inspect installed and running versions and pending activation.
 
 Re-runs the installer to replace the CLI with the latest stable or nightly
 release. On Unix it then reloads the running daemon into the new version

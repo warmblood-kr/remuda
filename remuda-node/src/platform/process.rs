@@ -112,6 +112,43 @@ pub fn run_sync_with_env(
     stdin_hold_until_lines: Option<usize>,
     child_environment: ChildEnvironment,
 ) -> Result<RunOutput, String> {
+    run_sync_inner(
+        argv,
+        stdin,
+        timeout_seconds,
+        cwd,
+        stdin_hold_until_lines,
+        child_environment,
+        child_guard::harden,
+    )
+}
+
+/// Probe the version of a locally installed companion with bounded output
+/// collection and the same timeout/child cleanup as other synchronous runs.
+pub fn run_version_probe(path: &Path) -> Result<RunOutput, String> {
+    let program = path
+        .to_str()
+        .ok_or_else(|| format!("version probe path is not UTF-8: {}", path.display()))?;
+    run_sync_inner(
+        vec![program.into(), "--version".into()],
+        None,
+        2.0,
+        None,
+        None,
+        ChildEnvironment::default(),
+        child_guard::harden_probe,
+    )
+}
+
+fn run_sync_inner(
+    argv: Vec<String>,
+    stdin: Option<Vec<u8>>,
+    timeout_seconds: f64,
+    cwd: Option<PathBuf>,
+    stdin_hold_until_lines: Option<usize>,
+    child_environment: ChildEnvironment,
+    harden: fn(&mut Command) -> child_guard::Guard,
+) -> Result<RunOutput, String> {
     validate_run(&argv, timeout_seconds)?;
     let (stdout_permit, stderr_permit) = reserve_run_reader_workers()?;
     let process_tree = ProcessTree::new().map_err(|error| error.to_string())?;
@@ -128,7 +165,7 @@ pub fn run_sync_with_env(
         command.current_dir(dir);
     }
     child_environment.apply(&mut command);
-    child_guard::harden(&mut command);
+    harden(&mut command);
 
     #[cfg(windows)]
     {
