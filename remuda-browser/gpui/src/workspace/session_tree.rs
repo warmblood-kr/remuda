@@ -1319,6 +1319,15 @@ impl Render for LocalGui {
             })
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
+        #[cfg(any(target_os = "macos", windows))]
+        let tree = tree.child(
+            div()
+                .id("desktop-updates")
+                .text_sm()
+                .cursor_pointer()
+                .child("Updates…")
+                .on_click(|_, _, _| crate::platform::tray::open_updates()),
+        );
         let docs = self.documents.clone();
         let drive_status = docs
             .as_ref()

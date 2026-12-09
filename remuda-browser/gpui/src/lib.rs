@@ -99,6 +99,11 @@ pub fn run() {
         return;
     }
     #[cfg(any(target_os = "macos", windows))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--updates")) {
+        platform::tray::updates_window();
+        return;
+    }
+    #[cfg(any(target_os = "macos", windows))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tray-about")) {
         if let Some(details) = std::env::args_os()
             .nth(2)

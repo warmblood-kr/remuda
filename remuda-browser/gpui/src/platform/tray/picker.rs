@@ -11,7 +11,7 @@ pub(super) fn open(node: Option<LocalNode>) {
     gpui_kit::application().run(move |app: &mut App| {
         let bounds = Bounds::centered(
             None,
-            size(px(480.), px(if node.is_some() { 310. } else { 175. })),
+            size(px(480.), px(if node.is_some() { 340. } else { 175. })),
             app,
         );
         let opened = app.open_window(
@@ -264,6 +264,16 @@ impl Render for Picker {
                     .child("Connect")
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
+            .when(self.node.is_some(), |root| {
+                root.child(
+                    div()
+                        .id("workspace-updates")
+                        .mt_2()
+                        .cursor_pointer()
+                        .child("Versions and updates")
+                        .on_click(|_, _, _| super::open_updates()),
+                )
+            })
             .when_some(self.error.clone(), |d, error| {
                 d.child(
                     div()

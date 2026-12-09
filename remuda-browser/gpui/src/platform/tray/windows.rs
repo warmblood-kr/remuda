@@ -32,6 +32,7 @@ const OPEN_BROWSER: usize = 3;
 const UPGRADE_REMUDA: usize = 4;
 const ABOUT_REMUDA: usize = 5;
 const INVITE_BROWSER: usize = 6;
+const OPEN_UPDATES: usize = 7;
 
 pub(super) fn run() -> io::Result<super::Action> {
     // SAFETY: Use a process-owned class and hidden window on this thread. The
@@ -126,6 +127,7 @@ fn run_message_loop(window: HWND) -> io::Result<super::Action> {
                         OPEN_BROWSER => super::open_browser(),
                         INVITE_BROWSER => super::invite_browser(),
                         ABOUT_REMUDA => super::about(),
+                        OPEN_UPDATES => super::open_updates(),
                         QUIT_TRAY => return Ok(super::Action::Quit),
                         UPGRADE_REMUDA => return Ok(super::Action::Upgrade),
                         _ => {}
@@ -173,6 +175,7 @@ unsafe fn show_menu(window: HWND) {
                 INVITE_BROWSER,
                 w!("Invite Remuda Browser…"),
             ) != 0
+            && AppendMenuW(menu, MF_STRING, OPEN_UPDATES, w!("Updates…")) != 0
             && AppendMenuW(menu, MF_STRING, UPGRADE_REMUDA, w!("Update Browser")) != 0
             && AppendMenuW(menu, MF_STRING, ABOUT_REMUDA, w!("About Remuda")) != 0
             && AppendMenuW(menu, MF_STRING, QUIT_TRAY, w!("Quit Tray")) != 0
