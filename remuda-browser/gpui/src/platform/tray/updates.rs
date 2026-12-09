@@ -5,7 +5,33 @@ use gpui::{
 };
 use gpui_kit::base::Button;
 use remuda::workspace::onboarding::{self, UpdateRow, UpdateStatus};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+static UPDATE_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn watch() {
+    let Some(cli) = onboarding::desktop_cli() else {
+        return;
+    };
+    std::thread::spawn(move || loop {
+        let available = read_status(&cli).is_ok_and(|status| {
+            status
+                .components
+                .iter()
+                .any(|row| row.upgrade_args().is_some())
+        });
+        UPDATE_AVAILABLE.store(available, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(30 * 60));
+    });
+}
+
+pub(super) fn available() -> bool {
+    UPDATE_AVAILABLE.load(Ordering::Relaxed)
+}
 
 pub(super) fn open() {
     gpui_kit::application().run(|app: &mut App| {
@@ -25,6 +51,7 @@ pub(super) fn open() {
                         status: None,
                         busy: false,
                         message: None,
+                        login: None,
                     };
                     view.load(None, cx);
                     view
@@ -69,6 +96,7 @@ struct Updates {
     status: Option<UpdateStatus>,
     busy: bool,
     message: Option<String>,
+    login: Option<Result<bool, String>>,
 }
 
 impl Updates {
@@ -91,12 +119,17 @@ impl Updates {
                 let args: Vec<_> = args.iter().map(String::as_str).collect();
                 command_output(&cli, &args)
             });
-            (applied, read_status(&cli))
+            (
+                applied,
+                read_status(&cli),
+                super::login::status(&cli).map_err(|error| error.to_string()),
+            )
         });
         cx.spawn(async move |view, cx| {
-            let (applied, status) = task.await;
+            let (applied, status, login) = task.await;
             let _ = view.update(cx, |view, cx| {
                 view.busy = false;
+                view.login = Some(login);
                 view.message = applied.map(|result| match result {
                     Ok(_) => {
                         "Update command completed. See the installed and running versions below."
@@ -118,6 +151,18 @@ impl Updates {
             });
         })
         .detach();
+    }
+
+    fn toggle_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(cli) = self.cli.as_deref() else {
+            return;
+        };
+        self.login = Some(
+            super::login::set(cli, enabled)
+                .and_then(|()| super::login::status(cli))
+                .map_err(|error| error.to_string()),
+        );
+        cx.notify();
     }
 
     fn row(&self, row: &UpdateRow, cx: &mut Context<Self>) -> impl IntoElement {
@@ -184,6 +229,25 @@ impl Render for Updates {
             .when(self.busy, |root| root.child("Checking update status…"))
             .when_some(self.message.as_ref(), |root, message| {
                 root.child(message.clone())
+            })
+            .when_some(self.login.as_ref(), |root, login| {
+                root.child(match login {
+                    Ok(enabled) => div().py_2().child(
+                        Button::new("tray-at-login")
+                            .child(if *enabled {
+                                "Remove tray login registration"
+                            } else {
+                                "Start tray at login"
+                            })
+                            .on_click(cx.listener({
+                                let enable = !*enabled;
+                                move |view, _, _, cx| view.toggle_login(enable, cx)
+                            })),
+                    ),
+                    Err(error) => div()
+                        .text_sm()
+                        .child(format!("Tray login setting: {error}")),
+                })
             })
             .when_some(self.status.as_ref(), |root, status| {
                 root.child(

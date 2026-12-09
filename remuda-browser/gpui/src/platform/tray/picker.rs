@@ -270,7 +270,7 @@ impl Render for Picker {
                         .id("workspace-updates")
                         .mt_2()
                         .cursor_pointer()
-                        .child("Versions and updates")
+                        .child("Versions, updates and tray settings")
                         .on_click(|_, _, _| super::open_updates()),
                 )
             })
