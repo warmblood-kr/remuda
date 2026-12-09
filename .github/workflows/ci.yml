@@ -41,6 +41,10 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ubuntu-latest
+    # Cluster cases start several daemons per test on the same runner.
+    env:
+      RUST_TEST_THREADS: '2'
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --all-targets --no-fail-fast
@@ -171,6 +175,9 @@ jobs:
     # `continue-on-error` until the suite is green with hosting on; then this
     # line goes and the job gates like every other.
     runs-on: ubuntu-latest
+    # Use the same fixture concurrency as the regular Linux x64 suite.
+    env:
+      RUST_TEST_THREADS: '2'
     continue-on-error: true
     timeout-minutes: 60
     steps:
