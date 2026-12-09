@@ -313,15 +313,7 @@ impl LocalGui {
                 continue;
             }
             let name = match target.peer.as_deref() {
-                Some(peer) => {
-                    let label = self
-                        .catalog_state
-                        .peers
-                        .iter()
-                        .find(|node| node.fingerprint == peer)
-                        .map_or(peer, |node| node.label.as_str());
-                    format!("{} · {label}", sender.alias)
-                }
+                Some(peer) => format!("{} · {}", sender.alias, self.conversation_node_label(peer)),
                 None => sender.alias.clone(),
             };
             targets.push((name, target));
@@ -450,14 +442,10 @@ impl LocalGui {
                     return None;
                 }
                 let node = inbox.remote_node(&selection).map(str::to_owned);
-                let node_label = self
-                    .catalog_state
-                    .peers
-                    .iter()
-                    .find(|peer| Some(&peer.fingerprint) == tree_peer)
-                    .map(|peer| peer.label.as_str());
-                let label = node_label
-                    .map_or_else(|| row.name.clone(), |name| format!("{name} / {}", row.name));
+                let label = tree_peer.map_or_else(
+                    || row.name.clone(),
+                    |peer| format!("{} / {}", self.conversation_node_label(peer), row.name),
+                );
                 Some((
                     label,
                     GroupRecipient {
@@ -502,12 +490,7 @@ impl LocalGui {
             let label = node.map_or_else(
                 || recipient.session.clone(),
                 |node| {
-                    let name = self
-                        .catalog_state
-                        .peers
-                        .iter()
-                        .find(|peer| peer.fingerprint == node)
-                        .map_or(node, |peer| peer.label.as_str());
+                    let name = self.conversation_node_label(node);
                     format!("{name} / {}", recipient.session)
                 },
             );
@@ -697,13 +680,14 @@ impl MessageAction {
 }
 
 pub(super) fn message_actions(
+    gui: &LocalGui,
     message: &Message,
     reply_control_id: Option<SharedString>,
     disabled: bool,
     delivery_unconfirmed: bool,
-    touch: bool,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let touch = gui.platform.mobile;
     let reply = message.clone();
     let reply_all_id = message.message_id.clone();
     let reply_all_source = message.source.clone();
@@ -752,7 +736,13 @@ pub(super) fn message_actions(
                             .filter(|host| *host != "local")
                             .map_or_else(
                                 || address.alias.clone(),
-                                |host| format!("{host}/{}", address.alias),
+                                |host| {
+                                    format!(
+                                        "{}/{}",
+                                        gui.conversation_node_label(host),
+                                        address.alias
+                                    )
+                                },
                             );
                         div().child(format!("{role} {address}{delivery}{read}"))
                     })),

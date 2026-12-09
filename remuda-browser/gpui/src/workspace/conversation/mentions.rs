@@ -174,12 +174,7 @@ impl LocalGui {
                     .or(self.catalog_state.primary_fingerprint.as_deref());
                 let mention = match node.filter(|node| Some(*node) != parent.storage_node()) {
                     Some(node) => {
-                        let label = self
-                            .catalog_state
-                            .peers
-                            .iter()
-                            .find(|peer| peer.fingerprint == node)
-                            .map_or(node, |peer| peer.label.as_str());
+                        let label = self.conversation_node_label(node);
                         format!("@{}:{label}", target.name)
                     }
                     None => format!("@{}", target.name),

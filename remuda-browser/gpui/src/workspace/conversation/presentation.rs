@@ -2,13 +2,11 @@ use super::{
     action_button, group, inbox, message_action_button, message_body::MessageBody,
     timestamp::LocalTimestamp, Conversation, LocalGui, ThreadKey,
 };
-use crate::document::browser::Browser;
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 
 use gpui::{
-    div, prelude::*, px, relative, rgb, Context, Div, FontWeight, SharedString, Stateful,
-    WeakEntity,
+    div, prelude::*, px, relative, rgb, Context, Div, Entity, FontWeight, SharedString, Stateful,
 };
 
 pub(super) const CONVERSATION_MAX_WIDTH: f32 = 912.;
@@ -129,7 +127,7 @@ pub(super) fn unread_dot(id: String, label: String) -> impl IntoElement {
         .bg(rgb(theme().primary))
 }
 
-fn author(message: &inbox::Message) -> String {
+fn author(gui: &LocalGui, message: &inbox::Message) -> String {
     if mine(message) {
         "You".into()
     } else {
@@ -140,7 +138,13 @@ fn author(message: &inbox::Message) -> String {
             .filter(|host| *host != "local")
             .map_or_else(
                 || message.from.alias.clone(),
-                |host| format!("{} @ {host}", message.from.alias),
+                |host| {
+                    format!(
+                        "{} @ {}",
+                        message.from.alias,
+                        gui.conversation_node_label(host)
+                    )
+                },
             )
     }
 }
@@ -150,6 +154,7 @@ fn mine(message: &inbox::Message) -> bool {
 }
 
 fn message_byline(
+    gui: &LocalGui,
     message: &inbox::Message,
     unread: usize,
     layout: MessageLayout,
@@ -163,7 +168,7 @@ fn message_byline(
         .gap_2()
         .text_xs()
         .text_color(rgb(theme().muted))
-        .child(author(message))
+        .child(author(gui, message))
         .child(meta_label(
             &message.message_id,
             timestamp.full(),
@@ -221,14 +226,14 @@ pub(super) fn excerpt(message: &inbox::Message) -> String {
 }
 
 pub(super) fn thread_messages(
+    gui: &LocalGui,
     state: &Conversation,
     disabled: bool,
-    reader: Option<WeakEntity<Browser>>,
     can_reply: impl Fn(&inbox::Message) -> bool,
-    touch: bool,
     layout: MessageLayout,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let reader = gui.documents.as_ref().map(Entity::downgrade);
     let timeline = &state.timeline;
     let scroll = &timeline.scroll;
     let colors = theme();
@@ -281,6 +286,7 @@ pub(super) fn thread_messages(
                                     .id(selector.clone())
                                     .debug_selector(move || selector.clone())
                                     .child(message_byline(
+                                        gui,
                                         message,
                                         usize::from(!outbound && !message.is_read),
                                         layout,
@@ -331,7 +337,7 @@ pub(super) fn thread_messages(
                                                         ),
                                                         IconName::Check,
                                                         "Mark read",
-                                                        touch,
+                                                        gui.platform.mobile,
                                                     )
                                                     .disabled(disabled)
                                                     .on_click(cx.listener(
@@ -349,6 +355,7 @@ pub(super) fn thread_messages(
                                                 )
                                             })
                                             .child(group::message_actions(
+                                                gui,
                                                 message,
                                                 can_reply(message).then(|| {
                                                     format!("thread-reply-{}", message.message_id)
@@ -356,7 +363,6 @@ pub(super) fn thread_messages(
                                                 }),
                                                 disabled,
                                                 state.unconfirmed,
-                                                touch,
                                                 cx,
                                             )),
                                     );
@@ -447,12 +453,13 @@ pub(super) fn topics(page: &inbox::Page) -> Vec<Topic<'_>> {
 }
 
 pub(super) fn topic_list(
+    gui: &LocalGui,
     state: &Conversation,
     disabled: bool,
-    reader: Option<WeakEntity<Browser>>,
     layout: MessageLayout,
     cx: &mut Context<LocalGui>,
 ) -> impl IntoElement {
+    let reader = gui.documents.as_ref().map(Entity::downgrade);
     let colors = theme();
     let scroll = &state.timeline.scroll;
     let list = div()
@@ -519,7 +526,7 @@ pub(super) fn topic_list(
                         let block = message_block()
                             .when_some(topic.preview(), |block, message| {
                                 block
-                                    .child(message_byline(message, topic.unread, layout))
+                                    .child(message_byline(gui, message, topic.unread, layout))
                                     .child(MessageBody {
                                         key: format!("{element}-root"),
                                         text: message.text.clone(),
