@@ -641,6 +641,50 @@ fn upgrade_help_flags_explain_channels_and_daemon_lifecycle() {
 }
 
 #[test]
+fn help_topics_and_daemon_start_help_work_without_a_daemon() {
+    let dir = scratch("help-topics");
+    for topic in ["cluster", "drive", "vfs", "db", "browser", "upgrade", "mod"] {
+        let by_topic = remuda(&dir, &["help", topic]);
+        let by_flag = remuda(&dir, &[topic, "--help"]);
+        assert!(
+            by_topic.status.success() && by_flag.status.success(),
+            "{topic}: {by_topic:?} {by_flag:?}"
+        );
+        assert_eq!(by_topic.stdout, by_flag.stdout, "{topic}");
+        assert!(by_topic.stderr.is_empty());
+    }
+    let (start, touched) = touches_daemon("start-help", &["daemon", "start", "--help"]);
+    assert!(!touched);
+    assert!(start.status.success(), "{start:?}");
+    assert!(String::from_utf8_lossy(&start.stdout).contains("daemon start"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mod_recovery_names_the_verb_and_missing_installation() {
+    let dir = scratch("mod-recovery");
+    let typo = remuda(&dir, &["mod", "upgrdae"]);
+    assert_eq!(typo.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&typo.stderr);
+    assert!(
+        stderr.contains("unknown mod command \"upgrdae\""),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Did you mean: remuda mod upgrade?"),
+        "{stderr}"
+    );
+    for verb in ["upgrade", "update", "info", "remove"] {
+        let missing = remuda(&dir, &["mod", verb, "absent"]);
+        assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+        let stderr = String::from_utf8_lossy(&missing.stderr);
+        assert!(stderr.contains("mod absent is not installed"), "{stderr}");
+        assert!(stderr.contains("remuda mod list"), "{stderr}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn upgrade_inventory_refuses_installer_options_before_connecting() {
     for args in [
         &["upgrade", "--status", "--channel", "nightly"][..],

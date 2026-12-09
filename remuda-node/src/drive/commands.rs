@@ -381,7 +381,7 @@ pub fn run(server: &str, socket: &Path, args: &[&str], command: &str) -> ExitCod
     }
     if crate::connection::ipc::connect(socket).is_err() {
         eprintln!(
-            "remuda: {command} {verb} needs the remuda daemon, and none is running for {server:?}; start it with `remuda run ...` or `remuda -e 1`, then retry"
+            "remuda: {command} {verb} needs the remuda daemon, and none is running for {server:?}; run `remuda daemon start` with the same profile, then retry"
         );
         return ExitCode::FAILURE;
     }
