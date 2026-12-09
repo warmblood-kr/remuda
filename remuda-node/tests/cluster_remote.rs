@@ -6552,10 +6552,8 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
 
 #[test]
 fn ipad_pairing_can_open_peer_terminal_and_document() {
-    use remuda::cluster::membership::invitation::JoinLine;
     use remuda::cluster::membership::join;
     use remuda::cluster::operator::pairing::{PairedConnection, PairedProfile};
-    use remuda_core::WallClock;
 
     let gateway = Node::start("ipad-gateway");
     let mut peer = Node::start_with_env(
@@ -6568,23 +6566,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     point_client_at(&gateway, &peer, &peer_listener);
     let url = start_paired_proof_session(&peer);
 
-    let output = gateway
-        .command()
-        .args([
-            "cluster",
-            "invite",
-            "--client",
-            "--addr",
-            &gateway_listener.address.to_string(),
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "client invite command failed");
-    let invite =
-        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
-    let key = join::generate_client_key().unwrap();
-    let timestamp = || SystemWallClock::new().unix_seconds() as i64;
-    join::pair_client(&invite, &invite.issuer_fingerprint, &key, timestamp()).unwrap();
+    let (invite, key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
     for node in [&gateway, &peer] {
         let output = node.command().args(["-e", r#"
             remuda.session_list_decorate = function()
@@ -6642,32 +6624,42 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .find(|session| session.name == "proof")
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
-    let owner_invite = gateway
-        .command()
-        .args([
-            "cluster",
-            "invite",
-            "--owner",
-            "--addr",
-            &gateway_listener.address.to_string(),
-        ])
-        .output()
-        .unwrap();
-    assert!(owner_invite.status.success(), "{owner_invite:?}");
-    let owner_invite =
-        JoinLine::decode_client(std::str::from_utf8(&owner_invite.stdout).unwrap().trim()).unwrap();
-    let owner_key = join::generate_client_key().unwrap();
-    join::pair_client(
-        &owner_invite,
-        &owner_invite.issuer_fingerprint,
-        &owner_key,
-        timestamp(),
-    )
-    .unwrap();
+    let (_, owner_key) = pair_browser_client(&gateway, gateway_listener.address, "--owner");
     check_paired_drive(&connection, &connect(owner_key), &gateway);
     peer.stop_daemon();
     assert!(connection.node_status(Some(&fingerprint)).is_err());
     assert_paired_node_sample(&connection, None);
+}
+
+fn pair_browser_client(
+    gateway: &Node,
+    address: SocketAddr,
+    invitation_kind: &str,
+) -> (
+    remuda::cluster::membership::invitation::JoinLine,
+    Zeroizing<Vec<u8>>,
+) {
+    use remuda::cluster::membership::{invitation::JoinLine, join};
+    use remuda_core::WallClock;
+
+    let output = gateway
+        .command()
+        .args([
+            "cluster",
+            "invite",
+            invitation_kind,
+            "--addr",
+            &address.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "client invite command failed");
+    let invite =
+        JoinLine::decode_client(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
+    let key = join::generate_client_key().unwrap();
+    let now = SystemWallClock::new().unix_seconds() as i64;
+    join::pair_client(&invite, &invite.issuer_fingerprint, &key, now).unwrap();
+    (invite, key)
 }
 
 fn start_paired_proof_session(peer: &Node) -> url::Url {
