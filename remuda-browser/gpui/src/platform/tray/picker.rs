@@ -3,12 +3,17 @@ use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
     WindowBounds, WindowOptions,
 };
+use remuda::workspace::onboarding::LocalNode;
 use remuda_client::ssh::valid_ssh_destination;
 use std::{path::Path, process::Command};
 
-pub(super) fn open() {
+pub(super) fn open(node: Option<LocalNode>) {
     gpui_kit::application().run(move |app: &mut App| {
-        let bounds = Bounds::centered(None, size(px(440.), px(175.)), app);
+        let bounds = Bounds::centered(
+            None,
+            size(px(440.), px(if node.is_some() { 250. } else { 175. })),
+            app,
+        );
         let opened = app.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -16,7 +21,7 @@ pub(super) fn open() {
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title("Open Remuda Browser");
+                window.set_window_title("Open Remuda");
                 crate::workspace::apply_theme(window, cx);
                 #[cfg(windows)]
                 crate::platform::windows::icon::install(window);
@@ -25,6 +30,7 @@ pub(super) fn open() {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 cx.new(|_| Picker {
+                    node,
                     host: String::new(),
                     replace: false,
                     error: None,
@@ -41,6 +47,7 @@ pub(super) fn open() {
 }
 
 struct Picker {
+    node: Option<LocalNode>,
     host: String,
     replace: bool,
     error: Option<String>,
@@ -151,6 +158,20 @@ impl Render for Picker {
             .bg(rgb(theme().panel))
             .text_color(rgb(theme().fg))
             .when(cfg!(target_os = "macos"), |root| root.font_family("Menlo"))
+            .when_some(self.node.as_ref(), |root, node| {
+                let action = match node {
+                    LocalNode::Missing => "Run remuda daemon install",
+                    LocalNode::Stopped => "Run remuda daemon start",
+                    _ => "Run remuda doctor",
+                };
+                root.child(
+                    div().mb_3().child("Use this device").child(
+                        div()
+                            .text_sm()
+                            .child(format!("{} · {action}", node.description())),
+                    ),
+                )
+            })
             .child("SSH host or alias")
             .child(
                 div()

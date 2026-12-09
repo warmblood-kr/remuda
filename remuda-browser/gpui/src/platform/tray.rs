@@ -14,7 +14,11 @@ mod picker;
 mod windows;
 
 pub fn pick_browser() {
-    picker::open();
+    picker::open(None);
+}
+
+pub fn pick_workspace(node: remuda::workspace::onboarding::LocalNode) {
+    picker::open(Some(node));
 }
 
 pub fn invite_window() {
