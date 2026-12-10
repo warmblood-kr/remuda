@@ -15,6 +15,7 @@ const MAX_SENDER_BYTES: usize = 64;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum InlineOutcome {
     Presented,
+    Queued,
     NotWritten(&'static str),
     Uncertain(&'static str),
 }
@@ -23,6 +24,7 @@ impl InlineOutcome {
     fn emit(self) -> ExitCode {
         match self {
             Self::Presented => emit_fields(json!({"outcome": "presented"})),
+            Self::Queued => emit_fields(json!({"outcome": "queued"})),
             Self::NotWritten(reason) => emit_status("definitely_not_written", reason),
             Self::Uncertain(reason) => emit_status("uncertain", reason),
         }
@@ -117,7 +119,7 @@ mod transport {
     use super::{InlineOutcome, Manifest, Pin, Request};
     use crate::agent::codex::app_server::{
         add_outcome, add_request, connect_pinned, exchange, fingerprint_still, preflight_minimum,
-        read_matches, result_for, Outcome,
+        result_for, LiveIdentity, Outcome,
     };
     use serde_json::{json, Value};
     use std::os::unix::net::UnixStream;
@@ -136,18 +138,14 @@ mod transport {
         };
         let thread = &manifest.thread;
         let socket = Path::new(&manifest.socket);
-        let id = match preflight_minimum(&mut stream, thread, MIN_CODEX_INLINE) {
+        let (id, idle) = match preflight_minimum(&mut stream, thread, MIN_CODEX_INLINE) {
             Ok(id) => id,
             Err(reason) => return InlineOutcome::NotWritten(reason),
         };
-        if let Err(reason) = require_idle(&mut stream, thread, id) {
-            return InlineOutcome::NotWritten(reason);
-        }
         if !fingerprint_still(socket, live) {
             return InlineOutcome::NotWritten("endpoint_unverified");
         }
 
-        let id = id + 1;
         let add = add_request(request, thread, id);
         match exchange(&mut stream, &add, id) {
             Ok(reply) => match add_outcome(&reply, id, &request.request_id, &request.text) {
@@ -157,28 +155,25 @@ mod transport {
             },
             Err(reason) => return InlineOutcome::Uncertain(reason),
         }
-        // The input may have entered the turn even if the response is lost.
-        // Poll by client id only. A missing receipt never triggers another add.
+        if !idle {
+            return queued(socket, live);
+        }
+
+        // An acknowledged queue entry can outlive the presentation probe.
+        // Poll by client ID only, without offering the same input again.
         match wait_for_presentation(&mut stream, thread, id + 1, request) {
             Ok(()) if fingerprint_still(socket, live) => InlineOutcome::Presented,
             Ok(()) => InlineOutcome::Uncertain("endpoint_unverified"),
+            Err("presentation_timeout") => queued(socket, live),
             Err(reason) => InlineOutcome::Uncertain(reason),
         }
     }
 
-    fn require_idle(stream: &mut UnixStream, thread: &str, id: u64) -> Result<(), &'static str> {
-        let read = json!({"id": id, "method": "thread/read", "params": {"threadId": thread}});
-        let reply = exchange(stream, &read, id)?;
-        if !read_matches(&reply, thread) {
-            return Err("thread_mismatch");
-        }
-        match reply
-            .pointer("/result/thread/status/type")
-            .and_then(Value::as_str)
-        {
-            Some("idle") => Ok(()),
-            Some("active") => Err("busy"),
-            _ => Err("thread_not_ready"),
+    fn queued(socket: &Path, live: LiveIdentity) -> InlineOutcome {
+        if fingerprint_still(socket, live) {
+            InlineOutcome::Queued
+        } else {
+            InlineOutcome::Uncertain("endpoint_unverified")
         }
     }
 
