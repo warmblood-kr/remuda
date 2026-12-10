@@ -1944,7 +1944,8 @@ impl Browser {
                                         from_drive.then(|| source.read(uri).ok()).flatten()
                                     });
                                     match native_document::Preview::open(
-                                        window, cx, &uri, page, asset,
+                                        window, cx, page,
+                                        super::preview_protocol::Source::Document { uri: &uri, asset },
                                     ) {
                                         Ok(preview) => tab.native_preview.preview = Some(preview),
                                         Err(error) => {

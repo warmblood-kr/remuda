@@ -5,8 +5,8 @@ use gpui::IntoElement;
 use gpui::{AnyElement, App, AppContext, Entity, Window};
 #[cfg(target_os = "ios")]
 mod ios;
-use gpui_webview::WebView;
 use crate::document::web::{Navigation, Origin, Page};
+use gpui_webview::WebView;
 use std::{
     borrow::Cow,
     sync::{
@@ -25,7 +25,7 @@ const SCHEME: &str = "remuda-preview";
 const QUEUE_DEPTH: usize = 16;
 
 pub(crate) use super::preview_protocol::{enabled, ReadAsset};
-use super::preview_protocol::{fragment_script, interaction_script, read};
+use super::preview_protocol::{fragment_script, interaction_script, read, Source};
 
 #[cfg(windows)]
 pub(crate) fn configure_platform() {
@@ -70,12 +70,12 @@ impl Preview {
     pub(crate) fn open(
         window: &mut Window,
         cx: &mut App,
-        uri: &str,
         page: Arc<Page>,
-        asset: ReadAsset,
+        source: Source<'_>,
     ) -> Result<Self, String> {
-        let origin =
-            Arc::new(Origin::new(uri, SCHEME, cfg!(windows)).ok_or("Invalid Drive document URI")?);
+        let (origin, asset, diagram) = source.prepare(SCHEME, cfg!(windows))?;
+        let origin = Arc::new(origin);
+        let hidden = diagram.is_some();
         let (send, receive) =
             mpsc::sync_channel::<(String, bool, RequestAsyncResponder)>(QUEUE_DEPTH);
         let worker_origin = origin.clone();
@@ -123,8 +123,17 @@ impl Preview {
         let builder = WebViewBuilder::new()
             .with_incognito(true)
             .with_focused(false)
+            .with_visible(!hidden)
             .with_initialization_script(script)
             .with_ipc_handler(move |request| {
+                if let Some(reply) = &diagram {
+                    if click_origin.is_page(&request.uri().to_string()) {
+                        if let Some(result) = request.body().strip_prefix("diagram ") {
+                            reply.submit(result);
+                        }
+                    }
+                    return;
+                }
                 if let Some(intent) = clicked_link(
                     &click_origin,
                     &key,
@@ -152,6 +161,14 @@ impl Preview {
                 }
             })
             .with_url(origin.url().as_str());
+        let builder = if hidden {
+            builder.with_bounds(wry::Rect {
+                position: wry::dpi::LogicalPosition::new(0, 0).into(),
+                size: wry::dpi::LogicalSize::new(960, 640).into(),
+            })
+        } else {
+            builder
+        };
         #[cfg(windows)]
         let builder = builder.with_https_scheme(true);
         let view = WebView::build(builder, window, cx).map_err(|err| err.to_string())?;

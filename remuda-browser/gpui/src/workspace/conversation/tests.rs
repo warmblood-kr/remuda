@@ -3599,6 +3599,86 @@ fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("conversation-markdown-body").is_some());
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[gpui::test]
+fn conversation_toggles_a_mermaid_block_in_place(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(crate::document::diagram::Fixture(|source| {
+            assert_eq!(source, "flowchart LR\n  A[\"Build & test\"] --> B[Deploy]\n");
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+                image::Frame::new(image::RgbaImage::new(400, 200))
+            ])))
+        }));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Default::default(),
+            message: json!({
+                "message_id": "diagram",
+                "thread_id": "diagram",
+                "from": {"alias": "agent", "kind": "session"},
+                "subject": "Build pipeline",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": concat!(
+                    "~~~text\nAn ordinary code block\n~~~\n\n",
+                    "~~~mermaid\nflowchart LR\n  A[\"Build & test\"] --> B[Deploy]\n~~~",
+                ),
+                "is_read": true,
+            }),
+        });
+        let focus = gui
+            .live_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(760.)));
+    click(cx, "local-conversation-tab");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_conversation_thread("diagram".into(), None, window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("diagram")
+            && state(gui).timeline.page.is_some()
+    });
+
+    assert!(cx.debug_bounds("conversation-mermaid-source").is_some());
+    click(cx, "mermaid-display-mode");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("conversation-mermaid-image").is_some());
+    click(cx, "mermaid-display-mode");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("conversation-mermaid-source").is_some());
+    // The cached image returns without starting another WebView.
+    cx.update(|_, app| app.set_global(crate::document::diagram::Fixture(|_| {
+        panic!("switching back should reuse the diagram");
+    })));
+    click(cx, "mermaid-display-mode");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("conversation-mermaid-image").is_some());
+    assert!(cx.debug_bounds("browser-document-body").is_none());
+    view.read_with(cx, |gui, _| {
+        assert_eq!(state(gui).timeline.thread_id.as_deref(), Some("diagram"));
+    });
+}
+
 #[gpui::test]
 fn conversation_selects_plain_topic_text_and_pastes_it_into_the_draft(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
