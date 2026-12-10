@@ -172,3 +172,31 @@ fn mermaid_preview_permits_only_its_app_script_and_keeps_markdown_code() {
     assert!(js.ends_with(include_bytes!("web/mermaid_preview.js")));
     assert!(read(&plain_origin, bundle.as_str(), &plain, &no_drive_access).is_none());
 }
+
+#[cfg(test)]
+#[test]
+fn generated_diagrams_have_no_drive_or_external_navigation() {
+    let page = web::prepare("diagram.md", b"```mermaid\nflowchart LR\n A --> B\n```").unwrap();
+    let no_assets: ReadAsset = Arc::new(|_| panic!("generated diagram has no asset reader"));
+    for https in [false, true] {
+        let origin = Origin::isolated("remuda-preview", https).unwrap();
+        let url = origin.https_url().unwrap_or_else(|| origin.url().clone());
+        assert_eq!(
+            read(&origin, url.as_str(), &page, &no_assets).unwrap().1,
+            page.bytes
+        );
+        let script = url.join("?remuda-mermaid").unwrap();
+        assert_eq!(
+            read(&origin, script.as_str(), &page, &no_assets).unwrap().0,
+            "text/javascript; charset=utf-8"
+        );
+        for target in [
+            url.join("private.png").unwrap().to_string(),
+            "remuda:///private.png".into(),
+            "https://example.org/".into(),
+        ] {
+            assert!(matches!(origin.resolve(&target), Navigation::Deny));
+            assert!(read(&origin, &target, &page, &no_assets).is_none());
+        }
+    }
+}

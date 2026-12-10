@@ -3599,6 +3599,80 @@ fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("conversation-markdown-body").is_some());
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[gpui::test]
+fn conversation_previews_a_mermaid_block_and_returns_to_its_thread(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Default::default(),
+            message: json!({
+                "message_id": "diagram",
+                "thread_id": "diagram",
+                "from": {"alias": "agent", "kind": "session"},
+                "subject": "Build pipeline",
+                "created_at": "2026-12-04T12:00:00Z",
+                "text": concat!(
+                    "~~~text\nAn ordinary code block\n~~~\n\n",
+                    "~~~mermaid\nflowchart LR\n  A[\"Build & test\"] --> B[Deploy]\n~~~",
+                ),
+                "is_read": true,
+            }),
+        });
+        let focus = gui
+            .live_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(760.)));
+    click(cx, "local-conversation-tab");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_conversation_thread("diagram".into(), None, window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.thread_id.as_deref() == Some("diagram")
+            && state(gui).timeline.page.is_some()
+    });
+
+    let action = cx.debug_bounds("conversation-preview-mermaid").unwrap();
+    click(cx, "conversation-preview-mermaid");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.read_with(cx, |gui, cx| {
+        let browser = gui.documents.as_ref().unwrap().read(cx);
+        let page = browser
+            .selected_conversation_diagram_page()
+            .unwrap_or_else(|| panic!("diagram button at {action:?} did not open a tab"));
+        let html = std::str::from_utf8(&page.bytes).unwrap();
+        assert!(html.contains("flowchart LR\n  A["), "{html}");
+        assert!(html.contains("Build &amp; test"), "{html}");
+        assert!(html.contains("src=\"?remuda-mermaid\""), "{html}");
+        assert!(!html.contains("An ordinary code block"), "{html}");
+    });
+    assert!(cx.debug_bounds("browser-document-body").is_some());
+    click(cx, "close-document");
+    assert!(cx.debug_bounds("conversation-preview-mermaid").is_some());
+    view.read_with(cx, |gui, _| {
+        assert_eq!(state(gui).timeline.thread_id.as_deref(), Some("diagram"));
+    });
+}
+
 #[gpui::test]
 fn conversation_selects_plain_topic_text_and_pastes_it_into_the_draft(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {

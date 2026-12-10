@@ -1,7 +1,7 @@
 //! Android WebView as a native surface inside the shared document pane.
 
-use gpui::{canvas, prelude::*, AnyElement, App, Window};
 use crate::document::web::{Navigation, Origin, Page};
+use gpui::{canvas, prelude::*, AnyElement, App, Window};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -94,15 +94,18 @@ impl Preview {
     pub(crate) fn open(
         _: &mut Window,
         cx: &mut App,
-        uri: &str,
+        uri: Option<&str>,
         page: Arc<Page>,
         asset: ReadAsset,
     ) -> Result<Self, String> {
         let host = cx
             .try_global::<Documents>()
             .ok_or("Android document surface is unavailable")?;
-        let origin =
-            Origin::new(uri, "remuda-preview", true).ok_or("Invalid Drive document URI")?;
+        let origin = match uri {
+            Some(uri) => Origin::new(uri, "remuda-preview", true),
+            None => Origin::isolated("remuda-preview", true),
+        }
+        .ok_or("Invalid preview origin")?;
         let url = origin
             .https_url()
             .ok_or("Invalid Android document origin")?;

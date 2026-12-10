@@ -17,6 +17,9 @@ const MAX_MARKDOWN_BYTES: u64 = 1024 * 1024;
 const HTML: &str = "text/html; charset=utf-8";
 const IMAGE_QUERY: &str = "remuda-image";
 const INLINE_IMAGE_QUERY: &str = "remuda-inline-image=";
+const ISOLATED_PAGE_PATH: &str = "diagram.md";
+pub(crate) const MERMAID_FENCE: &str = "<code class=\"language-mermaid\">";
+pub(crate) const MAX_MERMAID_SOURCE_BYTES: usize = 32 * 1024;
 pub(super) const IMAGE_PAN_SCRIPT: &str = include_str!("image_pan.js");
 const IMAGE_VIEWER: &str = r#"<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -488,21 +491,32 @@ pub enum Navigation {
 }
 
 pub struct Origin {
-    document: VfsUri,
+    document: Option<VfsUri>,
     url: Url,
     windows_https: bool,
 }
 
 impl Origin {
     pub fn new(uri: &str, scheme: &str, windows_https: bool) -> Option<Self> {
+        Self::with_document(Some(VfsUri::parse(uri).ok()?), scheme, windows_https)
+    }
+
+    /// Generated previews have no Drive context or external navigation.
+    pub fn isolated(scheme: &str, windows_https: bool) -> Option<Self> {
+        Self::with_document(None, scheme, windows_https)
+    }
+
+    fn with_document(document: Option<VfsUri>, scheme: &str, windows_https: bool) -> Option<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let document = VfsUri::parse(uri).ok()?;
         let name = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = document
+            .as_ref()
+            .map_or(ISOLATED_PAGE_PATH, |uri| uri.path.as_str());
         let mut url = Url::parse(&format!("{scheme}://document-{name}.invalid/")).ok()?;
         url.path_segments_mut()
             .ok()?
             .pop_if_empty()
-            .extend(document.path.split('/'));
+            .extend(path.split('/'));
         Some(Self {
             document,
             url,
@@ -549,13 +563,21 @@ impl Origin {
         let Ok(url) = Url::parse(target) else {
             return Navigation::Deny;
         };
-        if let Some(path) = self.path(&url) {
-            return if self.document.path == path {
+        let path = self.path(&url);
+        let Some(document) = &self.document else {
+            return if path.as_deref() == Some(ISOLATED_PAGE_PATH) {
+                Navigation::Page
+            } else {
+                Navigation::Deny
+            };
+        };
+        if let Some(path) = path {
+            return if document.path == path {
                 Navigation::Page
             } else {
                 Navigation::Drive(DriveLink {
                     document: VfsUri {
-                        cluster: self.document.cluster.clone(),
+                        cluster: document.cluster.clone(),
                         path,
                     },
                     fragment: url.fragment().map(str::to_owned),
@@ -584,14 +606,10 @@ impl Origin {
         matches!(self.resolve(url), Navigation::Page)
     }
 
-    fn drive_uri(&self, path: &str) -> String {
-        VfsUri::format(self.document.cluster.as_deref().unwrap_or(""), path)
-    }
-
     pub fn asset(&self, url: &str) -> Option<(&'static str, String)> {
+        let document = self.document.as_ref()?;
         let path = self.path(&Url::parse(url).ok()?)?;
-        let directory = self
-            .document
+        let directory = document
             .path
             .rsplit_once('/')
             .map_or("", |(directory, _)| directory);
@@ -602,7 +620,10 @@ impl Origin {
         {
             return None;
         }
-        Some((asset_type(&path)?, self.drive_uri(&path)))
+        Some((
+            asset_type(&path)?,
+            VfsUri::format(document.cluster.as_deref().unwrap_or(""), &path),
+        ))
     }
 
     pub fn policy(&self, page: &Page) -> String {

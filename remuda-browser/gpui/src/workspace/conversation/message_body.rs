@@ -1,11 +1,11 @@
 use crate::document::browser::{Browser, ReadInlineImage};
+use crate::document::web::{conversation_html, MarkdownHtml, MAX_MERMAID_SOURCE_BYTES, MERMAID_FENCE};
 use crate::theme::{is_dark, theme};
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Context, HighlightStyle, ImageSource, RenderImage,
     SharedString, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_kit::base::{SelectableText, TextView, TextViewStyle};
-use crate::document::web::{conversation_html, MarkdownHtml};
 use remuda::terminal::links::Target;
 use std::{
     collections::{hash_map::DefaultHasher, HashMap},
@@ -137,8 +137,48 @@ fn rich_text(
     reader: Option<WeakEntity<Browser>>,
 ) -> TextView {
     let has_reader = reader.is_some();
+    let diagram_reader = reader.clone().filter(|_| {
+        markup.contains(MERMAID_FENCE) && Browser::can_preview_conversation_diagram()
+    });
     TextView::html(key, markup)
         .style(markdown_style())
+        .when_some(diagram_reader, |view, reader| {
+            let touch = crate::platform::WorkspacePlatform::current().mobile;
+            let button_height = if touch { px(40.) } else { px(26.) };
+            view.style(
+                markdown_style()
+                    .with_code_block(StyleRefinement::default().pt(button_height + px(12.))),
+            )
+            .code_block_actions(move |block, _, _| {
+                let language = block.lang().unwrap_or_default();
+                let code = block.code();
+                if language != "mermaid"
+                    || code.len() > MAX_MERMAID_SOURCE_BYTES
+                    || code.trim().is_empty()
+                {
+                    return div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgb(theme().muted))
+                        .child(language)
+                        .into_any_element();
+                }
+                let reader = reader.clone();
+                super::action_button("conversation-preview-mermaid", "Preview diagram", false)
+                    .accessibility_label("Preview Mermaid diagram")
+                    .h(button_height)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.dismiss_virtual_keyboard();
+                        let _ = reader.update(cx, |reader, cx| {
+                            reader.open_conversation_diagram(&code, window, cx);
+                            cx.notify();
+                        });
+                        window.refresh();
+                    })
+                    .into_any_element()
+            })
+        })
         .link(move |link, _| match Target::parse(link.url.as_ref()) {
             Some(Target::Drive(_)) if has_reader => Some(link.clone()),
             Some(Target::Web(_)) => Some(link.clone()),

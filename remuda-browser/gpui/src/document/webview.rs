@@ -5,8 +5,8 @@ use gpui::IntoElement;
 use gpui::{AnyElement, App, AppContext, Entity, Window};
 #[cfg(target_os = "ios")]
 mod ios;
-use gpui_webview::WebView;
 use crate::document::web::{Navigation, Origin, Page};
+use gpui_webview::WebView;
 use std::{
     borrow::Cow,
     sync::{
@@ -70,12 +70,17 @@ impl Preview {
     pub(crate) fn open(
         window: &mut Window,
         cx: &mut App,
-        uri: &str,
+        uri: Option<&str>,
         page: Arc<Page>,
         asset: ReadAsset,
     ) -> Result<Self, String> {
-        let origin =
-            Arc::new(Origin::new(uri, SCHEME, cfg!(windows)).ok_or("Invalid Drive document URI")?);
+        let origin = Arc::new(
+            match uri {
+                Some(uri) => Origin::new(uri, SCHEME, cfg!(windows)),
+                None => Origin::isolated(SCHEME, cfg!(windows)),
+            }
+            .ok_or("Invalid preview origin")?,
+        );
         let (send, receive) =
             mpsc::sync_channel::<(String, bool, RequestAsyncResponder)>(QUEUE_DEPTH);
         let worker_origin = origin.clone();
