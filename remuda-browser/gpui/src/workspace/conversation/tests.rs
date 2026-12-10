@@ -3601,7 +3601,15 @@ fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
 
 #[cfg(any(target_os = "macos", windows))]
 #[gpui::test]
-fn conversation_previews_a_mermaid_block_and_returns_to_its_thread(cx: &mut TestAppContext) {
+fn conversation_toggles_a_mermaid_block_in_place(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(crate::document::diagram::Fixture(|source| {
+            assert_eq!(source, "flowchart LR\n  A[\"Build & test\"] --> B[Deploy]\n");
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+                image::Frame::new(image::RgbaImage::new(400, 200))
+            ])))
+        }));
+    });
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut gui = gui_for(
             window,
@@ -3651,23 +3659,21 @@ fn conversation_previews_a_mermaid_block_and_returns_to_its_thread(cx: &mut Test
             && state(gui).timeline.page.is_some()
     });
 
-    let action = cx.debug_bounds("conversation-preview-mermaid").unwrap();
-    click(cx, "conversation-preview-mermaid");
+    assert!(cx.debug_bounds("conversation-mermaid-source").is_some());
+    click(cx, "mermaid-display-mode");
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    view.read_with(cx, |gui, cx| {
-        let browser = gui.documents.as_ref().unwrap().read(cx);
-        let page = browser
-            .selected_conversation_diagram_page()
-            .unwrap_or_else(|| panic!("diagram button at {action:?} did not open a tab"));
-        let html = std::str::from_utf8(&page.bytes).unwrap();
-        assert!(html.contains("flowchart LR\n  A["), "{html}");
-        assert!(html.contains("Build &amp; test"), "{html}");
-        assert!(html.contains("src=\"?remuda-mermaid\""), "{html}");
-        assert!(!html.contains("An ordinary code block"), "{html}");
-    });
-    assert!(cx.debug_bounds("browser-document-body").is_some());
-    click(cx, "close-document");
-    assert!(cx.debug_bounds("conversation-preview-mermaid").is_some());
+    assert!(cx.debug_bounds("conversation-mermaid-image").is_some());
+    click(cx, "mermaid-display-mode");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("conversation-mermaid-source").is_some());
+    // The cached image returns without starting another WebView.
+    cx.update(|_, app| app.set_global(crate::document::diagram::Fixture(|_| {
+        panic!("switching back should reuse the diagram");
+    })));
+    click(cx, "mermaid-display-mode");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("conversation-mermaid-image").is_some());
+    assert!(cx.debug_bounds("browser-document-body").is_none());
     view.read_with(cx, |gui, _| {
         assert_eq!(state(gui).timeline.thread_id.as_deref(), Some("diagram"));
     });

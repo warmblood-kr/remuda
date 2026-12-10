@@ -12,6 +12,7 @@ use std::{
 };
 
 pub(crate) use super::preview_protocol::{enabled, ReadAsset};
+use super::preview_protocol::Source;
 
 /// A document-scoped origin supplied to the Android WebView.
 pub struct AndroidDocument {
@@ -21,9 +22,20 @@ pub struct AndroidDocument {
     asset: ReadAsset,
     links: mpsc::SyncSender<Navigation>,
     loaded: AtomicBool,
+    diagram: Option<super::diagram::Reply>,
 }
 
 impl AndroidDocument {
+    pub fn is_diagram(&self) -> bool {
+        self.diagram.is_some()
+    }
+
+    pub fn submit_diagram(&self, result: &str) {
+        if let Some(reply) = &self.diagram {
+            reply.submit(result);
+        }
+    }
+
     pub fn url(&self) -> &str {
         self.url.as_str()
     }
@@ -94,18 +106,13 @@ impl Preview {
     pub(crate) fn open(
         _: &mut Window,
         cx: &mut App,
-        uri: Option<&str>,
         page: Arc<Page>,
-        asset: ReadAsset,
+        source: Source<'_>,
     ) -> Result<Self, String> {
         let host = cx
             .try_global::<Documents>()
             .ok_or("Android document surface is unavailable")?;
-        let origin = match uri {
-            Some(uri) => Origin::new(uri, "remuda-preview", true),
-            None => Origin::isolated("remuda-preview", true),
-        }
-        .ok_or("Invalid preview origin")?;
+        let (origin, asset, diagram) = source.prepare("remuda-preview", true)?;
         let url = origin
             .https_url()
             .ok_or("Invalid Android document origin")?;
@@ -117,6 +124,7 @@ impl Preview {
             asset,
             links: send,
             loaded: AtomicBool::new(false),
+            diagram,
         });
         let surface = host.0.open(document.clone())?;
         Ok(Self {

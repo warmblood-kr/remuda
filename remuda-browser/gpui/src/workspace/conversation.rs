@@ -2,6 +2,7 @@
 
 pub(super) use remuda_client::inbox;
 mod attachments;
+mod diagram;
 mod group;
 mod history;
 mod mentions;

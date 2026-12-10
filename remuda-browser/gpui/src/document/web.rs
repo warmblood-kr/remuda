@@ -78,6 +78,27 @@ impl Page {
     }
 }
 
+/// This generated page receives source as inert text on an isolated origin.
+#[cfg(any(test, target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+pub(super) fn diagram_page(source: &str, dark: bool) -> Option<Page> {
+    if source.trim().is_empty() || source.len() > MAX_MERMAID_SOURCE_BYTES {
+        return None;
+    }
+    let theme = if dark { "dark" } else { "default" };
+    let mut body = format!(
+        "<pre data-remuda-diagram=\"{theme}\">{MERMAID_FENCE}{}</code></pre>",
+        escape(source)
+    );
+    let scripts = mermaid::prepare(&mut body);
+    Some(Page {
+        mime: HTML,
+        bytes: wrap(&body).into_bytes(),
+        scripts,
+        image: None,
+        inline_images: Vec::new(),
+    })
+}
+
 fn is_html(path: &str) -> bool {
     matches!(extension(path).as_str(), "html" | "htm")
 }
@@ -215,7 +236,7 @@ fn project_inline_images(bytes: Vec<u8>) -> (Vec<u8>, Vec<String>) {
     (document.html().into_bytes(), uris)
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

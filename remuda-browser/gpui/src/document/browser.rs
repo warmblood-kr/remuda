@@ -41,8 +41,6 @@ use crate::workspace::layout::DocumentSplit;
 
 const SPLIT_WIDTH: f32 = 1120.;
 const SIDEBAR_WIDTH: f32 = 208.;
-const CONVERSATION_DIAGRAM_SCHEME: &str = "remuda-chat-diagram://";
-const CONVERSATION_DIAGRAM_NAME: &str = "Mermaid diagram.md";
 
 pub(crate) type ReadInlineImage = Arc<dyn Fn(&str) -> Option<Arc<gpui::RenderImage>> + Send + Sync>;
 
@@ -927,15 +925,6 @@ impl Browser {
         );
     }
 
-    #[cfg(all(test, any(target_os = "macos", windows)))]
-    pub(crate) fn selected_conversation_diagram_page(&self) -> Option<&web::Page> {
-        let tab = self.document_tab()?;
-        tab.document
-            .uri
-            .strip_prefix(CONVERSATION_DIAGRAM_SCHEME)?;
-        tab.document.web_page.as_deref()
-    }
-
     pub(crate) fn mark_terminal_input(&mut self) {
         self.last_input = Some(Instant::now());
     }
@@ -1197,9 +1186,7 @@ impl Browser {
         let request = document.request.take();
         let fragment = document.fragment.take();
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-        let native_enabled = self.native_source.is_some()
-            || (document.uri.starts_with(CONVERSATION_DIAGRAM_SCHEME)
-                && native_document::enabled());
+        let native_enabled = self.native_source.is_some();
         let existing = self.document_tabs.iter().position(|tab| {
             tab.document.uri == document.uri && tab.document.source_node == document.source_node
         });
@@ -1383,47 +1370,6 @@ impl Browser {
                 }
                 cx.stop_propagation();
             }
-        }
-    }
-
-    pub(crate) fn can_preview_conversation_diagram() -> bool {
-        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-        return native_document::enabled();
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
-        false
-    }
-
-    pub(crate) fn open_conversation_diagram(
-        &mut self,
-        source: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if !Self::can_preview_conversation_diagram()
-            || source.len() > super::web::MAX_MERMAID_SOURCE_BYTES
-            || source.trim().is_empty()
-        {
-            return;
-        }
-        // Fence the exact code, including fence-like lines inside the diagram.
-        let fence_len = source
-            .split(|ch| ch != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let fence = "`".repeat(fence_len.max(3));
-        let markdown = format!("{fence}mermaid\n{source}\n{fence}\n");
-        let id = remuda::drive::store::sha256_hex(source.as_bytes());
-        let uri = format!("{CONVERSATION_DIAGRAM_SCHEME}{id}/diagram.md");
-        match decode_document(CONVERSATION_DIAGRAM_NAME, uri, markdown.into_bytes(), None) {
-            Ok(document) => {
-                self.open_document(document, true, window, cx);
-                if self.maximized == Some(Content::Terminal) {
-                    self.toggle_pane(Content::Document, window, cx);
-                }
-            }
-            Err(error) => self.show_file_error(error),
         }
     }
 
@@ -1970,7 +1916,9 @@ impl Browser {
                             let view = view.clone();
                             window.on_next_frame(move |window, app| {
                                 let _ = view.update(app, |this, cx| {
-                                    let source = this.native_source.clone();
+                                    let Some(source) = this.native_source.clone() else {
+                                        return;
+                                    };
                                     let Some(tab) = this
                                         .document_tab_mut()
                                         .filter(|tab| tab.generation == generation)
@@ -1983,31 +1931,21 @@ impl Browser {
                                     let Some(page) = tab.document.web_page.clone() else {
                                         return;
                                     };
-                                    let isolated =
-                                        tab.document.uri.starts_with(CONVERSATION_DIAGRAM_SCHEME);
-                                    if source.is_none() && !isolated {
-                                        return;
-                                    }
                                     let from_drive = tab.document.uri.starts_with("remuda://");
-                                    let uri = if isolated {
-                                        None
-                                    } else if from_drive {
-                                        Some(tab.document.uri.clone())
+                                    let uri = if from_drive {
+                                        tab.document.uri.clone()
                                     } else {
-                                        Some(format!(
+                                        format!(
                                             "remuda:///file-preview/{}.html",
                                             tab.document.revision
-                                        ))
+                                        )
                                     };
-                                    let source = source.filter(|_| from_drive);
-                                    let asset: native_document::ReadAsset =
-                                        Arc::new(move |uri| source.as_ref()?.read(uri).ok());
+                                    let asset: native_document::ReadAsset = Arc::new(move |uri| {
+                                        from_drive.then(|| source.read(uri).ok()).flatten()
+                                    });
                                     match native_document::Preview::open(
-                                        window,
-                                        cx,
-                                        uri.as_deref(),
-                                        page,
-                                        asset,
+                                        window, cx, page,
+                                        super::preview_protocol::Source::Document { uri: &uri, asset },
                                     ) {
                                         Ok(preview) => tab.native_preview.preview = Some(preview),
                                         Err(error) => {
@@ -2196,11 +2134,7 @@ impl Browser {
                 let generation = tab.generation;
                 let selected = index == self.document_index;
                 let title = tab.document.media.title.clone();
-                let full_name = if tab.document.uri.starts_with(CONVERSATION_DIAGRAM_SCHEME) {
-                    title.clone()
-                } else {
-                    format!("{}\n{}", title, tab.document.uri)
-                };
+                let full_name = format!("{}\n{}", title, tab.document.uri);
                 let close_label = format!("Close {title}");
                 let native_top = self.document_native_top.clone();
                 let label = if tab.unseen() {
@@ -3145,9 +3079,6 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
 }
 
 fn document_filename(uri: &str) -> String {
-    if uri.starts_with(CONVERSATION_DIAGRAM_SCHEME) {
-        return CONVERSATION_DIAGRAM_NAME.into();
-    }
     let name = if let Ok(uri) = remuda_core::drive::VfsUri::parse(uri) {
         uri.path.rsplit('/').next().map(str::to_owned)
     } else {

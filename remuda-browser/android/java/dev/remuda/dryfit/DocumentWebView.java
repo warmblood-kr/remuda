@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -22,7 +23,8 @@ final class DocumentWebView extends WebView {
     private final Map<String, String> headers = new HashMap<>();
     private boolean failed;
 
-    DocumentWebView(Activity activity, long id, String page, String policy, String interactions) {
+    DocumentWebView(Activity activity, long id, String page, String policy, String interactions,
+                    boolean diagram) {
         super(activity);
         this.id = id;
         this.page = page;
@@ -37,6 +39,10 @@ final class DocumentWebView extends WebView {
         // The response CSP governs document scripts. The viewer injects its own
         // interactions even for script-free Markdown.
         getSettings().setJavaScriptEnabled(true);
+        if (diagram) {
+            // Only app-generated diagram pages have this one-way bridge.
+            addJavascriptInterface(new DiagramResult(), "remudaDiagram");
+        }
         getSettings().setDomStorageEnabled(false);
         getSettings().setJavaScriptCanOpenWindowsAutomatically(false);
         getSettings().setBuiltInZoomControls(true);
@@ -69,6 +75,15 @@ final class DocumentWebView extends WebView {
             }
         });
     }
+
+    private final class DiagramResult {
+        @JavascriptInterface
+        public void submit(String result) {
+            nativeDiagramResult(id, result);
+        }
+    }
+
+    private static native void nativeDiagramResult(long id, String result);
 
     void open(Activity activity) {
         activity.addContentView(this, new FrameLayout.LayoutParams(0, 0));

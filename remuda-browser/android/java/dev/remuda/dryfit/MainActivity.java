@@ -154,9 +154,10 @@ public final class MainActivity extends GpuiInputActivity {
         }, "Remuda document save").start();
     }
 
-    public void openDocument(long id, String url, String policy, String interactions) {
+    public void openDocument(long id, String url, String policy, String interactions,
+                             boolean diagram) {
         runOnUiThread(() -> {
-            DocumentWebView view = new DocumentWebView(this, id, url, policy, interactions);
+            DocumentWebView view = new DocumentWebView(this, id, url, policy, interactions, diagram);
             documents.put(id, view);
             view.open(this);
         });
