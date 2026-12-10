@@ -9,7 +9,8 @@ use serde_json::json;
 use std::process::ExitCode;
 
 const LEGACY_PREVIEW_BYTES: usize = 512;
-const FOOTER_PREFIX: &str = "\n\nmessage from user at ";
+const FOOTER_PREFIX: &str = "\n\nmessage from ";
+const MAX_SENDER_BYTES: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum InlineOutcome {
@@ -61,8 +62,18 @@ fn validate_inline_request(request: &Request) -> Result<(), &'static str> {
         .text
         .rsplit_once(FOOTER_PREFIX)
         .ok_or("invalid_request")?;
-    let (timestamp, reply_id) = footer.split_once(" · reply to ").ok_or("invalid_request")?;
-    if !timestamp_is_canonical(timestamp) || body.is_empty() || body.chars().any(disallowed_control)
+    let (sender_and_time, reply_id) = footer
+        .rsplit_once(" · reply to ")
+        .ok_or("invalid_request")?;
+    let (sender, timestamp) = sender_and_time
+        .rsplit_once(" at ")
+        .ok_or("invalid_request")?;
+    if sender.trim().is_empty()
+        || sender.len() > MAX_SENDER_BYTES
+        || sender.chars().any(char::is_control)
+        || !timestamp_is_canonical(timestamp)
+        || body.is_empty()
+        || body.chars().any(disallowed_control)
     {
         return Err("invalid_request");
     }
@@ -288,6 +299,25 @@ mod tests {
             "01ABC".into()
         ])))
         .is_ok());
+    }
+
+    #[test]
+    fn inline_preserves_named_senders_without_accepting_controls_or_forged_reply_ids() {
+        let prompt = |sender: &str, id: &str| {
+            request(format!("Check the release\n\nmessage from {sender} at 2026-12-04T15:21:00Z · reply to {id}"))
+        };
+        for sender in [
+            "Butler schedule",
+            "build at office",
+            "리뷰 세션",
+            "forwarded by operator",
+        ] {
+            assert!(validate_inline_request(&prompt(sender, "01ABC")).is_ok());
+        }
+        for sender in ["", " 	", "member\nother", "bad\x1bname", &"a".repeat(65)] {
+            assert!(validate_inline_request(&prompt(sender, "01ABC")).is_err());
+        }
+        assert!(validate_inline_request(&prompt("Butler schedule", "wrong-id")).is_err());
     }
 
     #[test]

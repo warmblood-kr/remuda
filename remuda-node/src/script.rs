@@ -1272,6 +1272,7 @@ fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
     {
         table.set("_codex_inline_helper", path)?;
         table.set("_codex_inline_version", 1)?;
+        table.set("_codex_inline_named_senders", true)?;
         table.set(
             "_codex_inline_body_bytes",
             remuda_core::workspace::inbox::INLINE_BODY_BYTES,

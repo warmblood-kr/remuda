@@ -1947,7 +1947,7 @@ mod tests {
         let mut request = sample_request();
         if behavior.inline() {
             request.text =
-                "설계 문서 만들어줘\n\nmessage from user at 2026-12-04T15:21:00Z · reply to 01ABC"
+                "격리한 릴리스를 점검하세요\n\nmessage from Butler schedule at 2026-12-04T15:21:00Z · reply to 01ABC"
                     .into();
         }
         let server = std::thread::spawn({
