@@ -35,7 +35,7 @@ irm https://warmblood-kr.github.io/remuda/install.ps1 | iex
 
 Run `remuda gui` to open Browser or `remuda` to open the terminal workspace.
 With your coding agent already installed, start a session with
-`remuda run claude` or `remuda run codex`. Detach with `Ctrl-\\`.
+`remuda run claude` or `remuda run codex`. Detach with `Ctrl-\`.
 Select the session in the workspace or run `remuda attach NAME` to return to it.
 
 ## Connect to an existing host

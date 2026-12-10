@@ -71,7 +71,7 @@ remuda ls              # list sessions
 remuda attach claude   # return to the session
 ```
 
-Detach with `Ctrl-\\` to leave the session running.
+Detach with `Ctrl-\` to leave the session running.
 See the [CLI reference](docs/reference.md#terminal-and-cli) for more.
 
 ## How the pieces fit

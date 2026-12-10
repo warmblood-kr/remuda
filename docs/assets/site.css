@@ -193,3 +193,4 @@ h2 { font-size: clamp(34px, 4vw, 54px); line-height: 1.05; letter-spacing: -.055
 .doc-content li code, .doc-content p code { overflow-wrap: anywhere; color: var(--ink); }
 .doc-content li + li { margin-top: 6px; }
 @media (max-width: 800px) { .composition-grid { grid-template-columns: 1fr; gap: 12px; } }
+@media (max-width: 600px) { .doc-content pre { white-space: pre-wrap; overflow-wrap: anywhere; } }
