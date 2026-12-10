@@ -101,6 +101,7 @@ pub(crate) struct FullName(pub(crate) String);
 impl Render for FullName {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .debug_selector(|| "full-name-tooltip".into())
             .max_w(px(420.))
             .px_2()
             .py_1()

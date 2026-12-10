@@ -144,6 +144,10 @@ fn rich_text(
             Some(Target::Web(_)) => Some(link.clone()),
             _ => None,
         })
+        .link_tooltip(|url, _, cx| {
+            let label = link_tooltip(url);
+            cx.new(|_| crate::widgets::FullName(label)).into()
+        })
         .on_link_click(move |url, _, window, cx| {
             cx.stop_propagation();
             match Target::parse(url) {
@@ -162,6 +166,14 @@ fn rich_text(
                 ImageSource::from,
             )
         })
+}
+
+fn link_tooltip(uri: &str) -> String {
+    match Target::parse(uri) {
+        Some(Target::Drive(_)) => format!("Open in Remuda Document Browser\n{uri}"),
+        Some(Target::Web(_)) => format!("Open in system browser\n{uri}"),
+        _ => uri.to_owned(),
+    }
 }
 
 fn markdown_style() -> TextViewStyle {
@@ -197,12 +209,14 @@ fn drive_link_buttons(
         .children(uris.enumerate().map(|(index, uri)| {
             let name = uri.rsplit('/').next().unwrap_or_default();
             let reader = reader.clone();
+            let tooltip = link_tooltip(&uri);
             super::action_button(
                 format!("conversation-document-{index}"),
                 name.to_owned(),
                 false,
             )
             .accessibility_label(format!("Open {name}"))
+            .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(tooltip.clone())).into())
             .text_color(rgb(theme().link))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -260,6 +274,21 @@ fn conversation_links_use_the_theme_color_and_web_urls_open(cx: &mut gpui::TestA
     theme::set_preference(preference);
     let bounds = cx.debug_bounds("conversation-markdown-body").unwrap();
     let position = gpui::point(bounds.left() + px(10.), bounds.top() + px(10.));
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.simulate_next_frame(app);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(cx.debug_bounds("full-name-tooltip").is_some());
+    let drive = "remuda:///guide.md#setup";
+    let web = "https://example.org/guide?a=1&b=2#setup";
+    assert_eq!(
+        link_tooltip(drive),
+        format!("Open in Remuda Document Browser\n{drive}")
+    );
+    assert_eq!(link_tooltip(web), format!("Open in system browser\n{web}"));
     cx.simulate_click(position, gpui::Modifiers::none());
     assert_eq!(
         cx.opened_url().as_deref(),
