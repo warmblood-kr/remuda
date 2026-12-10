@@ -4,6 +4,9 @@ Keep coding agents running in named terminal sessions. Return to their
 terminals in Remuda Browser or the TUI. In Browser, follow the conversation
 and open Drive files beside the terminal.
 
+[Run here](#install) ·
+[Connect over SSH](https://warmblood-kr.github.io/remuda/getting-started.html#connect-to-an-existing-host) ·
+[Add Butler](#install-remuda-with-butler) ·
 [Website](https://warmblood-kr.github.io/remuda/) ·
 [Getting started](https://warmblood-kr.github.io/remuda/getting-started.html) ·
 [Reference](docs/reference.md)
@@ -76,12 +79,16 @@ See the [CLI reference](docs/reference.md#terminal-and-cli) for more.
 
 ## How the pieces fit
 
-- **Cluster and Drive.** Admitted nodes let Drive keep and serve copies of
-  shared files. Agents can read a shared skill from Drive, and Browser opens
-  Drive documents beside the terminal.
-- **Inbox and Chat.** Chat shows the same messages and replies kept in the
-  Inbox. Butler can coordinate agent sessions and leave handoffs there.
+- **Cluster.** Admitted nodes hold Drive copies and can access another
+  node’s operator Inbox with permission.
+- **Drive.** Agents can read shared skills, and Browser opens documents
+  beside the terminal. Both use the same file addresses.
+- **Inbox and Chat.** Browser Chat opens threads and sends replies to the
+  Inbox that owns the conversation.
+- **Embedded Lua.** The daemon runs hooks, MCP tools, and mods. Butler is
+  a mod that coordinates sessions and sends handoffs.
 
+[See how it works](https://warmblood-kr.github.io/remuda/#how-it-works) ·
 [Drive](docs/vfs.md) · [Lua and mods](docs/lua.md) ·
 [Paired Browser](docs/operator-browser.md) ·
 [Architecture and build](docs/reference.md#architecture)
