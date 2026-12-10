@@ -6,7 +6,7 @@ use gpui::{
 #[cfg(any(test, not(target_os = "android")))]
 use gpui::{WindowBounds, WindowOptions};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Button, ScrollbarMode, Tab, Tabs};
+use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
@@ -638,6 +638,32 @@ impl DocumentTab {
     }
 }
 
+struct DocumentTabTooltip {
+    name: crate::widgets::FullName,
+    native_top: Rc<Cell<Option<gpui::Pixels>>>,
+}
+
+impl Render for DocumentTabTooltip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let bubble = self.name.bubble();
+        let Some(top) = self.native_top.get() else {
+            return bubble.into_any_element();
+        };
+        // Native child views sit above the GPUI scene. Keep this tooltip in
+        // the chrome above the child while GPUI handles hover and dismissal.
+        let width = (window.viewport_size().width - px(12.)).max(px(0.));
+        div()
+            .child(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .position(gpui::point(window.mouse_position().x, top - px(4.)))
+                    .snap_to_window_with_margin(gpui::Edges::all(px(6.)))
+                    .child(bubble.max_w(width.min(px(640.)))),
+            )
+            .into_any_element()
+    }
+}
+
 pub(crate) struct Browser {
     _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
@@ -648,6 +674,8 @@ pub(crate) struct Browser {
     displayed: mpsc::Sender<Receipt>,
     document_tabs: Vec<DocumentTab>,
     document_index: usize,
+    document_tab_scroll: gpui::ScrollHandle,
+    document_native_top: Rc<Cell<Option<gpui::Pixels>>>,
     link_error: Option<String>,
     download_pending: bool,
     download_status: Option<String>,
@@ -779,6 +807,8 @@ impl Browser {
             displayed,
             document_tabs: Vec::new(),
             document_index: 0,
+            document_tab_scroll: Default::default(),
+            document_native_top: Default::default(),
             link_error: None,
             download_pending: false,
             download_status: None,
@@ -919,6 +949,7 @@ impl Browser {
             self.hide_native_document(cx);
             self.document_index = index;
         }
+        self.document_tab_scroll.scroll_to_item(index);
     }
     pub(crate) fn owns_document_focus(&self, window: &Window, cx: &App) -> bool {
         self.document_focus.contains_focused(window, cx)
@@ -1171,6 +1202,7 @@ impl Browser {
             if select {
                 self.hide_native_document(cx);
                 self.document_index = index;
+                self.document_tab_scroll.scroll_to_item(index);
             }
             self.document_generation = self.document_generation.wrapping_add(1);
             if document.uri.starts_with("remuda://")
@@ -1245,6 +1277,7 @@ impl Browser {
             self.focus.focus(window, cx);
         } else {
             self.document_index = self.document_index.min(self.document_tabs.len() - 1);
+            self.document_tab_scroll.scroll_to_item(self.document_index);
             self.document_focus.focus(window, cx);
         }
     }
@@ -1838,7 +1871,11 @@ impl Browser {
     }
 
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-    fn native_panel(tab: &DocumentTab, cx: &mut Context<Self>) -> AnyElement {
+    fn native_panel(
+        tab: &DocumentTab,
+        native_top: Rc<Cell<Option<gpui::Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = cx.weak_entity();
         let generation = tab.generation;
         let painted = tab.painted.clone();
@@ -1855,7 +1892,7 @@ impl Browser {
             .children(element)
             .child(
                 gpui::canvas(
-                    |_, _, _| (),
+                    move |bounds, _, _| native_top.set(Some(bounds.top())),
                     move |bounds, _, window, app| {
                         if bounds.intersect(&window.content_mask().bounds).is_empty() {
                             return;
@@ -2086,8 +2123,11 @@ impl Browser {
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
+            .track_scroll(&self.document_tab_scroll)
+            .debug_selector(|| "document-tabs-scroll".into())
             .gap_1()
             .px_2()
+            .pb(px(6.))
             .bg(rgb(theme().doc_bar))
             .children(self.document_tabs.iter().enumerate().map(|(index, tab)| {
                 let generation = tab.generation;
@@ -2095,6 +2135,7 @@ impl Browser {
                 let title = tab.document.media.title.clone();
                 let full_name = format!("{}\n{}", title, tab.document.uri);
                 let close_label = format!("Close {title}");
+                let native_top = self.document_native_top.clone();
                 let label = if tab.unseen() {
                     format!("{title} •")
                 } else {
@@ -2118,8 +2159,11 @@ impl Browser {
                     })
                     .child(div().truncate().child(label))
                     .tooltip(move |_, cx| {
-                        cx.new(|_| crate::widgets::FullName(full_name.clone()))
-                            .into()
+                        cx.new(|_| DocumentTabTooltip {
+                            name: crate::widgets::FullName(full_name.clone()),
+                            native_top: native_top.clone(),
+                        })
+                        .into()
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(index) = this
@@ -2205,7 +2249,31 @@ impl Browser {
             .flex_none()
             .items_center()
             .bg(rgb(theme().doc_bar))
-            .child(tabs)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(tabs)
+                    .child(
+                        Scrollbar::horizontal(&self.document_tab_scroll)
+                            .mode(ScrollbarMode::Always)
+                            .styles(|styles| {
+                                styles
+                                    .track(|track| track.width(px(6.)))
+                                    .thumb(|thumb| {
+                                        thumb.width(px(4.)).inset(px(1.)).bg(rgb(theme().thumb_hover))
+                                    })
+                                    .thumb_hover(|thumb| {
+                                        thumb.width(px(4.)).inset(px(1.)).bg(rgb(theme().muted))
+                                    })
+                                    .thumb_active(|thumb| {
+                                        thumb.width(px(4.)).inset(px(1.)).bg(rgb(theme().info))
+                                    })
+                            }),
+                    ),
+            )
             .children(print)
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
@@ -2234,6 +2302,7 @@ impl Browser {
         layout_controls: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.document_native_top.set(None);
         // The OS-owned HTML surface receives pointer events. Hide it while
         // dragging so the GPUI divider can follow the pointer over the pane.
         if dragging {
@@ -2393,7 +2462,7 @@ impl Browser {
             if dragging {
                 div().flex_1().into_any_element()
             } else {
-                Self::native_panel(tab, cx)
+                Self::native_panel(tab, self.document_native_top.clone(), cx)
             }
         } else {
             fallback()
@@ -3573,6 +3642,136 @@ mod tests {
         assert!(matches!(slow, Ok(DriveResult::Document(doc)) if doc.uri.ends_with("/slow.md")));
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    #[gpui::test]
+    fn document_tab_tooltip_stays_above_native_preview(cx: &mut gpui::TestAppContext) {
+        let executor = cx.executor();
+        cx.update(crate::widgets::init_kit);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            Browser::new(
+                String::new(),
+                DocumentAccess::new(DeliveryConnection::Unsupported, None),
+                None,
+                Screen::default(),
+                focus,
+                cx,
+            )
+        });
+        view.update_in(cx, |browser, window, cx| {
+            let uri = "remuda:///planning/design review/next browser iteration with an unusually long document filename.html";
+            let document = read(|_| Ok(b"<h1>Design review</h1>".to_vec()), uri.into(), None)
+                .unwrap();
+            browser.open_document(document, true, window, cx);
+            browser.document_tab_mut().unwrap().native_preview.selected = true;
+            cx.notify();
+        });
+
+        for width in [px(520.), px(1240.)] {
+            cx.simulate_resize(gpui::size(width, px(480.)));
+            let tab = cx.debug_bounds("document-tab-1").unwrap();
+            let native_top = view
+                .read_with(cx, |browser, _| browser.document_native_top.get())
+                .expect("the native preview slot has been laid out");
+            cx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::none());
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+                window.simulate_next_frame(app);
+            });
+            executor.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, app| window.draw(app).clear(app));
+            let tooltip = cx.debug_bounds("full-name-tooltip").unwrap();
+            assert!(
+                tooltip.top() >= px(0.) && tooltip.bottom() < native_top,
+                "{tooltip:?}, native child starts at {native_top}"
+            );
+            assert!(
+                tooltip.left() >= px(0.) && tooltip.right() <= width,
+                "{tooltip:?}"
+            );
+
+            cx.simulate_mouse_move(
+                gpui::point(tab.left(), native_top + px(12.)),
+                None,
+                gpui::Modifiers::none(),
+            );
+            assert!(cx.debug_bounds("full-name-tooltip").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn overflowing_document_tabs_show_a_draggable_scrollbar(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init_kit);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            Browser::new(
+                String::new(),
+                DocumentAccess::new(DeliveryConnection::Unsupported, None),
+                None,
+                Screen::default(),
+                focus,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(520.), px(600.)));
+        view.update_in(cx, |browser, window, cx| {
+            browser.open_document(document(None), true, window, cx);
+            cx.notify();
+        });
+        assert_eq!(
+            view.read_with(cx, |browser, _| browser.document_tab_scroll.max_offset().x),
+            px(0.)
+        );
+
+        view.update_in(cx, |browser, window, cx| {
+            for index in 0..10 {
+                let title = format!("# Design notes for workspace {index}");
+                let uri = format!("remuda:///pilot/notes-{index}.md");
+                let document = read(|_| Ok(title.as_bytes().to_vec()), uri, None).unwrap();
+                browser.open_document(document, true, window, cx);
+            }
+            cx.notify();
+        });
+        let viewport = cx.debug_bounds("document-tabs-scroll").unwrap();
+        let selected = cx.debug_bounds("document-tab-group-11").unwrap();
+        let (offset, extent) = view.read_with(cx, |browser, _| {
+            let scroll = &browser.document_tab_scroll;
+            (scroll.offset().x, scroll.max_offset().x)
+        });
+        assert!(
+            selected.left() >= viewport.left() && selected.right() <= viewport.right(),
+            "selected {selected:?}, viewport {viewport:?}, offset {offset:?}, extent {extent:?}"
+        );
+        assert!(offset < px(0.));
+        let start = cx
+            .update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| {
+                        quad.background == rgb(theme().thumb_hover).into()
+                            && quad.bounds.size.height == px(4.).scale(scale)
+                            && quad.bounds.bottom() <= viewport.bottom().scale(scale)
+                    })
+                    .map(|thumb| {
+                        let center = thumb.bounds.center();
+                        gpui::point(px(center.x.as_f32() / scale), px(center.y.as_f32() / scale))
+                    })
+            })
+            .expect("the overflowing strip paints a horizontal scrollbar thumb");
+        let end = gpui::point(start.x - px(100.), start.y);
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+        view.read_with(cx, |browser, _| {
+            assert!(browser.document_tab_scroll.offset().x > offset);
+            assert_eq!(browser.document_index, 10);
+        });
+    }
+
     #[gpui::test]
     fn drive_and_bus_open_the_same_reader_across_layouts(cx: &mut gpui::TestAppContext) {
         let (actions, drive_commands) = mpsc::sync_channel(2);
@@ -3592,6 +3791,8 @@ mod tests {
                 displayed,
                 document_tabs: Vec::new(),
                 document_index: 0,
+                document_tab_scroll: Default::default(),
+                document_native_top: Default::default(),
                 link_error: None,
                 download_pending: false,
                 download_status: None,

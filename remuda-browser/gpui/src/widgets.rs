@@ -98,9 +98,10 @@ pub(crate) fn scroll_area(
 
 pub(crate) struct FullName(pub(crate) String);
 
-impl Render for FullName {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+impl FullName {
+    pub(crate) fn bubble(&self) -> Div {
         div()
+            .debug_selector(|| "full-name-tooltip".into())
             .max_w(px(420.))
             .px_2()
             .py_1()
@@ -109,5 +110,11 @@ impl Render for FullName {
             .bg(rgb(theme().focus))
             .text_color(rgb(theme().fg))
             .child(self.0.clone())
+    }
+}
+
+impl Render for FullName {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.bubble()
     }
 }

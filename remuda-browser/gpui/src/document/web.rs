@@ -229,6 +229,15 @@ th,td{{border:1px solid color-mix(in srgb, currentColor 28%, transparent);paddin
 th,pre,code{{background:color-mix(in srgb,currentColor 8%,transparent)}}
 pre{{padding:.7em;overflow:auto}}blockquote{{border-inline-start:.2em solid;padding-inline-start:1em;margin-inline-start:0}}
 img{{max-width:100%;height:auto}}
+@media print {{
+    :root{{color-scheme:light}}
+    body{{font-size:10.5pt;line-height:1.4;margin:0}}
+    h1,h2,h3,h4,h5,h6{{break-after:avoid}}
+    p,li{{orphans:3;widows:3}}
+    table{{display:table;overflow:visible}}
+    tr,img{{break-inside:avoid}}
+    pre{{white-space:pre-wrap;overflow:visible}}
+}}
 </style></head><body>{body}</body></html>"#
     )
 }

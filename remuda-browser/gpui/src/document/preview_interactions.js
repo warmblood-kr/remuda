@@ -5,6 +5,13 @@ function installPreviewInteractions(openLink, showImages) {
 
     if (showImages) {
         const addStyles = () => {
+            // Supply a print default at lower priority than the document's CSS.
+            const print = document.createElement('style');
+            print.textContent = `@layer { @media print { :where(body) {
+                font-size: 10.5pt; line-height: 1.4;
+            } } }`;
+            document.head.prepend(print);
+
             const style = document.createElement('style');
             style.textContent = `
                 a[href] { cursor: pointer }
