@@ -15,8 +15,8 @@ A terminal orchestrator with a programmable layer. You keep a herd of agent
 sessions running, attach to one and ride it, swap to another. The herd outlives
 any single ride.
 
-New here? [Getting started](getting-started.md) takes you from install to a
-Butler you can reach from your phone, on three machines.
+New here? [Getting started](getting-started.md) explains how to open your first
+session, connect over SSH, or add Butler when you want to coordinate work.
 
 ### Cascading spawn
 
