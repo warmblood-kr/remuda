@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111315">
   <title>Remuda · Desktop workspace for coding agents</title>
-  <meta name="description" content="Work with persistent coding-agent sessions and shared documents in the Remuda desktop workspace.">
+  <meta name="description" content="Work with persistent coding-agent terminals, session chat, and shared documents in the Remuda desktop workspace.">
   <style>
     :root {
       color-scheme: dark;
@@ -16,8 +16,8 @@
       --muted: #b4b3ae;
       --quiet: #858680;
       --line: #3b3d3d;
-      --accent: #e6a33b;
-      --accent-ink: #21180c;
+      --accent: #c4ed91;
+      --accent-ink: #182212;
       --max: 1440px;
       --pad: clamp(24px, 6vw, 88px);
       --section-pad: clamp(48px, 4vw, 64px);
@@ -44,10 +44,50 @@
     .button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
     .button.secondary { background: transparent; color: var(--ink); }
     .button:hover { border-color: var(--accent); color: var(--accent); }
-    .button.primary:hover { color: var(--accent-ink); background: #f0b255; }
+    .button.primary:hover { color: var(--accent-ink); background: #d9f7af; }
     .band { border-bottom: 1px solid var(--line); display: flex; align-items: center; padding-block: var(--section-pad); }
     .band-inner { width: min(100%, var(--max)); }
-    .hero { min-height: 620px; padding-block: clamp(58px, 5vw, 76px); flex-direction: column; align-items: stretch; }
+    .hero {
+      padding-block: clamp(48px, 5vw, 76px);
+      flex-direction: column;
+      align-items: stretch;
+      background: radial-gradient(ellipse at 50% 72%, #242e22, transparent 69%), var(--bg);
+    }
+    .hero-copy {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(240px, 390px);
+      align-items: end;
+      gap: 24px 52px;
+      margin-bottom: clamp(26px, 4vw, 46px);
+    }
+    .hero-copy h1 { margin: 0; max-width: 780px; }
+    .hero-copy .subline { margin-bottom: 20px; }
+    .workspace-shot a {
+      display: block;
+      padding: clamp(8px, 2.4vw, 34px);
+      border: 1px solid #43513b;
+      border-radius: 18px;
+      background: radial-gradient(ellipse at 26% 0, #5a7443, transparent 68%),
+        linear-gradient(145deg, #273725, #151f1a 65%, #364a33);
+    }
+    .workspace-shot a:hover { border-color: var(--accent); }
+    .workspace-shot img {
+      border: 1px solid #4b5448;
+      border-radius: 9px;
+      box-shadow: 0 14px 40px #080e09b3;
+    }
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+    }
+    .workspace-grid .workspace-shot a { padding: clamp(6px, 1.2vw, 16px); border-radius: 13px; }
+    .workspace-grid .workspace-shot figcaption { margin-top: 15px; }
+    .workspace-grid strong { display: block; color: var(--ink); font-size: 16px; }
+    .workspace-intro { margin-bottom: 30px; }
+    .workspace-guide { margin: 26px 0 0; }
+    #desktop { flex-direction: column; align-items: stretch; }
+    .workspace-guide a { text-decoration: underline; text-underline-offset: .2em; }
     .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: clamp(40px, 5vw, 72px); }
     .hero-grid > * { min-width: 0; }
     .product-figure { margin: 0; min-width: 0; }
@@ -154,7 +194,7 @@
     }
     @media (max-width: 900px) {
       .hero-grid, .story-grid, .layers, .install-grid { grid-template-columns: 1fr; }
-      .hero { min-height: 0; }
+      .hero-copy, .workspace-grid { grid-template-columns: 1fr; }
       .capture-screen { min-height: 220px; }
       .capture-story { grid-template-columns: 1fr; }
       .placeholder-content { min-height: 275px; }
@@ -172,7 +212,7 @@
       .wordmark { font-size: 18px; }
       :root { --section-pad: 50px; --chapter-pad: 46px; }
       .band { padding-block: var(--section-pad); }
-      .hero { padding-block: 56px; }
+      .hero { padding-block: 42px 48px; }
       h1 { font-size: clamp(42px, 12vw, 58px); }
       h2 { font-size: 34px; }
       .subline { font-size: 14px; }
@@ -202,6 +242,11 @@
       .foot-inner { align-items: flex-start; flex-direction: column; }
       .foot-links { gap: 16px; }
     }
+    @media (max-width: 359px) {
+      .nav-inner { padding-inline: 14px; gap: 7px; }
+      .nav-links { gap: 7px; }
+      .nav .button { padding-inline: 8px; }
+    }
     @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
       .flow-arrow { white-space: normal; }
   </style>
@@ -219,16 +264,38 @@
 
   <main id="top">
     <section class="band hero" id="product">
-      <div class="wrap band-inner hero-grid">
-        <div>
+      <div class="wrap band-inner">
+        <div class="hero-copy">
           <h1>A desktop workspace for coding agents.</h1>
-          <p class="subline">Work in running agent terminals and open project documents in the same window. Connect to your local Remuda daemon or reach a remote workspace over SSH.</p>
-          <div class="actions"><a class="button primary" href="#install">Get started</a><a class="button secondary" href="#desktop">See workspace</a></div>
+          <div>
+            <p class="subline">Open persistent terminals, session chats, and shared documents in one window. Connect locally, across your cluster, or over SSH.</p>
+            <div class="actions"><a class="button primary" href="#install">Get started</a><a class="button secondary" href="#desktop">See workspace</a></div>
+          </div>
         </div>
-        <figure class="product-figure">
-          <a href="assets/desktop-drive.png"><img src="assets/desktop-drive.png" width="2520" height="1480" alt="Remuda desktop with the Drive tree, a release-check terminal, and a Markdown checklist in adjacent panes."></a>
-          <figcaption>Remuda desktop on macOS, development build with example data.</figcaption>
+        <figure class="product-figure workspace-shot">
+          <a href="assets/browser-drive.png"><img src="assets/browser-drive.png" width="2760" height="1440" fetchpriority="high" alt="Remuda Browser with the session tree, the Atlas release-check terminal, and the Markdown playbook open side by side."></a>
+          <figcaption>The Atlas release terminal and playbook in the macOS development build. Click to view at full size.</figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section class="band" id="desktop" aria-labelledby="desktop-title">
+      <div class="wrap band-inner">
+        <div class="workspace-intro">
+          <h2 id="desktop-title">Sessions, chat, and Drive</h2>
+          <p class="lede">Return to a running session, read its conversation, or open a Drive document beside it.</p>
+        </div>
+        <div class="workspace-grid">
+          <figure class="product-figure workspace-shot">
+            <a href="assets/browser-terminal.png"><img src="assets/browser-terminal.png" width="2240" height="1300" alt="Remuda session tree listing local and peer sessions with the Atlas release-check terminal selected." loading="lazy"></a>
+            <figcaption><strong>Sessions and terminal</strong> Pick an agent session from your device or a cluster peer.</figcaption>
+          </figure>
+          <figure class="product-figure workspace-shot">
+            <a href="assets/browser-chat.png"><img src="assets/browser-chat.png" width="2240" height="1300" alt="Remuda Browser in chat mode showing the Atlas release handoff, a Drive link, and the message composer." loading="lazy"></a>
+            <figcaption><strong>Session chat</strong> Follow the release handoff and open its playbook from the conversation.</figcaption>
+          </figure>
+        </div>
+        <p class="workspace-guide"><a href="assets/browser-drive-tree.png">View the Drive tree and document reader</a> · <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide</a></p>
       </div>
       <div class="wrap flow-strip" aria-label="Agent process, PTY, and Remuda session flow">
         <div class="flow-node">Agent process<small>interactive CLI</small></div>
@@ -236,20 +303,6 @@
         <div class="flow-node">PTY<small>terminal boundary</small></div>
         <div class="flow-arrow">terminal events<span>session I/O</span></div>
         <div class="flow-node">Remuda<small>persistent terminal session</small></div>
-      </div>
-    </section>
-
-    <section class="band" id="desktop" aria-labelledby="desktop-title">
-      <div class="wrap band-inner hero-grid">
-        <div>
-          <h2 id="desktop-title">Sessions and Drive</h2>
-          <p>Open Remuda to work with local sessions and admitted cluster peers. Use Open Browser or <code>remuda browser --gui HOST</code> to connect over SSH.</p>
-          <p>Pick a session to use its terminal, or open a Drive document in a tab. Wide windows show the terminal beside the document. Use the pane headers to maximize or restore either pane.</p>
-          <p>The reader supports Markdown, HTML, PNG, JPEG, GIF first frames, and WebP. <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide.</a></p>
-        </div>
-        <figure class="product-figure">
-          <a href="assets/desktop-sessions.png"><img src="assets/desktop-sessions.png" width="2520" height="1480" alt="Remuda desktop with two example sessions in the session tree and the selected release-check terminal." loading="lazy"></a>
-        </figure>
       </div>
     </section>
 

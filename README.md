@@ -6,23 +6,29 @@ handoffs, or use Remuda on its own.
 
 ## Desktop workspace
 
+[![Remuda Browser on macOS with the session tree, the Atlas release-check terminal, and the release playbook side by side](docs/assets/browser-drive.png)](docs/assets/browser-drive.png)
+
 Install the [desktop nightly](#install-the-browser-nightly) on Apple silicon
-macOS or x64 Windows. Choose **Open Remuda** from the menu bar or tray, or run
-`remuda gui` to see local sessions and admitted cluster peers. For a remote
-daemon, choose **Open Browser…** or run `remuda browser --gui HOST` with your SSH
-host or alias. The remote workspace can run without a local Remuda daemon.
+macOS or x64 Windows. Open Remuda from the menu bar or tray, or run
+`remuda gui` to work with local sessions and admitted cluster peers. Run
+`remuda browser --gui HOST` to open a remote workspace over SSH.
 
-Use **Sessions** to select and interact with a running terminal. Use **Drive**
-to open project documents in tabs. A wide window opens the document beside the terminal. Use each pane header
-to maximize its pane or restore the split.
-See the [desktop and Document Browser guide](remuda-browser/gpui/README.md) for supported
-formats, connection requirements, and document delivery.
+**Sessions and terminal.** Pick a running session from the tree and keep
+working in its terminal.
 
-![Remuda desktop Sessions tab with a session tree and release-check terminal](docs/assets/desktop-sessions.png)
+[![Remuda Browser session tree with local and peer sessions and the selected Atlas release terminal](docs/assets/browser-terminal.png)](docs/assets/browser-terminal.png)
 
-![Remuda desktop Drive tab with an example folder, terminal, and Markdown document side by side](docs/assets/desktop-drive.png)
+**Session chat.** Switch to the conversation view for messages and handoffs
+associated with the selected session.
 
-The images show a macOS development build and use example data. See the
+[![Remuda Browser in chat mode with the Atlas release handoff and a link to the playbook](docs/assets/browser-chat.png)](docs/assets/browser-chat.png)
+
+**Drive and documents.** Open Markdown, HTML, or images from Drive. A wide
+window can keep a document and terminal visible together. [View the Drive tree](docs/assets/browser-drive-tree.png)
+or see the
+[desktop and Document Browser guide](remuda-browser/gpui/README.md).
+
+The screenshots show a macOS development build with example data. See the
 [capture details](remuda-browser/gpui/README.md#desktop-capture-and-verification).
 
 ## Terminal and CLI

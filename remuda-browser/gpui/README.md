@@ -187,25 +187,23 @@ sessions while retaining the separate publisher route.
 
 ## Desktop capture and verification
 
-The README and website images use the real Apple silicon macOS workspace
-from development revision [`f6187071`](https://github.com/warmblood-kr/remuda/commit/f61870715aae1a6cdc3500b0ddb69cf5cdc509be).
-The December 1 nightly (`0817a5e`) includes the workspace and document panes.
-The theme selector shown in the images arrived later on the development
-branch.
+The README and website screenshots use the Apple silicon macOS workspace
+from development revision [`88476cc9`](https://github.com/warmblood-kr/remuda/commit/88476cc9a4a86ee54d410c393b66052c5d44c201).
+The same fictional Atlas release appears in the session tree, terminal,
+conversation, and Drive. The capture build supplied example state to the
+existing GPUI views and rendered the app at 2× scale. The document images
+use the workspace’s built-in Markdown reader.
 
-A scratch build enabled GPUI's macOS image capture and selected two example
-views. Its renderer captured the application content at 1260 × 740 points.
-The GUI used a matching daemon in a private runtime directory, two synthetic
-shell sessions, and a Markdown checklist uploaded to a disposable Drive.
-An open from the writing session generated a request ID and returned
-`displayed`. Retrying from the same session with that ID returned the same
+An earlier live document check used a matching daemon in a private runtime
+directory, two synthetic shell sessions, and a Markdown checklist in a
+disposable Drive. An open from the writing session returned `displayed`.
+A retry from the same session with the same request ID returned the same
 receipt. The capture GUI and its daemon were stopped after the run.
 
 A separate two-node loopback test rendered a peer's VFS document in the
 cluster TUI and returned `displayed`. The daemon-level fan-out test confirmed
 receipts from two subscribers, including one that subscribed after publication.
-The desktop captures and live GUI check cover Apple silicon macOS. The
-nightly also packages an x64 Windows GUI.
+The nightly also packages an x64 Windows GUI.
 
 ## Menu bar and system tray
 
