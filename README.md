@@ -6,7 +6,7 @@ handoffs, or use Remuda on its own.
 
 ## Desktop workspace
 
-[![Remuda Browser on macOS with the session tree, the Atlas release-check terminal, and the release playbook side by side](docs/assets/browser-drive.png)](docs/assets/browser-drive.png)
+[![Remuda Browser on macOS with the session tree, the Atlas release-check terminal, and an HTML release preview with a dashboard mockup side by side](docs/assets/browser-html-workspace.png)](docs/assets/browser-html-workspace.png)
 
 Install the [desktop nightly](#install-the-browser-nightly) on Apple silicon
 macOS or x64 Windows. Open Remuda from the menu bar or tray, or run
@@ -16,17 +16,17 @@ macOS or x64 Windows. Open Remuda from the menu bar or tray, or run
 **Sessions and terminal.** Pick a running session from the tree and keep
 working in its terminal.
 
-[![Remuda Browser session tree with local and peer sessions and the selected Atlas release terminal](docs/assets/browser-terminal.png)](docs/assets/browser-terminal.png)
+[![Remuda Browser session tree with local and peer sessions and the selected Atlas release terminal](docs/assets/browser-release-terminal.png)](docs/assets/browser-release-terminal.png)
 
 **Session chat.** Switch to the conversation view for messages and handoffs
 associated with the selected session.
 
-[![Remuda Browser in chat mode with the Atlas release handoff and a link to the playbook](docs/assets/browser-chat.png)](docs/assets/browser-chat.png)
+[![Remuda Browser in chat mode with the Atlas release handoff and a link to the HTML release preview](docs/assets/browser-release-chat.png)](docs/assets/browser-release-chat.png)
 
 **Drive and documents.** Open Markdown, HTML, or images from Drive. A wide
-window can keep a document and terminal visible together. [View the Drive tree](docs/assets/browser-drive-tree.png)
-or see the
-[desktop and Document Browser guide](remuda-browser/gpui/README.md).
+window can keep a document and terminal visible together. [View the Drive tree](docs/assets/browser-html-drive.png),
+[open the example HTML document](https://warmblood-kr.github.io/remuda/demos/atlas-release-preview.html),
+or read the [desktop and Document Browser guide](remuda-browser/gpui/README.md).
 
 The screenshots show a macOS development build with example data. See the
 [capture details](remuda-browser/gpui/README.md#desktop-capture-and-verification).

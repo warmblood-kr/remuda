@@ -191,8 +191,9 @@ The README and website screenshots use the Apple silicon macOS workspace
 from development revision [`88476cc9`](https://github.com/warmblood-kr/remuda/commit/88476cc9a4a86ee54d410c393b66052c5d44c201).
 The same fictional Atlas release appears in the session tree, terminal,
 conversation, and Drive. The capture build supplied example state to the
-existing GPUI views and rendered the app at 2× scale. The document images
-use the workspace’s built-in Markdown reader.
+existing views and captured both the GPUI workspace and its embedded WebKit
+preview at 2× scale. The [example release document](https://warmblood-kr.github.io/remuda/demos/atlas-release-preview.html)
+is a self-contained HTML page with a dashboard mockup.
 
 An earlier live document check used a matching daemon in a private runtime
 directory, two synthetic shell sessions, and a Markdown checklist in a

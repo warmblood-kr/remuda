@@ -1,11 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" prefix="og: https://ogp.me/ns#">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111315">
   <title>Remuda · Desktop workspace for coding agents</title>
   <meta name="description" content="Work with persistent coding-agent terminals, session chat, and shared documents in the Remuda desktop workspace.">
+  <link rel="canonical" href="https://warmblood-kr.github.io/remuda/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Remuda">
+  <meta property="og:title" content="Remuda · A workspace for coding agents">
+  <meta property="og:description" content="Persistent terminals, session chat, and shared documents.">
+  <meta property="og:url" content="https://warmblood-kr.github.io/remuda/">
+  <meta property="og:image" content="https://warmblood-kr.github.io/remuda/assets/remuda-social-preview.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Remuda Browser with a release terminal and the Atlas HTML dashboard preview side by side.">
+  <meta name="twitter:card" content="summary_large_image">
   <style>
     :root {
       color-scheme: dark;
@@ -273,8 +285,8 @@
           </div>
         </div>
         <figure class="product-figure workspace-shot">
-          <a href="assets/browser-drive.png"><img src="assets/browser-drive.png" width="2760" height="1440" fetchpriority="high" alt="Remuda Browser with the session tree, the Atlas release-check terminal, and the Markdown playbook open side by side."></a>
-          <figcaption>The Atlas release terminal and playbook in the macOS development build. Click to view at full size.</figcaption>
+          <a href="assets/browser-html-workspace.png"><img src="assets/browser-html-workspace.png" width="2760" height="1440" fetchpriority="high" alt="Remuda Browser with the session tree, the Atlas release-check terminal, and an HTML release preview with a dashboard mockup open side by side."></a>
+          <figcaption>A release terminal beside an HTML dashboard mockup in the macOS development build. Click to view at full size.</figcaption>
         </figure>
       </div>
     </section>
@@ -287,15 +299,15 @@
         </div>
         <div class="workspace-grid">
           <figure class="product-figure workspace-shot">
-            <a href="assets/browser-terminal.png"><img src="assets/browser-terminal.png" width="2240" height="1300" alt="Remuda session tree listing local and peer sessions with the Atlas release-check terminal selected." loading="lazy"></a>
+            <a href="assets/browser-release-terminal.png"><img src="assets/browser-release-terminal.png" width="2240" height="1300" alt="Remuda session tree listing local and peer sessions with the Atlas release-check terminal selected." loading="lazy"></a>
             <figcaption><strong>Sessions and terminal</strong> Pick an agent session from your device or a cluster peer.</figcaption>
           </figure>
           <figure class="product-figure workspace-shot">
-            <a href="assets/browser-chat.png"><img src="assets/browser-chat.png" width="2240" height="1300" alt="Remuda Browser in chat mode showing the Atlas release handoff, a Drive link, and the message composer." loading="lazy"></a>
-            <figcaption><strong>Session chat</strong> Follow the release handoff and open its playbook from the conversation.</figcaption>
+            <a href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" alt="Remuda Browser in chat mode showing the Atlas release handoff, a Drive link, and the message composer." loading="lazy"></a>
+            <figcaption><strong>Session chat</strong> Follow the release handoff and open the HTML release preview from the conversation.</figcaption>
           </figure>
         </div>
-        <p class="workspace-guide"><a href="assets/browser-drive-tree.png">View the Drive tree and document reader</a> · <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide</a></p>
+        <p class="workspace-guide"><a href="assets/browser-html-drive.png">View the Drive tree and HTML preview</a> · <a href="demos/atlas-release-preview.html">Open the example HTML document</a> · <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide</a></p>
       </div>
       <div class="wrap flow-strip" aria-label="Agent process, PTY, and Remuda session flow">
         <div class="flow-node">Agent process<small>interactive CLI</small></div>

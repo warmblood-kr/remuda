@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atlas release preview</title>
+<style>
+  :root { color-scheme:dark; font:15px/1.48 system-ui,sans-serif; background:#151b18; color:#e9eee7; }
+  * { box-sizing:border-box; }
+  body { margin:0; }
+  main { max-width:740px; margin:auto; padding:27px clamp(15px,5vw,34px); }
+  p, h1, h2, figure { margin:0; }
+  .meta { color:#bedda9; font:650 11px/1.4 ui-monospace,monospace; letter-spacing:.12em; text-transform:uppercase; }
+  h1 { font-size:clamp(30px,7vw,48px); line-height:1.02; letter-spacing:-.055em; margin:11px 0 12px; }
+  .intro { color:#bdc8bd; margin-bottom:21px; }
+  figure { border:1px solid #425345; padding:13px; border-radius:13px; background:linear-gradient(145deg,#31452e,#212e26 58%,#28372d); }
+  .mock { border:1px solid #526253; border-radius:8px; overflow:hidden; background:#1b241e; box-shadow:0 7px 22px #0c120d80; }
+  .mock-head { padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:10px; background:#26322a; color:#dee9df; font-size:11px; font-weight:650; }
+  .mock-head span { color:#bdeca7; }
+  .mock-body { display:grid; grid-template-columns:1fr 3fr; gap:0; min-height:145px; }
+  .mock-nav { padding:12px 9px; border-right:1px solid #39473d; color:#b6c1b7; font-size:10px; }
+  .mock-nav b { color:#d7f6ca; display:block; margin:0 0 8px; }
+  .mock-main { padding:12px; min-width:0; }
+  .mock-main strong { font-size:12px; display:block; }
+  .chart { height:57px; display:flex; align-items:end; gap:4px; margin:6px 0 5px; padding-bottom:4px; border-bottom:1px solid #4d5d50; }
+  .chart span { height:var(--bar); flex:1; border-radius:2px 2px 0 0; background:#789b72; }
+  .chart span:nth-last-child(-n+4) { background:#bce9a8; }
+  .mock-note { font:10px/1.3 ui-monospace,monospace; color:#ceebc5; }
+  figcaption { color:#d0dbcb; margin-top:10px; font-size:12px; }
+  h2 { font-size:17px; letter-spacing:-.02em; margin:19px 0 8px; }
+  dl { margin:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  dl div { padding:10px; border:1px solid #3d4b40; border-radius:7px; background:#202921; }
+  dt { color:#c6efb8; font-weight:680; font-size:12px; }
+  dd { margin:3px 0 0; color:#c0ccc0; font-size:11px; }
+  @media (max-width:360px) { dl { grid-template-columns:1fr; } .mock-body { grid-template-columns:1fr 2fr; } }
+</style>
+</head>
+<body>
+<main>
+  <p class="meta">Atlas / Release engineering</p>
+  <h1>Release preview</h1>
+  <p class="intro">Review the Atlas v1.4 dashboard mockup and canary plan before rollout.</p>
+  <figure>
+    <div class="mock" role="img" aria-label="Atlas dashboard mockup with a rising deployment pulse chart and 5 percent canary traffic">
+      <div class="mock-head">Atlas <span>Staging</span></div>
+      <div class="mock-body">
+        <div class="mock-nav"><b>Overview</b>Deploys<br>Metrics</div>
+        <div class="mock-main"><strong>Deployment pulse</strong><div class="chart" aria-hidden="true">
+          <span style="--bar:22%"></span><span style="--bar:32%"></span><span style="--bar:27%"></span>
+          <span style="--bar:44%"></span><span style="--bar:39%"></span><span style="--bar:55%"></span>
+          <span style="--bar:50%"></span><span style="--bar:72%"></span><span style="--bar:68%"></span>
+          <span style="--bar:83%"></span><span style="--bar:78%"></span><span style="--bar:97%"></span>
+        </div><div class="mock-note">5% canary traffic</div></div>
+      </div>
+    </div>
+    <figcaption>Dashboard mockup · Atlas v1.4</figcaption>
+  </figure>
+  <h2>Rollout gates</h2>
+  <dl><div><dt>Canary</dt><dd>5% of traffic</dd></div><div><dt>Observe</dt><dd>15 minutes</dd></div><div><dt>Rollback</dt><dd>Above 0.5% errors</dd></div></dl>
+</main>
+</body>
+</html>
