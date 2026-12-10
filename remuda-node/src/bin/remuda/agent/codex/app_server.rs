@@ -670,7 +670,7 @@ fn preflight(
     stream: &mut std::os::unix::net::UnixStream,
     thread: &str,
 ) -> Result<u64, &'static str> {
-    preflight_minimum(stream, thread, MIN_CODEX_VERSION)
+    preflight_minimum(stream, thread, MIN_CODEX_VERSION).map(|(request_id, _)| request_id)
 }
 
 #[cfg(unix)]
@@ -678,7 +678,7 @@ fn preflight_minimum(
     stream: &mut std::os::unix::net::UnixStream,
     thread: &str,
     minimum: [u64; 3],
-) -> Result<u64, &'static str> {
+) -> Result<(u64, bool), &'static str> {
     let initialize = json!({
         "id": 1,
         "method": "initialize",
@@ -713,6 +713,10 @@ fn preflight_minimum(
         return Err("thread_mismatch");
     }
 
+    let idle = reply
+        .pointer("/result/thread/status/type")
+        .and_then(Value::as_str)
+        == Some("idle");
     let mut cursor: Option<String> = None;
     let mut next_id = 3_u64;
     for _ in 0..MAX_PAGES {
@@ -733,7 +737,7 @@ fn preflight_minimum(
         // Stop as soon as the exact thread is found; later pages cannot make
         // it more true.
         if loaded_matches(&reply, thread) {
-            return Ok(next_id);
+            return Ok((next_id, idle));
         }
         match loaded_next_cursor(&reply) {
             Some(next) => cursor = Some(next.to_string()),
@@ -1854,8 +1858,7 @@ mod tests {
                         "id": thread, "sessionId": thread, "ephemeral": false,
                         "forkedFromId": null, "parentThreadId": null,
                         "threadSource": "user", "canAcceptDirectInput": true,
-                        "status": {"type": if behavior == Behavior::InlineBusy
-                            && methods.iter().filter(|name| name.as_str() == "thread/read").count() == 2 {
+                        "status": {"type": if behavior == Behavior::InlineBusy {
                                 "active"
                             } else { "idle" }}
                     }}
@@ -1899,16 +1902,9 @@ mod tests {
                 _ => json!({"id": id, "error": {"code": -32601, "message": "unknown"}}),
             };
             ws_write(&mut stream, &reply);
-            let inline_refused = behavior == Behavior::InlineBusy
-                && method == "thread/read"
-                && methods
-                    .iter()
-                    .filter(|name| name.as_str() == "thread/read")
-                    .count()
-                    == 2;
-            if (method == "thread/queue/add" && !behavior.inline())
+            if (method == "thread/queue/add"
+                && (!behavior.inline() || behavior == Behavior::InlineBusy))
                 || (method == "thread/items/list" && reply.get("error").is_none())
-                || inline_refused
             {
                 break;
             }
@@ -1947,7 +1943,7 @@ mod tests {
         let mut request = sample_request();
         if behavior.inline() {
             request.text =
-                "설계 문서 만들어줘\n\nmessage from user at 2026-12-04T15:21:00Z · reply to 01ABC"
+                "격리한 릴리스를 점검하세요\n\nmessage from Butler schedule at 2026-12-04T15:21:00Z · reply to 01ABC"
                     .into();
         }
         let server = std::thread::spawn({
@@ -2012,12 +2008,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn inline_transport_checks_busy_before_adding() {
+    fn inline_transport_enqueues_while_the_thread_is_busy() {
         let (outcome, methods, dir) =
             transport_fixture_with("inline-busy", Behavior::InlineBusy, deliver_inline);
-        assert_eq!(outcome, InlineOutcome::NotWritten("busy"));
-        assert_eq!(adds(&methods), 0);
-        assert_eq!(methods.last().map(String::as_str), Some("thread/read"));
+        assert_eq!(outcome, InlineOutcome::Queued);
+        assert_eq!(adds(&methods), 1);
+        assert_eq!(methods.last().map(String::as_str), Some("thread/queue/add"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
