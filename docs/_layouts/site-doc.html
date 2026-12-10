@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111315">
+  <title>{{ page.title | escape }} · Remuda</title>
+  <meta name="description" content="{{ page.description | escape }}">
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+  {% include site-nav.html %}
+  <main class="wrap">
+    <article class="doc-content">
+      {{ content }}
+    </article>
+  </main>
+  {% include site-footer.html %}
+</body>
+</html>
