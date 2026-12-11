@@ -5770,25 +5770,29 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
                 .any(|row| row["message_id"] == parent)
         },
     );
-    let reply_events = |after_seq| {
+    let reply_events = |after_seq, watched| {
         unpack(inbox.request_at(
             &issuer.fingerprint(),
-            InboxOp::ReplyEvents { after_seq },
+            InboxOp::ReplyEvents { after_seq, watched },
             None,
         ))
     };
-    let alerts = reply_events(None);
+    let alerts = reply_events(None, vec![]);
     assert_eq!(alerts["events"].as_array().unwrap().len(), 1, "{alerts}");
     assert_eq!(alerts["events"][0]["message_id"], parent);
     assert_eq!(alerts["events"][0]["thread_id"], sent);
     assert!(alerts["events"][0].get("body").is_none());
     assert_eq!(
-        reply_events(alerts["after_seq"].as_u64())["events"],
+        reply_events(alerts["after_seq"].as_u64(), vec![parent.into()])["events"],
         serde_json::json!([])
     );
     let incoming = unpack(inbox.request(InboxOp::Open {
         message_id: parent.into(),
     }));
+    assert_eq!(
+        reply_events(alerts["after_seq"].as_u64(), vec![parent.into()])["resolved"],
+        serde_json::json!([parent])
+    );
     assert_eq!(incoming["thread_id"], sent);
     assert_eq!(incoming["in_reply_to"], sent);
     let follow_up = unpack(inbox.request(InboxOp::Reply {
@@ -6206,6 +6210,31 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert_paired_node_sample(&connection, Some(&fingerprint));
         connection
     });
+    let attention_before = read_only_status.as_ref().map(|connection| {
+        session_node.start_named_session(
+            "standby-attention",
+            &format!(
+                "'{}' -s '{}' -e \"assert(remuda._workspace_attention('permission'))\" && sleep 25",
+                session_node.binary.display(),
+                session_node.name,
+            ),
+        );
+        wait_for(
+            "attention before gateway outage",
+            Duration::from_secs(4),
+            || {
+                matches!(connection.workspace_events(Some(&fingerprint), None),
+                Ok(Response::WorkspaceEvents(page)) if page.active.len() == 1)
+            },
+        );
+        let Response::WorkspaceEvents(page) = connection
+            .workspace_events(Some(&fingerprint), None)
+            .unwrap()
+        else {
+            panic!("expected attention from the primary gateway")
+        };
+        page
+    });
     let recovered_lease = join::operator_standby_status(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey,
@@ -6537,6 +6566,16 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     }
     if let Some(connection) = &read_only_status {
         assert_paired_node_sample(connection, Some(&target.node));
+        let before = attention_before.as_ref().unwrap();
+        let Response::WorkspaceEvents(after) = connection
+            .workspace_events(Some(&target.node), before.cursor.as_deref())
+            .unwrap()
+        else {
+            panic!("expected attention from the standby gateway")
+        };
+        assert!(after.continuous);
+        assert_eq!(after.active, before.active);
+        assert!(after.recent.is_empty());
         assert!(
             connection.node_status(None).is_err(),
             "standby's own sample must not substitute for the unavailable issuer"
@@ -6738,7 +6777,7 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
         membership::join,
         operator::pairing::{PairedConnection, PairedProfile},
     };
-    use remuda_core::workspace::events::{AttentionReason, Kind};
+    use remuda_core::workspace::events::{AttentionReason, Kind, Page};
 
     let gateway = Node::start("attention-gateway");
     let source = Node::start("attention-source");
@@ -6764,10 +6803,11 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
     let first = connect(browser_key);
     let second = connect(other_key);
     let origin = source.fingerprint();
-    assert_eq!(
-        first.workspace_events(Some(&origin), None).unwrap(),
-        Response::WorkspaceEvents(vec![])
-    );
+    let Response::WorkspaceEvents(initial) = first.workspace_events(Some(&origin), None).unwrap()
+    else {
+        panic!("expected workspace events");
+    };
+    assert!(initial.active.is_empty() && initial.cursor.is_some());
     assert!(matches!(
         connect(join::generate_client_key().unwrap()).workspace_events(Some(&origin), None),
         Err(_) | Ok(Response::Error(_))
@@ -6794,26 +6834,66 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
     wait_for(
         "session attention",
         Duration::from_secs(4),
-        || matches!(local(), Response::WorkspaceEvents(events) if events.len() == 1),
+        || matches!(local(), Response::WorkspaceEvents(page) if page.active.len() == 1),
     );
-    let Response::WorkspaceEvents(events) = local() else {
+    let Response::WorkspaceEvents(page) = local() else {
         unreachable!()
     };
     assert!(
-        matches!(&events[0].kind, Kind::SessionAttention { session, instance_id, reason: AttentionReason::Question }
+        matches!(&page.active[0].kind, Kind::SessionAttention { session, instance_id, reason: AttentionReason::Question }
         if session == "attention-proof" && !instance_id.is_empty())
+    );
+    assert_eq!(
+        first
+            .workspace_events(Some(&origin), initial.cursor.as_deref())
+            .unwrap(),
+        Response::WorkspaceEvents(Page {
+            continuous: true,
+            ..page.clone()
+        })
     );
     for browser in [&first, &second] {
         assert_eq!(
             browser.workspace_events(Some(&origin), None).unwrap(),
-            Response::WorkspaceEvents(events.clone())
+            Response::WorkspaceEvents(page.clone())
         );
         assert_eq!(
             browser
-                .workspace_events(Some(&origin), Some(&events[0].id))
+                .workspace_events(Some(&origin), page.cursor.as_deref())
                 .unwrap(),
-            Response::WorkspaceEvents(vec![])
+            Response::WorkspaceEvents(Page {
+                recent: vec![],
+                continuous: true,
+                ..page.clone()
+            })
         );
+    }
+    let Kind::SessionAttention {
+        session,
+        instance_id,
+        ..
+    } = &page.active[0].kind
+    else {
+        unreachable!()
+    };
+    let closed = remuda::connection::local::request(
+        &socket,
+        &Request::Close {
+            name: session.clone(),
+            instance_id: Some(instance_id.clone()),
+            confirm: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(closed, Response::Ok);
+    for browser in [&first, &second] {
+        let Response::WorkspaceEvents(cleared) = browser
+            .workspace_events(Some(&origin), page.cursor.as_deref())
+            .unwrap()
+        else {
+            panic!("expected active state after session closed");
+        };
+        assert!(cleared.continuous && cleared.active.is_empty() && cleared.recent.is_empty());
     }
 }
 

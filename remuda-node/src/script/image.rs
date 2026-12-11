@@ -734,7 +734,7 @@ impl Image {
     /// Give the output monitor its bounded wait before queueing the Lua exit hook.
     pub(crate) fn publish_session_exit(&self, exit: SessionExit) {
         self.workspace_events
-            .clear_attention(&exit.id, &exit.instance_id);
+            .clear_attention(&exit.name, &exit.instance_id);
         self.wait_session_output_monitor(&exit.id);
         let reason = match exit.reason {
             ExitReason::Closed => "closed",

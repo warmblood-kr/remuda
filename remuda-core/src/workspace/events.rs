@@ -9,6 +9,16 @@ pub struct Event {
     pub kind: Kind,
 }
 
+/// A successful poll carries authoritative active waits even when the cursor
+/// is absent or older than the replay buffer.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub active: Vec<Event>,
+    pub recent: Vec<Event>,
+    pub cursor: Option<String>,
+    pub continuous: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     ChatReply {

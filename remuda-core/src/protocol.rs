@@ -720,7 +720,7 @@ pub enum BrowserDocumentOutcome {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Response {
-    WorkspaceEvents(Vec<crate::workspace::events::Event>),
+    WorkspaceEvents(crate::workspace::events::Page),
     BrowserDocumentPublished {
         origin: BrowserDocumentOrigin,
         outcome: BrowserDocumentOutcome,

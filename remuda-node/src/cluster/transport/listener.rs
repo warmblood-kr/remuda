@@ -1522,14 +1522,6 @@ fn dispatch_payload(
                     .map_err(io::Error::other),
             }
         }
-        request @ Request::WorkspaceEvents { .. } => {
-            crate::connection::gateway::forward_request_with_timeout(
-                daemon_path,
-                &request,
-                Duration::from_millis(725),
-            )
-            .map_err(io::Error::other)
-        }
         Request::WorkspaceDocument(operation) => {
             forward_peer_delivery(PeerDelivery::Document(operation), peer_static, daemon_path)
         }
@@ -1549,7 +1541,10 @@ fn dispatch_payload(
             crate::connection::gateway::forward_frame_with_timeout(
                 daemon_path,
                 payload,
-                LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
+                match request {
+                    Request::WorkspaceEvents { .. } => Duration::from_millis(725),
+                    _ => LOCAL_DAEMON_REQUEST_TIMEOUT.min(MAX_HELD_REQUEST),
+                },
             )
             .map_err(|reason| io::Error::other(format!("local request failed: {reason}")))
         }

@@ -1282,6 +1282,15 @@ fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+fn send_binding(lua: &Lua, table: &Table, path: std::path::PathBuf) -> mlua::Result<()> {
+    table.set(
+        "send",
+        lua.create_function(move |lua, (name, text): (String, String)| {
+            value(lua, ask(&path, Request::SendLine { name, text })?)
+        })?,
+    )
+}
+
 pub(crate) fn bindings(
     lua: &Lua,
     socket: &Path,
@@ -1321,13 +1330,7 @@ pub(crate) fn bindings(
 
     new_binding(lua, &table, at())?;
 
-    let path = at();
-    table.set(
-        "send",
-        lua.create_function(move |lua, (name, text): (String, String)| {
-            value(lua, ask(&path, Request::SendLine { name, text })?)
-        })?,
-    )?;
+    send_binding(lua, &table, at())?;
 
     clear_input_binding(lua, &table, at())?;
 

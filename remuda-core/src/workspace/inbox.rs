@@ -64,6 +64,8 @@ pub enum InboxOp {
     ReplyEvents {
         #[serde(skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        watched: Vec<String>,
     },
     Reply {
         session: String,
