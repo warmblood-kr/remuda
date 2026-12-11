@@ -3,24 +3,24 @@
   "stable": {},
   "nightly": {
     "aarch64-apple-darwin": {
-      "version": "0.1.0-nightly.20261209160734.6a42e5f",
-      "build": "0.1.0-nightly.20261209160734.6a42e5f+gha.8.1.6a42e5fdcbbfcc9a93a9a4513c102a7fd2957192",
-      "sha256": "5286f819ce9fac886545b80896f68dbec934cecbe1a32aee1e2b13201cbfed5f"
+      "version": "0.1.0-nightly.20261211083134.f1a8625",
+      "build": "0.1.0-nightly.20261211083134.f1a8625+gha.9.1.f1a8625f25f8427a1b37ece3051da469f0d88228",
+      "sha256": "521daceb98e0be1a0cae307f7b8417be832d45e1ec6fa2e87e0c7505ba32f38b"
     },
     "x86_64-pc-windows-msvc": {
-      "version": "0.1.0-nightly.20261209160734.6a42e5f",
-      "build": "0.1.0-nightly.20261209160734.6a42e5f+gha.8.1.6a42e5fdcbbfcc9a93a9a4513c102a7fd2957192",
-      "sha256": "8cd227dae79ff028340d8f5b4724f4130b91b1ccd5b19752ed02643ddc6f5583"
+      "version": "0.1.0-nightly.20261211083134.f1a8625",
+      "build": "0.1.0-nightly.20261211083134.f1a8625+gha.9.1.f1a8625f25f8427a1b37ece3051da469f0d88228",
+      "sha256": "5c2996dd8cceab80b90c9c8c5564211f113e99dd19596c56e06e5a5e950b145c"
     },
     "x86_64-unknown-linux-gnu": {
-      "version": "0.1.0-nightly.20261209160734.6a42e5f",
-      "build": "0.1.0-nightly.20261209160734.6a42e5f+gha.8.1.6a42e5fdcbbfcc9a93a9a4513c102a7fd2957192",
-      "sha256": "0056aeabaa3d2f2e5bc323e78c913a519e0123c6655df6a071319e9ac79a00c9"
+      "version": "0.1.0-nightly.20261211083134.f1a8625",
+      "build": "0.1.0-nightly.20261211083134.f1a8625+gha.9.1.f1a8625f25f8427a1b37ece3051da469f0d88228",
+      "sha256": "3ab373e13cd2a0f054eaf66a6944d9db0ec3863440a958543483dd81c3a34d28"
     },
     "aarch64-linux-android": {
-      "version": "0.1.0-nightly.20261209160734.6a42e5f",
-      "build": "0.1.0-nightly.20261209160734.6a42e5f+gha.8.1.6a42e5fdcbbfcc9a93a9a4513c102a7fd2957192",
-      "sha256": "38781ad3f94220b3d3bb8293e8821d705764f697995bc226d45367cdf35689fe"
+      "version": "0.1.0-nightly.20261211083134.f1a8625",
+      "build": "0.1.0-nightly.20261211083134.f1a8625+gha.9.1.f1a8625f25f8427a1b37ece3051da469f0d88228",
+      "sha256": "56bdd434ae1d359003944793dc313e266d42a9db087670625dd51f51fb75d2fb"
     }
   }
 }
