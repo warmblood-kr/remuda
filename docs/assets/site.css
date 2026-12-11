@@ -194,10 +194,6 @@ h2 { font-size: clamp(34px, 4vw, 54px); line-height: 1.05; letter-spacing: -.055
   .cluster-branches { gap: 18px; }
 }
 
-@media (max-width: 680px) {
-  .scenes, .doc-routes { grid-template-columns: 1fr; gap: 10px; }
-  .scenes li { grid-template-rows: auto; }
-}
 .doc-content { max-width: 790px; margin: 0 auto; padding-block: clamp(38px, 6vw, 86px); }
 .doc-content h1 { max-width: none; }
 .doc-content h2 { margin-top: 42px; font-size: clamp(24px, 4vw, 34px); }
@@ -234,3 +230,7 @@ h2 { font-size: clamp(34px, 4vw, 54px); line-height: 1.05; letter-spacing: -.055
 }
 .doc-content .doc-routes a:hover { border-color: var(--accent); }
 .doc-routes span { color: var(--muted); font-size: 14px; }
+@media (max-width: 680px) {
+  .scenes, .doc-routes { grid-template-columns: 1fr; gap: 10px; }
+  .scenes li { grid-template-rows: auto; }
+}
