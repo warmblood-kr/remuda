@@ -8,18 +8,18 @@ layout: null
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111315">
   <title>Remuda · Keep your agent sessions running</title>
-  <meta name="description" content="Work with persistent coding-agent terminals, session chat, and shared documents in the Remuda desktop workspace.">
+  <meta name="description" content="Keep coding agents running in named terminal sessions. Return to the same terminal, conversation, and shared documents in Remuda.">
   <link rel="canonical" href="https://warmblood-kr.github.io/remuda/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Remuda">
-  <meta property="og:title" content="Remuda · A workspace for coding agents">
+  <meta property="og:title" content="Remuda · Keep your agent sessions running">
   <meta property="og:description" content="Persistent terminals, session chat, and shared documents.">
   <meta property="og:url" content="https://warmblood-kr.github.io/remuda/">
   <meta property="og:image" content="https://warmblood-kr.github.io/remuda/assets/remuda-social-preview.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Remuda Browser with a release terminal and the Atlas HTML dashboard preview side by side.">
+  <meta property="og:image:alt" content="Remuda Browser with a terminal and an example release dashboard side by side.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -37,8 +37,8 @@ layout: null
           </div>
         </div>
         <figure class="product-figure workspace-shot">
+          <figcaption>Remuda Browser · example workspace</figcaption>
           <a href="assets/browser-html-workspace.png"><img src="assets/browser-html-workspace.png" width="2760" height="1440" fetchpriority="high" alt="Remuda Browser with the session tree, the Atlas release-check terminal, and an HTML release preview with a dashboard mockup open side by side."></a>
-          <figcaption>A release terminal beside an HTML dashboard mockup in the macOS development build. Click to view at full size.</figcaption>
         </figure>
       </div>
     </section>
@@ -74,34 +74,65 @@ layout: null
             <figcaption><strong>Sessions and terminal</strong> Pick an agent session from your device or a cluster peer.</figcaption>
           </figure>
           <figure class="product-figure workspace-shot">
-            <a href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" alt="Remuda Browser in chat mode showing the Atlas release handoff, a Drive link, and the message composer." loading="lazy"></a>
-            <figcaption><strong>Session chat</strong> Follow the release handoff and open the HTML release preview from the conversation.</figcaption>
+            <a href="assets/browser-html-drive.png"><img src="assets/browser-html-drive.png" width="2240" height="1300" alt="Remuda Browser showing the Drive file tree and the open HTML release preview." loading="lazy"></a>
+            <figcaption><strong>Drive and Document Browser</strong> Open a shared document in the same workspace as the session.</figcaption>
           </figure>
         </div>
-        <p class="workspace-guide"><a href="assets/browser-html-drive.png">View the Drive tree and HTML preview</a> · <a href="demos/atlas-release-preview.html">Open the example HTML document</a> · <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide</a></p>
+        <p class="workspace-guide"><a href="#release-example">See a handoff in Chat</a> · <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide</a></p>
       </div>
     </section>
 
     <section class="band" id="how-it-works" aria-labelledby="how-it-works-title">
       <div class="wrap band-inner">
         <h2 id="how-it-works-title">How the pieces work together</h2>
-        <p class="lede">Your Remuda node keeps the terminal session running. Browser and TUI let you return to it. When the work expands, the same files and messages carry it forward.</p>
-        <div class="composition-grid">
-          <article class="composition-card">
-            <h3>Cluster powers Drive</h3>
-            <p>Admitted nodes give Drive places to keep copies and serve shared files at <code>remuda:///</code> addresses.</p>
-          </article>
-          <article class="composition-card">
-            <h3>Drive holds skills and documents</h3>
-            <p>A shared skill is a file on Drive. Agents read it for instructions, and Remuda Browser opens Drive files beside the terminal.</p>
-          </article>
-          <article class="composition-card">
-            <h3>Chat reads the Inbox</h3>
-            <p>Chat shows messages and replies from the Remuda Inbox. Butler can hand off work in those conversations and include a Drive link.</p>
+        <p class="lede">A session stays on its host. Browser and the TUI reconnect to it. When you connect more nodes, Remuda uses the cluster to share files and reach conversations.</p>
+        <div class="workspace-map">
+          <div class="workspace-services">
+            <article class="workspace-layer">
+              <h3>Drive</h3>
+              <p>Cluster nodes keep copies of shared files. Agents and Browser use the same <code>remuda:///</code> address.</p>
+            </article>
+            <div class="workspace-mail">
+              <article class="workspace-layer chat-layer">
+                <h3>Browser Chat</h3>
+                <p>Open an Inbox thread and reply in it.</p>
+              </article>
+              <article class="workspace-layer">
+                <h3>Inbox</h3>
+                <p>Messages stay in the owning node’s Inbox. Authorized peers reach it over the cluster.</p>
+              </article>
+            </div>
+          </div>
+          <article class="workspace-layer cluster-layer">
+            <h3>Cluster</h3>
+            <p>Authenticated links connect the nodes that hold Drive copies and serve their own inboxes.</p>
+            <a class="workspace-link" href="getting-started.html#connect-another-node">Connect another node</a>
           </article>
         </div>
-        <p class="composition-example">In the Atlas release example, an agent reads a release skill, runs the checks, and publishes the HTML preview to Drive. Open it in Browser, then send its link in Chat for the next person to review.</p>
-        <a class="workspace-link" href="getting-started.html#share-files-and-hand-off-work">Try the document and handoff workflow</a>
+
+        <section class="release-example" id="release-example" aria-labelledby="release-example-title">
+          <div class="release-story">
+            <div>
+              <h3 id="release-example-title">Example release handoff</h3>
+              <p>Atlas is a sample project. The team uses a Drive link to carry the release preview from the terminal to the Inbox thread.</p>
+              <ol class="release-steps" role="list">
+                <li><strong>An agent</strong><span>reads</span><span>a shared skill from Drive.</span></li>
+                <li><strong>A reviewer</strong><span>opens</span><a class="workspace-link" href="demos/atlas-release-preview.html">the release preview.</a></li>
+                <li><strong>A teammate</strong><span>replies in</span><span>the Inbox thread via Chat.</span></li>
+              </ol>
+              <a class="workspace-link" href="getting-started.html#share-files-and-hand-off-work">Try the document and handoff workflow</a>
+            </div>
+            <figure class="product-figure">
+              <a href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" alt="Remuda Browser Chat shows the example handoff and a Drive link to the release preview." loading="lazy"></a>
+              <figcaption>The Drive link in the handoff opens the same preview.</figcaption>
+            </figure>
+          </div>
+        </section>
+        <div class="lua-runtime">
+          <h3>Embedded Lua</h3>
+          <p>The daemon runs hooks, MCP tools, and mods in its Lua runtime. Butler is a mod for coordinating sessions and sending handoffs.</p>
+          <a class="workspace-link" href="lua.html">Extend Remuda</a>
+        </div>
       </div>
     </section>
 

@@ -52,6 +52,7 @@ a:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outli
 }
 .hero-copy h1 { margin: 0; max-width: 780px; }
 .hero-copy .subline { margin-bottom: 20px; }
+.hero .workspace-shot figcaption { margin: 0 0 9px; }
 .workspace-shot a {
   display: block;
   padding: clamp(8px, 2.4vw, 34px);
@@ -176,21 +177,78 @@ h2 { font-size: clamp(34px, 4vw, 54px); line-height: 1.05; letter-spacing: -.055
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
 .nav-links [aria-current="page"] { color: var(--accent); }
-.composition-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 26px 0; }
-.composition-card { padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.composition-card h3 { margin: 0 0 8px; font-size: 20px; letter-spacing: -.04em; }
-.composition-card p { color: var(--muted); margin: 0; }
-.composition-example { max-width: 780px; margin: 0 0 12px; }
+.workspace-map { margin-top: 26px; }
+.workspace-services {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+.workspace-mail { display: grid; gap: 8px; }
+.workspace-layer {
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.workspace-layer h3, .lua-runtime h3 { font-size: 20px; letter-spacing: -.035em; margin: 0 0 4px; }
+.workspace-layer p, .lua-runtime p { color: var(--muted); margin: 0; }
+.chat-layer { background: #222c21; border-color: #506347; }
+.cluster-layer {
+  margin-top: 8px;
+  border-color: #647c54;
+  background: #242e22;
+}
+.cluster-layer h3 { color: var(--accent); }
+.cluster-layer a { display: inline-block; margin-top: 8px; }
+.release-example { padding-top: 28px; margin-top: 28px; border-top: 1px solid var(--line); }
+.release-story {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: clamp(20px, 4vw, 48px);
+}
+.release-story h3 { font-size: clamp(23px, 3vw, 32px); line-height: 1.12; letter-spacing: -.04em; margin-bottom: 9px; }
+.release-story p { color: var(--muted); margin-bottom: 12px; }
+.release-steps { list-style: none; margin: 0 0 12px; padding: 0; }
+.release-steps li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1.65fr);
+  gap: 8px;
+  padding-block: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+}
+.release-steps strong { color: var(--ink); }
+.lua-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 20px;
+  margin-top: 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #647c54;
+  border-radius: 7px;
+  background: var(--surface);
+}
+.lua-runtime h3 { margin: 0; }
+.lua-runtime p { flex: 1 1 340px; }
+@media (max-width: 740px) {
+  .workspace-services, .release-story { grid-template-columns: 1fr; }
+}
 .doc-content { max-width: 790px; margin: 0 auto; padding-block: clamp(38px, 6vw, 86px); }
 .doc-content h1 { max-width: none; }
 .doc-content h2 { margin-top: 42px; font-size: clamp(24px, 4vw, 34px); }
 .doc-content h3 { margin: 25px 0 8px; }
 .doc-content p, .doc-content li { color: var(--muted); }
 .doc-content ul { padding-inline-start: 24px; }
+.doc-jumps { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+.doc-jumps + h2 { margin-top: 28px; }
 .doc-content a { color: var(--accent); text-decoration: underline; text-underline-offset: .18em; }
 .doc-content pre { padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow-x: auto; white-space: pre; }
 .doc-content code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
 .doc-content li code, .doc-content p code { overflow-wrap: anywhere; color: var(--ink); }
 .doc-content li + li { margin-top: 6px; }
-@media (max-width: 800px) { .composition-grid { grid-template-columns: 1fr; gap: 12px; } }
 @media (max-width: 600px) { .doc-content pre { white-space: pre-wrap; overflow-wrap: anywhere; } }

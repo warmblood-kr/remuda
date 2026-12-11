@@ -6,14 +6,16 @@ description: Open a Remuda workspace on this machine, connect over SSH, and shar
 
 # Getting started
 
-Keep agent sessions running and return to their terminals when you need them.
-Start here, connect to an existing host, or add Butler when you want help
-coordinating agents.
+Start a persistent agent session on this machine or reconnect to an
+existing host over SSH.
 
-- [Start on this machine](#start-on-this-machine)
-- [Connect to an existing host](#connect-to-an-existing-host)
-- [Share files and hand off work](#share-files-and-hand-off-work)
-- [Install or update components](#install-or-update-components)
+<nav class="doc-jumps" aria-label="On this page">
+  <a href="#start-on-this-machine">Run here</a>
+  <a href="#connect-to-an-existing-host">Connect over SSH</a>
+  <a href="#connect-another-node">Join a cluster</a>
+  <a href="#share-files-and-hand-off-work">Share and hand off</a>
+  <a href="#install-or-update-components">Updates</a>
+</nav>
 
 ## Start on this machine
 
@@ -49,11 +51,19 @@ for connection details, the [client-only setup](reference.html#install-or-upgrad
 for a device that connects to other nodes, or the
 [paired Browser guide](operator-browser.html) for iPad and Android.
 
+## Connect another node
+
+Cluster nodes can keep copies of Drive files and let authorized peers
+reach the Inbox on its owning node. For setup, follow
+[the steps to add another Remuda node](cluster-and-matrix.html#5-add-your-second-and-third-machines).
+See [how peers reach a session owner’s Inbox](operator-browser.html#open-a-session-owners-inbox-from-another-cluster-node)
+for access and version requirements.
+
 ## Share files and hand off work
 
-A cluster gives Drive places to keep copies of published files. If you
-already have a Drive, use the same `remuda:///` address at the terminal,
-in a shared skill, and in Browser. For example, put a release preview in Drive.
+Use the same `remuda:///` address at the terminal, in a shared skill, and
+in Browser. In the [example release](index.html#release-example), the Atlas
+team puts an HTML preview on Drive.
 
 ```sh
 remuda drive put release-preview.html remuda:///atlas/release-preview.html
@@ -64,8 +74,8 @@ conversation so the recipient can open the same document if they have
 access to it. A release skill can live in Drive as a Markdown file that
 agents read for instructions.
 
-Chat shows messages and replies from the Remuda Inbox. Install Butler
-when you want it to delegate work or send handoffs between agent sessions.
+Browser Chat opens threads and sends replies to the Inbox that owns them.
+Install Butler to delegate work or send handoffs between agent sessions.
 
 ```sh
 remuda mod install warmblood-kr/remuda-butler
