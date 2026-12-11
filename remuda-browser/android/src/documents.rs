@@ -42,12 +42,14 @@ impl AndroidDocumentHost for WebViews {
             env.call_method(
                 host,
                 jni_str!("openDocument"),
-                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)V"),
                 &[
                     JValue::Long(id),
                     JValue::Object(&url),
                     JValue::Object(&policy),
                     JValue::Object(&interactions),
+                    JValue::Bool(document.is_diagram()),
+                    JValue::Bool(document.allows_external_assets()),
                 ],
             )?;
             Ok(())
@@ -199,6 +201,22 @@ fn document_command(id: i64, method: &jni::strings::JNIStr) {
 
 fn document(id: i64) -> Option<Arc<AndroidDocument>> {
     DOCUMENTS.lock().ok()?.as_ref()?.get(&id).cloned()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeDiagramResult<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    id: i64,
+    result: JString<'a>,
+) {
+    env.with_env(|_| {
+        if let Some(document) = document(id).filter(|document| document.is_diagram()) {
+            document.submit_diagram(&result.to_string());
+        }
+        Ok::<(), jni::errors::Error>(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
 }
 
 #[unsafe(no_mangle)]

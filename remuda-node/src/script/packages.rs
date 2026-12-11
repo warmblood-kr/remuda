@@ -256,8 +256,7 @@ fn update_inner(name: &str, require_lifecycle: bool) -> Result<InstallReport, St
         return Err(format!("invalid installed mod name {name:?}"));
     }
     let root = mods_dir()?.join(name);
-    let metadata = fs::symlink_metadata(&root)
-        .map_err(|error| format!("cannot inspect installed mod {name}: {error}"))?;
+    let metadata = installed_mod_metadata(name, &root)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!("installed mod {name} is not a real directory"));
     }
@@ -321,6 +320,16 @@ where
     }
 }
 
+fn installed_mod_metadata(name: &str, path: &Path) -> Result<fs::Metadata, String> {
+    fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("mod {name} is not installed. See `remuda mod list`.")
+        } else {
+            format!("cannot inspect installed mod {name}: {error}")
+        }
+    })
+}
+
 /// Remove one explicitly installed mod. The manifest is checked before the
 /// directory is removed, so a malformed or substituted path is never treated
 /// as an extension owned by Remuda.
@@ -329,8 +338,7 @@ pub fn remove(name: &str) -> Result<RemoveReport, String> {
         return Err(format!("invalid installed mod name {name:?}"));
     }
     let root = mods_dir()?.join(name);
-    let metadata = fs::symlink_metadata(&root)
-        .map_err(|error| format!("cannot inspect installed mod {name}: {error}"))?;
+    let metadata = installed_mod_metadata(name, &root)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!("installed mod {name} is not a real directory"));
     }

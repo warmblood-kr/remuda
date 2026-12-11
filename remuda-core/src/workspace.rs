@@ -1,6 +1,7 @@
 //! Shared policies for workspace observation, selection and input.
 
 pub mod catalog;
+pub mod events;
 pub mod inbox;
 pub mod line_submission;
 pub mod refresh;

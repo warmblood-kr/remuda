@@ -282,8 +282,43 @@ pub(super) fn thread_messages(
                                 let open_id = message.message_id.clone();
                                 let source = message.source.clone();
                                 let selector = format!("conversation-message-{open_id}");
+                                let highlighted = timeline.notification_message.as_deref()
+                                    == Some(&open_id)
+                                    && message.storage_node()
+                                        == timeline
+                                            .source
+                                            .as_ref()
+                                            .map(|source| source.destination());
                                 let block = message_block()
                                     .id(selector.clone())
+                                    .relative()
+                                    .when(highlighted, |block| {
+                                        let scroll = scroll.clone();
+                                        let reveal = timeline.notification_scroll.clone();
+                                        block.bg(rgb(colors.selected)).child(
+                                            gpui::canvas(
+                                                |bounds, _, _| bounds,
+                                                move |_, bounds, window, _| {
+                                                    if reveal.replace(false) {
+                                                        let mut offset = scroll.offset();
+                                                        offset.y -= bounds.top()
+                                                            - scroll.bounds().top()
+                                                            - px(12.);
+                                                        offset.y = offset
+                                                            .y
+                                                            .clamp(-scroll.max_offset().y, px(0.));
+                                                        let scroll = scroll.clone();
+                                                        window.on_next_frame(move |window, _| {
+                                                            scroll.set_offset(offset);
+                                                            window.refresh();
+                                                        });
+                                                    }
+                                                },
+                                            )
+                                            .absolute()
+                                            .size_full(),
+                                        )
+                                    })
                                     .debug_selector(move || selector.clone())
                                     .child(message_byline(
                                         gui,

@@ -146,7 +146,7 @@ pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
             "Daemon (installed): {}",
             report.installed_daemon.as_deref().unwrap_or("unknown")
         );
-        println!("Daemon (running): {}", report.running_daemon);
+        println!("Daemon state: {}", report.running_daemon);
         if let Some(next) = report.activation.as_deref() {
             println!("{next}");
         }
@@ -198,19 +198,13 @@ fn daemon_inventory(cli: &Path) -> (Option<String>, UpdateRow) {
     let latest = cli_latest(&channel);
     let companion = remuda::daemon::executable::companion(cli);
     let installed = match &companion {
-        Ok(Some(path)) => remuda::process::run_sync(
-            vec![path.to_str().unwrap_or_default().into(), "--version".into()],
-            None,
-            2.0,
-            None,
-            None,
-        )
-        .ok()
-        .filter(|output| output.code == 0)
-        .and_then(|output| {
-            let line = std::str::from_utf8(&output.stdout).ok()?.lines().next()?;
-            Some(line.strip_prefix("remuda ")?.to_owned())
-        }),
+        Ok(Some(path)) => remuda::process::run_version_probe(path)
+            .ok()
+            .filter(|output| output.code == 0)
+            .and_then(|output| {
+                let line = std::str::from_utf8(&output.stdout).ok()?.lines().next()?;
+                Some(line.strip_prefix("remuda ")?.to_owned())
+            }),
         Ok(None) if !distribution::cli_only() => Some(distribution::BUILD_VERSION.to_owned()),
         _ => None,
     };

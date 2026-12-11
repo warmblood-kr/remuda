@@ -62,10 +62,12 @@ jobs:
         if: runner.os == 'Windows'
         run: >-
           cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
-          -- workspace::worker::windows_tests line_input::tests
+          -- --test-threads=1 --nocapture
+          workspace::worker::windows_tests line_input::tests
           workspace_refresh_survives_a_reentrant_window_update
           drive_and_bus_open_the_same_reader_across_layouts
           selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback
+          notification_reveals_the_exact_reply_outside_the_first_history_page
           conversation_renders_markdown_in_the_thread
           pasted_conversation_image_is_attached_and_sent_with_its_draft
           binary_conversation_attachment_keeps_the_original_for_download
@@ -105,6 +107,8 @@ jobs:
         run: >-
           cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
           -- drive_and_bus_open_the_same_reader_across_layouts
+          attention_center_opens_the_exact_session_once
+          notification_reveals_the_exact_reply_outside_the_first_history_page
           local_gui_reuses_the_open_window_and_recreates_a_closed_one
           peer_branches_fold_independently_and_preserve_the_preview
           compact_threads_return_to_both_origins_with_one_draft

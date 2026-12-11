@@ -151,6 +151,7 @@ pub(super) fn open(
     platform: crate::platform::WorkspacePlatform,
 ) {
     crate::widgets::init_kit(cx);
+    platform.initialize_notifications();
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -994,6 +995,8 @@ fn paired_browser(
         Some(Arc::new(connection.clone())),
     );
     gui.configure_operator_inbox(remuda::workspace::inbox::PairedInbox(connection.clone()));
+    gui.notifications
+        .connect(super::events::Connection::Paired(connection.clone()));
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =

@@ -42,7 +42,7 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 116 + 3 * cfg!(target_os = "macos") as usize] = [
+pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
     "_advice_reattach",
     "_call",
     "_caller_live",
@@ -89,6 +89,7 @@ pub const BINDINGS: [&str; 116 + 3 * cfg!(target_os = "macos") as usize] = [
     "_session_team",
     "_sync_window_shown",
     "_take_due_schedules",
+    "_workspace_attention",
     "advice_list",
     "advice_member",
     "advise",
@@ -1272,12 +1273,22 @@ fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
     {
         table.set("_codex_inline_helper", path)?;
         table.set("_codex_inline_version", 1)?;
+        table.set("_codex_inline_named_senders", true)?;
         table.set(
             "_codex_inline_body_bytes",
             remuda_core::workspace::inbox::INLINE_BODY_BYTES,
         )?;
     }
     Ok(())
+}
+
+fn send_binding(lua: &Lua, table: &Table, path: std::path::PathBuf) -> mlua::Result<()> {
+    table.set(
+        "send",
+        lua.create_function(move |lua, (name, text): (String, String)| {
+            value(lua, ask(&path, Request::SendLine { name, text })?)
+        })?,
+    )
 }
 
 pub(crate) fn bindings(
@@ -1299,6 +1310,13 @@ pub(crate) fn bindings(
     http::install(lua, &table, image.clone())?;
     pending_bindings(lua, &table, image.pending_replies(), Rc::clone(&caller))?;
     timer_bindings(lua, &table, timers)?;
+    crate::workspace::events::install(
+        lua,
+        &table,
+        Rc::clone(&caller),
+        Arc::clone(registry),
+        image.workspace_events.clone(),
+    )?;
     caller_binding(lua, &table, caller)?;
     caller_live_binding(lua, &table, Arc::clone(registry))?;
     random_bytes_binding(lua, &table)?;
@@ -1312,13 +1330,7 @@ pub(crate) fn bindings(
 
     new_binding(lua, &table, at())?;
 
-    let path = at();
-    table.set(
-        "send",
-        lua.create_function(move |lua, (name, text): (String, String)| {
-            value(lua, ask(&path, Request::SendLine { name, text })?)
-        })?,
-    )?;
+    send_binding(lua, &table, at())?;
 
     clear_input_binding(lua, &table, at())?;
 
@@ -2863,9 +2875,9 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
         Response::NodeStatus(_) | Response::HostStoragePaths { .. } => Err(mlua::Error::runtime(
             "node status is not exposed to scripts",
         )),
-        Response::RenderedSessionList(_) => Err(mlua::Error::runtime(
-            "rendered session view is not exposed to scripts",
-        )),
+        Response::WorkspaceEvents(_) | Response::RenderedSessionList(_) => Err(
+            mlua::Error::runtime("rendered session view is not exposed to scripts"),
+        ),
         Response::Ok => Ok(Value::Nil),
         Response::Ack { .. } => Ok(Value::Nil),
         Response::Uncertain => Err(mlua::Error::runtime(

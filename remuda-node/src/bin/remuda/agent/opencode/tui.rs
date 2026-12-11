@@ -259,7 +259,21 @@ fn monitor_model(
     stopped: mpsc::Receiver<()>,
 ) {
     let mut published = String::new();
+    #[cfg(unix)]
+    let mut attention = crate::agent::attention::Reporter::from_session();
     loop {
+        #[cfg(unix)]
+        if let Some(reporter) = attention.as_mut() {
+            use remuda_core::workspace::events::AttentionReason;
+            for (route, reason) in [
+                ("permission", AttentionReason::Permission),
+                ("form", AttentionReason::Question),
+            ] {
+                if let Some(waiting) = pending_attention(endpoint, password, conversation, route) {
+                    reporter.observe(reason, waiting);
+                }
+            }
+        }
         if let Some(model) = read_session_model(endpoint, password, conversation) {
             if model != published
                 && fs::write(status, format!("MODEL:{model} CTX:? CTXWIN:? CTXPCT:?\n")).is_ok()
@@ -268,9 +282,44 @@ fn monitor_model(
             }
         }
         if stopped.recv_timeout(Duration::from_secs(2)) != Err(mpsc::RecvTimeoutError::Timeout) {
+            #[cfg(unix)]
+            if let Some(reporter) = attention.take() {
+                reporter.clear();
+            }
             return;
         }
     }
+}
+
+#[cfg(unix)]
+fn pending_attention(
+    endpoint: &str,
+    password: &str,
+    conversation: &str,
+    route: &str,
+) -> Option<bool> {
+    let response = request(
+        format!("{endpoint}/{route}"),
+        "GET",
+        password,
+        String::new(),
+    )
+    .ok()?;
+    if response.status != 200 {
+        return None;
+    }
+    let payload: Value = serde_json::from_slice(&response.body).ok()?;
+    let entries = payload.get("data")?.as_array()?;
+    entries
+        .iter()
+        .all(|entry| {
+            entry
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
+                && entry.get("sessionID").and_then(Value::as_str) == Some(conversation)
+        })
+        .then_some(!entries.is_empty())
 }
 
 fn read_session_model(endpoint: &str, password: &str, conversation: &str) -> Option<String> {

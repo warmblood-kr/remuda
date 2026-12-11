@@ -3,6 +3,8 @@
 use crate::platform::fs::{atomic, lock};
 
 pub mod inventory;
+#[cfg(target_os = "macos")]
+mod macos;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -134,7 +136,14 @@ struct Selection {
 }
 
 pub fn selected(cli: &Path) -> Result<Option<PathBuf>, String> {
-    select(&GUI, &store(cli)?)
+    let selected = select(&GUI, &store(cli)?)?;
+    #[cfg(target_os = "macos")]
+    if let Some(path) = &selected {
+        if let Some(bundled) = macos::launch_path(&GUI, path)? {
+            return Ok(Some(bundled));
+        }
+    }
+    Ok(selected)
 }
 
 fn select(app: &App, root: &Path) -> Result<Option<PathBuf>, String> {
@@ -209,6 +218,12 @@ fn install_app(app: &App, root: &Path, channel: Option<&str>) -> Result<String, 
         check_version(&state.active, &candidate)?;
     }
     install_slot(app, root, &candidate)?;
+    #[cfg(target_os = "macos")]
+    if app.tag == GUI.tag {
+        let path = build_slot(app, root, &candidate.release.build, false)?
+            .ok_or("the installed Browser executable is missing")?;
+        macos::prepare(app, &path)?;
+    }
     let message = format!(
         "{} {} ({})",
         app.label, candidate.release.version, candidate.channel

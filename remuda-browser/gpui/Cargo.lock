@@ -7073,6 +7073,8 @@ name = "remuda-browser"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-lock",
+ "base64 0.22.1",
  "cc",
  "chrono",
  "clipboard-win",
@@ -7102,10 +7104,12 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tauri-winrt-notification",
  "tempfile",
  "unicode-segmentation",
  "url",
  "webview2-com",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "wry",

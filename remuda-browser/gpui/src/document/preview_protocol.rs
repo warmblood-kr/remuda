@@ -6,6 +6,30 @@ use std::sync::Arc;
 
 pub(crate) type ReadAsset = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
+pub(crate) enum Source<'a> {
+    Document { uri: &'a str, asset: ReadAsset },
+    Diagram(super::diagram::Reply),
+}
+
+impl Source<'_> {
+    pub(super) fn prepare(
+        self,
+        scheme: &str,
+        https: bool,
+    ) -> Result<(Origin, ReadAsset, Option<super::diagram::Reply>), &'static str> {
+        match self {
+            Self::Document { uri, asset } => {
+                Ok((Origin::new(uri, scheme, https).ok_or("Invalid preview origin")?, asset, None))
+            }
+            Self::Diagram(reply) => Ok((
+                Origin::isolated(scheme, https).ok_or("Invalid diagram origin")?,
+                Arc::new(|_| None),
+                Some(reply),
+            )),
+        }
+    }
+}
+
 pub(crate) fn interaction_script(open_link: &str, show_images: bool) -> String {
     let pan = web::IMAGE_PAN_SCRIPT;
     let interactions = include_str!("preview_interactions.js");
@@ -171,4 +195,35 @@ fn mermaid_preview_permits_only_its_app_script_and_keeps_markdown_code() {
     assert_eq!(mime, "text/javascript; charset=utf-8");
     assert!(js.ends_with(include_bytes!("web/mermaid_preview.js")));
     assert!(read(&plain_origin, bundle.as_str(), &plain, &no_drive_access).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn generated_diagrams_have_no_drive_or_external_navigation() {
+    let page = web::diagram_page("flowchart LR\n A[&<B>] --> C", true).unwrap();
+    let html = std::str::from_utf8(&page.bytes).unwrap();
+    assert!(html.contains("data-remuda-diagram=\"dark\""));
+    assert!(html.contains(" A[&amp;&lt;B&gt;] --&gt; C"));
+    let no_assets: ReadAsset = Arc::new(|_| panic!("generated diagram has no asset reader"));
+    for https in [false, true] {
+        let origin = Origin::isolated("remuda-preview", https).unwrap();
+        let url = origin.https_url().unwrap_or_else(|| origin.url().clone());
+        assert_eq!(
+            read(&origin, url.as_str(), &page, &no_assets).unwrap().1,
+            page.bytes
+        );
+        let script = url.join("?remuda-mermaid").unwrap();
+        assert_eq!(
+            read(&origin, script.as_str(), &page, &no_assets).unwrap().0,
+            "text/javascript; charset=utf-8"
+        );
+        for target in [
+            url.join("private.png").unwrap().to_string(),
+            "remuda:///private.png".into(),
+            "https://example.org/".into(),
+        ] {
+            assert!(matches!(origin.resolve(&target), Navigation::Deny));
+            assert!(read(&origin, &target, &page, &no_assets).is_none());
+        }
+    }
 }

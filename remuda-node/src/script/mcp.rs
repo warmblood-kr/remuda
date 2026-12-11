@@ -305,6 +305,7 @@ fn call_response(id: Value, response: Response) -> String {
             ok_reply(id, tool_error(&reason))
         }
         Response::Screen(screen) => ok_reply(id, tool_text(&screen)),
+        Response::WorkspaceEvents(_) => ok_reply(id, tool_error("unexpected workspace event feed")),
         Response::ClearInput { cleared } => {
             ok_reply(id, tool_text(cleared.as_deref().unwrap_or("ok")))
         }

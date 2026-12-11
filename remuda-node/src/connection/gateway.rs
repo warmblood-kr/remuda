@@ -401,9 +401,10 @@ fn serve_workspace_stream(
             let request = serde_json::from_slice::<Request>(&frame)
                 .map_err(|_| "invalid workspace request".to_owned());
             request.and_then(|request| match request {
-                Request::WorkspaceDocument(_) | Request::WorkspacePeerDocument { .. } => {
-                    dispatch(request).map_err(str::to_owned)
-                }
+                Request::WorkspaceDocument(_)
+                | Request::WorkspacePeerDocument { .. }
+                | Request::WorkspaceEvents { .. }
+                | Request::WorkspacePeerEvents { .. } => dispatch(request).map_err(str::to_owned),
                 Request::NodeStatus
                 | Request::ForceClose { .. }
                 | Request::Close { .. }
@@ -586,6 +587,30 @@ fn write_response(
     stream.flush()
 }
 
+fn authorize_terminal_input(request: &Request) -> Result<(), String> {
+    match request {
+        Request::Input {
+            client_id,
+            seq,
+            bytes,
+            ..
+        }
+        | Request::InputLine {
+            client_id,
+            seq,
+            bytes,
+            ..
+        }
+        | Request::RemoteInputLine {
+            client_id,
+            seq,
+            bytes,
+            ..
+        } => authorize_input(request, client_id, *seq, bytes),
+        _ => unreachable!("only terminal input reaches this policy"),
+    }
+}
+
 fn authorize_input(
     request: &Request,
     client_id: &str,
@@ -626,25 +651,11 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         | Request::RemoteInputSupport
         | Request::CaptureStyled { .. }
         | Request::ReadSessionFile { .. }
-        | Request::Sync { .. } => Ok(()),
-        Request::Input {
-            client_id,
-            seq,
-            bytes,
-            ..
+        | Request::Sync { .. }
+        | Request::WorkspaceEvents { .. } => Ok(()),
+        Request::Input { .. } | Request::InputLine { .. } | Request::RemoteInputLine { .. } => {
+            authorize_terminal_input(request)
         }
-        | Request::InputLine {
-            client_id,
-            seq,
-            bytes,
-            ..
-        }
-        | Request::RemoteInputLine {
-            client_id,
-            seq,
-            bytes,
-            ..
-        } => authorize_input(request, client_id, *seq, bytes),
         Request::RenderedSessionList { .. } => Err("invalid rendered list width".into()),
         Request::RemoteInput { .. } => Err(refusal("RemoteInput")),
         Request::SetRemoteInputOptOut { .. } => Err(refusal("SetRemoteInputOptOut")),
@@ -681,6 +692,9 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::RemoveDirAll { .. } => Err(refusal("RemoveDirAll")),
         Request::Version => Err(refusal("Version")),
         Request::HostStoragePaths => Err(refusal("HostStoragePaths")),
+        Request::ReportWorkspaceAttention(_) | Request::WorkspacePeerEvents { .. } => {
+            Err(refusal("attention publish or relay"))
+        }
         Request::WorkspaceDocument(_) => Err(refusal("WorkspaceDocument")),
         Request::WorkspacePeerDocument { .. } => Err(refusal("WorkspacePeerDocument")),
         Request::WorkspaceOperatorDocument { .. } => Err(refusal("WorkspaceOperatorDocument")),

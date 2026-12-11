@@ -1,7 +1,7 @@
 //! Android WebView as a native surface inside the shared document pane.
 
-use gpui::{canvas, prelude::*, AnyElement, App, Window};
 use crate::document::web::{Navigation, Origin, Page};
+use gpui::{canvas, prelude::*, AnyElement, App, Window};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -12,6 +12,7 @@ use std::{
 };
 
 pub(crate) use super::preview_protocol::{enabled, ReadAsset};
+use super::preview_protocol::Source;
 
 /// A document-scoped origin supplied to the Android WebView.
 pub struct AndroidDocument {
@@ -21,15 +22,30 @@ pub struct AndroidDocument {
     asset: ReadAsset,
     links: mpsc::SyncSender<Navigation>,
     loaded: AtomicBool,
+    diagram: Option<super::diagram::Reply>,
 }
 
 impl AndroidDocument {
+    pub fn is_diagram(&self) -> bool {
+        self.diagram.is_some()
+    }
+
+    pub fn submit_diagram(&self, result: &str) {
+        if let Some(reply) = &self.diagram {
+            reply.submit(result);
+        }
+    }
+
     pub fn url(&self) -> &str {
         self.url.as_str()
     }
 
     pub fn content_policy(&self) -> String {
         self.origin.policy(&self.page)
+    }
+
+    pub fn allows_external_assets(&self) -> bool {
+        self.page.allows_external_assets()
     }
 
     pub fn interaction_script(&self) -> String {
@@ -94,15 +110,13 @@ impl Preview {
     pub(crate) fn open(
         _: &mut Window,
         cx: &mut App,
-        uri: &str,
         page: Arc<Page>,
-        asset: ReadAsset,
+        source: Source<'_>,
     ) -> Result<Self, String> {
         let host = cx
             .try_global::<Documents>()
             .ok_or("Android document surface is unavailable")?;
-        let origin =
-            Origin::new(uri, "remuda-preview", true).ok_or("Invalid Drive document URI")?;
+        let (origin, asset, diagram) = source.prepare("remuda-preview", true)?;
         let url = origin
             .https_url()
             .ok_or("Invalid Android document origin")?;
@@ -114,6 +128,7 @@ impl Preview {
             asset,
             links: send,
             loaded: AtomicBool::new(false),
+            diagram,
         });
         let surface = host.0.open(document.clone())?;
         Ok(Self {

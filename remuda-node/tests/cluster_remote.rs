@@ -5770,9 +5770,29 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
                 .any(|row| row["message_id"] == parent)
         },
     );
+    let reply_events = |after_seq, watched| {
+        unpack(inbox.request_at(
+            &issuer.fingerprint(),
+            InboxOp::ReplyEvents { after_seq, watched },
+            None,
+        ))
+    };
+    let alerts = reply_events(None, vec![]);
+    assert_eq!(alerts["events"].as_array().unwrap().len(), 1, "{alerts}");
+    assert_eq!(alerts["events"][0]["message_id"], parent);
+    assert_eq!(alerts["events"][0]["thread_id"], sent);
+    assert!(alerts["events"][0].get("body").is_none());
+    assert_eq!(
+        reply_events(alerts["after_seq"].as_u64(), vec![parent.into()])["events"],
+        serde_json::json!([])
+    );
     let incoming = unpack(inbox.request(InboxOp::Open {
         message_id: parent.into(),
     }));
+    assert_eq!(
+        reply_events(alerts["after_seq"].as_u64(), vec![parent.into()])["resolved"],
+        serde_json::json!([parent])
+    );
     assert_eq!(incoming["thread_id"], sent);
     assert_eq!(incoming["in_reply_to"], sent);
     let follow_up = unpack(inbox.request(InboxOp::Reply {
@@ -6190,6 +6210,24 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert_paired_node_sample(&connection, Some(&fingerprint));
         connection
     });
+    let attention_before = read_only_status.as_ref().map(|connection| {
+        start_waiting_attention(&session_node, "standby-attention", "permission");
+        wait_for(
+            "attention before gateway outage",
+            Duration::from_secs(4),
+            || {
+                matches!(connection.workspace_events(Some(&fingerprint), None),
+                Ok(Response::WorkspaceEvents(page)) if page.active.len() == 1)
+            },
+        );
+        let Response::WorkspaceEvents(page) = connection
+            .workspace_events(Some(&fingerprint), None)
+            .unwrap()
+        else {
+            panic!("expected attention from the primary gateway")
+        };
+        page
+    });
     let recovered_lease = join::operator_standby_status(
         primary_invite.issuer_addr,
         &primary_invite.issuer_static_pubkey,
@@ -6521,6 +6559,16 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
     }
     if let Some(connection) = &read_only_status {
         assert_paired_node_sample(connection, Some(&target.node));
+        let before = attention_before.as_ref().unwrap();
+        let Response::WorkspaceEvents(after) = connection
+            .workspace_events(Some(&target.node), before.cursor.as_deref())
+            .unwrap()
+        else {
+            panic!("expected attention from the standby gateway")
+        };
+        assert!(after.continuous);
+        assert_eq!(after.active, before.active);
+        assert!(after.recent.is_empty());
         assert!(
             connection.node_status(None).is_err(),
             "standby's own sample must not substitute for the unavailable issuer"
@@ -6713,6 +6761,119 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             connection.node_status(Some(&standby.fingerprint())),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
         ));
+    }
+}
+
+fn start_waiting_attention(node: &Node, session: &str, signal: &str) {
+    node.start_named_session(session, &format!(
+        "'{}' -s '{}' -e \"assert(remuda._workspace_attention('{signal}')); assert(not remuda._workspace_attention('{signal}'))\" && sleep 30",
+        node.binary.display(), node.name,
+    ));
+}
+
+#[test]
+fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
+    use remuda::cluster::{
+        membership::join,
+        operator::pairing::{PairedConnection, PairedProfile},
+    };
+    use remuda_core::workspace::events::{AttentionReason, Kind};
+
+    let gateway = Node::start("attention-gateway");
+    let source = Node::start("attention-source");
+    admit_pair(&gateway, &source);
+    let gateway_listener = Listener::start(&gateway);
+    let source_listener = Listener::start(&source);
+    point_client_at(&gateway, &source, &source_listener);
+    let (invite, browser_key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
+    let (_, other_key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
+    let connect = |key: Zeroizing<Vec<u8>>| {
+        PairedConnection::new(
+            PairedProfile {
+                address: invite.issuer_addr,
+                issuer: invite.issuer_fingerprint.clone(),
+                issuer_key: invite.issuer_static_pubkey,
+                standby: None,
+                standby_fingerprint: None,
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(key.clone()),
+        )
+    };
+    let first = connect(browser_key);
+    let second = connect(other_key);
+    let origin = source.fingerprint();
+    let poll = |browser: &PairedConnection, after: Option<&str>| {
+        let Response::WorkspaceEvents(page) =
+            browser.workspace_events(Some(&origin), after).unwrap()
+        else {
+            panic!("expected workspace events")
+        };
+        page
+    };
+    let initial = poll(&first, None);
+    assert!(initial.active.is_empty() && initial.cursor.is_some());
+    assert!(matches!(
+        connect(join::generate_client_key().unwrap()).workspace_events(Some(&origin), None),
+        Err(_) | Ok(Response::Error(_))
+    ));
+
+    let outside = source
+        .command()
+        .args([
+            "-e",
+            "assert(not pcall(remuda._workspace_attention, 'question'))",
+        ])
+        .output()
+        .unwrap();
+    assert!(outside.status.success(), "{outside:?}");
+    start_waiting_attention(&source, "attention-proof", "question");
+    let socket = remuda::daemon::socket_path_in(&source.runtime, &source.name);
+    let local = || {
+        remuda::connection::local::request(&socket, &Request::WorkspaceEvents { after: None })
+            .unwrap()
+    };
+    wait_for(
+        "session attention",
+        Duration::from_secs(4),
+        || matches!(local(), Response::WorkspaceEvents(page) if page.active.len() == 1),
+    );
+    let Response::WorkspaceEvents(page) = local() else {
+        unreachable!()
+    };
+    let next = poll(&first, initial.cursor.as_deref());
+    assert!(next.continuous);
+    assert_eq!(next.active, page.active);
+    assert_eq!(next.recent, page.recent);
+    for browser in [&first, &second] {
+        assert_eq!(poll(browser, None), page);
+        let unchanged = poll(browser, page.cursor.as_deref());
+        assert!(unchanged.continuous && unchanged.recent.is_empty());
+        assert_eq!(unchanged.active, page.active);
+    }
+    let Kind::SessionAttention {
+        session,
+        instance_id,
+        reason: AttentionReason::Question,
+    } = &page.active[0].kind
+    else {
+        panic!("expected a question from the exact live instance");
+    };
+    assert_eq!(session, "attention-proof");
+    assert!(!instance_id.is_empty());
+    let closed = remuda::connection::local::request(
+        &socket,
+        &Request::Close {
+            name: session.clone(),
+            instance_id: Some(instance_id.clone()),
+            confirm: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(closed, Response::Ok);
+    for browser in [&first, &second] {
+        let cleared = poll(browser, page.cursor.as_deref());
+        assert!(cleared.continuous && cleared.active.is_empty() && cleared.recent.is_empty());
     }
 }
 

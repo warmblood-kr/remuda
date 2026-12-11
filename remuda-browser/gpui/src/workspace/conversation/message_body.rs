@@ -1,11 +1,16 @@
-use crate::document::browser::{Browser, ReadInlineImage};
+use crate::document::web::{
+    conversation_html, MarkdownHtml, MAX_MERMAID_SOURCE_BYTES, MERMAID_FENCE,
+};
+use crate::document::{
+    browser::{Browser, ReadInlineImage},
+    diagram,
+};
 use crate::theme::{is_dark, theme};
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Context, HighlightStyle, ImageSource, RenderImage,
     SharedString, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_kit::base::{SelectableText, TextView, TextViewStyle};
-use crate::document::web::{conversation_html, MarkdownHtml};
 use remuda::terminal::links::Target;
 use std::{
     collections::{hash_map::DefaultHasher, HashMap},
@@ -25,8 +30,65 @@ pub(super) struct MessageBody {
 struct Preview {
     html: SharedString,
     formatted: bool,
+    parts: Arc<[MessagePart]>,
     images: InlineImages,
     _load: Option<Task<()>>,
+}
+
+enum MessagePart {
+    Markup(SharedString),
+    Diagram {
+        source: SharedString,
+        markup: SharedString,
+    },
+}
+
+fn message_parts(body: SharedString) -> Vec<MessagePart> {
+    // Only run the HTML fragment parser for messages containing Mermaid.
+    if !diagram::enabled() || !body.contains(MERMAID_FENCE) {
+        return vec![MessagePart::Markup(body)];
+    }
+    let dom = scraper::Html::parse_fragment(&body);
+    let mut parts = Vec::new();
+    let mut before = String::new();
+    for node in dom.root_element().children() {
+        let Some(block) = scraper::ElementRef::wrap(node) else {
+            if let scraper::Node::Text(text) = node.value() {
+                if !text.trim().is_empty() {
+                    before.push_str(&crate::document::web::escape(text));
+                }
+            }
+            continue;
+        };
+        // Keep nested fences as code so list and quote structure stays intact.
+        let code = block
+            .child_elements()
+            .next()
+            .filter(|code| {
+                block.value().name() == "pre"
+                    && code.value().name() == "code"
+                    && code
+                        .value()
+                        .has_class("language-mermaid", scraper::CaseSensitivity::CaseSensitive)
+            })
+            .map(|code| code.text().collect::<String>())
+            .filter(|source| !source.trim().is_empty() && source.len() <= MAX_MERMAID_SOURCE_BYTES);
+        if let Some(source) = code {
+            if !before.is_empty() {
+                parts.push(MessagePart::Markup(std::mem::take(&mut before).into()));
+            }
+            parts.push(MessagePart::Diagram {
+                source: source.into(),
+                markup: block.html().replacen(MERMAID_FENCE, "<code>", 1).into(),
+            });
+        } else {
+            before.push_str(&block.html());
+        }
+    }
+    if !before.is_empty() {
+        parts.push(MessagePart::Markup(before.into()));
+    }
+    parts
 }
 
 impl Preview {
@@ -62,8 +124,10 @@ impl Preview {
                 });
             })
         });
+        let html: SharedString = body.into();
         Self {
-            html: body.into(),
+            parts: message_parts(html.clone()).into(),
+            html,
             formatted,
             images: Arc::default(),
             _load: load,
@@ -104,15 +168,38 @@ impl RenderOnce for MessageBody {
             .line_height(px(22.))
             .whitespace_normal()
             .text_left();
+        let images = preview.images.clone();
+        let html = preview.html.clone();
         let content = if preview.formatted {
+            let parts = preview.parts.clone();
             content
                 .debug_selector(|| "conversation-markdown-body".into())
-                .child(rich_text(
-                    key,
-                    preview.html.clone(),
-                    preview.images.clone(),
-                    self.reader.clone(),
-                ))
+                .children(parts.iter().enumerate().map(|(index, part)| {
+                    let key: SharedString = format!("{key}-{index}").into();
+                    let markup = match part {
+                        MessagePart::Markup(markup) | MessagePart::Diagram { markup, .. } => markup,
+                    };
+                    let text = rich_text(
+                        key.clone(),
+                        markup.clone(),
+                        images.clone(),
+                        self.reader.clone(),
+                    );
+                    match part {
+                        MessagePart::Markup(_) => text.into_any_element(),
+                        MessagePart::Diagram { source, .. } => {
+                            super::diagram::block(
+                                key,
+                                source.clone(),
+                                text.style(markdown_style().with_code_block(
+                                    StyleRefinement::default().border_0().pt(px(4.)),
+                                )),
+                                window,
+                                cx,
+                            )
+                        }
+                    }
+                }))
         } else {
             crate::widgets::selectable_text_region(content)
                 .debug_selector(|| "conversation-plain-body".into())
@@ -120,9 +207,8 @@ impl RenderOnce for MessageBody {
         };
         let links = drive_links.into_iter().filter(|uri| {
             let escaped = uri.replace('&', "&amp;");
-            !preview.html.contains(&format!("href=\"{escaped}\""))
-                || (!preview.images.contains_key(uri)
-                    && preview.html.contains(&format!("src=\"{escaped}\"")))
+            !html.contains(&format!("href=\"{escaped}\""))
+                || (!images.contains_key(uri) && html.contains(&format!("src=\"{escaped}\"")))
         });
         content.when_some(self.reader, |body, reader| {
             body.child(drive_link_buttons(links, reader))
@@ -144,6 +230,10 @@ fn rich_text(
             Some(Target::Web(_)) => Some(link.clone()),
             _ => None,
         })
+        .link_tooltip(|url, _, cx| {
+            let label = link_tooltip(url);
+            cx.new(|_| crate::widgets::FullName(label)).into()
+        })
         .on_link_click(move |url, _, window, cx| {
             cx.stop_propagation();
             match Target::parse(url) {
@@ -162,6 +252,14 @@ fn rich_text(
                 ImageSource::from,
             )
         })
+}
+
+fn link_tooltip(uri: &str) -> String {
+    match Target::parse(uri) {
+        Some(Target::Drive(_)) => format!("Open in Remuda Document Browser\n{uri}"),
+        Some(Target::Web(_)) => format!("Open in system browser\n{uri}"),
+        _ => uri.to_owned(),
+    }
 }
 
 fn markdown_style() -> TextViewStyle {
@@ -197,12 +295,14 @@ fn drive_link_buttons(
         .children(uris.enumerate().map(|(index, uri)| {
             let name = uri.rsplit('/').next().unwrap_or_default();
             let reader = reader.clone();
+            let tooltip = link_tooltip(&uri);
             super::action_button(
                 format!("conversation-document-{index}"),
                 name.to_owned(),
                 false,
             )
             .accessibility_label(format!("Open {name}"))
+            .tooltip(move |_, cx| cx.new(|_| crate::widgets::FullName(tooltip.clone())).into())
             .text_color(rgb(theme().link))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -260,6 +360,21 @@ fn conversation_links_use_the_theme_color_and_web_urls_open(cx: &mut gpui::TestA
     theme::set_preference(preference);
     let bounds = cx.debug_bounds("conversation-markdown-body").unwrap();
     let position = gpui::point(bounds.left() + px(10.), bounds.top() + px(10.));
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.simulate_next_frame(app);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(cx.debug_bounds("full-name-tooltip").is_some());
+    let drive = "remuda:///guide.md#setup";
+    let web = "https://example.org/guide?a=1&b=2#setup";
+    assert_eq!(
+        link_tooltip(drive),
+        format!("Open in Remuda Document Browser\n{drive}")
+    );
+    assert_eq!(link_tooltip(web), format!("Open in system browser\n{web}"));
     cx.simulate_click(position, gpui::Modifiers::none());
     assert_eq!(
         cx.opened_url().as_deref(),

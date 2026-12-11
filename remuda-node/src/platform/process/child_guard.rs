@@ -33,8 +33,23 @@ pub enum Guard {
 
 /// Apply the guard to a not-yet-spawned `Command` — the only function in
 /// this codebase that may call `pre_exec`/`process_group` for this purpose.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn harden(command: &mut Command) -> Guard {
+    let guard = apply(command);
+    if let Guard::UnixProcessGroup(reason) | Guard::Unimplemented(reason) = &guard {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("remuda: WARNING: {reason}"));
+    }
+    guard
+}
+
+/// Keep the platform guard for a bounded CLI version probe, without emitting
+/// the daemon's warning for a managed child into a read-only command.
+pub(super) fn harden_probe(command: &mut Command) -> Guard {
+    apply(command)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn apply(command: &mut Command) -> Guard {
     use std::os::unix::process::CommandExt;
     let daemon_pid = std::process::id() as libc::pid_t;
 
@@ -67,26 +82,22 @@ pub fn harden(command: &mut Command) -> Guard {
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-pub fn harden(command: &mut Command) -> Guard {
+fn apply(command: &mut Command) -> Guard {
     use std::os::unix::process::CommandExt;
     // Same group as Linux, so `killpg` on a clean shutdown reaches the child
     // and anything it forked. Only the death-signal half is missing.
     command.process_group(0);
-    static WARNED: std::sync::Once = std::sync::Once::new();
     let reason = "no PDEATHSIG-equivalent on this platform -- a child spawned \
         here is reaped on a clean stop, but orphans if this daemon dies \
         unexpectedly (macOS needs a kqueue EVFILT_PROC supervisor)";
-    WARNED.call_once(|| eprintln!("remuda: WARNING: {reason}"));
     Guard::UnixProcessGroup(reason)
 }
 
 #[cfg(not(unix))]
-pub fn harden(_command: &mut Command) -> Guard {
-    static WARNED: std::sync::Once = std::sync::Once::new();
+fn apply(_command: &mut Command) -> Guard {
     let reason = "no child guard wired for this platform yet -- a child \
         spawned here will orphan if this daemon dies or stops (Windows \
         needs a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)";
-    WARNED.call_once(|| eprintln!("remuda: WARNING: {reason}"));
     Guard::Unimplemented(reason)
 }
 

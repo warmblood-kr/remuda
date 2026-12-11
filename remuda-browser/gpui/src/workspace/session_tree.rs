@@ -152,6 +152,11 @@ impl LocalGui {
             window.dismiss_virtual_keyboard();
             return true;
         }
+        if self.notifications.open {
+            self.notifications.open = false;
+            cx.notify();
+            return true;
+        }
         if self.close_sidebar_overlay(window, cx) {
             return true;
         }
@@ -162,6 +167,9 @@ impl LocalGui {
             docs.update(cx, |docs, cx| docs.dismiss_workspace_document(window, cx))
         }) {
             cx.notify();
+            return true;
+        }
+        if self.restore_notification_workspace(window, cx) {
             return true;
         }
         if self.showing_conversation(window) && self.close_conversation_thread(window, cx) {
@@ -1391,7 +1399,7 @@ impl Render for LocalGui {
                 docs.update(cx, |docs, cx| {
                     docs.document_panel(
                         document_width,
-                        self.document_split.dragging() || overlay,
+                        self.document_split.dragging() || overlay || self.notifications.open,
                         layout_controls,
                         cx,
                     )
@@ -1582,7 +1590,7 @@ impl Render for LocalGui {
                         cx.notify();
                         return;
                     }
-                    if this.schedules.active() && this.navigate_back(window, cx) {
+                    if (this.notifications_can_go_back() || this.schedules.active()) && this.navigate_back(window, cx) {
                         cx.stop_propagation();
                         return;
                     }
@@ -1912,7 +1920,11 @@ impl Render for LocalGui {
                         .min_h(px(42.)).px_3()
                         .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
                         .when(!showing_schedule, |bar| bar.children(content_tabs)
-                            .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout)))))
+                            .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout))))
+                        .when_some(self.notification_back_button(cx), |bar, button| bar.child(button))
+                        .when_some(self.notification_button(cx), |bar, button| {
+                            bar.child(div().ml_auto().child(button))
+                        }))
                     .when(document_selected && !split && !showing_schedule, |body| {
                         let destination = if self.drive_selected {
                             "‹ Drive"
@@ -2274,6 +2286,9 @@ impl Render for LocalGui {
                     .bg(rgb(theme().surface)).text_sm().child(notice.clone()))
             })
             .when_some(drive_status, |root, status| root.child(status))
+            .when_some(self.notification_center(width, cx), |root, center| {
+                root.child(gpui::deferred(center))
+            })
     }
 }
 

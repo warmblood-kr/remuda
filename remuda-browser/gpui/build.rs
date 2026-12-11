@@ -1,6 +1,18 @@
 fn main() {
     println!("cargo:rerun-if-changed=remuda-icon.rc");
     println!("cargo:rerun-if-changed=assets/remuda.ico");
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("ios" | "macos")
+    ) {
+        println!("cargo:rerun-if-changed=apple/notifications.m");
+        cc::Build::new()
+            .file("apple/notifications.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("remuda_notifications");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         println!("cargo:rerun-if-changed=ios/dictation.m");
         cc::Build::new()

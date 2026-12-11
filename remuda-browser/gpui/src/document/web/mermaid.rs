@@ -1,13 +1,13 @@
 //! App-owned Markdown diagram loader for the document preview.
 
-use super::Scripts;
+use super::{Scripts, MERMAID_FENCE};
 use flate2::read::GzDecoder;
 use std::{fmt::Write as _, io::Read as _, sync::LazyLock};
 
 pub(super) const QUERY: &str = "remuda-mermaid";
 
 pub(super) fn prepare(body: &mut String) -> Scripts {
-    if !body.contains("<code class=\"language-mermaid\">") {
+    if !body.contains(MERMAID_FENCE) {
         return Scripts::None;
     }
     let mut random = [0; 16];

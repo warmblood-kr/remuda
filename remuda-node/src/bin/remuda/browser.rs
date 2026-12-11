@@ -64,7 +64,9 @@ pub(super) fn run(args: &[&str], server: &str, stdin_enabled: bool) -> ExitCode 
         ));
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return super::fail("remuda browser requires an interactive terminal");
+        return super::fail(
+            "remuda browser over SSH needs interactive stdin and stdout. Run it in a terminal, or use `remuda browser --gui HOST` on macOS or Windows.",
+        );
     }
 
     super::workspace_tui::open_ssh(destination)
