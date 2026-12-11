@@ -229,6 +229,17 @@ pub enum Request {
         enabled: bool,
     },
     WorkspaceDocument(WorkspaceDocumentOp),
+    /// Advisory attention telemetry. The daemon attributes the live local caller.
+    ReportWorkspaceAttention(crate::workspace::events::AttentionUpdate),
+    /// Read retained events from this workspace's daemon.
+    WorkspaceEvents {
+        after: Option<String>,
+    },
+    /// Read retained events from an admitted workspace peer.
+    WorkspacePeerEvents {
+        peer: String,
+        after: Option<String>,
+    },
     /// Forward a workspace operation to an admitted peer using this node's identity.
     WorkspacePeerDocument {
         peer: String,
@@ -709,6 +720,7 @@ pub enum BrowserDocumentOutcome {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Response {
+    WorkspaceEvents(crate::workspace::events::Page),
     BrowserDocumentPublished {
         origin: BrowserDocumentOrigin,
         outcome: BrowserDocumentOutcome,

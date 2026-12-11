@@ -30,6 +30,7 @@ impl Inbox for Fixture {
                 message["is_read"] = json!(true);
                 message
             }
+            InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::ThreadRoster { .. }
@@ -490,6 +491,7 @@ struct RoutedState {
     legacy_down: bool,
     legacy_read: bool,
     lost_reply: bool,
+    overview: bool,
 }
 
 struct RoutedFixture(Arc<Mutex<RoutedState>>);
@@ -550,7 +552,10 @@ impl Inbox for RoutedFixture {
                     assert_eq!(id, "inquiry");
                     assert!(node.is_none());
                 } else {
-                    assert_eq!(node.as_deref(), expected_peer);
+                    assert_eq!(
+                        node.as_deref(),
+                        if state.overview { None } else { expected_peer }
+                    );
                 }
                 if let Some(before) = before_seq {
                     assert_eq!(before, 8);
@@ -562,9 +567,10 @@ impl Inbox for RoutedFixture {
                 }
             }
             InboxOp::Open { message_id } => {
-                assert_eq!(message_id, "inquiry");
+                assert!(matches!(message_id.as_str(), "inquiry" | "older"));
                 assert!(is_legacy);
                 state.legacy_read = true;
+                message["message_id"] = json!(message_id);
                 message["is_read"] = json!(true);
                 message
             }
@@ -594,6 +600,44 @@ impl Inbox for RoutedFixture {
         };
         Ok(Response::Value(response.to_string()))
     }
+}
+
+#[gpui::test]
+fn notification_reveals_the_exact_reply_outside_the_first_history_page(cx: &mut TestAppContext) {
+    let routed = Arc::new(Mutex::new(RoutedState {
+        overview: true,
+        ..RoutedState::default()
+    }));
+    let inbox = RoutedFixture(Arc::clone(&routed));
+    let source = ConversationSources::discover_mailboxes(&inbox, &[])
+        .unwrap()
+        .unwrap()
+        .all
+        .into_iter()
+        .find(|source| source.destination() == "m2")
+        .unwrap();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(inbox);
+        gui
+    });
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_notified_reply("inquiry".into(), "older".into(), source, window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.page.as_ref().is_some_and(|page| {
+            page.messages.iter().any(|message| {
+                message.message_id == "older"
+                    && message.storage_node() == Some("m2")
+                    && message.is_read
+            })
+        })
+    });
+    assert!(cx.debug_bounds("conversation-message-older").is_some());
+    let calls = &routed.lock().unwrap().calls;
+    assert!(calls.iter().any(|(node, call, _)| {
+        node == "m2" && matches!(call, InboxOp::Open { message_id } if message_id == "older")
+    }));
 }
 
 #[gpui::test]

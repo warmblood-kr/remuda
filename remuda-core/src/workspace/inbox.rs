@@ -61,6 +61,12 @@ pub enum InboxOp {
     Open {
         message_id: String,
     },
+    ReplyEvents {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_seq: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        watched: Vec<String>,
+    },
     Reply {
         session: String,
         instance_id: String,
@@ -151,6 +157,7 @@ impl InboxOp {
             | Self::Archive { .. }
             | Self::History { .. }
             | Self::Open { .. }
+            | Self::ReplyEvents { .. }
             | Self::ThreadRoster { .. } => false,
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
@@ -167,6 +174,7 @@ impl std::fmt::Debug for InboxOp {
             Self::History { .. } => "InboxOp::History",
             Self::Send { .. } => "InboxOp::Send",
             Self::Open { .. } => "InboxOp::Open",
+            Self::ReplyEvents { .. } => "InboxOp::ReplyEvents",
             Self::Reply { .. } => "InboxOp::Reply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",

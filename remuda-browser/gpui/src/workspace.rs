@@ -14,6 +14,7 @@ use std::{
 pub(crate) mod catalog;
 mod composer;
 mod conversation;
+pub(crate) mod events;
 pub(crate) mod layout;
 mod node_membership;
 mod node_operations;
@@ -72,6 +73,7 @@ gpui_kit::assets::icon_assets!(
     WorkspaceIcons,
     [
         ArrowUp,
+        Bell,
         Mic,
         Square,
         Check,
@@ -160,6 +162,7 @@ struct LocalGui {
     node_details_requested: bool,
     schedules: schedule::SchedulePane,
     workspace_notice: Option<String>,
+    notifications: events::Notifications,
     membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
     live: Option<live_session::LiveSession>,
@@ -264,6 +267,7 @@ impl LocalGui {
             node_details_requested: false,
             schedules: Default::default(),
             workspace_notice: None,
+            notifications: Default::default(),
             membership: Default::default(),
             session_menu: None,
             live: None,
@@ -907,6 +911,10 @@ impl LocalGui {
         changed |= self.tick_conversation(window, cx);
         self.update_selected_node_status();
         changed |= self.tick_catalog(Instant::now());
+        if self.notifications.connected() {
+            changed |= self.notifications.tick(&self.catalog_state, self.platform);
+            self.route_system_notification(window, cx);
+        }
         let offline = self.selected_peer_offline();
         if self.live.is_some()
             && (offline
@@ -1651,12 +1659,23 @@ fn open_workspace(
             let window = window.window_handle();
             cx.new(move |cx| {
                 let mut gui = match &entry {
-                    WorkspaceEntry::Connected(connection, _) => LocalGui::with_ssh(connection),
+                    WorkspaceEntry::Connected(connection, _) => {
+                        let mut gui = LocalGui::with_ssh(connection);
+                        gui.platform.initialize_notifications();
+                        gui.notifications
+                            .connect(events::Connection::Ssh(connection.clone()));
+                        gui
+                    }
                     WorkspaceEntry::Failed(destination, failure) => {
                         LocalGui::with_ssh_failure(destination.clone(), *failure)
                     }
                     #[cfg(not(target_os = "ios"))]
-                    WorkspaceEntry::Local => LocalGui::new(),
+                    WorkspaceEntry::Local => {
+                        let mut gui = LocalGui::new();
+                        gui.platform.initialize_notifications();
+                        gui.notifications.connect(events::Connection::Local);
+                        gui
+                    }
                 };
                 gui.tree_focus = Some(focus);
                 let live_focus = cx.focus_handle();

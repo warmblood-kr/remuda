@@ -37,13 +37,43 @@ fn android_main(app: android_activity::AndroidApp) {
         log::warn!("Could not restore the previous Android pairing: {error}");
     }
     let application = gpui_mobile::gpui::Application::with_platform(platform.into_rc());
+    let notifications = remuda_browser::NotificationHooks {
+        enable: enable_notifications,
+        show: notify,
+    };
     remuda_browser::run_android(
         application,
         credentials,
         events().1.clone(),
         std::rc::Rc::new(documents::WebViews),
         usable_bounds,
+        notifications,
     );
+}
+
+fn enable_notifications() {
+    let _ = with_activity(|env, host| {
+        env.call_method(host, jni_str!("enableNotifications"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+fn notify(event_id: &str, title: &str, sound: bool) {
+    let _ = with_activity(|env, host| {
+        let event_id = env.new_string(event_id)?;
+        let title = env.new_string(title)?;
+        env.call_method(
+            host,
+            jni_str!("showNotification"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+            &[
+                JValue::Object(&event_id),
+                JValue::Object(&title),
+                JValue::Bool(sound),
+            ],
+        )?;
+        Ok(())
+    });
 }
 
 fn usable_bounds(window: &Window) -> Bounds<Pixels> {
@@ -77,6 +107,19 @@ pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeOpenLink<'a>(
         if url.starts_with("remuda-browser://pair") {
             let _ = events().0.try_send(MobileEvent::OpenUrl(url));
         }
+        Ok::<(), jni::errors::Error>(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeNotificationActivate<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    id: JString<'a>,
+) {
+    env.with_env(|_| {
+        remuda_browser::activate_notification(id.to_string());
         Ok::<(), jni::errors::Error>(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();

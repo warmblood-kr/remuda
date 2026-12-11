@@ -2569,6 +2569,31 @@ fn handle_request(
             };
             reply(&stream, &response)
         }
+        Request::ReportWorkspaceAttention(update) => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = if image
+                .workspace_events
+                .report(registry, &caller, update)
+                .is_ok()
+            {
+                Response::Ok
+            } else {
+                Response::error("live session attention telemetry is unavailable")
+            };
+            reply(&stream, &response)
+        }
+        Request::WorkspaceEvents { after } => {
+            reply(&stream, &image.workspace_events.response(after.as_deref()))
+        }
+        Request::WorkspacePeerEvents { peer, after } => {
+            let result = crate::daemon::status::request_peer(
+                &peer,
+                &Request::WorkspaceEvents { after },
+                std::time::Duration::from_millis(750),
+            )
+            .unwrap_or_else(|error| Response::error(error.to_string()));
+            reply(&stream, &result)
+        }
         Request::WorkspacePeerDocument { peer, operation } => {
             let timeout = if matches!(
                 operation,
@@ -4196,6 +4221,12 @@ fn handle_new(
     session_env.insert("REMUDA_DAEMON_ID".into(), daemon_instance_id());
     session_env.insert("REMUDA_SESSION_ID".into(), session_id.clone());
     session_env.insert("REMUDA_SESSION_NAME".into(), name.clone());
+    if let Some(endpoint) = DAEMON_SOCKET.get() {
+        session_env.insert(
+            "REMUDA_ATTENTION_SOCKET".into(),
+            endpoint.to_string_lossy().into_owned(),
+        );
+    }
     #[cfg(unix)]
     if crate::session::host::hosted::opted_in() {
         return handle_new_hosted(

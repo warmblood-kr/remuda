@@ -11,12 +11,14 @@
 #[cfg(unix)]
 mod imp {
     use super::super::app_server;
+    use crate::agent::attention::Reporter;
+    use remuda_core::workspace::events::AttentionReason;
     use serde_json::Value;
     use std::io::{Read, Write};
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
 
     const MAX_HEADERS: usize = 8 * 1024;
@@ -52,6 +54,9 @@ mod imp {
         pub(crate) fn cleanup(&self) {
             if let Ok(mut state) = self.state.lock() {
                 state.closing = true;
+            }
+            if let Ok(mut capture) = self.capture.lock() {
+                capture.attention.take();
             }
             // An adopt that passed the fence publishes inline on its own
             // thread. Wait for it so the binding cannot reappear after we
@@ -91,6 +96,8 @@ mod imp {
         publish: Publish,
         upstream: PathBuf,
         state: Arc<Mutex<State>>,
+        attention: Option<mpsc::SyncSender<(bool, bool)>>,
+        attention_thread: Option<String>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -231,6 +238,8 @@ mod imp {
             publish,
             upstream: upstream.to_path_buf(),
             state: state.clone(),
+            attention: watch_attention(),
+            attention_thread: None,
         }));
         std::thread::spawn({
             let capture = capture.clone();
@@ -277,6 +286,7 @@ mod imp {
         let _ = responses.join();
         // A connection that ends before publication never becomes authority.
         if let Ok(mut capture) = capture.lock() {
+            capture.attention.take();
             if !capture.publishing {
                 capture.failed = true;
             }
@@ -403,12 +413,53 @@ mod imp {
         }
     }
 
+    fn watch_attention() -> Option<mpsc::SyncSender<(bool, bool)>> {
+        let mut reporter = Reporter::from_session()?;
+        let (sender, receiver) = mpsc::sync_channel(16);
+        std::thread::spawn(move || {
+            for (approval, question) in receiver {
+                reporter.observe(AttentionReason::Permission, approval);
+                reporter.observe(AttentionReason::Question, question);
+            }
+            reporter.clear();
+        });
+        Some(sender)
+    }
+
+    fn waiting_flags(message: &Value, selected_thread: &str) -> Option<(bool, bool)> {
+        if message.get("method")?.as_str()? != "thread/status/changed"
+            || message.pointer("/params/threadId")?.as_str()? != selected_thread
+        {
+            return None;
+        }
+        let status = message.pointer("/params/status")?;
+        match status.get("type")?.as_str()? {
+            "idle" => Some((false, false)),
+            "active" => {
+                let flags = status.get("activeFlags")?.as_array()?;
+                let has = |expected| flags.iter().any(|flag| flag.as_str() == Some(expected));
+                Some((has("waitingOnApproval"), has("waitingOnUserInput")))
+            }
+            _ => None,
+        }
+    }
+
     fn response_event(text: &str, capture: &Arc<Mutex<Capture>>) {
         let Ok(message) = serde_json::from_str::<Value>(text) else {
             return;
         };
-        // A method-bearing envelope is a request/notification, not a response.
         if message.get("method").is_some() {
+            if let Ok(capture) = capture.lock() {
+                if let Some((sender, flags)) = capture.attention.as_ref().zip(
+                    capture
+                        .attention_thread
+                        .as_deref()
+                        .filter(|_| !capture.failed)
+                        .and_then(|thread| waiting_flags(&message, thread)),
+                ) {
+                    let _ = sender.try_send(flags);
+                }
+            }
             return;
         }
         let Some(id) = message.get("id").cloned() else {
@@ -438,6 +489,7 @@ mod imp {
                 return;
             };
             capture.publishing = true;
+            capture.attention_thread = Some(thread.clone());
             (
                 thread,
                 capture.publish.binding.clone(),
@@ -609,7 +661,36 @@ mod imp {
                 },
                 upstream: PathBuf::from("/tmp/x.sock"),
                 state: Arc::new(Mutex::new(State::default())),
+                attention: None,
+                attention_thread: None,
             }))
+        }
+
+        #[test]
+        fn attention_uses_only_the_owned_thread_and_explicit_wait_flags() {
+            let status = |thread: &str, state: Value| {
+                json!({
+                    "method": "thread/status/changed", "params": {"threadId": thread, "status": state}
+                })
+            };
+            let waiting = json!({"type": "active", "activeFlags": ["waitingOnApproval", "waitingOnUserInput"]});
+            assert_eq!(
+                waiting_flags(&status(A, waiting.clone()), A),
+                Some((true, true))
+            );
+            assert_eq!(waiting_flags(&status("other", waiting), A), None);
+            assert_eq!(
+                waiting_flags(&status(A, json!({"type": "active", "activeFlags": []})), A),
+                Some((false, false))
+            );
+            assert_eq!(
+                waiting_flags(&status(A, json!({"type": "active"})), A),
+                None
+            );
+            assert_eq!(
+                waiting_flags(&status(A, json!({"type": "idle"})), A),
+                Some((false, false))
+            );
         }
 
         #[test]

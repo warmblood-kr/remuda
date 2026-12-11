@@ -1,6 +1,8 @@
 //! Adapters for agent-specific commands in the Remuda executable.
 
 #[cfg(unix)]
+mod attention;
+#[cfg(unix)]
 pub(super) mod claude;
 pub(super) mod codex;
 pub(super) mod notice;
