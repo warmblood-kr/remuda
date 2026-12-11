@@ -173,6 +173,10 @@ pub(super) struct Notifications {
 }
 
 impl Notifications {
+    pub(super) fn connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
     pub(super) fn connect(&mut self, connection: Connection) {
         self.connection = Some(connection);
     }

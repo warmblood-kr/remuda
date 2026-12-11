@@ -918,8 +918,10 @@ impl LocalGui {
         changed |= self.tick_conversation(window, cx);
         self.update_selected_node_status();
         changed |= self.tick_catalog(Instant::now());
-        changed |= self.notifications.tick(&self.catalog_state, self.platform);
-        self.route_system_notification(window, cx);
+        if self.notifications.connected() {
+            changed |= self.notifications.tick(&self.catalog_state, self.platform);
+            self.route_system_notification(window, cx);
+        }
         let offline = self.selected_peer_offline();
         if self.live.is_some()
             && (offline
