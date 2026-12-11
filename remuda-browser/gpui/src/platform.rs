@@ -115,8 +115,16 @@ impl WorkspacePlatform {
         self
     }
 
+    pub(crate) fn initialize_notifications(self) {
+        notifications::initialize();
+    }
+
     pub(crate) fn enable_notifications(self) {
         (self.notifications.enable)();
+    }
+
+    pub(crate) fn test_notification(self) {
+        notifications::test_notification(self.notifications);
     }
 
     pub(crate) fn notify(self, event: &remuda_core::workspace::events::Event) {

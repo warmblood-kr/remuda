@@ -1,19 +1,19 @@
 //! Subscribes the workspace independently of the selected session or document.
 
-use super::{browser, catalog::CatalogState, session_tree, LocalGui};
-use crate::theme::theme;
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Window};
-use gpui_kit::assets::IconName;
+mod panel;
+
+use super::{catalog::CatalogState, session_tree, LocalGui};
+use gpui::{Context, Window};
 use remuda_client::inbox::{ConversationSources, Inbox, InboxSource};
 #[cfg(not(target_os = "android"))]
 use remuda_core::protocol::Request;
 use remuda_core::{
     protocol::Response,
-    workspace::events::{AttentionReason, Event, Kind},
+    workspace::events::{AttentionReason, Event, Kind, Page},
     workspace::inbox::InboxOp,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -33,7 +33,7 @@ pub(super) enum Connection {
 }
 
 impl Connection {
-    fn poll(&self, source: Option<&str>, after: Option<&str>) -> Option<Vec<Event>> {
+    fn poll(&self, source: Option<&str>, after: Option<&str>) -> Option<Page> {
         #[cfg(not(target_os = "android"))]
         let request = match source {
             Some(peer) => Request::WorkspacePeerEvents {
@@ -58,10 +58,7 @@ impl Connection {
             Self::Paired(connection) => connection.workspace_events(source, after),
         };
         match result.ok()? {
-            Response::WorkspaceEvents(mut events) => {
-                events.retain(|event| matches!(event.kind, Kind::SessionAttention { .. }));
-                Some(events)
-            }
+            Response::WorkspaceEvents(page) => Some(page),
             _ => None,
         }
     }
@@ -76,7 +73,13 @@ impl Connection {
             Self::Paired(_) => catalog
                 .primary_fingerprint
                 .iter()
-                .chain(catalog.peers.iter().filter(|peer| peer.admitted).map(|peer| &peer.fingerprint))
+                .chain(
+                    catalog
+                        .peers
+                        .iter()
+                        .filter(|peer| peer.admitted)
+                        .map(|peer| &peer.fingerprint),
+                )
                 .map(|id| Some(id.clone()))
                 .collect(),
         }
@@ -85,19 +88,25 @@ impl Connection {
 
 #[cfg(any(test, not(target_os = "android")))]
 fn local_and_peers(catalog: &CatalogState) -> Vec<Option<String>> {
-    std::iter::once(None).chain(
-        catalog.peers.iter().filter(|peer| peer.admitted).map(|peer| Some(peer.fingerprint.clone())),
-    ).collect()
+    std::iter::once(None)
+        .chain(
+            catalog
+                .peers
+                .iter()
+                .filter(|peer| peer.admitted)
+                .map(|peer| Some(peer.fingerprint.clone())),
+        )
+        .collect()
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Destination {
     Session(Option<String>),
     Chat(InboxSource),
 }
 
 enum Update {
-    Sessions(Option<String>, Vec<Event>),
+    Sessions(Option<String>, Page),
     Chat(InboxSource, ReplyPage),
     Mailboxes(Vec<InboxSource>),
 }
@@ -106,6 +115,8 @@ enum Update {
 struct ReplyPage {
     events: Vec<ReplyEvent>,
     after_seq: u64,
+    #[serde(default)]
+    resolved: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -131,9 +142,22 @@ impl From<ReplyEvent> for Event {
     }
 }
 
+struct ReturnToWorkspace {
+    selection: Option<super::Selection>,
+    conversation: super::conversation::AttentionReturn,
+    document: bool,
+    drive: bool,
+    focus: Option<gpui::FocusHandle>,
+    input: Option<super::line_input::LineInput>,
+    submission: remuda_core::workspace::line_submission::LineSubmission,
+}
+
 #[derive(Default)]
 pub(super) struct Notifications {
     pub(super) open: bool,
+    settings_open: bool,
+    opening: Option<(String, Instant)>,
+    previous: Option<ReturnToWorkspace>,
     connection: Option<Connection>,
     inbox: Option<Arc<dyn Inbox>>,
     active: Option<mpsc::Receiver<Update>>,
@@ -141,9 +165,11 @@ pub(super) struct Notifications {
     cursors: HashMap<Option<String>, Option<String>>,
     mailboxes: Vec<InboxSource>,
     next_discovery: Option<Instant>,
-    mail_cursors: HashMap<InboxSource, u64>,
+    mail_cursors: HashMap<String, u64>,
     history: VecDeque<(Destination, Event)>,
-    unread: usize,
+    pending: HashMap<Option<String>, HashSet<String>>,
+    observed: HashMap<Option<String>, Instant>,
+    unread: HashSet<(String, String)>,
 }
 
 impl Notifications {
@@ -163,21 +189,17 @@ impl Notifications {
         let mut changed = false;
         while let Some(active) = &self.active {
             match active.try_recv() {
-                Ok(Update::Sessions(node, events)) => {
-                    let latest = events.last().map(|event| event.id.clone());
-                    let live = if let Some(cursor) = latest {
-                        self.cursors.insert(node.clone(), Some(cursor)).is_some()
-                    } else {
-                        self.cursors.entry(node.clone()).or_insert(None);
-                        false
-                    };
-                    changed |= self.accept(Destination::Session(node), events, live, platform);
+                Ok(Update::Sessions(node, page)) => {
+                    changed |= self.reconcile_waits(node, page, platform);
                 }
                 Ok(Update::Chat(source, page)) => {
                     let live = self
                         .mail_cursors
-                        .insert(source.clone(), page.after_seq)
+                        .insert(source.destination().into(), page.after_seq)
                         .is_some();
+                    for id in page.resolved {
+                        changed |= self.unread.remove(&(source.destination().into(), id));
+                    }
                     changed |= self.accept(
                         Destination::Chat(source),
                         page.events.into_iter().map(Event::from),
@@ -194,6 +216,41 @@ impl Notifications {
         changed
     }
 
+    fn reconcile_waits(
+        &mut self,
+        node: Option<String>,
+        page: Page,
+        platform: crate::platform::WorkspacePlatform,
+    ) -> bool {
+        self.cursors.insert(node.clone(), page.cursor);
+        self.observed.insert(node.clone(), Instant::now());
+        let next: HashSet<_> = page.active.iter().map(|event| event.id.clone()).collect();
+        let previous = self
+            .pending
+            .insert(node.clone(), next.clone())
+            .unwrap_or_default();
+        let changed = previous != next;
+        let destination = Destination::Session(node);
+        let active = self.accept(destination.clone(), page.active, page.continuous, platform);
+        let history = self.accept(destination, page.recent, false, platform);
+        changed || active || history
+    }
+
+    fn is_pending(&self, source: &Destination, id: &str) -> bool {
+        match source {
+            Destination::Session(node) => {
+                self.pending.get(node).is_some_and(|ids| ids.contains(id))
+            }
+            Destination::Chat(source) => self
+                .unread
+                .contains(&(source.destination().into(), id.into())),
+        }
+    }
+
+    fn badge_count(&self) -> usize {
+        self.pending.values().map(HashSet::len).sum::<usize>() + self.unread.len()
+    }
+
     fn accept(
         &mut self,
         source: Destination,
@@ -207,20 +264,37 @@ impl Notifications {
             .as_secs();
         let mut changed = false;
         for event in events {
-            if self.history.iter().any(|(_, seen)| seen.id == event.id) {
+            if let Some((origin, _)) = self.history.iter_mut().find(|(origin, seen)| {
+                seen.id == event.id
+                    && match (&*origin, &source) {
+                        (Destination::Chat(a), Destination::Chat(b)) => {
+                            a.destination() == b.destination()
+                        }
+                        (a, b) => a == b,
+                    }
+            }) {
+                *origin = source.clone();
                 continue;
             }
             if live && now.saturating_sub(event.unix_seconds) <= NATIVE_ALERT_MAX_AGE {
                 platform.notify(&event);
             }
-            self.history.push_back((source.clone(), event));
-            if !self.open {
-                self.unread = (self.unread + 1).min(RETAINED);
+            if let Destination::Chat(source) = &source {
+                self.unread
+                    .insert((source.destination().into(), event.id.clone()));
             }
+            self.history.push_back((source.clone(), event));
             changed = true;
         }
         while self.history.len() > RETAINED {
-            self.history.pop_front();
+            let Some(index) = self.history.iter().position(|(origin, event)| {
+                !matches!(origin, Destination::Session(_)) || !self.is_pending(origin, &event.id)
+            }) else {
+                break;
+            };
+            if let Some((Destination::Chat(source), event)) = self.history.remove(index) {
+                self.unread.remove(&(source.destination().into(), event.id));
+            }
         }
         changed
     }
@@ -234,7 +308,6 @@ impl Notifications {
             return;
         };
         let sources = connection.sources(catalog);
-        self.cursors.retain(|source, _| sources.contains(source));
         let requests: Vec<_> = sources
             .into_iter()
             .map(|source| {
@@ -253,17 +326,29 @@ impl Notifications {
         });
         let mailboxes_from_previous_poll = self.mailboxes.clone();
         let mail_cursors = self.mail_cursors.clone();
+        let unread = self.unread.clone();
         let (sender, receiver) = mpsc::channel();
         self.last_poll = Some(now);
         self.active = Some(receiver);
         std::thread::spawn(move || {
-            for (source, after) in requests {
-                if let Some(page) = connection.poll(source.as_deref(), after.as_deref()) {
-                    if sender.send(Update::Sessions(source, page)).is_err() {
-                        return;
-                    }
+            let session_updates = sender.clone();
+            std::thread::spawn(move || {
+                for batch in requests.chunks(4) {
+                    std::thread::scope(|workers| {
+                        for (source, after) in batch {
+                            let connection = &connection;
+                            let sender = &session_updates;
+                            workers.spawn(move || {
+                                if let Some(page) =
+                                    connection.poll(source.as_deref(), after.as_deref())
+                                {
+                                    let _ = sender.send(Update::Sessions(source.clone(), page));
+                                }
+                            });
+                        }
+                    });
                 }
-            }
+            });
             let Some(inbox) = inbox else { return };
             let mailboxes = discover.and_then(|peers| {
                 ConversationSources::discover_mailboxes(inbox.as_ref(), &peers)
@@ -277,7 +362,13 @@ impl Notifications {
             }
             for source in mailboxes.unwrap_or(mailboxes_from_previous_poll) {
                 let operation = InboxOp::ReplyEvents {
-                    after_seq: mail_cursors.get(&source).copied(),
+                    after_seq: mail_cursors.get(source.destination()).copied(),
+                    watched: unread
+                        .iter()
+                        .filter(|(node, _)| node == source.destination())
+                        .map(|(_, id)| id.clone())
+                        .take(128)
+                        .collect(),
                 };
                 if let Ok(Response::Value(json)) =
                     inbox.request_at(source.destination(), operation, None)
@@ -294,179 +385,163 @@ impl Notifications {
 }
 
 impl LocalGui {
-    pub(super) fn notification_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.notifications.connection.as_ref()?;
-        let count = self.notifications.unread;
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .child(
-                    browser::icon_button(
-                        "workspace-notifications",
-                        IconName::Bell,
-                        "Notifications",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notifications.open = !this.notifications.open;
-                        if this.notifications.open {
-                            this.notifications.unread = 0;
-                            this.platform.enable_notifications();
-                        }
-                        cx.notify();
-                    })),
-                )
-                .when(count > 0, |button| {
-                    button.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme().subtle))
-                            .child(count.to_string()),
-                    )
-                })
-                .into_any_element(),
-        )
+    pub(super) fn notifications_can_go_back(&self) -> bool {
+        self.notifications.open || self.notifications.previous.is_some()
     }
 
-    pub(super) fn notification_center(
-        &self,
-        width: f32,
+    fn close_notifications(&mut self, cx: &mut Context<Self>) {
+        self.notifications.open = false;
+        cx.notify();
+    }
+
+    pub(super) fn route_system_notification(
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.notifications.open {
-            return None;
+    ) {
+        let activated = crate::platform::notifications::take_activation_for(|id| {
+            self.notifications
+                .history
+                .iter()
+                .any(|(_, event)| event.id == id)
+        });
+        if let Some(id) = activated {
+            cx.activate(true);
+            window.activate_window();
+            if let Some(id) = id {
+                self.open_notification(&id, window, cx);
+            } else {
+                self.notifications.open = true;
+                cx.notify();
+            }
         }
-        let mut events: Vec<_> = self.notifications.history.iter().collect();
-        events.sort_by_key(|(_, event)| std::cmp::Reverse(event.unix_seconds));
-        let events = events
-            .into_iter()
-            .map(|(source, event)| {
-                let detail = match (source, &event.kind) {
-                    (Destination::Session(node), Kind::SessionAttention { session, .. }) => {
-                        format!(
-                            "{} / {}",
-                            self.notification_node(node.as_deref()),
-                            session_tree::display_label(session)
-                        )
+        if let Some((id, deadline)) = self.notifications.opening.take() {
+            if Instant::now() < deadline {
+                if !self.try_open_notification(&id, window, cx) {
+                    self.notifications.opening = Some((id, deadline));
+                }
+            } else {
+                self.workspace_notice =
+                    Some("The request could not be confirmed on its node".into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn remember_workspace(&mut self, window: &Window, cx: &Context<Self>) {
+        if self.notifications.previous.is_some() {
+            return;
+        }
+        self.suspend_input();
+        self.notifications.previous = Some(ReturnToWorkspace {
+            selection: self.selection.clone(),
+            conversation: self.conversation.attention_return(),
+            document: self
+                .documents
+                .as_ref()
+                .is_some_and(|docs| docs.read(cx).showing_document()),
+            drive: self.drive_selected,
+            focus: window.focused(cx),
+            input: self.line_input.take(),
+            submission: std::mem::take(&mut self.line_submission),
+        });
+    }
+
+    pub(super) fn restore_notification_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(previous) = self.notifications.previous.take() else {
+            return false;
+        };
+        self.clear_preview();
+        self.selection = previous.selection;
+        self.conversation
+            .restore_after_attention(previous.conversation);
+        self.drive_selected = previous.drive;
+        self.line_input = previous.input;
+        self.line_submission = previous.submission;
+        self.schedule_preview();
+        if previous.document {
+            if let Some(docs) = &self.documents {
+                docs.update(cx, |docs, cx| docs.select_document(window, cx));
+            }
+        }
+        if let Some(focus) = previous.focus {
+            focus.focus(window, cx);
+        }
+        self.tick_conversation(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn open_notification(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.try_open_notification(id, window, cx) {
+            self.notifications.opening =
+                Some((id.to_owned(), Instant::now() + Duration::from_secs(8)));
+            self.workspace_notice = Some("Checking the waiting session…".into());
+            cx.notify();
+        }
+    }
+
+    fn try_open_notification(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((source, event)) = self
+            .notifications
+            .history
+            .iter()
+            .find(|(_, event)| event.id == id)
+            .cloned()
+        else {
+            return true;
+        };
+        match (source, event.kind) {
+            (
+                Destination::Session(node),
+                Kind::SessionAttention {
+                    session,
+                    instance_id,
+                    ..
+                },
+            ) => {
+                if self
+                    .notifications
+                    .is_pending(&Destination::Session(node.clone()), id)
+                {
+                    if !self
+                        .notifications
+                        .observed
+                        .get(&node)
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
+                    {
+                        return false;
                     }
-                    (Destination::Chat(source), Kind::ChatReply { subject, .. }) => {
-                        let node = self.notification_node(Some(source.destination()));
-                        if subject.is_empty() {
-                            node
-                        } else {
-                            format!("{node} / {}", session_tree::display_label(subject))
-                        }
-                    }
-                    _ => String::new(),
-                };
-                let source = source.clone();
-                let kind = event.kind.clone();
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "workspace-event-{}",
-                        event.id
-                    )))
-                    .debug_selector({
-                        let id = event.id.clone();
-                        move || format!("workspace-event-{id}").into()
-                    })
-                    .px_3()
-                    .py_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|row| row.bg(rgb(theme().selected)))
-                    .child(div().text_sm().child(title(&kind)))
-                    .child(div().text_xs().text_color(rgb(theme().muted)).child(detail))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| match (&source, &kind) {
-                            (
-                                Destination::Session(node),
-                                Kind::SessionAttention {
-                                    session,
-                                    instance_id,
-                                    ..
-                                },
-                            ) => {
-                                this.open_session_alert(
-                                    node.as_ref(),
-                                    session,
-                                    instance_id,
-                                    window,
-                                    cx,
-                                );
-                            }
-                            (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
-                                this.notifications.open = false;
-                                this.drive_selected = false;
-                                this.select_threads(window, cx);
-                                this.open_thread_from_overview(
-                                    thread_id.clone(),
-                                    Some(source.clone()),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            _ => {}
-                        }),
-                    )
-            })
-            .collect::<Vec<_>>();
-        Some(
-            div()
-                .id("workspace-notification-center")
-                .debug_selector(|| "workspace-notification-center".into())
-                .absolute()
-                .top(px(44.))
-                .right_2()
-                .w(px((width - 16.).clamp(0., 345.)))
-                .max_h(px(420.))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_2()
-                .bg(rgb(theme().surface))
-                .border_1()
-                .border_color(rgb(theme().border))
-                .rounded_md()
-                .occlude()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .px_2()
-                        .child("Notifications")
-                        .child(
-                            browser::icon_button(
-                                "workspace-notifications-close",
-                                IconName::Close,
-                                "Close notifications",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notifications.open = false;
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("workspace-notification-list")
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .when(events.is_empty(), |list| {
-                            list.child(
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .text_sm()
-                                    .text_color(rgb(theme().muted))
-                                    .child("No notifications"),
-                            )
-                        })
-                        .children(events),
-                )
-                .into_any_element(),
-        )
+                    return self.open_session_alert(
+                        node.as_ref(),
+                        &session,
+                        &instance_id,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.workspace_notice = Some("That request is no longer waiting".into());
+                    cx.notify();
+                }
+            }
+            (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
+                self.remember_workspace(window, cx);
+                self.close_notifications(cx);
+                self.drive_selected = false;
+                self.open_notified_reply(thread_id, id.into(), source, window, cx);
+            }
+            _ => {}
+        }
+        true
     }
 }
 
@@ -507,16 +582,30 @@ impl LocalGui {
         instance: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let peer =
             node.filter(|node| Some(*node) != self.catalog_state.primary_fingerprint.as_ref());
-        let super::SelectedSession::Current(row) =
-            self.catalog_state
+        let row =
+            match self
+                .catalog_state
                 .observed_session(peer.map(String::as_str), session, instance)
-        else {
-            self.workspace_notice = Some("That session is unavailable".into());
-            return cx.notify();
-        };
+            {
+                super::SelectedSession::Current(row) => row,
+                super::SelectedSession::Stale => {
+                    if let Some(peer) = peer {
+                        self.expanded_peers.insert(peer.clone());
+                        self.refresh_peer(peer.clone());
+                    } else {
+                        self.refresh();
+                    }
+                    return false;
+                }
+                _ => {
+                    self.workspace_notice = Some("That session is unavailable".into());
+                    cx.notify();
+                    return true;
+                }
+            };
         let item = match peer {
             Some(peer) => self
                 .catalog_state
@@ -525,7 +614,11 @@ impl LocalGui {
                 .and_then(|sessions| sessions.rows.get(row)),
             None => self.catalog_state.sessions.get(row),
         };
-        let Some(item) = item.cloned() else { return };
+        let Some(item) = item.cloned() else {
+            return true;
+        };
+        self.remember_workspace(window, cx);
+        self.workspace_notice = None;
         self.notifications.open = false;
         self.drive_selected = false;
         self.select_session(peer.cloned(), item);
@@ -535,6 +628,7 @@ impl LocalGui {
         }
         self.close_sidebar_overlay(window, cx);
         cx.notify();
+        true
     }
 }
 
@@ -567,10 +661,13 @@ mod tests {
                 },
             };
             for _ in 0..2 {
-                workspace.notifications.accept(
-                    Destination::Session(None),
-                    [event.clone()],
-                    false,
+                workspace.notifications.reconcile_waits(
+                    None,
+                    Page {
+                        active: vec![event.clone()],
+                        recent: vec![event.clone()],
+                        ..Page::default()
+                    },
                     workspace.platform,
                 );
             }
@@ -594,5 +691,31 @@ mod tests {
                 .clone()),
             "instance"
         );
+        assert_eq!(
+            view.read_with(cx, |gui, _| gui.notifications.badge_count()),
+            1
+        );
+        view.update_in(cx, |gui, window, cx| {
+            assert!(gui.restore_notification_workspace(window, cx));
+            assert!(gui.selection.is_none());
+            crate::platform::notifications::activate("fixture".into());
+            gui.route_system_notification(window, cx);
+            assert_eq!(
+                gui.selection
+                    .as_ref()
+                    .map(|selection| selection.instance.as_str()),
+                Some("instance")
+            );
+
+            gui.notifications
+                .reconcile_waits(None, Page::default(), gui.platform);
+            assert_eq!(gui.notifications.badge_count(), 0);
+            assert!(gui.restore_notification_workspace(window, cx));
+            gui.open_notification("fixture", window, cx);
+            assert!(
+                gui.selection.is_none(),
+                "a resolved request cannot reopen a terminal"
+            );
+        });
     }
 }

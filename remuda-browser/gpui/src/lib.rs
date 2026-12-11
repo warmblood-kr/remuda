@@ -32,6 +32,12 @@ pub enum MobileEvent {
 #[cfg(target_os = "android")]
 pub use platform::notifications::NotificationHooks;
 
+/// Dispatch an Android system notification through the workspace's activation path.
+#[cfg(target_os = "android")]
+pub fn activate_notification(id: String) {
+    platform::notifications::activate(id);
+}
+
 /// Run the shared paired workspace on an Android host's GPUI application.
 #[cfg(target_os = "android")]
 pub fn run_android(

@@ -30,19 +30,22 @@ pub(crate) fn enable() {
     });
 }
 
-pub(crate) fn show(_: &str, title: &str) {
-    if REGISTERED.get() == Some(&true)
-        && winrt_notification::Toast::new(APPLICATION_ID)
-            .title(title)
+pub(crate) fn show(id: &str, title: &str, sound: bool) {
+    let (id, title) = (id.to_owned(), title.to_owned());
+    std::thread::spawn(move || {
+        if !REGISTERED.get_or_init(|| register().is_ok()) {
+            return;
+        }
+        let _ = winrt_notification::Toast::new(APPLICATION_ID)
+            .title(&title)
             .text1("Open Remuda to view.")
-            .sound(Some(winrt_notification::Sound::Default))
-            .show()
-            .is_ok()
-    {
-        return;
-    }
-    // Sound still follows the user's scheme if the portable app has no shortcut.
-    unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0) };
+            .sound(sound.then_some(winrt_notification::Sound::Default))
+            .on_activated(move |_| {
+                crate::platform::notifications::activate(id.clone());
+                Ok(())
+            })
+            .show();
+    });
 }
 
 fn register() -> Result<(), Box<dyn std::error::Error>> {

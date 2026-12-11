@@ -1,9 +1,9 @@
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 #import <UserNotifications/UserNotifications.h>
-#if TARGET_OS_OSX
-#import <AppKit/AppKit.h>
-#endif
+#include <stdbool.h>
+
+extern void remuda_notification_activate(const char *event_id);
 
 @interface RemudaNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -12,17 +12,26 @@
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    UNNotificationPresentationOptions sound =
+        notification.request.content.sound ? UNNotificationPresentationOptionSound : 0;
     if (@available(macOS 11.0, iOS 14.0, *)) {
         completionHandler(UNNotificationPresentationOptionBanner |
-                          UNNotificationPresentationOptionList |
-                          UNNotificationPresentationOptionSound);
+                          UNNotificationPresentationOptionList | sound);
     } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        completionHandler(UNNotificationPresentationOptionAlert |
-                          UNNotificationPresentationOptionSound);
+        completionHandler(UNNotificationPresentationOptionAlert | sound);
 #pragma clang diagnostic pop
     }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        remuda_notification_activate(response.notification.request.identifier.UTF8String);
+    }
+    completionHandler();
 }
 @end
 
@@ -42,24 +51,23 @@ static UNUserNotificationCenter *remuda_notification_center(void) {
     return center;
 }
 
+void remuda_notifications_initialize(void) {
+    (void)remuda_notification_center();
+}
+
 void remuda_notifications_enable(void) {
     UNUserNotificationCenter *center = remuda_notification_center();
     [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                            completionHandler:^(__unused BOOL granted, __unused NSError *error) {}];
 }
 
-void remuda_notifications_show(const char *event_id, const char *title) {
+void remuda_notifications_show(const char *event_id, const char *title, bool sound) {
     UNUserNotificationCenter *center = remuda_notification_center();
-    if (center == nil) {
-#if TARGET_OS_OSX
-        NSBeep();
-#endif
-        return;
-    }
+    if (center == nil) return;
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = [NSString stringWithUTF8String:title];
     content.body = @"Open Remuda to view.";
-    content.sound = UNNotificationSound.defaultSound;
+    if (sound) content.sound = UNNotificationSound.defaultSound;
     UNNotificationRequest *request = [UNNotificationRequest
         requestWithIdentifier:[NSString stringWithUTF8String:event_id]
         content:content

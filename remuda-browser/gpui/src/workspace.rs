@@ -211,6 +211,7 @@ impl LocalGui {
 
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn with_platform(platform: WorkspacePlatform) -> Self {
+        platform.initialize_notifications();
         let mut gui = Self::with_components(
             platform,
             WorkspaceTerminal::native(),
@@ -226,8 +227,10 @@ impl LocalGui {
 
     #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh(connection: &SshWorkspace) -> Self {
+        let platform = WorkspacePlatform::current();
+        platform.initialize_notifications();
         let mut gui = Self::with_components(
-            WorkspacePlatform::current(),
+            platform,
             WorkspaceTerminal::ssh(connection.clone()),
             Box::new(SplitCatalog(connection.clone())),
             connection
@@ -916,6 +919,7 @@ impl LocalGui {
         self.update_selected_node_status();
         changed |= self.tick_catalog(Instant::now());
         changed |= self.notifications.tick(&self.catalog_state, self.platform);
+        self.route_system_notification(window, cx);
         let offline = self.selected_peer_offline();
         if self.live.is_some()
             && (offline

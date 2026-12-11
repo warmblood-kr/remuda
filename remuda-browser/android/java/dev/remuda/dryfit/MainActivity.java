@@ -28,7 +28,8 @@ import java.util.function.Consumer;
 /** Device services for the shared Rust Browser. */
 public final class MainActivity extends GpuiInputActivity {
     private static final int CREATE_DOCUMENT = 4291;
-    private static final String WORKSPACE_CHANNEL = "remuda-workspace";
+    private static final String ATTENTION_CHANNEL = "remuda-attention";
+    private static final String REPLIES_CHANNEL = "remuda-replies";
     private boolean notificationPermissionAsked;
     private byte[] pendingSave;
     private PairingStore credentials;
@@ -64,18 +65,22 @@ public final class MainActivity extends GpuiInputActivity {
         });
     }
 
-    public void showNotification(String eventId, String title) {
+    public void showNotification(String eventId, String title, boolean sound) {
         runOnUiThread(() -> {
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager == null || !manager.areNotificationsEnabled()) return;
-            NotificationChannel channel = new NotificationChannel(
-                    WORKSPACE_CHANNEL, "Workspace activity", NotificationManager.IMPORTANCE_HIGH);
+            String channelId = sound ? ATTENTION_CHANNEL : REPLIES_CHANNEL;
+            NotificationChannel channel = new NotificationChannel(channelId,
+                    sound ? "Responses and sound alerts" : "Silent chat replies",
+                    sound ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_LOW);
             manager.createNotificationChannel(channel);
             Intent open = new Intent(this, MainActivity.class);
             open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.setData(new Uri.Builder().scheme("remuda-notification")
+                    .authority("event").appendPath(eventId).build());
             PendingIntent activate = PendingIntent.getActivity(
                     this, 0, open, PendingIntent.FLAG_IMMUTABLE);
-            Notification notification = new Notification.Builder(this, WORKSPACE_CHANNEL)
+            Notification notification = new Notification.Builder(this, channelId)
                     .setSmallIcon(getApplicationInfo().icon)
                     .setContentTitle(title)
                     .setContentText("Open Remuda to view.")
@@ -132,9 +137,13 @@ public final class MainActivity extends GpuiInputActivity {
 
     private static void openLink(Intent intent) {
         Uri uri = intent == null ? null : intent.getData();
-        if (uri != null && "remuda-browser".equals(uri.getScheme())
-                && "pair".equals(uri.getHost())) {
+        if (uri == null) return;
+        if ("remuda-browser".equals(uri.getScheme()) && "pair".equals(uri.getHost())) {
             nativeOpenLink(uri.toString());
+        } else if ("remuda-notification".equals(uri.getScheme()) && "event".equals(uri.getHost())
+                && uri.getPathSegments().size() == 1) {
+            nativeNotificationActivate(uri.getLastPathSegment());
+            intent.setData(null);
         }
     }
 
@@ -282,6 +291,7 @@ public final class MainActivity extends GpuiInputActivity {
     }
 
     private static native void nativeOpenLink(String url);
+    private static native void nativeNotificationActivate(String eventId);
     private static native void nativeBack();
     private static native void nativeSaveResult(boolean saved, String error);
     private static native void nativeInsets(float left, float top, float right, float bottom,

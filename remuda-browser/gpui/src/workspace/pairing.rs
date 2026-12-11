@@ -151,6 +151,7 @@ pub(super) fn open(
     platform: crate::platform::WorkspacePlatform,
 ) {
     crate::widgets::init_kit(cx);
+    platform.initialize_notifications();
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

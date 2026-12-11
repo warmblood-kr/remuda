@@ -169,6 +169,9 @@ impl LocalGui {
             cx.notify();
             return true;
         }
+        if self.restore_notification_workspace(window, cx) {
+            return true;
+        }
         if self.showing_conversation(window) && self.close_conversation_thread(window, cx) {
             return true;
         }
@@ -1587,7 +1590,7 @@ impl Render for LocalGui {
                         cx.notify();
                         return;
                     }
-                    if (this.notifications.open || this.schedules.active()) && this.navigate_back(window, cx) {
+                    if (this.notifications_can_go_back() || this.schedules.active()) && this.navigate_back(window, cx) {
                         cx.stop_propagation();
                         return;
                     }
@@ -1918,6 +1921,7 @@ impl Render for LocalGui {
                         .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
                         .when(!showing_schedule, |bar| bar.children(content_tabs)
                             .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout))))
+                        .when_some(self.notification_back_button(cx), |bar, button| bar.child(button))
                         .when_some(self.notification_button(cx), |bar, button| {
                             bar.child(div().ml_auto().child(button))
                         }))
