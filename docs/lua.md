@@ -1,3 +1,9 @@
+---
+layout: site-doc
+title: Lua mods
+description: Inspect the Lua runtime reference and install or write mods for Remuda.
+---
+
 # Lua mods
 
 Remuda keeps one Lua image for the lifetime of its daemon. Rust exposes the
@@ -5,6 +11,13 @@ small host surface, while Lua defines the extension vocabulary on top of it.
 Every installed mod and registered tool writes metadata to the same runtime
 registry; the reference output is generated from that registry at request
 time.
+
+<nav class="doc-jumps" aria-label="On this page">
+  <a href="#generate-the-reference">Commands and installation</a>
+  <a href="#in-process-mod-lifecycle">Mod lifecycle</a>
+  <a href="#hooks">Hooks</a>
+  <a href="#generated-reference">API reference</a>
+</nav>
 
 The session API is available under `remuda.session`. Calling
 `remuda.session(name)` returns a handle onto the named session; the namespace
@@ -586,6 +599,8 @@ sessions whose backend cannot stream output.
 remuda.on("before_send", function(text) return text:gsub("%s+$", "") end,
   { group = "tidy", id = "trim", depth = -10 })
 local text = remuda.emit_filter("before_send", "hi  ")  -- "hi"
+```
+
 ## Contributions
 
 `remuda.contribute(point, id, entry)` fills an extension point that a host defines (like VS Code `contributes`). The same point and id replaces the earlier entry.
@@ -600,8 +615,8 @@ A lifecycle mod can declare its contributions: `contributes = { [point] = { {id 
 
 ```lua
 contributes = {
-  ["butler.command"] = {{ id = "inbox", order = 20, usage = "inbox [NAME]",
-    run = function(state, args, caller) return "..." end }},
+  ["butler.command"] = { { id = "inbox", order = 20, usage = "inbox [NAME]",
+    run = function(state, args, caller) return "..." end } },
 }
 ```
 
@@ -660,7 +675,7 @@ with Emacs nadvice semantics. Local functions have no path and cannot be advised
   therefore calls the older composition, so the advice runs once around the new
   definition and once more inside `orig`. It never loops back into itself.
 
-A lifecycle mod may declare `advice = {{path, how, id, depth, run}}`; `run`
+A lifecycle mod may declare `advice = { {path, how, id, depth, run} }`; `run`
 receives the mod's state first. Declared advice, and advice the mod adds while
 its own code runs, is owned like its hooks, so reload replaces it and a failed
 `start` restores the previous set.
@@ -674,17 +689,9 @@ end, { id = "quiet-hours" })
 
 ## Generated reference
 
-The reference below is extracted from the built Remuda runtime; it is not a
-second catalog maintained in the site source.
+The [HTML reference](lua-reference.html) and its [reStructuredText source](lua-reference.rst)
+are generated from the built Remuda runtime.
 
-<iframe
-  src="lua-reference.html"
-  title="Generated Remuda Lua runtime reference"
-  style="width: 100%; min-height: 70rem; border: 1px solid #d8dee4;"
-></iframe>
-
-The source remains available as [reStructuredText](lua-reference.rst) for
-publishing systems that consume RST directly.
 The CLI's `--format markdown` and `--format json` outputs remain available for
 other site or tooling integrations.
 
