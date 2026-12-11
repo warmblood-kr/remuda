@@ -211,7 +211,6 @@ impl LocalGui {
 
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn with_platform(platform: WorkspacePlatform) -> Self {
-        platform.initialize_notifications();
         let mut gui = Self::with_components(
             platform,
             WorkspaceTerminal::native(),
@@ -221,25 +220,19 @@ impl LocalGui {
         gui.configure_operator_inbox(remuda::workspace::inbox::NativeInbox::new(
             &remuda_client::ipc::socket_path("default"),
         ));
-        gui.notifications.connect(events::Connection::Local);
         gui
     }
 
     #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh(connection: &SshWorkspace) -> Self {
-        let platform = WorkspacePlatform::current();
-        platform.initialize_notifications();
-        let mut gui = Self::with_components(
-            platform,
+        Self::with_components(
+            WorkspacePlatform::current(),
             WorkspaceTerminal::ssh(connection.clone()),
             Box::new(SplitCatalog(connection.clone())),
             connection
                 .supports_node_operations()
                 .then(|| Arc::new(connection.clone()) as Arc<dyn NodeOperations>),
-        );
-        gui.notifications
-            .connect(events::Connection::Ssh(connection.clone()));
-        gui
+        )
     }
 
     fn with_components(
@@ -1666,12 +1659,23 @@ fn open_workspace(
             let window = window.window_handle();
             cx.new(move |cx| {
                 let mut gui = match &entry {
-                    WorkspaceEntry::Connected(connection, _) => LocalGui::with_ssh(connection),
+                    WorkspaceEntry::Connected(connection, _) => {
+                        let mut gui = LocalGui::with_ssh(connection);
+                        gui.platform.initialize_notifications();
+                        gui.notifications
+                            .connect(events::Connection::Ssh(connection.clone()));
+                        gui
+                    }
                     WorkspaceEntry::Failed(destination, failure) => {
                         LocalGui::with_ssh_failure(destination.clone(), *failure)
                     }
                     #[cfg(not(target_os = "ios"))]
-                    WorkspaceEntry::Local => LocalGui::new(),
+                    WorkspaceEntry::Local => {
+                        let mut gui = LocalGui::new();
+                        gui.platform.initialize_notifications();
+                        gui.notifications.connect(events::Connection::Local);
+                        gui
+                    }
                 };
                 gui.tree_focus = Some(focus);
                 let live_focus = cx.focus_handle();

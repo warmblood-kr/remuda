@@ -2378,7 +2378,6 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
         }
     }
 
-    eprintln!("compact Chat: new view");
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut gui = gui_for(
             window,
@@ -2402,17 +2401,12 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
             WorkspaceConversation::with_inbox(NavigationInbox(AtomicBool::new(false)));
         gui
     });
-    eprintln!("compact Chat: resize");
     cx.simulate_resize(gpui::size(px(402.), px(874.)));
-    eprintln!("compact Chat: open drawer");
     click(cx, "session-drawer-toggle");
     advance_sidebar_motion(cx, Duration::from_millis(250));
-    eprintln!("compact Chat: select Chat");
     click(cx, "local-threads-tab");
     advance_sidebar_motion(cx, Duration::from_millis(250));
-    eprintln!("compact Chat: wait for first topic");
     wait_for_layout(&view, cx, "overview-thread-default-design");
-    eprintln!("compact Chat: unread filter");
     click(cx, "threads-unread");
     view.read_with(cx, |gui, _| {
         let overview = gui
@@ -2424,12 +2418,10 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
             Some(13)
         );
     });
-    eprintln!("compact Chat: open thread");
     click(cx, "overview-thread-default-design");
     wait_for_layout(&view, cx, "overview-view-session");
     let initial = view.read_with(cx, |gui, _| gui.conversation_owner().unwrap());
 
-    eprintln!("compact Chat: edit draft");
     click(cx, "conversation-draft");
     cx.simulate_keystrokes("d r a f t");
     assert!(
@@ -2437,7 +2429,6 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
             == "draft")
     );
 
-    eprintln!("compact Chat: open doc");
     view.update_in(cx, |gui, window, cx| {
         gui.documents
             .as_ref()
@@ -2446,7 +2437,6 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
         cx.notify();
     });
     assert!(cx.debug_bounds("browser-document-body").is_some());
-    eprintln!("compact Chat: close doc");
     click(cx, "workspace-document-back");
     assert!(cx.debug_bounds("browser-document-body").is_none());
     view.read_with(cx, |gui, app| {
@@ -2454,7 +2444,6 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
     });
 
-    eprintln!("compact Chat: return to session");
     click(cx, "overview-view-session");
     view.read_with(cx, |gui, app| {
         assert_eq!(gui.conversation_owner().unwrap(), initial);
@@ -2466,7 +2455,6 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
         assert_eq!(state(gui).editor.read(app).value().as_ref(), "draft");
         assert!(gui.live.is_none());
     });
-    eprintln!("compact Chat: leave thread");
     click(cx, "conversation-back-from-thread");
     wait_for_layout(&view, cx, "topic-design");
     assert!(view.read_with(cx, |gui, _| state(gui).timeline.thread_id.is_none()));
@@ -2477,7 +2465,6 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
     advance_sidebar_motion(cx, Duration::from_millis(250));
     assert!(view.read_with(cx, |gui, _| gui.conversation_owner().unwrap() == initial));
     // This is the same action the Android system Back adapter invokes.
-    eprintln!("compact Chat: use system back");
     view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
     wait_for_layout(&view, cx, "overview-thread-default-next");
     assert!(cx.debug_bounds("overview-thread-default-design").is_none());
