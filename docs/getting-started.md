@@ -19,8 +19,11 @@ existing host over SSH.
 
 ## Start on this machine
 
-Install the nightly. Browser is available on Apple silicon macOS and x64
-Windows. The terminal workspace also runs on x64 Linux.
+If Remuda is installed, run `remuda gui` to open Browser or `remuda` for
+the terminal workspace.
+
+For a fresh install, use the nightly. Browser is available on Apple silicon
+macOS and x64 Windows. The terminal workspace also runs on x64 Linux.
 
 ### macOS or Linux
 
@@ -35,7 +38,6 @@ $env:REMUDA_CHANNEL='nightly'
 irm https://warmblood-kr.github.io/remuda/install.ps1 | iex
 ```
 
-Run `remuda gui` to open Browser or `remuda` to open the terminal workspace.
 With your coding agent already installed, start a session with
 `remuda run claude` or `remuda run codex`. Detach with `Ctrl-\`.
 Select the session in the workspace or run `remuda attach NAME` to return to it.
