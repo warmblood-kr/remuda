@@ -106,6 +106,7 @@ impl Preview {
                             .header("X-Content-Type-Options", "nosniff")
                             .header("Cache-Control", "no-store")
                             .header("X-DNS-Prefetch-Control", "off")
+                            .header("Referrer-Policy", "no-referrer")
                             .body(Cow::Owned(if head { Vec::new() } else { bytes }))
                             .unwrap(),
                         None => error(StatusCode::NOT_FOUND),

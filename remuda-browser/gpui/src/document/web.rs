@@ -44,13 +44,18 @@ pub struct Page {
 
 enum Scripts {
     None,
-    Document,
+    ImageViewer,
+    HtmlDocument,
     Mermaid(String),
 }
 
 impl Page {
     pub fn is_image(&self) -> bool {
         self.image.is_some()
+    }
+
+    pub fn allows_external_assets(&self) -> bool {
+        matches!(self.scripts, Scripts::HtmlDocument)
     }
 
     pub fn inline_image(&self, url: &str) -> Option<&str> {
@@ -143,7 +148,7 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
         return Ok(Page {
             mime: HTML,
             bytes: image_viewer(),
-            scripts: Scripts::Document,
+            scripts: Scripts::ImageViewer,
             image: Some((mime, original.to_vec())),
             inline_images: Vec::new(),
         });
@@ -164,7 +169,7 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
                     wrap(&format!("<pre>{}</pre>", escape(source))).into_bytes(),
                     Scripts::None,
                 ),
-                _ => (HTML, original.to_vec(), Scripts::Document),
+                _ => (HTML, original.to_vec(), Scripts::HtmlDocument),
             }
         }
         _ => {
@@ -657,13 +662,20 @@ impl Origin {
         } else {
             format!("{}://{}", self.url.scheme(), self.url.host_str().unwrap())
         };
+        let external = if page.allows_external_assets() {
+            " https:"
+        } else {
+            ""
+        };
         let scripts = match &page.scripts {
-            Scripts::Document => format!("{origin} 'unsafe-inline'"),
+            Scripts::ImageViewer | Scripts::HtmlDocument => {
+                format!("{origin}{external} 'unsafe-inline'")
+            }
             Scripts::Mermaid(nonce) => format!("'nonce-{nonce}'"),
             Scripts::None => "'none'".into(),
         };
         format!(
-            "default-src 'none'; script-src {scripts}; style-src {origin} 'unsafe-inline'; img-src {origin} data:; font-src {origin}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            "default-src 'none'; script-src {scripts}; style-src {origin}{external} 'unsafe-inline'; img-src {origin} data:; font-src {origin}{external}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
     }
 }
@@ -690,6 +702,43 @@ mod tests {
         assert!(origin
             .policy(&prepare("index.html", b"").unwrap())
             .contains(&page.origin().ascii_serialization()));
+    }
+
+    #[test]
+    fn only_html_documents_can_load_https_scripts_styles_and_fonts() {
+        for https in [false, true] {
+            let origin =
+                Origin::new("remuda:///reports/index.html", "remuda-preview", https).unwrap();
+            let url = origin.https_url().unwrap_or_else(|| origin.url().clone());
+            let source = &url[..url::Position::BeforePath];
+            let html = prepare("index.html", b"<div>Preview</div>").unwrap();
+            let policy = origin.policy(&html);
+            assert!(html.allows_external_assets());
+            assert!(policy.contains(&format!("script-src {source} https: 'unsafe-inline';")));
+            assert!(policy.contains(&format!("style-src {source} https: 'unsafe-inline';")));
+            assert!(policy.contains(&format!("font-src {source} https:;")));
+            assert!(policy.contains("default-src 'none';"));
+            assert!(policy.contains("form-action 'none';"));
+            assert_eq!(
+                policy
+                    .split([' ', ';'])
+                    .filter(|source| *source == "https:")
+                    .count(),
+                3,
+            );
+
+            for path in ["note.md", "note.txt", "image.png"] {
+                let page = prepare(path, b"content").unwrap();
+                assert!(!page.allows_external_assets(), "{path}");
+                assert!(
+                    !origin
+                        .policy(&page)
+                        .split([' ', ';'])
+                        .any(|source| source == "https:"),
+                    "{path}"
+                );
+            }
+        }
     }
 
     #[test]

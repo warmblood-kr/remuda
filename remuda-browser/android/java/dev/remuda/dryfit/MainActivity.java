@@ -206,9 +206,10 @@ public final class MainActivity extends GpuiInputActivity {
     }
 
     public void openDocument(long id, String url, String policy, String interactions,
-                             boolean diagram) {
+                             boolean diagram, boolean externalAssets) {
         runOnUiThread(() -> {
-            DocumentWebView view = new DocumentWebView(this, id, url, policy, interactions, diagram);
+            DocumentWebView view = new DocumentWebView(
+                    this, id, url, policy, interactions, diagram, externalAssets);
             documents.put(id, view);
             view.open(this);
         });

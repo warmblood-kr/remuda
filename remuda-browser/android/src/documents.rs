@@ -42,13 +42,14 @@ impl AndroidDocumentHost for WebViews {
             env.call_method(
                 host,
                 jni_str!("openDocument"),
-                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"),
+                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)V"),
                 &[
                     JValue::Long(id),
                     JValue::Object(&url),
                     JValue::Object(&policy),
                     JValue::Object(&interactions),
                     JValue::Bool(document.is_diagram()),
+                    JValue::Bool(document.allows_external_assets()),
                 ],
             )?;
             Ok(())

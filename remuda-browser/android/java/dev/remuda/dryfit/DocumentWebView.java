@@ -2,8 +2,10 @@ package dev.remuda.dryfit;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.net.Uri;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -24,7 +26,7 @@ final class DocumentWebView extends WebView {
     private boolean failed;
 
     DocumentWebView(Activity activity, long id, String page, String policy, String interactions,
-                    boolean diagram) {
+                    boolean diagram, boolean externalAssets) {
         super(activity);
         this.id = id;
         this.page = page;
@@ -32,10 +34,12 @@ final class DocumentWebView extends WebView {
         headers.put("X-Content-Type-Options", "nosniff");
         headers.put("Cache-Control", "no-store");
         headers.put("X-DNS-Prefetch-Control", "off");
+        headers.put("Referrer-Policy", "no-referrer");
         setVisibility(View.GONE);
         setBackgroundColor(Color.TRANSPARENT);
         getSettings().setAllowFileAccess(false);
         getSettings().setAllowContentAccess(false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false);
         // The response CSP governs document scripts. The viewer injects its own
         // interactions even for script-free Markdown.
         getSettings().setJavaScriptEnabled(true);
@@ -52,8 +56,15 @@ final class DocumentWebView extends WebView {
                     WebView view, WebResourceRequest request) {
                 String method = request.getMethod();
                 if (!method.equals("GET") && !method.equals("HEAD")) return response(null, null);
+                Uri url = request.getUrl();
+                String host = url.getHost();
+                if (externalAssets && !request.isForMainFrame() && "https".equals(url.getScheme())
+                        && host != null && !host.endsWith(".invalid") && url.getUserInfo() == null) {
+                    // Let the WebView apply CSP and fetch network subresources itself.
+                    return null;
+                }
                 String[] type = new String[1];
-                byte[] bytes = nativeResource(id, request.getUrl().toString(), method.equals("HEAD"), type);
+                byte[] bytes = nativeResource(id, url.toString(), method.equals("HEAD"), type);
                 return response(bytes, type[0]);
             }
 
