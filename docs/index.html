@@ -33,7 +33,7 @@ layout: null
           <h1>Keep your agent sessions running.</h1>
           <div>
             <p class="subline">Return to the same terminal, pick up the conversation, and open the documents for the work in progress.</p>
-            <div class="actions"><a class="button primary" href="#start">Choose a setup</a><a class="button secondary" href="#how-it-works">See how it works</a></div>
+            <div class="actions"><a class="button primary" href="#start">Choose a setup</a><a class="button secondary" href="#release-example">See a release review</a></div>
           </div>
         </div>
         <figure class="product-figure workspace-shot">
@@ -49,7 +49,8 @@ layout: null
         <div class="start-options">
           <article class="start-option">
             <h3>Start on this machine</h3>
-            <p>Install the nightly. Run <code>remuda gui</code> on Apple silicon macOS or x64 Windows, or run <code>remuda</code> for the terminal workspace.</p>
+            <p>Install the nightly and run <code>remuda gui</code> on Apple silicon macOS or x64 Windows.</p>
+            <p id="demos">Prefer your terminal? Run <code>remuda</code> to browse and reattach to sessions.</p>
             <a href="#install">Install and open Remuda</a>
           </article>
           <article class="start-option">
@@ -62,23 +63,24 @@ layout: null
       </div>
     </section>
 
-    <section class="band" id="desktop" aria-labelledby="desktop-title">
+    <section class="band" id="desktop" aria-labelledby="release-example">
       <div class="wrap band-inner">
-        <div class="workspace-intro">
-          <h2 id="desktop-title">Sessions, chat, and Drive</h2>
-          <p class="lede">Return to a running session, read its conversation, or open a Drive document beside it.</p>
-        </div>
-        <div class="workspace-grid">
+        <h2 id="release-example">Pick up the release review</h2>
+        <p class="lede">An agent has prepared a release preview for Atlas, a sample project. The review starts in the same workspace where the agent ran the checks.</p>
+        <div class="release-story">
+          <div>
+            <ol class="release-steps">
+              <li><strong>Open the running session.</strong> Return to the agent’s terminal in the session list.</li>
+              <li><strong>Review the preview.</strong> Open <a class="workspace-link" href="demos/atlas-release-preview.html">the shared HTML document</a> in Drive beside the terminal.</li>
+              <li><strong>Leave a decision.</strong> Open the Inbox thread in Browser Chat and reply there.</li>
+            </ol>
+            <a class="workspace-link" href="getting-started.html#share-files-and-hand-off-work">Try the document and handoff workflow</a>
+          </div>
           <figure class="product-figure workspace-shot">
-            <a href="assets/browser-release-terminal.png"><img src="assets/browser-release-terminal.png" width="2240" height="1300" alt="Remuda session tree listing local and peer sessions with the Atlas release-check terminal selected." loading="lazy"></a>
-            <figcaption><strong>Sessions and terminal</strong> Pick an agent session from your device or a cluster peer.</figcaption>
-          </figure>
-          <figure class="product-figure workspace-shot">
-            <a href="assets/browser-html-drive.png"><img src="assets/browser-html-drive.png" width="2240" height="1300" alt="Remuda Browser showing the Drive file tree and the open HTML release preview." loading="lazy"></a>
-            <figcaption><strong>Drive and Document Browser</strong> Open a shared document in the same workspace as the session.</figcaption>
+            <a href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" alt="Remuda Browser Chat showing the Atlas handoff and a Drive link to the release preview." loading="lazy"></a>
+            <figcaption>The handoff links to the same Drive preview shown beside the terminal above.</figcaption>
           </figure>
         </div>
-        <p class="workspace-guide"><a href="#release-example">See a handoff in Chat</a> · <a href="https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md">Read the desktop and Document Browser guide</a></p>
       </div>
     </section>
 
@@ -112,56 +114,6 @@ layout: null
           </article>
         </div>
 
-        <section class="release-example" id="release-example" aria-labelledby="release-example-title">
-          <div class="release-story">
-            <div>
-              <h3 id="release-example-title">Example release handoff</h3>
-              <p>Atlas is a sample project. The team uses a Drive link to carry the release preview from the terminal to the Inbox thread.</p>
-              <ol class="release-steps" role="list">
-                <li><strong>An agent</strong><span>reads</span><span>a shared skill from Drive.</span></li>
-                <li><strong>A reviewer</strong><span>opens</span><a class="workspace-link" href="demos/atlas-release-preview.html">the release preview.</a></li>
-                <li><strong>A teammate</strong><span>replies in</span><span>the Inbox thread via Chat.</span></li>
-              </ol>
-              <a class="workspace-link" href="getting-started.html#share-files-and-hand-off-work">Try the document and handoff workflow</a>
-            </div>
-            <figure class="product-figure">
-              <a href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" alt="Remuda Browser Chat shows the example handoff and a Drive link to the release preview." loading="lazy"></a>
-              <figcaption>The Drive link in the handoff opens the same preview.</figcaption>
-            </figure>
-          </div>
-        </section>
-        <div class="lua-runtime">
-          <h3>Embedded Lua</h3>
-          <p>The daemon runs hooks, MCP tools, and mods in its Lua runtime. Butler is a mod for coordinating sessions and sending handoffs.</p>
-          <a class="workspace-link" href="lua.html">Extend Remuda</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" id="butler-capture" aria-labelledby="butler-capture-title">
-      <div class="wrap band-inner capture-story">
-        <div><p class="eyebrow">A manager for each machine</p><h2 id="butler-capture-title">Delegate the work. Keep the sessions visible.</h2><p class="lede">Butler starts a bounded task, tracks the agent session, and keeps a message inbox for the handoff.</p><ul class="capture-points"><li>Delegate a small task</li><li>Check the session roster</li><li>Read the reply in the inbox</li></ul></div>
-        <div class="capture-player" data-recording="butler" aria-label="Offline replay of scrubbed Butler status, delegation, sessions, and inbox output">
-          <div class="capture-top"><span class="capture-title">BUTLER · SESSION MANAGER</span><span>offline text replay · names scrubbed</span></div>
-          <div class="capture-screen"><pre class="capture-output"></pre></div>
-          <div class="capture-controls"><button type="button" data-action="play">Play</button><button type="button" data-action="replay">Replay</button><button type="button" data-action="next">Next</button><div class="capture-progress" aria-hidden="true"><span></span></div><output class="capture-step">01 / 05</output></div>
-          <p class="capture-note">Illustrative offline text replay. Sample statuses are examples; names, private message bodies, and identifiers are scrubbed.</p>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" id="demos" aria-labelledby="demos-title">
-      <div class="wrap band-inner hero-grid">
-        <div>
-          <h2 id="demos-title">Terminal workspace</h2>
-          <p class="lede">Run <code>remuda</code> to browse and attach to sessions from your terminal. This replay shows an example session.</p>
-        </div>
-        <div class="capture-player" data-recording="remuda" aria-label="Offline text replay of a scrubbed Remuda terminal session">
-          <div class="capture-top"><span class="capture-title">REMUDA · SESSION REPLAY</span><span>offline text replay · scrubbed</span></div>
-          <div class="capture-screen"><pre class="capture-output"></pre></div>
-          <div class="capture-controls"><button type="button" data-action="play">Play</button><button type="button" data-action="replay">Replay</button><button type="button" data-action="next">Next</button><div class="capture-progress" aria-hidden="true"><span></span></div><output class="capture-step">01 / 03</output></div>
-          <p class="capture-note">Offline text replay from a disposable local session. Names and content are synthetic; displayed dimensions and idle times are illustrative.</p>
-        </div>
       </div>
     </section>
 
@@ -179,7 +131,7 @@ layout: null
 
     <section class="band" id="add-butler" aria-labelledby="add-butler-title">
       <div class="wrap band-inner install-grid">
-        <div><h2 id="add-butler-title">Add Butler for coordination</h2><p class="lede">Delegate work across agent sessions and keep replies in an inbox. Set up Matrix if you want to receive them away from your desk.</p></div>
+        <div id="butler-capture"><h2 id="add-butler-title">Add Butler for coordination</h2><p class="lede">Delegate work across agent sessions and keep replies in an inbox. Set up Matrix if you want to receive them away from your desk.</p></div>
         <div class="install-instructions">
           <h3>Install the Butler mod</h3>
           <pre class="install-command"><code>remuda mod install warmblood-kr/remuda-butler
@@ -192,6 +144,7 @@ remuda butler --agent codex</code></pre>
       <div class="wrap band-inner">
         <h2 id="architecture-title">Architecture for contributors</h2>
         <p class="lede">Browser and TUI share workspace contracts today. See where session operations, cluster access, and document delivery are converging.</p>
+        <p>The daemon runs hooks, MCP tools, and mods in its embedded Lua runtime. <a class="workspace-link" href="lua.html">Extend Remuda with Lua</a>.</p>
         <details>
           <summary>View the target architecture</summary>
           <figure class="product-figure">
@@ -205,69 +158,5 @@ remuda butler --agent codex</code></pre>
   </main>
 
   {% include site-footer.html %}
-  <script type="application/json" id="replay-data">
-  {
-    "remuda": [
-      {"label":"Session list","command":"remuda ls","output":"site-demo              80x24   live  idle 1804s\nsite-shell             80x24   live  idle 1120s"},
-      {"label":"Attach · site-shell","command":"remuda attach site-shell","output":"sh-3.2$ printf 'Remuda session ready\\n'\nRemuda session ready\nsh-3.2$"},
-      {"label":"Send · live PTY","command":"remuda send site-shell · command sent","output":"sh-3.2$ printf 'Send reached the live PTY\\n'\nSend reached the live PTY\nsh-3.2$"}
-    ],
-    "butler": [
-      {"label":"Delegate","command":"remuda butler topic delegate demo-task --agent codex · bounded task","output":"launching demo-task"},
-      {"label":"Task result","command":"demo-task · illustrative session output","output":"Demo delegation complete"},
-      {"label":"Status","command":"remuda butler status","output":"status: up"},
-      {"label":"Sessions · names scrubbed","command":"remuda butler sessions","output":"Agent 01 · ready\nAgent 02 · failed\nAgent 03 · ready"},
-      {"label":"Inbox","command":"remuda butler inbox","output":"inbox empty"}
-    ]
-  }
-  </script>
-  <script>
-    (() => {
-      const recordings = JSON.parse(document.getElementById('replay-data').textContent);
-      document.querySelectorAll('.capture-player').forEach(player => {
-        const frames = recordings[player.dataset.recording];
-        if (!frames || !frames.length) return;
-        const screen = player.querySelector('.capture-output');
-        const step = player.querySelector('.capture-step');
-        const progress = player.querySelector('.capture-progress span');
-        const playButton = player.querySelector('[data-action="play"]');
-        let index = 0, cursor = 0, timer = null, advance = null;
-        const content = () => `$ ${frames[index].command}\n${frames[index].output}`;
-        const stop = () => { clearInterval(timer); clearTimeout(advance); timer = advance = null; playButton.textContent = 'Play'; };
-        const paint = full => {
-          const text = content();
-          cursor = full ? text.length : 0;
-          screen.textContent = text.slice(0, cursor);
-          step.value = `${String(index + 1).padStart(2, '0')} / ${String(frames.length).padStart(2, '0')} · ${frames[index].label}`;
-          step.textContent = step.value;
-          progress.style.width = `${text.length ? Math.round(cursor / text.length * 100) : 0}%`;
-        };
-        const next = autoplay => {
-          index = (index + 1) % frames.length;
-          paint(false);
-          if (autoplay) play();
-        };
-        const play = () => {
-          if (timer) { clearInterval(timer); timer = null; playButton.textContent = 'Play'; return; }
-          if (cursor >= content().length) { index = (index + 1) % frames.length; paint(false); }
-          playButton.textContent = 'Pause';
-          timer = setInterval(() => {
-            const text = content();
-            cursor = Math.min(text.length, cursor + 2);
-            screen.textContent = text.slice(0, cursor);
-            progress.style.width = `${Math.round(cursor / text.length * 100)}%`;
-            if (cursor >= text.length) {
-              clearInterval(timer); timer = null; playButton.textContent = 'Play';
-              if (index < frames.length - 1) advance = setTimeout(() => next(true), 1000);
-            }
-          }, 22);
-        };
-        player.querySelector('[data-action="play"]').addEventListener('click', play);
-        player.querySelector('[data-action="replay"]').addEventListener('click', () => { stop(); index = 0; paint(false); play(); });
-        player.querySelector('[data-action="next"]').addEventListener('click', () => { stop(); next(false); paint(true); });
-        paint(true);
-      });
-    })();
-  </script>
 </body>
 </html>
