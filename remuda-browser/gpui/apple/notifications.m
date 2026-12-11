@@ -35,11 +35,13 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
 }
 @end
 
+bool remuda_notifications_available(void) {
+    return NSBundle.mainBundle.bundleIdentifier != nil &&
+        [NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"];
+}
+
 static UNUserNotificationCenter *remuda_notification_center(void) {
-    if (!NSBundle.mainBundle.bundleIdentifier ||
-        ![NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"]) {
-        return nil;
-    }
+    if (!remuda_notifications_available()) return nil;
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     static RemudaNotificationDelegate *delegate;
     if (center.delegate == nil) {

@@ -353,6 +353,11 @@ impl WorkspaceConversation {
             .or_else(|| self.origin_state(&origin)?.timeline.default_mailbox.clone());
         let key = ThreadKey { mailbox, id };
         if self.open_threads.get(&origin) == Some(&key) {
+            if let Some(state) = self.states.get_mut(&ConversationOwner::Thread(key)) {
+                if state.timeline.source.is_none() {
+                    state.timeline.source = source;
+                }
+            }
             return false;
         }
         let group_root = self

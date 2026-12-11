@@ -639,7 +639,7 @@ mod tests {
 
     #[gpui::test]
     fn attention_center_opens_the_exact_session_once(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| {
+        let (view, cx) = cx.add_window_view(|window, cx| {
             let mut workspace = LocalGui::new();
             workspace.catalog_state.sessions.replace(vec![Session {
                 name: "needs-review".into(),
@@ -651,6 +651,14 @@ mod tests {
                 leader: None,
                 remote_leader: None,
             }]);
+            let input = super::super::line_input::LineInput::with_history(
+                Default::default(),
+                workspace.platform.composer,
+                window,
+                cx,
+            );
+            input.insert("unfinished terminal input", window, cx);
+            workspace.line_input = Some(input);
             let event = Event {
                 id: "fixture".into(),
                 unix_seconds: 1,
@@ -698,6 +706,10 @@ mod tests {
         view.update_in(cx, |gui, window, cx| {
             assert!(gui.restore_notification_workspace(window, cx));
             assert!(gui.selection.is_none());
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+                b"unfinished terminal input\r"
+            );
             crate::platform::notifications::activate("fixture".into());
             gui.route_system_notification(window, cx);
             assert_eq!(

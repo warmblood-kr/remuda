@@ -96,6 +96,10 @@ pub(super) fn test_notification(hooks: NotificationHooks) {
 
 pub(super) fn present(hooks: NotificationHooks, event: &remuda_core::workspace::events::Event) {
     use remuda_core::workspace::events::Kind;
+    #[cfg(target_os = "macos")]
+    if !apple::available() {
+        return;
+    }
     static DELIVERED: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
     {
         let mut delivered = DELIVERED.lock().unwrap_or_else(|error| error.into_inner());
@@ -189,9 +193,16 @@ mod apple {
     use std::ffi::{c_char, CStr, CString};
 
     extern "C" {
+        #[cfg(target_os = "macos")]
+        fn remuda_notifications_available() -> bool;
         fn remuda_notifications_initialize();
         fn remuda_notifications_enable();
         fn remuda_notifications_show(id: *const c_char, title: *const c_char, sound: bool);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn available() -> bool {
+        unsafe { remuda_notifications_available() }
     }
 
     pub(super) fn initialize() {
