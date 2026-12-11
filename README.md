@@ -6,7 +6,8 @@ and open Drive files beside the terminal.
 
 [Run here](#install) ·
 [Connect over SSH](https://warmblood-kr.github.io/remuda/getting-started.html#connect-to-an-existing-host) ·
-[Add Butler](#install-remuda-with-butler) ·
+[Add Butler](#install-remuda-with-butler)
+
 [Website](https://warmblood-kr.github.io/remuda/) ·
 [Getting started](https://warmblood-kr.github.io/remuda/getting-started.html) ·
 [Reference](docs/reference.md)
