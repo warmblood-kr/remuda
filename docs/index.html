@@ -43,6 +43,34 @@ layout: null
       </div>
     </section>
 
+    <section class="band" id="desktop" aria-labelledby="release-example">
+      <div class="wrap band-inner">
+        <h2 id="release-example">Pick up the release review</h2>
+        <p class="lede">An agent has finished its checks for Atlas, a sample project. Reopen its session, review what it prepared, and leave your decision in the same thread.</p>
+        <ol class="scenes" role="list">
+          <li>
+            <h3>Open the running session</h3>
+            <p>Select the release-check session to see the agent’s terminal.</p>
+            <a class="scene-image" href="assets/browser-release-terminal.png"><img src="assets/browser-release-terminal.png" width="2240" height="1300" loading="lazy" alt="The Atlas release-check session selected in the session list."></a>
+          </li>
+          <li>
+            <h3>Review the Drive preview</h3>
+            <p>Open the shared HTML beside the terminal that produced it.</p>
+            <a class="scene-image" href="assets/browser-html-drive.png"><img src="assets/browser-html-drive.png" width="2240" height="1300" loading="lazy" alt="The file tree and Atlas HTML release preview open in the Document Browser."></a>
+          </li>
+          <li>
+            <h3>Reply in the same thread</h3>
+            <p>Open the Inbox handoff in Browser Chat and record your decision.</p>
+            <a class="scene-image" href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" loading="lazy" alt="The Atlas release handoff in Browser Chat, including its Drive link and replies."></a>
+          </li>
+        </ol>
+        <div class="story-actions">
+          <a class="button secondary" href="demos/atlas-release-preview.html">Open the sample preview</a>
+          <a class="workspace-link" href="getting-started.html#share-files-and-hand-off-work">Try the handoff workflow</a>
+        </div>
+      </div>
+    </section>
+
     <section class="band" id="start" aria-labelledby="start-title">
       <div class="wrap band-inner">
         <h2 id="start-title">Start or reconnect</h2>
@@ -63,57 +91,41 @@ layout: null
       </div>
     </section>
 
-    <section class="band" id="desktop" aria-labelledby="release-example">
-      <div class="wrap band-inner">
-        <h2 id="release-example">Pick up the release review</h2>
-        <p class="lede">An agent has prepared a release preview for Atlas, a sample project. The review starts in the same workspace where the agent ran the checks.</p>
-        <div class="release-story">
-          <div>
-            <ol class="release-steps">
-              <li><strong>Open the running session.</strong> Return to the agent’s terminal in the session list.</li>
-              <li><strong>Review the preview.</strong> Open <a class="workspace-link" href="demos/atlas-release-preview.html">the shared HTML document</a> in Drive beside the terminal.</li>
-              <li><strong>Leave a decision.</strong> Open the Inbox thread in Browser Chat and reply there.</li>
-            </ol>
-            <a class="workspace-link" href="getting-started.html#share-files-and-hand-off-work">Try the document and handoff workflow</a>
-          </div>
-          <figure class="product-figure workspace-shot">
-            <a href="assets/browser-release-chat.png"><img src="assets/browser-release-chat.png" width="2240" height="1300" alt="Remuda Browser Chat showing the Atlas handoff and a Drive link to the release preview." loading="lazy"></a>
-            <figcaption>The handoff links to the same Drive preview shown beside the terminal above.</figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-
     <section class="band" id="how-it-works" aria-labelledby="how-it-works-title">
       <div class="wrap band-inner">
-        <h2 id="how-it-works-title">How the pieces work together</h2>
-        <p class="lede">A session stays on its host. Browser and the TUI reconnect to it. When you connect more nodes, Remuda uses the cluster to share files and reach conversations.</p>
-        <div class="workspace-map">
-          <div class="workspace-services">
-            <article class="workspace-layer">
-              <h3>Drive</h3>
-              <p class="workspace-relationship">File copies across cluster nodes</p>
-              <p>Agents and Browser use the same <code>remuda:///</code> address.</p>
-            </article>
-            <div class="workspace-mail">
-              <article class="workspace-layer chat-layer">
-                <h3>Browser Chat</h3>
-                <p>Open an Inbox thread and reply in it.</p>
+        <h2 id="how-it-works-title">How the workspace connects</h2>
+        <p class="lede">Remuda nodes form a cluster. Drive and Inbox use those connections to give people and agents access to the files and conversations they need.</p>
+        <div class="cluster-stack">
+          <div class="cluster-branches">
+            <div class="drive-branch">
+              <div class="drive-tools">
+                <article class="workspace-layer"><h3>Document Browser</h3><p>Open a Drive document beside a running session.</p></article>
+                <article class="workspace-layer"><h3>Shared skills</h3><p>Agents read instructions stored in Drive.</p></article>
+                <article class="workspace-layer"><h3>Drive Sync</h3><p>Copy between a local folder and Drive, or refresh cluster file copies on demand.</p></article>
+              </div>
+              <article class="workspace-layer service-layer">
+                <h3>Drive</h3>
+                <p>Use the same <code>remuda:///</code> address for file copies across cluster nodes.</p>
               </article>
-              <article class="workspace-layer">
-                <h3>Inbox</h3>
-                <p class="workspace-relationship">Authorized access through the cluster</p>
-                <p>Messages stay in the owning node’s Inbox.</p>
-              </article>
+            </div>
+            <div class="inbox-branch">
+              <article class="workspace-layer"><h3>Browser Chat</h3><p>Open and reply to an Inbox thread.</p></article>
+              <article class="workspace-layer service-layer"><h3>Inbox</h3><p>Messages stay on the owning node. Authorized peers can reach them through the cluster.</p></article>
             </div>
           </div>
           <article class="workspace-layer cluster-layer">
             <h3>Cluster</h3>
-            <p>Authenticated links connect the nodes that hold Drive copies and serve their own inboxes.</p>
+            <p>Connects Remuda nodes through authenticated links.</p>
             <a class="workspace-link" href="getting-started.html#connect-another-node">Connect another node</a>
           </article>
+          <div class="node-base">
+            <h3>Remuda nodes</h3>
+            <ul class="node-list" aria-label="Example nodes">
+              <li>Node A</li><li>Node B</li><li>Node C</li>
+            </ul>
+            <p>A node keeps its sessions running on its host. Add nodes to connect more machines.</p>
+          </div>
         </div>
-
       </div>
     </section>
 
