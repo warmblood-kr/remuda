@@ -58,3 +58,13 @@ index b602f37..6110999 100644
 +        0
 +    }
  }
+diff --git a/src/android/platform.rs b/src/android/platform.rs
+--- a/src/android/platform.rs
++++ b/src/android/platform.rs
+@@ -1068,3 +1068,5 @@ impl AndroidPlatform {
+     pub fn flush_main_thread_tasks(&self) {
+-        self.state.lock().dispatcher.flush_main_thread_tasks();
++        // Foreground tasks can call back into the Android platform.
++        let dispatcher = self.state.lock().dispatcher.clone();
++        dispatcher.flush_main_thread_tasks();
+     }

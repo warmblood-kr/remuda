@@ -74,8 +74,9 @@ lib=libremuda_android_proof.so
     -o "$stage/payload/lib/arm64-v8a/$lib" "$target_dir/$target/debug/$lib"
 mkdir -p "$stage/payload/assets"
 cp "$backend/LICENSE-APACHE" "$stage/payload/assets/gpui-mobile-license.txt"
+cp "$here/../gpui/assets/NotoSans-OFL.txt" "$stage/payload/assets/NotoSans-OFL.txt"
 printf '%s\n' "$revision" > "$stage/payload/assets/gpui-mobile-revision.txt"
-(cd "$stage/payload" && zip -q -0 "$stage/unsigned.apk" classes.dex "lib/arm64-v8a/$lib" assets/gpui-mobile-*.txt)
+(cd "$stage/payload" && zip -q -0 "$stage/unsigned.apk" classes.dex "lib/arm64-v8a/$lib" assets/*.txt)
 "$build_tools/zipalign" -P 16 -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 
 # This test-only certificate can stay in an isolated output directory for adb updates.
