@@ -44,6 +44,10 @@ impl AndroidDocument {
         self.origin.policy(&self.page)
     }
 
+    pub fn allows_external_assets(&self) -> bool {
+        self.page.allows_external_assets()
+    }
+
     pub fn interaction_script(&self) -> String {
         super::preview_protocol::interaction_script("null", !self.page.is_image())
     }
