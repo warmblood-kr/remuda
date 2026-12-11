@@ -5770,6 +5770,22 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
                 .any(|row| row["message_id"] == parent)
         },
     );
+    let reply_events = |after_seq| {
+        unpack(inbox.request_at(
+            &issuer.fingerprint(),
+            InboxOp::ReplyEvents { after_seq },
+            None,
+        ))
+    };
+    let alerts = reply_events(None);
+    assert_eq!(alerts["events"].as_array().unwrap().len(), 1, "{alerts}");
+    assert_eq!(alerts["events"][0]["message_id"], parent);
+    assert_eq!(alerts["events"][0]["thread_id"], sent);
+    assert!(alerts["events"][0].get("body").is_none());
+    assert_eq!(
+        reply_events(alerts["after_seq"].as_u64())["events"],
+        serde_json::json!([])
+    );
     let incoming = unpack(inbox.request(InboxOp::Open {
         message_id: parent.into(),
     }));
@@ -6713,6 +6729,91 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             connection.node_status(Some(&standby.fingerprint())),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
         ));
+    }
+}
+
+#[test]
+fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
+    use remuda::cluster::{
+        membership::join,
+        operator::pairing::{PairedConnection, PairedProfile},
+    };
+    use remuda_core::workspace::events::{AttentionReason, Kind};
+
+    let gateway = Node::start("attention-gateway");
+    let source = Node::start("attention-source");
+    admit_pair(&gateway, &source);
+    let gateway_listener = Listener::start(&gateway);
+    let source_listener = Listener::start(&source);
+    point_client_at(&gateway, &source, &source_listener);
+    let (invite, browser_key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
+    let (_, other_key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
+    let connect = |key: Zeroizing<Vec<u8>>| {
+        PairedConnection::new(
+            PairedProfile {
+                address: invite.issuer_addr,
+                issuer: invite.issuer_fingerprint.clone(),
+                issuer_key: invite.issuer_static_pubkey,
+                standby: None,
+                standby_fingerprint: None,
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(key.clone()),
+        )
+    };
+    let first = connect(browser_key);
+    let second = connect(other_key);
+    let origin = source.fingerprint();
+    assert_eq!(
+        first.workspace_events(Some(&origin), None).unwrap(),
+        Response::WorkspaceEvents(vec![])
+    );
+    assert!(matches!(
+        connect(join::generate_client_key().unwrap()).workspace_events(Some(&origin), None),
+        Err(_) | Ok(Response::Error(_))
+    ));
+
+    let outside = source
+        .command()
+        .args([
+            "-e",
+            "assert(not pcall(remuda._workspace_attention, 'question'))",
+        ])
+        .output()
+        .unwrap();
+    assert!(outside.status.success(), "{outside:?}");
+    source.start_named_session("attention-proof", &format!(
+        "'{}' -s '{}' -e \"assert(remuda._workspace_attention('question')); assert(not remuda._workspace_attention('question'))\" && sleep 15",
+        source.binary.display(), source.name
+    ));
+    let socket = remuda::daemon::socket_path_in(&source.runtime, &source.name);
+    let local = || {
+        remuda::connection::local::request(&socket, &Request::WorkspaceEvents { after: None })
+            .unwrap()
+    };
+    wait_for(
+        "session attention",
+        Duration::from_secs(4),
+        || matches!(local(), Response::WorkspaceEvents(events) if events.len() == 1),
+    );
+    let Response::WorkspaceEvents(events) = local() else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&events[0].kind, Kind::SessionAttention { session, instance_id, reason: AttentionReason::Question }
+        if session == "attention-proof" && !instance_id.is_empty())
+    );
+    for browser in [&first, &second] {
+        assert_eq!(
+            browser.workspace_events(Some(&origin), None).unwrap(),
+            Response::WorkspaceEvents(events.clone())
+        );
+        assert_eq!(
+            browser
+                .workspace_events(Some(&origin), Some(&events[0].id))
+                .unwrap(),
+            Response::WorkspaceEvents(vec![])
+        );
     }
 }
 

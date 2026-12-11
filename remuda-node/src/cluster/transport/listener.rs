@@ -1247,6 +1247,7 @@ fn authorize_remote_request_with_control(
             | Request::ClusterRegistryUpdate { .. }
             | Request::ClusterOperatorGrant { .. }
             | Request::WorkspaceOperatorDocument { .. }
+            | Request::WorkspaceEvents { .. }
             | Request::ClusterVfsIndexSync { .. }
             | Request::ClusterVfsChanges { .. }
             | Request::ClusterVfsIndexUpdate { .. }
@@ -1521,6 +1522,14 @@ fn dispatch_payload(
                     .map_err(io::Error::other),
             }
         }
+        request @ Request::WorkspaceEvents { .. } => {
+            crate::connection::gateway::forward_request_with_timeout(
+                daemon_path,
+                &request,
+                Duration::from_millis(725),
+            )
+            .map_err(io::Error::other)
+        }
         Request::WorkspaceDocument(operation) => {
             forward_peer_delivery(PeerDelivery::Document(operation), peer_static, daemon_path)
         }
@@ -1695,6 +1704,28 @@ fn trusted_operator_document_gateway(key: &[u8]) -> bool {
         Ok(allowed.contains(&cluster::encoding::fingerprint(key)))
     }
     load(key).unwrap_or(false)
+}
+
+fn operator_workspace_events(state: &ListenerState, payload: &[u8]) -> io::Result<Response> {
+    let cursor: crate::cluster::membership::join::WorkspaceEventCursor<'_> =
+        serde_json::from_slice(payload)?;
+    let (local, _) = cluster::membership::nodes::load()?.ok_or_else(permission_denied)?;
+    let request = Request::WorkspaceEvents {
+        after: cursor.after.map(str::to_owned),
+    };
+    let timeout = Duration::from_millis(725);
+    match cursor.source {
+        Some(source) if source != local.node_fp => {
+            crate::daemon::status::request_peer(source, &request, timeout)
+        }
+        _ => {
+            let path = state.daemon_path.as_deref().ok_or_else(permission_denied)?;
+            let bytes =
+                crate::connection::gateway::forward_request_with_timeout(path, &request, timeout)
+                    .map_err(io::Error::other)?;
+            serde_json::from_slice(&bytes).map_err(io::Error::other)
+        }
+    }
 }
 
 fn operator_document_reply(
@@ -1912,7 +1943,10 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
             .flatten()
             .is_some();
     }
-    if payload == join::CLIENT_CLUSTER_SESSIONS || payload.starts_with(join::CLIENT_NODE_STATUS) {
+    if payload == join::CLIENT_CLUSTER_SESSIONS
+        || payload.starts_with(join::CLIENT_NODE_STATUS)
+        || payload.starts_with(join::CLIENT_WORKSPACE_EVENTS)
+    {
         return paired_client_may_read_catalog(state, &opened.peer_static);
     }
     if payload.starts_with(join::CLIENT_TERMINAL_SCREEN)
@@ -2042,6 +2076,24 @@ fn paired_control_reply(
                     }
                 }
             },
+        };
+        return serde_json::to_vec(&response).ok();
+    }
+    if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_WORKSPACE_EVENTS)
+    {
+        let response = if !paired_client_may_read_catalog(state, key) {
+            Response::error("workspace event access denied")
+        } else if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
+            let response = operator_workspace_events(state, payload)
+                .unwrap_or_else(|error| Response::error(error.to_string()));
+            if !paired_client_may_read_catalog(state, key) {
+                Response::error("workspace event access denied")
+            } else {
+                response
+            }
+        } else {
+            Response::RateLimited
         };
         return serde_json::to_vec(&response).ok();
     }

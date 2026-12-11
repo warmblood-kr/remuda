@@ -42,7 +42,7 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 116 + 3 * cfg!(target_os = "macos") as usize] = [
+pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
     "_advice_reattach",
     "_call",
     "_caller_live",
@@ -89,6 +89,7 @@ pub const BINDINGS: [&str; 116 + 3 * cfg!(target_os = "macos") as usize] = [
     "_session_team",
     "_sync_window_shown",
     "_take_due_schedules",
+    "_workspace_attention",
     "advice_list",
     "advice_member",
     "advise",
@@ -1300,6 +1301,13 @@ pub(crate) fn bindings(
     http::install(lua, &table, image.clone())?;
     pending_bindings(lua, &table, image.pending_replies(), Rc::clone(&caller))?;
     timer_bindings(lua, &table, timers)?;
+    crate::workspace::events::install(
+        lua,
+        &table,
+        Rc::clone(&caller),
+        Arc::clone(registry),
+        image.workspace_events.clone(),
+    )?;
     caller_binding(lua, &table, caller)?;
     caller_live_binding(lua, &table, Arc::clone(registry))?;
     random_bytes_binding(lua, &table)?;
@@ -2864,9 +2872,9 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
         Response::NodeStatus(_) | Response::HostStoragePaths { .. } => Err(mlua::Error::runtime(
             "node status is not exposed to scripts",
         )),
-        Response::RenderedSessionList(_) => Err(mlua::Error::runtime(
-            "rendered session view is not exposed to scripts",
-        )),
+        Response::WorkspaceEvents(_) | Response::RenderedSessionList(_) => Err(
+            mlua::Error::runtime("rendered session view is not exposed to scripts"),
+        ),
         Response::Ok => Ok(Value::Nil),
         Response::Ack { .. } => Ok(Value::Nil),
         Response::Uncertain => Err(mlua::Error::runtime(

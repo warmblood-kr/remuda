@@ -994,6 +994,8 @@ fn paired_browser(
         Some(Arc::new(connection.clone())),
     );
     gui.configure_operator_inbox(remuda::workspace::inbox::PairedInbox(connection.clone()));
+    gui.notifications
+        .connect(super::events::Connection::Paired(connection.clone()));
     let focus = cx.focus_handle();
     gui.live_focus = Some(focus.clone());
     gui.documents =

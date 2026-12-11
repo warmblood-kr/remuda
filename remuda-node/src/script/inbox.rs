@@ -103,6 +103,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && before_seq.is_none_or(|cursor| cursor > 0 && valid_cursor(cursor))
                 && after_seq.is_none_or(valid_cursor)
         }
+        InboxOp::ReplyEvents { after_seq } => after_seq.is_none_or(valid_cursor),
         InboxOp::Send {
             session,
             instance_id,

@@ -11,6 +11,8 @@ pub(crate) mod tray;
 #[cfg(windows)]
 pub(crate) mod windows;
 
+pub(crate) mod notifications;
+
 use gpui::{Bounds, Pixels, Window};
 use std::time::Duration;
 
@@ -52,6 +54,7 @@ impl ComposerControls {
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspacePlatform {
     viewport: fn(&Window) -> Bounds<Pixels>,
+    notifications: notifications::NotificationHooks,
     pub(crate) inset_workspace: bool,
     pub(crate) mobile: bool,
     pub(crate) composer: ComposerControls,
@@ -75,6 +78,7 @@ impl WorkspacePlatform {
     fn desktop() -> Self {
         Self {
             viewport: window_bounds,
+            notifications: Default::default(),
             inset_workspace: false,
             mobile: false,
             composer: ComposerControls::Keyboard,
@@ -88,6 +92,7 @@ impl WorkspacePlatform {
     pub(crate) fn touch(viewport: fn(&Window) -> Bounds<Pixels>) -> Self {
         Self {
             viewport,
+            notifications: Default::default(),
             inset_workspace: true,
             mobile: true,
             composer: ComposerControls::SendButton,
@@ -102,6 +107,20 @@ impl WorkspacePlatform {
         // The pairing shell already positions its children inside the usable viewport.
         self.inset_workspace = false;
         self
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn with_notifications(mut self, hooks: notifications::NotificationHooks) -> Self {
+        self.notifications = hooks;
+        self
+    }
+
+    pub(crate) fn enable_notifications(self) {
+        (self.notifications.enable)();
+    }
+
+    pub(crate) fn notify(self, event: &remuda_core::workspace::events::Event) {
+        notifications::present(self.notifications, event);
     }
 
     pub(crate) fn viewport(self, window: &Window) -> Bounds<Pixels> {

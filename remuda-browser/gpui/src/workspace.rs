@@ -14,6 +14,7 @@ use std::{
 pub(crate) mod catalog;
 mod composer;
 mod conversation;
+pub(crate) mod events;
 pub(crate) mod layout;
 mod node_membership;
 mod node_operations;
@@ -72,6 +73,7 @@ gpui_kit::assets::icon_assets!(
     WorkspaceIcons,
     [
         ArrowUp,
+        Bell,
         Mic,
         Square,
         Check,
@@ -160,6 +162,7 @@ struct LocalGui {
     node_details_requested: bool,
     schedules: schedule::SchedulePane,
     workspace_notice: Option<String>,
+    notifications: events::Notifications,
     membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
     live: Option<live_session::LiveSession>,
@@ -217,19 +220,23 @@ impl LocalGui {
         gui.configure_operator_inbox(remuda::workspace::inbox::NativeInbox::new(
             &remuda_client::ipc::socket_path("default"),
         ));
+        gui.notifications.connect(events::Connection::Local);
         gui
     }
 
     #[cfg(any(test, not(target_os = "android")))]
     fn with_ssh(connection: &SshWorkspace) -> Self {
-        Self::with_components(
+        let mut gui = Self::with_components(
             WorkspacePlatform::current(),
             WorkspaceTerminal::ssh(connection.clone()),
             Box::new(SplitCatalog(connection.clone())),
             connection
                 .supports_node_operations()
                 .then(|| Arc::new(connection.clone()) as Arc<dyn NodeOperations>),
-        )
+        );
+        gui.notifications
+            .connect(events::Connection::Ssh(connection.clone()));
+        gui
     }
 
     fn with_components(
@@ -264,6 +271,7 @@ impl LocalGui {
             node_details_requested: false,
             schedules: Default::default(),
             workspace_notice: None,
+            notifications: Default::default(),
             membership: Default::default(),
             session_menu: None,
             live: None,
@@ -907,6 +915,7 @@ impl LocalGui {
         changed |= self.tick_conversation(window, cx);
         self.update_selected_node_status();
         changed |= self.tick_catalog(Instant::now());
+        changed |= self.notifications.tick(&self.catalog_state, self.platform);
         let offline = self.selected_peer_offline();
         if self.live.is_some()
             && (offline

@@ -387,6 +387,26 @@ impl PairedConnection {
         })
     }
 
+    pub fn workspace_events(
+        &self,
+        source: Option<&str>,
+        after: Option<&str>,
+    ) -> io::Result<Response> {
+        self.exchange(|exchange| {
+            join::workspace_events(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                join::WorkspaceEventCursor {
+                    source: Some(source.unwrap_or(&exchange.route.primary)),
+                    after,
+                },
+                exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
     /// Adapt the document subscription protocol to the operator's scoped
     /// route. Only workspace document operations can use this connector.
     pub fn workspace_request(&self, request: &Request) -> io::Result<Response> {

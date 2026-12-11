@@ -1,6 +1,12 @@
 package dev.remuda.dryfit;
 
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +28,8 @@ import java.util.function.Consumer;
 /** Device services for the shared Rust Browser. */
 public final class MainActivity extends GpuiInputActivity {
     private static final int CREATE_DOCUMENT = 4291;
+    private static final String WORKSPACE_CHANNEL = "remuda-workspace";
+    private boolean notificationPermissionAsked;
     private byte[] pendingSave;
     private PairingStore credentials;
     private OnBackInvokedCallback backCallback;
@@ -43,6 +51,40 @@ public final class MainActivity extends GpuiInputActivity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
         openLink(getIntent());
+    }
+
+    public void enableNotifications() {
+        runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionAsked
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionAsked = true;
+                requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 4292);
+            }
+        });
+    }
+
+    public void showNotification(String eventId, String title) {
+        runOnUiThread(() -> {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager == null || !manager.areNotificationsEnabled()) return;
+            NotificationChannel channel = new NotificationChannel(
+                    WORKSPACE_CHANNEL, "Workspace activity", NotificationManager.IMPORTANCE_HIGH);
+            manager.createNotificationChannel(channel);
+            Intent open = new Intent(this, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent activate = PendingIntent.getActivity(
+                    this, 0, open, PendingIntent.FLAG_IMMUTABLE);
+            Notification notification = new Notification.Builder(this, WORKSPACE_CHANNEL)
+                    .setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(title)
+                    .setContentText("Open Remuda to view.")
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
+                    .setContentIntent(activate)
+                    .setAutoCancel(true)
+                    .build();
+            manager.notify(eventId, 1, notification);
+        });
     }
 
     private void reportInsets(View decor, WindowInsets insets) {

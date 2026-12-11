@@ -415,6 +415,42 @@ pub fn operator_workspace_document(
     .map(|(reply, _)| reply)
 }
 
+pub(in crate::cluster) const CLIENT_WORKSPACE_EVENTS: &[u8] = b"remuda-workspace-events-v1\n";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::cluster) struct WorkspaceEventCursor<'a> {
+    pub source: Option<&'a str>,
+    pub after: Option<&'a str>,
+}
+
+pub(in crate::cluster) fn workspace_events(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    cursor: WorkspaceEventCursor<'_>,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    let mut payload = CLIENT_WORKSPACE_EVENTS.to_vec();
+    serde_json::to_writer(&mut payload, &cursor)?;
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        let reply = workspace_exchange_with_timeout(
+            address,
+            key,
+            initiator_private,
+            now,
+            &payload,
+            Duration::from_millis(950),
+        )?;
+        serde_json::from_slice(&reply).map_err(io::Error::other)
+    })
+    .map(|(reply, _)| reply)
+}
+
 pub(in crate::cluster) const CLIENT_DRIVE: &[u8] = b"remuda-client-drive-v1\n";
 
 pub fn client_drive(

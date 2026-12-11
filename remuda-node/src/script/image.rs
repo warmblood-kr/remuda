@@ -450,6 +450,7 @@ fn deliver_session_output(lua: &Lua, notifier: &SessionOutputNotifier, version: 
 pub struct Image {
     jobs: Sender<Job>,
     inbox_jobs: Arc<AtomicUsize>,
+    pub(crate) workspace_events: crate::workspace::events::Feed,
     user_config: Arc<Mutex<Option<Result<(), String>>>>,
     pending: crate::daemon::pending::PendingReplies,
     http: crate::connection::http::HttpClient,
@@ -485,6 +486,7 @@ impl Image {
         let image = Self {
             jobs,
             inbox_jobs: Arc::new(AtomicUsize::new(0)),
+            workspace_events: Default::default(),
             user_config: Arc::new(Mutex::new(None)),
             pending: crate::daemon::pending::PendingReplies::default(),
             http: crate::connection::http::HttpClient::default(),
@@ -731,6 +733,8 @@ impl Image {
 
     /// Give the output monitor its bounded wait before queueing the Lua exit hook.
     pub(crate) fn publish_session_exit(&self, exit: SessionExit) {
+        self.workspace_events
+            .clear_attention(&exit.id, &exit.instance_id);
         self.wait_session_output_monitor(&exit.id);
         let reason = match exit.reason {
             ExitReason::Closed => "closed",

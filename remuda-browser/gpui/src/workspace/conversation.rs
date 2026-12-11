@@ -1359,6 +1359,7 @@ impl LocalGui {
     pub(super) fn configure_operator_inbox(&mut self, inbox: impl Inbox + 'static) {
         let client: Arc<dyn Inbox> = Arc::new(inbox);
         self.schedules.set_client(client.clone());
+        self.notifications.set_inbox(client.clone());
         self.conversation = WorkspaceConversation::with_client(client);
     }
 
@@ -1470,7 +1471,7 @@ impl LocalGui {
         cx.notify();
     }
 
-    fn open_thread_from_overview(
+    pub(super) fn open_thread_from_overview(
         &mut self,
         thread_id: String,
         source: Option<InboxSource>,

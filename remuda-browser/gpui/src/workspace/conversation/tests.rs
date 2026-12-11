@@ -30,6 +30,7 @@ impl Inbox for Fixture {
                 message["is_read"] = json!(true);
                 message
             }
+            InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::ThreadRoster { .. }

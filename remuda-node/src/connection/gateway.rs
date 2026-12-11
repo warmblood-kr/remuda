@@ -401,9 +401,10 @@ fn serve_workspace_stream(
             let request = serde_json::from_slice::<Request>(&frame)
                 .map_err(|_| "invalid workspace request".to_owned());
             request.and_then(|request| match request {
-                Request::WorkspaceDocument(_) | Request::WorkspacePeerDocument { .. } => {
-                    dispatch(request).map_err(str::to_owned)
-                }
+                Request::WorkspaceDocument(_)
+                | Request::WorkspacePeerDocument { .. }
+                | Request::WorkspaceEvents { .. }
+                | Request::WorkspacePeerEvents { .. } => dispatch(request).map_err(str::to_owned),
                 Request::NodeStatus
                 | Request::ForceClose { .. }
                 | Request::Close { .. }
@@ -681,6 +682,9 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::RemoveDirAll { .. } => Err(refusal("RemoveDirAll")),
         Request::Version => Err(refusal("Version")),
         Request::HostStoragePaths => Err(refusal("HostStoragePaths")),
+        Request::ReportWorkspaceAttention(_) => Err(refusal("ReportWorkspaceAttention")),
+        Request::WorkspaceEvents { .. } => Ok(()),
+        Request::WorkspacePeerEvents { .. } => Err(refusal("WorkspacePeerEvents")),
         Request::WorkspaceDocument(_) => Err(refusal("WorkspaceDocument")),
         Request::WorkspacePeerDocument { .. } => Err(refusal("WorkspacePeerDocument")),
         Request::WorkspaceOperatorDocument { .. } => Err(refusal("WorkspaceOperatorDocument")),

@@ -29,6 +29,9 @@ pub enum MobileEvent {
     ViewportChanged,
 }
 
+#[cfg(target_os = "android")]
+pub use platform::notifications::NotificationHooks;
+
 /// Run the shared paired workspace on an Android host's GPUI application.
 #[cfg(target_os = "android")]
 pub fn run_android(
@@ -37,12 +40,13 @@ pub fn run_android(
     events: async_channel::Receiver<MobileEvent>,
     documents: std::rc::Rc<dyn AndroidDocumentHost>,
     viewport: fn(&gpui::Window) -> gpui::Bounds<gpui::Pixels>,
+    notifications: NotificationHooks,
 ) {
     workspace::run_paired(
         application,
         credentials,
         events,
-        platform::WorkspacePlatform::touch(viewport),
+        platform::WorkspacePlatform::touch(viewport).with_notifications(notifications),
         |cx| {
             platform::mobile_font::register_terminal_font(cx);
             cx.set_global(document::webview::Documents(documents));
