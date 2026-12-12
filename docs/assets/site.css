@@ -266,3 +266,8 @@ h2 { font-size: clamp(34px, 4vw, 54px); line-height: 1.15; font-weight: 700; mar
 .journey-contents a { display: inline-block; padding-block: 3px; }
 .journey-figure { margin-block: 24px; }
 .journey .journey-end { margin-top: 32px; font-size: 15px; }
+
+.blog-posts { margin-bottom: 24px; padding-inline-start: 24px; }
+.blog-posts li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.blog-posts h3 { margin: 0 0 4px; }
+.blog-posts p { margin: 0; color: var(--muted); }
