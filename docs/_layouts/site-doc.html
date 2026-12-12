@@ -11,7 +11,7 @@
 <body>
   {% include site-nav.html %}
   <main class="wrap">
-    <article class="doc-content">
+    <article class="doc-content{% if page.article_class %} {{ page.article_class | escape }}{% endif %}">
       {{ content }}
     </article>
   </main>
