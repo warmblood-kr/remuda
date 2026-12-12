@@ -170,6 +170,7 @@ pub(super) struct Notifications {
     pending: HashMap<Option<String>, HashSet<String>>,
     observed: HashMap<Option<String>, Instant>,
     unread: HashSet<(String, String)>,
+    unread_notices: HashSet<String>,
 }
 
 impl Notifications {
@@ -236,8 +237,9 @@ impl Notifications {
         let changed = previous != next;
         let destination = Destination::Session(node);
         let active = self.accept(destination.clone(), page.active, page.continuous, platform);
-        let history = self.accept(destination, page.recent, false, platform);
-        changed || active || history
+        let history = self.accept(destination.clone(), page.recent, false, platform);
+        let notices = self.accept(destination, page.notices, page.continuous, platform);
+        changed || active || history || notices
     }
 
     fn is_pending(&self, source: &Destination, id: &str) -> bool {
@@ -252,7 +254,9 @@ impl Notifications {
     }
 
     fn badge_count(&self) -> usize {
-        self.pending.values().map(HashSet::len).sum::<usize>() + self.unread.len()
+        self.pending.values().map(HashSet::len).sum::<usize>()
+            + self.unread.len()
+            + self.unread_notices.len()
     }
 
     fn accept(
@@ -282,6 +286,9 @@ impl Notifications {
             }
             if live && now.saturating_sub(event.unix_seconds) <= NATIVE_ALERT_MAX_AGE {
                 platform.notify(&event);
+                if matches!(event.kind, Kind::AutoReviewDenied { .. }) {
+                    self.unread_notices.insert(event.id.clone());
+                }
             }
             if let Destination::Chat(source) = &source {
                 self.unread
@@ -296,8 +303,15 @@ impl Notifications {
             }) else {
                 break;
             };
-            if let Some((Destination::Chat(source), event)) = self.history.remove(index) {
-                self.unread.remove(&(source.destination().into(), event.id));
+            if let Some((source, event)) = self.history.remove(index) {
+                match source {
+                    Destination::Chat(source) => {
+                        self.unread.remove(&(source.destination().into(), event.id));
+                    }
+                    Destination::Session(_) => {
+                        self.unread_notices.remove(&event.id);
+                    }
+                }
             }
         }
         changed
@@ -425,8 +439,9 @@ impl LocalGui {
                     self.notifications.opening = Some((id, deadline));
                 }
             } else {
+                self.notifications.unread_notices.remove(&id);
                 self.workspace_notice =
-                    Some("The request could not be confirmed on its node".into());
+                    Some("The session could not be confirmed on its node".into());
                 cx.notify();
             }
         }
@@ -484,7 +499,7 @@ impl LocalGui {
         if !self.try_open_notification(id, window, cx) {
             self.notifications.opening =
                 Some((id.to_owned(), Instant::now() + Duration::from_secs(8)));
-            self.workspace_notice = Some("Checking the waiting session…".into());
+            self.workspace_notice = Some("Checking the session…".into());
             cx.notify();
         }
     }
@@ -537,6 +552,20 @@ impl LocalGui {
                     cx.notify();
                 }
             }
+            (
+                Destination::Session(node),
+                Kind::AutoReviewDenied {
+                    session,
+                    instance_id,
+                },
+            ) => {
+                let opened =
+                    self.open_session_alert(node.as_ref(), &session, &instance_id, window, cx);
+                if opened {
+                    self.notifications.unread_notices.remove(id);
+                }
+                return opened;
+            }
             (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
                 self.remember_workspace(window, cx);
                 self.close_notifications(cx);
@@ -559,6 +588,7 @@ pub(crate) fn title(kind: &Kind) -> &'static str {
             reason: AttentionReason::Question,
             ..
         } => "Response needed",
+        Kind::AutoReviewDenied { .. } => "Automatic approval denied",
         Kind::ChatReply { .. } => "New chat reply",
     }
 }
@@ -640,6 +670,62 @@ impl LocalGui {
 mod tests {
     use super::*;
     use crate::workspace::session::Session;
+
+    #[gpui::test]
+    fn review_notice_is_unread_once_and_opens_the_session(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut workspace = LocalGui::new();
+            workspace.catalog_state.sessions.replace(vec![Session {
+                name: "review-work".into(),
+                instance_id: Some("instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            }]);
+            let event = Event {
+                id: "review-notice".into(),
+                unix_seconds: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+                kind: Kind::AutoReviewDenied {
+                    session: "review-work".into(),
+                    instance_id: "instance".into(),
+                },
+            };
+            for _ in 0..2 {
+                workspace.notifications.reconcile_waits(
+                    None,
+                    Page {
+                        notices: vec![event.clone()],
+                        continuous: true,
+                        ..Page::default()
+                    },
+                    workspace.platform,
+                );
+            }
+            assert!(workspace
+                .notifications
+                .pending
+                .values()
+                .all(HashSet::is_empty));
+            assert_eq!(workspace.notifications.badge_count(), 1);
+            assert_eq!(workspace.notifications.history.len(), 1);
+            workspace.notifications.open = true;
+            cx.notify();
+            workspace
+        });
+        let item = cx.debug_bounds("workspace-event-review-notice").unwrap();
+        cx.simulate_click(item.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("workspace-notification-center").is_none());
+        view.read_with(cx, |gui, _| {
+            assert_eq!(gui.notifications.badge_count(), 0);
+            assert_eq!(gui.selection.as_ref().unwrap().instance, "instance");
+        });
+    }
 
     #[gpui::test]
     fn attention_center_opens_the_exact_session_once(cx: &mut gpui::TestAppContext) {

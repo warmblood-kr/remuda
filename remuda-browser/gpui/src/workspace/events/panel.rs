@@ -246,7 +246,10 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let detail = match (source, &event.kind) {
-            (Destination::Session(node), Kind::SessionAttention { session, .. }) => {
+            (
+                Destination::Session(node),
+                Kind::SessionAttention { session, .. } | Kind::AutoReviewDenied { session, .. },
+            ) => {
                 format!(
                     "{} / {}",
                     self.notification_node(node.as_deref()),
@@ -264,6 +267,12 @@ impl LocalGui {
             _ => String::new(),
         };
         let event_id = event.id.clone();
+        let unread = self.notifications.unread_notices.contains(&event_id);
+        let can_open = pending
+            || matches!(
+                event.kind,
+                Kind::ChatReply { .. } | Kind::AutoReviewDenied { .. }
+            );
         div()
             .id(gpui::SharedString::from(format!(
                 "workspace-event-{}",
@@ -277,13 +286,13 @@ impl LocalGui {
             .px_3()
             .py_2()
             .rounded_sm()
-            .when(pending, |row| row.bg(rgb(theme().selected)))
+            .when(pending || unread, |row| row.bg(rgb(theme().selected)))
             .child(div().text_sm().child(match (&event.kind, pending) {
                 (Kind::SessionAttention { .. }, false) => "Response request closed",
                 _ => title(&event.kind),
             }))
             .child(div().text_xs().text_color(rgb(theme().muted)).child(detail))
-            .when(pending || matches!(source, Destination::Chat(_)), |row| {
+            .when(can_open, |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(rgb(theme().selected)))
                     .on_click(cx.listener(move |this, _, window, cx| {

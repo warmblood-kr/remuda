@@ -10,7 +10,10 @@
 
 #[cfg(unix)]
 mod imp {
-    use super::super::app_server;
+    use super::super::{
+        app_server,
+        attention::{Attention, Observation},
+    };
     use crate::agent::attention::Reporter;
     use remuda_core::workspace::events::AttentionReason;
     use serde_json::Value;
@@ -93,10 +96,11 @@ mod imp {
         request_id: Option<Value>,
         failed: bool,
         publishing: bool,
-        publish: Publish,
+        publish: Option<Publish>,
         upstream: PathBuf,
         state: Arc<Mutex<State>>,
-        attention: Option<mpsc::SyncSender<(bool, bool)>>,
+        attention: Option<mpsc::SyncSender<Observation>>,
+        attention_state: Attention,
         attention_thread: Option<String>,
     }
 
@@ -172,6 +176,7 @@ mod imp {
             self.disabled = true;
             if let Ok(mut capture) = self.capture.lock() {
                 capture.failed = true;
+                capture.attention.take();
             }
         }
     }
@@ -209,7 +214,8 @@ mod imp {
     pub(crate) fn start(
         upstream: &Path,
         runtime_dir: &Path,
-        publish: Publish,
+        publish: Option<Publish>,
+        reporter: Option<Reporter>,
     ) -> std::io::Result<Tunnel> {
         let metadata = std::fs::symlink_metadata(runtime_dir)?;
         // SAFETY: geteuid has no preconditions and cannot fail.
@@ -238,7 +244,8 @@ mod imp {
             publish,
             upstream: upstream.to_path_buf(),
             state: state.clone(),
-            attention: watch_attention(),
+            attention: reporter.map(watch_attention),
+            attention_state: Attention::default(),
             attention_thread: None,
         }));
         std::thread::spawn({
@@ -398,7 +405,11 @@ mod imp {
         let Ok(mut capture) = capture.lock() else {
             return;
         };
-        if capture.failed || capture.publishing || published(&capture) {
+        if capture.failed
+            || capture.publishing
+            || capture.attention_thread.is_some()
+            || published(&capture)
+        {
             return;
         }
         let Some(id) = message.get("id").and_then(Value::as_str) else {
@@ -413,35 +424,23 @@ mod imp {
         }
     }
 
-    fn watch_attention() -> Option<mpsc::SyncSender<(bool, bool)>> {
-        let mut reporter = Reporter::from_session()?;
+    fn watch_attention(mut reporter: Reporter) -> mpsc::SyncSender<Observation> {
         let (sender, receiver) = mpsc::sync_channel(16);
         std::thread::spawn(move || {
-            for (approval, question) in receiver {
-                reporter.observe(AttentionReason::Permission, approval);
-                reporter.observe(AttentionReason::Question, question);
+            for observation in receiver {
+                match observation {
+                    Observation::Waiting { approval, question } => {
+                        if let Some(approval) = approval {
+                            reporter.observe(AttentionReason::Permission, approval);
+                        }
+                        reporter.observe(AttentionReason::Question, question);
+                    }
+                    Observation::ReviewDenied(id) => reporter.review_denied(id),
+                }
             }
             reporter.clear();
         });
-        Some(sender)
-    }
-
-    fn waiting_flags(message: &Value, selected_thread: &str) -> Option<(bool, bool)> {
-        if message.get("method")?.as_str()? != "thread/status/changed"
-            || message.pointer("/params/threadId")?.as_str()? != selected_thread
-        {
-            return None;
-        }
-        let status = message.pointer("/params/status")?;
-        match status.get("type")?.as_str()? {
-            "idle" => Some((false, false)),
-            "active" => {
-                let flags = status.get("activeFlags")?.as_array()?;
-                let has = |expected| flags.iter().any(|flag| flag.as_str() == Some(expected));
-                Some((has("waitingOnApproval"), has("waitingOnUserInput")))
-            }
-            _ => None,
-        }
+        sender
     }
 
     fn response_event(text: &str, capture: &Arc<Mutex<Capture>>) {
@@ -449,15 +448,19 @@ mod imp {
             return;
         };
         if message.get("method").is_some() {
-            if let Ok(capture) = capture.lock() {
-                if let Some((sender, flags)) = capture.attention.as_ref().zip(
-                    capture
-                        .attention_thread
-                        .as_deref()
-                        .filter(|_| !capture.failed)
-                        .and_then(|thread| waiting_flags(&message, thread)),
-                ) {
-                    let _ = sender.try_send(flags);
+            if let Ok(mut capture) = capture.lock() {
+                let Capture {
+                    attention,
+                    attention_state,
+                    attention_thread,
+                    failed,
+                    ..
+                } = &mut *capture;
+                if let (false, Some(sender), Some(thread)) = (*failed, attention, attention_thread)
+                {
+                    if let Some(observation) = attention_state.observe(&message, thread) {
+                        let _ = sender.try_send(observation);
+                    }
                 }
             }
             return;
@@ -472,6 +475,7 @@ mod imp {
             if capture.request_id.as_ref() != Some(&id)
                 || capture.failed
                 || capture.publishing
+                || capture.attention_thread.is_some()
                 || published(&capture)
             {
                 return;
@@ -488,13 +492,19 @@ mod imp {
                 capture.failed = true;
                 return;
             };
-            capture.publishing = true;
             capture.attention_thread = Some(thread.clone());
+            let Some(publish) = &capture.publish else {
+                return;
+            };
+            let binding = publish.binding.clone();
+            let nonce = publish.nonce.clone();
+            let session = publish.session.clone();
+            capture.publishing = true;
             (
                 thread,
-                capture.publish.binding.clone(),
-                capture.publish.nonce.clone(),
-                capture.publish.session.clone(),
+                binding,
+                nonce,
+                session,
                 capture.upstream.clone(),
                 capture.state.clone(),
             )
@@ -654,43 +664,55 @@ mod imp {
                 request_id: None,
                 failed: false,
                 publishing: false,
-                publish: Publish {
-                    binding: PathBuf::from("/tmp/x/manifest.json"),
-                    nonce: "n".into(),
-                    session: "s".into(),
-                },
+                publish: None,
                 upstream: PathBuf::from("/tmp/x.sock"),
                 state: Arc::new(Mutex::new(State::default())),
                 attention: None,
+                attention_state: Attention::default(),
                 attention_thread: None,
             }))
         }
 
         #[test]
-        fn attention_uses_only_the_owned_thread_and_explicit_wait_flags() {
-            let status = |thread: &str, state: Value| {
+        fn attention_can_observe_the_owned_thread_without_a_native_binding() {
+            let capture = capture();
+            let (sender, receiver) = mpsc::sync_channel(16);
+            capture.lock().unwrap().attention = Some(sender);
+            request_event(
+                &json!({"id":"startup-thread-start","method":"thread/start"}).to_string(),
+                &capture,
+            );
+            response_event(
+                &response(json!({"id": A, "ephemeral": false})).to_string(),
+                &capture,
+            );
+            let status = |thread| {
                 json!({
-                    "method": "thread/status/changed", "params": {"threadId": thread, "status": state}
+                    "method": "thread/status/changed",
+                    "params": {"threadId": thread, "status": {
+                        "type": "active", "activeFlags": ["waitingOnApproval", "waitingOnUserInput"]
+                    }}
                 })
+                .to_string()
             };
-            let waiting = json!({"type": "active", "activeFlags": ["waitingOnApproval", "waitingOnUserInput"]});
+            response_event(&status("other"), &capture);
+            assert!(receiver.try_recv().is_err());
+            response_event(&status(A), &capture);
             assert_eq!(
-                waiting_flags(&status(A, waiting.clone()), A),
-                Some((true, true))
+                receiver.try_recv().unwrap(),
+                Observation::Waiting {
+                    approval: Some(true),
+                    question: true,
+                }
             );
-            assert_eq!(waiting_flags(&status("other", waiting), A), None);
-            assert_eq!(
-                waiting_flags(&status(A, json!({"type": "active", "activeFlags": []})), A),
-                Some((false, false))
-            );
-            assert_eq!(
-                waiting_flags(&status(A, json!({"type": "active"})), A),
-                None
-            );
-            assert_eq!(
-                waiting_flags(&status(A, json!({"type": "idle"})), A),
-                Some((false, false))
-            );
+            assert!(capture
+                .lock()
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .published
+                .is_none());
         }
 
         #[test]
@@ -719,7 +741,7 @@ mod imp {
                 nonce: "n".into(),
                 session: "s".into(),
             };
-            assert!(start(Path::new("/tmp/x.sock"), &dir, publish).is_err());
+            assert!(start(Path::new("/tmp/x.sock"), &dir, Some(publish), None).is_err());
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -729,11 +751,12 @@ mod imp {
             let tunnel = start(
                 &runtime.join("app.sock"),
                 &runtime,
-                Publish {
+                Some(Publish {
                     binding: runtime.join("manifest.json"),
                     nonce: "n".into(),
                     session: "s".into(),
-                },
+                }),
+                None,
             )
             .expect("tunnel");
             let started = Instant::now();
@@ -856,11 +879,12 @@ mod imp {
             let tunnel = start(
                 &upstream,
                 &runtime,
-                Publish {
+                Some(Publish {
                     binding: runtime.join("manifest.json"),
                     nonce: "n".into(),
                     session: "s".into(),
-                },
+                }),
+                None,
             )
             .expect("tunnel");
             {

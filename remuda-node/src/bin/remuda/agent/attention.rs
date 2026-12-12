@@ -33,13 +33,18 @@ impl Reporter {
         } else {
             AttentionUpdate::Resolved(reason)
         };
-        let result = remuda::connection::local::request_with_timeout(
-            &self.endpoint,
-            &Request::ReportWorkspaceAttention(update),
-            Duration::from_millis(250),
-        );
-        if matches!(result, Ok(Response::Ok)) {
+        if report(&self.endpoint, update) {
             *slot = waiting;
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn review_denied(&self, review_id: String) {
+        let update = AttentionUpdate::AutoReviewDenied { review_id };
+        if !report(&self.endpoint, update.clone()) {
+            // The daemon deduplicates by live instance and review ID, so a
+            // missed reply is safe to retry.
+            report(&self.endpoint, update);
         }
     }
 
@@ -47,4 +52,15 @@ impl Reporter {
         self.observe(AttentionReason::Permission, false);
         self.observe(AttentionReason::Question, false);
     }
+}
+
+fn report(endpoint: &std::path::Path, update: AttentionUpdate) -> bool {
+    matches!(
+        remuda::connection::local::request_with_timeout(
+            endpoint,
+            &Request::ReportWorkspaceAttention(update),
+            Duration::from_millis(250),
+        ),
+        Ok(Response::Ok)
+    )
 }

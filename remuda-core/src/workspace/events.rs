@@ -15,6 +15,10 @@ pub struct Event {
 pub struct Page {
     pub active: Vec<Event>,
     pub recent: Vec<Event>,
+    /// One-shot session notices share the replay cursor. Older readers ignore
+    /// this field and can still decode every event in active and recent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<Event>,
     pub cursor: Option<String>,
     pub continuous: bool,
 }
@@ -30,6 +34,10 @@ pub enum Kind {
         instance_id: String,
         reason: AttentionReason,
     },
+    AutoReviewDenied {
+        session: String,
+        instance_id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -38,9 +46,12 @@ pub enum AttentionReason {
     Question,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum AttentionUpdate {
     Waiting(AttentionReason),
     Resolved(AttentionReason),
     Clear,
+    AutoReviewDenied { review_id: String },
 }
+
+pub const MAX_REVIEW_ID_BYTES: usize = 128;

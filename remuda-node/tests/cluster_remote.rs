@@ -6827,7 +6827,20 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
         .output()
         .unwrap();
     assert!(outside.status.success(), "{outside:?}");
-    start_waiting_attention(&source, "attention-proof", "question");
+    let signals = r#"
+        assert(remuda._workspace_attention('question'))
+        assert(not remuda._workspace_attention('question'))
+        assert(remuda._workspace_attention('auto-review-denied', 'review-1'))
+        assert(not remuda._workspace_attention('auto-review-denied', 'review-1'))
+    "#;
+    source.start_named_session(
+        "attention-proof",
+        &format!(
+            "'{}' -s '{}' -e \"{signals}\" && sleep 30",
+            source.binary.display(),
+            source.name,
+        ),
+    );
     let socket = remuda::daemon::socket_path_in(&source.runtime, &source.name);
     let local = || {
         remuda::connection::local::request(&socket, &Request::WorkspaceEvents { after: None })
@@ -6836,7 +6849,7 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
     wait_for(
         "session attention",
         Duration::from_secs(4),
-        || matches!(local(), Response::WorkspaceEvents(page) if page.active.len() == 1),
+        || matches!(local(), Response::WorkspaceEvents(page) if page.active.len() == 1 && page.notices.len() == 1),
     );
     let Response::WorkspaceEvents(page) = local() else {
         unreachable!()
@@ -6845,10 +6858,14 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
     assert!(next.continuous);
     assert_eq!(next.active, page.active);
     assert_eq!(next.recent, page.recent);
+    assert_eq!(next.notices, page.notices);
+    assert_eq!(next.notices.len(), 1);
     for browser in [&first, &second] {
         assert_eq!(poll(browser, None), page);
         let unchanged = poll(browser, page.cursor.as_deref());
-        assert!(unchanged.continuous && unchanged.recent.is_empty());
+        assert!(
+            unchanged.continuous && unchanged.recent.is_empty() && unchanged.notices.is_empty()
+        );
         assert_eq!(unchanged.active, page.active);
     }
     let Kind::SessionAttention {
@@ -6861,6 +6878,14 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
     };
     assert_eq!(session, "attention-proof");
     assert!(!instance_id.is_empty());
+    assert_eq!(
+        page.notices[0].kind,
+        Kind::AutoReviewDenied {
+            session: session.clone(),
+            instance_id: instance_id.clone()
+        }
+    );
+    assert!(!serde_json::to_string(&page).unwrap().contains("review-1"));
     let closed = remuda::connection::local::request(
         &socket,
         &Request::Close {

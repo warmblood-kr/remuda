@@ -114,12 +114,18 @@ pub(super) fn present(hooks: NotificationHooks, event: &remuda_core::workspace::
     if !claim_desktop_event(&event.id) {
         return;
     }
-    let sound = matches!(event.kind, Kind::SessionAttention { .. }) || reply_sound();
-    (hooks.show)(
-        &event.id,
-        crate::workspace::events::title(&event.kind),
-        sound,
-    );
+    let title = crate::workspace::events::title(&event.kind);
+    match &event.kind {
+        Kind::SessionAttention { session, .. } | Kind::AutoReviewDenied { session, .. } => {
+            let session: String = session
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(80)
+                .collect();
+            (hooks.show)(&event.id, &format!("{title} · {session}"), true);
+        }
+        Kind::ChatReply { .. } => (hooks.show)(&event.id, title, reply_sound()),
+    }
 }
 
 // The tray may open the same workspace in multiple processes. Claim only
