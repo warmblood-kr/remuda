@@ -153,8 +153,9 @@ impl LocalGui {
             return true;
         }
         if self.notifications.open {
-            self.notifications.open = false;
-            cx.notify();
+            if !self.dismiss_notification_reply(window, cx) {
+                self.close_notifications(window, cx);
+            }
             return true;
         }
         if self.close_sidebar_overlay(window, cx) {

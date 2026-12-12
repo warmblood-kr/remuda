@@ -1,6 +1,7 @@
 //! Subscribes the workspace independently of the selected session or document.
 
 mod panel;
+mod reply;
 
 use super::{catalog::CatalogState, session_tree, LocalGui};
 use gpui::{Context, Window};
@@ -171,6 +172,8 @@ pub(super) struct Notifications {
     observed: HashMap<Option<String>, Instant>,
     unread: HashSet<(String, String)>,
     unread_notices: HashSet<String>,
+    reply_open: Option<String>,
+    replies: HashMap<String, reply::Reply>,
 }
 
 impl Notifications {
@@ -299,7 +302,13 @@ impl Notifications {
         }
         while self.history.len() > RETAINED {
             let Some(index) = self.history.iter().position(|(origin, event)| {
-                !matches!(origin, Destination::Session(_)) || !self.is_pending(origin, &event.id)
+                self.reply_open.as_deref() != Some(event.id.as_str())
+                    && self
+                        .replies
+                        .get(&event.id)
+                        .is_none_or(|draft| !draft.pending())
+                    && (!matches!(origin, Destination::Session(_))
+                        || !self.is_pending(origin, &event.id))
             }) else {
                 break;
             };
@@ -310,6 +319,7 @@ impl Notifications {
                     }
                     Destination::Session(_) => {
                         self.unread_notices.remove(&event.id);
+                        self.replies.remove(&event.id);
                     }
                 }
             }
@@ -407,7 +417,8 @@ impl LocalGui {
         self.notifications.open || self.notifications.previous.is_some()
     }
 
-    fn close_notifications(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_notification_reply(window, cx);
         self.notifications.open = false;
         cx.notify();
     }
@@ -427,7 +438,9 @@ impl LocalGui {
             cx.activate(true);
             window.activate_window();
             if let Some(id) = id {
-                self.open_notification(&id, window, cx);
+                if !self.begin_notification_reply(&id, window, cx) {
+                    self.open_notification(&id, window, cx);
+                }
             } else {
                 self.notifications.open = true;
                 cx.notify();
@@ -568,7 +581,7 @@ impl LocalGui {
             }
             (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
                 self.remember_workspace(window, cx);
-                self.close_notifications(cx);
+                self.close_notifications(window, cx);
                 self.drive_selected = false;
                 self.open_notified_reply(thread_id, id.into(), source, window, cx);
             }
@@ -653,7 +666,7 @@ impl LocalGui {
         };
         self.remember_workspace(window, cx);
         self.workspace_notice = None;
-        self.notifications.open = false;
+        self.close_notifications(window, cx);
         self.drive_selected = false;
         self.select_session(peer.cloned(), item);
         self.select_conversation(false, window, cx);

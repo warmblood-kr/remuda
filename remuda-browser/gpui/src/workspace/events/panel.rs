@@ -31,9 +31,13 @@ impl LocalGui {
                         "Notifications",
                     )
                     .accessibility_label(label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notifications.open = !this.notifications.open;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.notifications.open {
+                            this.close_notifications(window, cx);
+                        } else {
+                            this.notifications.open = true;
+                            cx.notify();
+                        }
                     })),
                 )
                 .when(count > 0, |button| {
@@ -134,8 +138,8 @@ impl LocalGui {
                                             .items_center()
                                             .cursor_pointer()
                                             .child("‹ Workspace")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.close_notifications(cx)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_notifications(window, cx)
                                             })),
                                     )
                                 })
@@ -168,8 +172,8 @@ impl LocalGui {
                                             "Close notifications",
                                         )
                                         .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.close_notifications(cx)
+                                            cx.listener(|this, _, window, cx| {
+                                                this.close_notifications(window, cx)
                                             }),
                                         ),
                                     )
@@ -273,7 +277,8 @@ impl LocalGui {
                 event.kind,
                 Kind::ChatReply { .. } | Kind::AutoReviewDenied { .. }
             );
-        div()
+        let open_id = event_id.clone();
+        let heading = div()
             .id(gpui::SharedString::from(format!(
                 "workspace-event-{}",
                 event.id
@@ -282,11 +287,8 @@ impl LocalGui {
                 let id = event.id.clone();
                 move || format!("workspace-event-{id}").into()
             })
-            .min_h(px(44.))
-            .px_3()
-            .py_2()
-            .rounded_sm()
-            .when(pending || unread, |row| row.bg(rgb(theme().selected)))
+            .min_w_0()
+            .flex_1()
             .child(div().text_sm().child(match (&event.kind, pending) {
                 (Kind::SessionAttention { .. }, false) => "Response request closed",
                 _ => title(&event.kind),
@@ -296,8 +298,128 @@ impl LocalGui {
                 row.cursor_pointer()
                     .hover(|row| row.bg(rgb(theme().selected)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_notification(&event_id, window, cx);
+                        this.open_notification(&open_id, window, cx);
                     }))
+            });
+        let draft = self
+            .notifications
+            .reply_open
+            .as_deref()
+            .filter(|id| *id == event_id)
+            .and_then(|id| self.notifications.replies.get(id));
+        let can_reply = self.notifications.can_reply(source, event);
+        let has_draft = self.notifications.replies.contains_key(&event_id);
+        div()
+            .id(gpui::SharedString::from(format!(
+                "notification-row-{event_id}"
+            )))
+            .min_h(px(44.))
+            .px_3()
+            .py_2()
+            .rounded_sm()
+            .when(pending || unread, |row| row.bg(rgb(theme().selected)))
+            .child(div().flex().items_center().gap_2().child(heading).when(
+                (can_reply || has_draft) && draft.is_none(),
+                |row| {
+                    row.child(
+                        browser::icon_button(
+                            "reply-to-notification",
+                            IconName::Reply,
+                            "Reply to session",
+                        )
+                        .debug_selector({
+                            let id = event_id.clone();
+                            move || format!("reply-{id}").into()
+                        })
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.begin_notification_reply(&event_id, window, cx);
+                            },
+                        )),
+                    )
+                },
+            ))
+            .when_some(draft, |row, draft| {
+                row.child(self.notification_reply_composer(draft, can_reply, cx))
+            })
+    }
+
+    fn notification_reply_composer(
+        &self,
+        draft: &super::reply::Reply,
+        can_reply: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use gpui_kit::base::input::{Enter, Escape};
+
+        let submit_on_enter = draft.editor.submit_on_enter();
+        let status = draft.notice.or_else(|| {
+            (!can_reply).then_some("That question is no longer waiting · draft retained")
+        });
+        div()
+            .id("notification-reply-composer")
+            .debug_selector(|| "notification-reply-composer".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .capture_action(cx.listener(move |gui, action: &Enter, window, cx| {
+                if submit_on_enter && !action.shift && !action.secondary {
+                    gui.send_notification_reply(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|gui, _: &Escape, window, cx| {
+                if gui
+                    .notifications
+                    .reply_open
+                    .as_ref()
+                    .and_then(|id| gui.notifications.replies.get(id))
+                    .is_some_and(|draft| !draft.editor.composing(window, cx))
+                {
+                    gui.dismiss_notification_reply(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_end()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(crate::widgets::editing::text_area(
+                                &draft.editor.state,
+                                !submit_on_enter,
+                            )),
+                    )
+                    .child(
+                        browser::icon_button(
+                            "send-notification-reply",
+                            IconName::ArrowUp,
+                            "Send reply to terminal",
+                        )
+                        .debug_selector(|| "send-notification-reply".into())
+                        .disabled(!can_reply || !draft.can_send(cx))
+                        .on_click(cx.listener(|gui, _, window, cx| {
+                            gui.send_notification_reply(window, cx);
+                        })),
+                    )
+                    .child(
+                        browser::icon_button(
+                            "hide-notification-reply",
+                            IconName::Close,
+                            "Hide reply",
+                        )
+                        .on_click(cx.listener(|gui, _, window, cx| {
+                            gui.dismiss_notification_reply(window, cx);
+                        })),
+                    ),
+            )
+            .when_some(status, |composer, status| {
+                composer.child(div().text_xs().text_color(rgb(theme().muted)).child(status))
             })
     }
 
