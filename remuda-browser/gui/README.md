@@ -10,6 +10,21 @@ Browser mode does not need a local daemon or cluster membership. An older
 host without the workspace helper opens the legacy SSH terminal. The shared
 SSH workspace uses a verified host key and noninteractive authentication.
 
+## App targets
+
+| Platform | Platform files | Build or package |
+| --- | --- | --- |
+| macOS | [macOS adapter](src/platform/macos/) and [Apple notifications](apple/) | CI publishes `remuda-browser-aarch64-apple-darwin` |
+| Windows | [Windows adapter](src/platform/windows/) and [executable resources](windows/) | CI publishes `remuda-browser-x86_64-pc-windows-msvc.exe` |
+| iPadOS | [iOS bundle and packaging](ios/) and [iOS adapter](src/platform/ios/) | [Build `Remuda Browser.app` locally](ios/README.md) |
+| Android | [Android activity and packaging](android/) | [Build `remuda-browser-android.apk` locally](android/README.md) |
+
+These targets use the same GPUI workspace in this crate. The desktop
+installer exposes the executable as `remuda-gui` for the CLI and tray.
+The mobile apps use `dev.remuda.browser` as their app ID and open
+`remuda-browser://pair` invitations. The standalone [Browser TUI](../tui/)
+uses the same client core and has its own build and release.
+
 ## Open Remuda and work with sessions
 
 Use `remuda gui` on macOS or Windows, or choose **Open Remuda** from the tray.
@@ -18,8 +33,6 @@ To build and run the GUI from a source checkout:
 ```sh
 cargo run --locked --manifest-path remuda-browser/gui/Cargo.toml
 ```
-
-Local iOS bundles use [`ios/Info.plist`](ios/Info.plist).
 
 The GUI reads sessions from the existing default local daemon. It also lists
 known cluster nodes; select an admitted peer to see its sessions, then select

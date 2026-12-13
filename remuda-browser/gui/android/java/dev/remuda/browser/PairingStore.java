@@ -1,4 +1,4 @@
-package dev.remuda.dryfit;
+package dev.remuda.browser;
 
 import android.content.Context;
 import android.content.SharedPreferences;

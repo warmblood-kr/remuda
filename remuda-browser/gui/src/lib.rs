@@ -54,6 +54,7 @@ pub fn run_android(
         events,
         platform::WorkspacePlatform::touch(viewport).with_notifications(notifications),
         |cx| {
+            platform::mobile_font::register_ui_fallback(cx);
             platform::mobile_font::register_terminal_font(cx);
             cx.set_global(document::webview::Documents(documents));
         },

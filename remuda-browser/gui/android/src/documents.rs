@@ -106,7 +106,7 @@ fn finish_save(result: SaveResult) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeSaveResult<'a>(
+pub extern "system" fn Java_dev_remuda_browser_MainActivity_nativeSaveResult<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     saved: jni::sys::jboolean,
@@ -209,7 +209,7 @@ fn document(id: i64) -> Option<Arc<AndroidDocument>> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeDiagramResult<'a>(
+pub extern "system" fn Java_dev_remuda_browser_DocumentWebView_nativeDiagramResult<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     id: i64,
@@ -225,7 +225,7 @@ pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeDiagramResul
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeResource<'a>(
+pub extern "system" fn Java_dev_remuda_browser_DocumentWebView_nativeResource<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     id: i64,
@@ -246,7 +246,7 @@ pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeResource<'a>
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeNavigate<'a>(
+pub extern "system" fn Java_dev_remuda_browser_DocumentWebView_nativeNavigate<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     id: i64,
@@ -262,7 +262,7 @@ pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeNavigate<'a>
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_DocumentWebView_nativeLoaded<'a>(
+pub extern "system" fn Java_dev_remuda_browser_DocumentWebView_nativeLoaded<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     id: i64,

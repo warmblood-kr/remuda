@@ -97,7 +97,7 @@ fn usable_bounds(window: &Window) -> Bounds<Pixels> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeOpenLink<'a>(
+pub extern "system" fn Java_dev_remuda_browser_MainActivity_nativeOpenLink<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     url: JString<'a>,
@@ -113,7 +113,7 @@ pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeOpenLink<'a>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeNotificationActivate<'a>(
+pub extern "system" fn Java_dev_remuda_browser_MainActivity_nativeNotificationActivate<'a>(
     mut env: EnvUnowned<'a>,
     _: JClass<'a>,
     id: JString<'a>,
@@ -126,7 +126,7 @@ pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeNotificationAct
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeBack(
+pub extern "system" fn Java_dev_remuda_browser_MainActivity_nativeBack(
     _: EnvUnowned<'_>,
     _: JClass<'_>,
 ) {
@@ -134,7 +134,7 @@ pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeBack(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_remuda_dryfit_MainActivity_nativeInsets(
+pub extern "system" fn Java_dev_remuda_browser_MainActivity_nativeInsets(
     _: EnvUnowned<'_>,
     _: JClass<'_>,
     left: f32,

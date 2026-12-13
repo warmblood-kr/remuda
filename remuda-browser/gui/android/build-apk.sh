@@ -59,7 +59,7 @@ android_glue="$backend/example/android/gradle/app/src/main/java/dev/gpui/mobile"
 "$jdk/bin/javac" -encoding UTF-8 --release 11 -cp "$android_jar" \
     -d "$stage/classes" "$android_glue/GpuiInputActivity.java" "$android_glue/GpuiClipboard.java" \
     "$android_glue/GpuiPathPicker.java" \
-    "$here"/java/dev/remuda/dryfit/*.java
+    "$here"/java/dev/remuda/browser/*.java
 "$jdk/bin/jar" --create --file "$stage/classes.jar" -C "$stage/classes" .
 JAVA_HOME="$jdk" "$build_tools/d8" --min-api 26 --lib "$android_jar" \
     --output "$stage/payload" "$stage/classes.jar"
@@ -69,23 +69,24 @@ cp "$here/../assets/remuda.png" "$stage/res/drawable-nodpi/remuda.png"
 "$build_tools/aapt2" link "$stage/resources.zip" -I "$android_jar" --manifest "$here/AndroidManifest.xml" \
     --min-sdk-version 26 --target-sdk-version 36 -o "$stage/unsigned.apk"
 
-lib=libremuda_android_proof.so
+lib=libremuda_browser_android.so
 "$ndk_bin/llvm-strip" --strip-debug \
     -o "$stage/payload/lib/arm64-v8a/$lib" "$target_dir/$target/debug/$lib"
 mkdir -p "$stage/payload/assets"
 cp "$backend/LICENSE-APACHE" "$stage/payload/assets/gpui-mobile-license.txt"
+cp "$here/../assets/NotoSans-OFL.txt" "$stage/payload/assets/NotoSans-OFL.txt"
 printf '%s\n' "$revision" > "$stage/payload/assets/gpui-mobile-revision.txt"
-(cd "$stage/payload" && zip -q -0 "$stage/unsigned.apk" classes.dex "lib/arm64-v8a/$lib" assets/gpui-mobile-*.txt)
+(cd "$stage/payload" && zip -q -0 "$stage/unsigned.apk" classes.dex "lib/arm64-v8a/$lib" assets/*.txt)
 "$build_tools/zipalign" -P 16 -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 
 # This test-only certificate can stay in an isolated output directory for adb updates.
-keystore=${REMUDA_ANDROID_PROOF_KEYSTORE:-"$stage/proof.p12"}
+keystore=${REMUDA_ANDROID_KEYSTORE:-"$stage/development.p12"}
 if [ ! -f "$keystore" ]; then
-    (umask 077 && "$jdk/bin/keytool" -genkeypair -keystore "$keystore" -alias proof \
-        -storepass android -keypass android -dname 'CN=Remuda Android Dry Fit' \
+    (umask 077 && "$jdk/bin/keytool" -genkeypair -keystore "$keystore" -alias remuda-browser \
+        -storepass android -keypass android -dname 'CN=Remuda Browser Development' \
         -keyalg RSA -keysize 2048 -validity 30)
 fi
-apk="$out/remuda-android-proof.apk"
+apk="$out/remuda-browser-android.apk"
 JAVA_HOME="$jdk" "$build_tools/apksigner" sign --ks "$keystore" \
     --ks-pass pass:android --v4-signing-enabled false --out "$apk" "$stage/aligned.apk"
 JAVA_HOME="$jdk" "$build_tools/apksigner" verify --verbose "$apk"
