@@ -1,3 +1,15 @@
 {
-  "schema": 1
+  "schema": 1,
+  "nightly": {
+    "aarch64-apple-darwin": {
+      "version": "0.1.0-nightly.20261211083134.f1a8625",
+      "build": "0.1.0-nightly.20261211083134.f1a8625+gha.20.1.f1a8625f25f8427a1b37ece3051da469f0d88228",
+      "sha256": "3a9647f72fbab708ec899c3693d955b9d357df0a8d4ad7ffeea6db3c3bc7f1ed"
+    },
+    "x86_64-pc-windows-msvc": {
+      "version": "0.1.0-nightly.20261211083134.f1a8625",
+      "build": "0.1.0-nightly.20261211083134.f1a8625+gha.20.1.f1a8625f25f8427a1b37ece3051da469f0d88228",
+      "sha256": "8d04a1cf87523cf3541a1572756ff135bf1192f47b5e5c10d3cdefc50e8d2777"
+    }
+  }
 }
