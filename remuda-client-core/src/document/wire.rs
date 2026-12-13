@@ -16,6 +16,7 @@ pub enum Reply {
     Event(Option<DocumentRequest>),
     Document(String),
     Directory(DriveListing),
+    Upload(remuda_core::drive::UploadReply),
     WorkspacePeers(Vec<String>),
     Chunk(DriveChunk),
     DocumentChanged,

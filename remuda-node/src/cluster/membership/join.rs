@@ -146,12 +146,14 @@ fn terminal_exchange(
     serde_json::from_slice(&reply).map_err(io::Error::other)
 }
 
-/// The gateway that answered a read-only terminal screen request.
+/// The gateway that answered a workspace request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TerminalScreenRoute {
+pub enum GatewayRoute {
     Issuer,
     Standby,
 }
+
+pub use GatewayRoute as TerminalScreenRoute;
 
 /// Read the same terminal instance through an acknowledged standby after a
 /// transport failure. Authentication, protocol, and application failures stay
@@ -267,10 +269,10 @@ fn read_with_standby<T>(
     timestamp_seconds: i64,
     standby: Option<&OperatorGateway>,
     read: impl Fn(Option<&OperatorGateway>, i64) -> io::Result<T>,
-) -> io::Result<(T, TerminalScreenRoute)> {
+) -> io::Result<(T, GatewayRoute)> {
     let started = Instant::now();
     let error = match read(None, timestamp_seconds) {
-        Ok(response) => return Ok((response, TerminalScreenRoute::Issuer)),
+        Ok(response) => return Ok((response, GatewayRoute::Issuer)),
         Err(error) => error,
     };
     let standby_time = timestamp_seconds
@@ -283,7 +285,7 @@ fn read_with_standby<T>(
     if !is_screen_transport_failure(&error) {
         return Err(error);
     }
-    read(Some(standby), standby_time).map(|response| (response, TerminalScreenRoute::Standby))
+    read(Some(standby), standby_time).map(|response| (response, GatewayRoute::Standby))
 }
 
 fn is_screen_transport_failure(error: &io::Error) -> bool {
@@ -491,7 +493,7 @@ pub fn client_read_drive(
     })
 }
 
-/// Read Drive through a gateway that has explicitly enabled document access.
+/// Read Drive through a gateway with terminal input permission.
 pub fn client_drive_with_standby(
     address: SocketAddr,
     issuer_public: &[u8; 32],
@@ -500,9 +502,31 @@ pub fn client_drive_with_standby(
     operation: &crate::cluster::operator::browser::Operation,
     standby: Option<&OperatorGateway>,
 ) -> io::Result<crate::cluster::operator::browser::Reply> {
+    client_drive_routed(
+        address,
+        issuer_public,
+        initiator_private,
+        timestamp_seconds,
+        operation,
+        standby,
+    )
+    .map(|(reply, _)| reply)
+}
+
+pub(in crate::cluster) fn client_drive_routed(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    operation: &crate::cluster::operator::browser::Operation,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<(
+    crate::cluster::operator::browser::Reply,
+    TerminalScreenRoute,
+)> {
     read_with_standby(
         timestamp_seconds,
-        standby.filter(|route| route.documents),
+        standby.filter(|route| route.terminal_input),
         |route, now| {
             let (address, key) = route.map_or((address, issuer_public), |gateway| {
                 (gateway.address, &gateway.public_key)
@@ -510,7 +534,6 @@ pub fn client_drive_with_standby(
             client_drive(address, key, initiator_private, now, operation)
         },
     )
-    .map(|(reply, _)| reply)
 }
 
 pub fn client_read_drive_with_standby(

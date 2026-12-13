@@ -1,7 +1,8 @@
 use crate::theme::{sidebar_theme, theme};
 use crate::workspace::session::Selection;
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Window,
+    div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent,
+    PathPromptOptions, Window,
 };
 #[cfg(any(test, not(target_os = "android")))]
 use gpui::{WindowBounds, WindowOptions};
@@ -69,6 +70,30 @@ enum DriveSource {
 }
 
 impl DriveSource {
+    fn upload(&self, path: &std::path::Path, directory: Option<&str>) -> Result<String, String> {
+        #[cfg(any(test, not(target_os = "android")))]
+        use remuda_core::protocol::WorkspaceDocumentOp;
+        match self {
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Paired(connection) => connection.upload_drive(path, directory),
+            #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+            Self::Local => {
+                remuda_client_core::drive_upload::upload_file(path, directory, |upload| {
+                    DeliveryConnection::Local.workspace_request(WorkspaceDocumentOp::Upload(upload))
+                })
+            }
+            #[cfg(any(test, not(target_os = "android")))]
+            Self::Workspace(connection) => {
+                remuda_client_core::drive_upload::upload_file(path, directory, |upload| {
+                    connection.workspace_request(WorkspaceDocumentOp::Upload(upload))
+                })
+            }
+            Self::Remote(_) => Err(
+                "This document connection cannot send terminal input or upload to Drive.".into(),
+            ),
+        }
+    }
+
     fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
         self.read_bounded(uri, remuda::drive::store::MAX_BLOB_BYTES)
     }
@@ -114,9 +139,7 @@ impl DriveSource {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => match drive.list_drive(directory, after) {
                 Ok(Reply::Directory(listing)) => Ok(listing),
-                Ok(Reply::Denied) => {
-                    Err("This node has not shared that Drive folder with this device.".into())
-                }
+                Ok(Reply::Denied) => Err("Drive requires terminal input permission.".into()),
                 Ok(_) => Err("Could not load Drive.".into()),
                 Err(error) => Err(error.to_string()),
             },
@@ -181,6 +204,10 @@ enum DriveAction {
     },
     OpenFile(url::Url, FileLinkOrigin),
     Refresh(Vec<RefreshDirectory>),
+    Upload {
+        path: std::path::PathBuf,
+        directory: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -194,6 +221,7 @@ enum DriveResult {
     Directory(DriveListing, bool),
     Document(Document),
     Refreshed(HashMap<Option<String>, DriveListing>),
+    Uploaded,
 }
 
 const CONCURRENT_DOCUMENT_OPENS: usize = 2;
@@ -217,6 +245,9 @@ impl DriveAction {
                 source.list(directory, after)
             })
             .map(DriveResult::Refreshed),
+            Self::Upload { path, directory } => source
+                .upload(&path, directory.as_deref())
+                .map(|_| DriveResult::Uploaded),
             Self::Open { uri, .. } => {
                 read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
             }
@@ -401,6 +432,10 @@ impl Drive {
                         self.selected = None;
                     }
                 }
+                (DriveAction::Upload { directory, .. }, Ok(DriveResult::Uploaded)) => {
+                    self.expanded.extend(directory);
+                    self.refresh();
+                }
                 (action, Ok(DriveResult::Document(mut document))) => {
                     let from_sidebar = if let DriveAction::Open {
                         fragment,
@@ -425,7 +460,7 @@ impl Drive {
                     }
                 }
                 (action, Err(error)) => {
-                    self.retry = Some(action);
+                    self.retry = (!matches!(action, DriveAction::Upload { .. })).then_some(action);
                     self.error = Some(error);
                 }
                 _ => {}
@@ -682,6 +717,7 @@ pub(crate) struct Browser {
     active: Content,
     show_drive: bool,
     drive: Option<Drive>,
+    drive_picker_open: bool,
     assets: Option<Assets>,
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     native_source: Option<Arc<DriveSource>>,
@@ -815,6 +851,7 @@ impl Browser {
             active: Content::Terminal,
             show_drive: false,
             drive,
+            drive_picker_open: false,
             assets,
             #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
             native_source,
@@ -1556,6 +1593,58 @@ impl Browser {
             .into_any_element()
     }
 
+    fn choose_drive_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drive) = self
+            .drive
+            .as_ref()
+            .filter(|drive| !drive.directory_pending())
+        else {
+            return;
+        };
+        if self.drive_picker_open {
+            return;
+        }
+        let directory = drive
+            .rows()
+            .into_iter()
+            .find_map(|(_, _, entry)| {
+                (Some(&entry.uri) == drive.selected.as_ref()).then_some(entry)
+            })
+            .and_then(|entry| entry.upload_directory().map(str::to_owned));
+        self.drive_picker_open = true;
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload file to Drive".into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let selection = picked
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.drive_picker_open = false;
+                if let Some(drive) = this.drive.as_mut() {
+                    match selection {
+                        Ok(Some(paths)) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                if !drive.send(DriveAction::Upload { path, directory }) {
+                                    drive.error = Some("Drive is busy. Try again.".into());
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => drive.error = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn drive_listing(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(drive) = &self.drive else {
             return div()
@@ -1674,29 +1763,34 @@ impl Browser {
             )
             .when_some(drive.error.clone(), |d, error| {
                 d.child(
-                    div().p_2().child(error).child(
-                        action_button("drive-retry", "Retry")
-                            .justify_start()
-                            .disabled(drive.directory_pending() || drive.retry.is_none())
-                            .on_click(cx.listener(|this, event, window, cx| {
-                                let Some(drive) = this
-                                    .drive
-                                    .as_mut()
-                                    .filter(|drive| !drive.directory_pending())
-                                else {
-                                    return;
-                                };
-                                let Some(action) = drive.retry.clone() else {
-                                    return;
-                                };
-                                if drive.send(action)
-                                    || !matches!(event, gpui::ClickEvent::Keyboard(_))
-                                {
-                                    this.drive_focus.focus(window, cx);
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .p_2()
+                        .child(error)
+                        .when(drive.retry.is_some(), |status| {
+                            status.child(
+                                action_button("drive-retry", "Retry")
+                                    .justify_start()
+                                    .disabled(drive.directory_pending() || drive.retry.is_none())
+                                    .on_click(cx.listener(|this, event, window, cx| {
+                                        let Some(drive) = this
+                                            .drive
+                                            .as_mut()
+                                            .filter(|drive| !drive.directory_pending())
+                                        else {
+                                            return;
+                                        };
+                                        let Some(action) = drive.retry.clone() else {
+                                            return;
+                                        };
+                                        if drive.send(action)
+                                            || !matches!(event, gpui::ClickEvent::Keyboard(_))
+                                        {
+                                            this.drive_focus.focus(window, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
             });
         let refresh = icon_button("drive-refresh", IconName::RefreshCw, "Refresh Drive")
@@ -1707,12 +1801,18 @@ impl Browser {
                     cx.notify();
                 }
             }));
+        let upload = icon_button("drive-upload", IconName::Upload, "Upload file to Drive")
+            .disabled(drive.directory_pending() || self.drive_picker_open)
+            .on_click(cx.listener(|this, _, window, cx| this.choose_drive_upload(window, cx)));
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().flex_none().px_2().child(refresh))
+            .child(div().flex_none().px_2().flex().child(refresh).when(
+                self.access.client.is_none() && self.access.embedded(),
+                |toolbar| toolbar.child(upload),
+            ))
             .child(crate::widgets::scroll_area(
                 &self.drive_scroll,
                 ScrollbarMode::Always,
@@ -1731,6 +1831,7 @@ impl Browser {
             DriveAction::List(_) | DriveAction::More(..) => "Loading folder…",
             DriveAction::Open { .. } | DriveAction::OpenFile(..) => "Opening document…",
             DriveAction::Refresh(_) => "Refreshing Drive…",
+            DriveAction::Upload { .. } => "Uploading to Drive…",
         };
         let (right, bottom) = if platform.inset_workspace {
             let viewport = platform.viewport(window);
@@ -3782,6 +3883,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn drive_upload_picks_a_local_file_and_refreshes_the_selected_folder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::widgets::init_kit);
+        let (actions, commands) = mpsc::sync_channel(1);
+        let (reply, results) = mpsc::channel();
+        let folder = "remuda:///design";
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut browser = Browser::local(None, cx.focus_handle(), cx);
+            let mut drive = Drive::with_workers(
+                actions.clone(),
+                std::array::from_fn(|_| actions.clone()),
+                results,
+            );
+            drive.listings.insert(
+                None,
+                DriveListing {
+                    directory: None,
+                    entries: vec![DriveEntry {
+                        name: "design".into(),
+                        uri: folder.into(),
+                        is_directory: true,
+                        size: None,
+                    }],
+                    complete: true,
+                    next: None,
+                },
+            );
+            drive.selected = Some(folder.into());
+            browser.drive = Some(drive);
+            browser.select_drive(window, cx);
+            browser
+        });
+        let upload = cx.debug_bounds("drive-upload").unwrap();
+        cx.simulate_click(upload.center(), gpui::Modifiers::none());
+        assert!(cx.did_prompt_for_paths());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("design notes.md");
+        std::fs::write(&file, b"Accepted by the node").unwrap();
+        let path = file.clone();
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![path])
+        });
+        cx.run_until_parked();
+        let (id, action) = commands.try_recv().unwrap();
+        assert!(matches!(
+            action,
+            DriveAction::Upload { path, directory: Some(directory) }
+                if directory == folder && path == file
+        ));
+        assert!(cx.debug_bounds("drive-status").is_some());
+        reply.send((id, Ok(DriveResult::Uploaded))).unwrap();
+        view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+        let (_, action) = commands.try_recv().unwrap();
+        assert!(matches!(action, DriveAction::Refresh(directories)
+            if directories.iter().any(|item| item.directory.as_deref() == Some(folder))));
+    }
+
+    #[gpui::test]
     fn drive_and_bus_open_the_same_reader_across_layouts(cx: &mut gpui::TestAppContext) {
         let (actions, drive_commands) = mpsc::sync_channel(2);
         let (send_drive_result, results) = mpsc::channel();
@@ -3807,6 +3968,7 @@ mod tests {
                 download_status: None,
                 active: Content::Terminal,
                 show_drive: false,
+                drive_picker_open: false,
                 drive: Some(Drive::with_workers(
                     actions.clone(),
                     std::array::from_fn(|_| actions.clone()),

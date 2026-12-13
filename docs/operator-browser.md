@@ -6,8 +6,8 @@ A paired iPad can use a second gateway to reach the same cluster sessions. The i
 
 1. Admit the issuer and standby as cluster nodes. Verify that both can reach your session nodes and that the iPad can reach both gateway addresses.
 2. On the standby, place the issuer's raw 32-byte Noise public key in `operator-grant-writer` in the cluster state directory. Use a private file (mode 0600 on Unix). Only the pinned, currently admitted issuer can update operator leases there.
-3. On the issuer, run `remuda cluster invite --standby NODE`. Add `--terminal` for terminal input and `--documents` for document access. Paste the invitation or scan its QR with the iPad. The app reports the standby ready after that gateway acknowledges the lease.
-4. For Drive, configure `ipad-drive.json` on each serving node with the intended folder, for example `{"directory":"remuda:///shared"}`. To allow Open Document delivery from a source node via the gateways, place a JSON array of those gateway fingerprints in the source node's private `operator-document-gateways.json` file in cluster state. This grants those admitted gateways authority to relay a document-scoped device identity to that source. Retain the source's Drive and session workdir policies.
+3. On the issuer, run `remuda cluster invite --standby NODE`. Add `--terminal` for terminal input and Drive access. Add `--documents` for relayed Open Document requests. Paste the invitation or scan its QR with the iPad. The app reports the standby ready after that gateway acknowledges the lease.
+4. To allow Open Document delivery from a source node via the gateways, place a JSON array of those gateway fingerprints in the source node's private `operator-document-gateways.json` file in cluster state. This grants those admitted gateways authority to relay a document-scoped device identity to that source. Retain the source's Drive and session workdir policies.
 
 The paired workspace uses one connection for the session list, terminal and
 Drive. Selection binds the node and session instance while the gateway route
@@ -17,15 +17,21 @@ The standby renews its lease through the issuer while the app is connected. Each
 
 Legacy client invitations keep their existing permissions. Use an operator invitation to enroll a device for standby access.
 
-## Drive with an Owner pairing
+## Drive access and uploads
 
-**Invite Remuda Browser** from the tray issues an Owner pairing. The paired
-device can list and open the gateway's published `remuda:///` Drive by default.
-The gateway can restrict it with a private `ipad-drive.json` in the Remuda
-config directory. Use `{"directory":"remuda:///shared"}` to share one folder
-or `{"directory":null}` to turn off paired Drive. A configured policy applies
-to Owner pairings as well as scoped clients. Standby and legacy client
-invitations still require an explicit shared folder.
+A paired device with terminal input permission can list, read, and upload in
+the cluster's `remuda:///` Drive. This includes an Owner invite from the tray,
+a terminal-enabled client invite, and an operator standby lease with terminal
+input. The setting `ipad-drive.json` applies only to source-side Open Document
+relay. To remove a paired device's Drive access, revoke its pairing or terminal
+input permission.
+
+In the GUI, open **Drive**, select the destination folder, and click **Upload
+file to Drive**. In the TUI cluster view, press `d` for Drive, select the
+destination, press `u`, and type or paste a local file path. In an SSH workspace,
+use `F6` to switch to the cluster view. Without a selection the upload goes to the root. Selecting a file uses its parent directory.
+Uploads use the existing 64 MiB Drive limit and preserve any existing file with
+the same name.
 
 For the macOS and Windows workspace over local or SSH connections, see the
 [desktop and Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gui/README.md).

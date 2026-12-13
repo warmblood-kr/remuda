@@ -349,6 +349,47 @@ impl PairedConnection {
         self.exchange(|exchange| Self::drive_operation(&exchange, &operation))
     }
 
+    pub fn upload_drive(
+        &self,
+        path: &std::path::Path,
+        directory: Option<&str>,
+    ) -> Result<String, String> {
+        use join::GatewayRoute;
+        use remuda_core::drive::Upload;
+
+        let mut destination = None;
+        remuda_client_core::drive_upload::upload_file(path, directory, |upload| {
+            self.exchange(|exchange| {
+                let operation = Operation::Upload(upload);
+                // Only Begin can select a gateway. All subsequent chunks and the
+                // commit must reach the node holding the staged upload.
+                let (address, key) = match destination {
+                    Some((address, key)) => (address, key),
+                    None if matches!(operation, Operation::Upload(Upload::Begin { .. })) => {
+                        let standby = exchange.route.standby.as_ref();
+                        let (reply, route) = join::client_drive_routed(
+                            exchange.address,
+                            exchange.issuer_key,
+                            exchange.client_key,
+                            exchange.now,
+                            &operation,
+                            standby,
+                        )?;
+                        destination = match route {
+                            GatewayRoute::Issuer => Some((exchange.address, *exchange.issuer_key)),
+                            GatewayRoute::Standby => {
+                                standby.map(|standby| (standby.address, standby.public_key))
+                            }
+                        };
+                        return Ok(reply);
+                    }
+                    None => return Err(io::Error::other("Drive upload was not started")),
+                };
+                join::client_drive(address, &key, exchange.client_key, exchange.now, &operation)
+            })
+        })
+    }
+
     pub fn read_drive(&self, uri: &str) -> io::Result<Vec<u8>> {
         self.read_drive_bounded(uri, crate::drive::store::MAX_BLOB_BYTES)
     }

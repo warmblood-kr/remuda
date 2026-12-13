@@ -1,6 +1,6 @@
 //! Compose document window delivery with the daemon's peer and Drive access.
 
-use crate::cluster::operator::browser::{self, Operation, PairedDriveAccess};
+use crate::cluster::operator::browser::{self, Operation};
 use crate::document::delivery::{
     wire::{self, Reply},
     WorkspaceDelivery,
@@ -12,6 +12,10 @@ pub(super) fn respond_local(
     operation: WorkspaceDocumentOp,
 ) -> Response {
     let answer = match operation {
+        WorkspaceDocumentOp::Upload(operation) => Reply::Upload(crate::drive::upload::respond(
+            crate::drive::upload::Uploader::Workspace,
+            operation,
+        )),
         WorkspaceDocumentOp::Peers => {
             let peers = crate::cluster::membership::nodes::load()
                 .ok()
@@ -58,14 +62,11 @@ pub(super) fn respond_operator(
             uri,
             offset,
             revision,
-        } => wire::encode_reply(browser::paired_drive(
-            Operation::ReadChunk {
-                uri,
-                offset,
-                revision,
-            },
-            PairedDriveAccess::Shared,
-        )),
+        } => wire::encode_reply(browser::relay_published_document(Operation::ReadChunk {
+            uri,
+            offset,
+            revision,
+        })),
         operation => wire::respond_operator(delivery, operator_key, operation),
     }
 }

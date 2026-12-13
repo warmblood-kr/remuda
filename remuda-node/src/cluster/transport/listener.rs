@@ -1876,18 +1876,6 @@ fn paired_client_may_read_documents(state: &ListenerState, client: &[u8]) -> boo
         || paired_operator_may_read_documents(state, client)
 }
 
-fn paired_drive_access(
-    state: &ListenerState,
-    client: &[u8],
-) -> Option<crate::cluster::operator::browser::PairedDriveAccess> {
-    use crate::cluster::operator::browser::PairedDriveAccess;
-    if state.join_tokens.client_owns_workspace(client) {
-        Some(PairedDriveAccess::Owner)
-    } else {
-        paired_client_may_read_documents(state, client).then_some(PairedDriveAccess::Shared)
-    }
-}
-
 fn paired_operator_may_read_documents(state: &ListenerState, client: &[u8]) -> bool {
     if state.join_tokens.operator_may_read_documents(client) {
         return true;
@@ -1955,7 +1943,10 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
     if payload.starts_with(join::CLIENT_TERMINAL_INPUT) {
         return paired_client_may_send_terminal_input(state, &opened.peer_static);
     }
-    if payload.starts_with(join::CLIENT_SESSION_FILE) || payload.starts_with(join::CLIENT_DRIVE) {
+    if payload.starts_with(join::CLIENT_DRIVE) {
+        return paired_client_may_send_terminal_input(state, &opened.peer_static);
+    }
+    if payload.starts_with(join::CLIENT_SESSION_FILE) {
         return paired_client_may_read_documents(state, &opened.peer_static);
     }
     payload.starts_with(join::CLIENT_TERMINAL_SCREEN)
@@ -2196,19 +2187,25 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     if let Some(payload) = payload.strip_prefix(crate::cluster::membership::join::CLIENT_DRIVE) {
+        use crate::cluster::operator::browser::Operation;
         use crate::cluster::operator::browser::Reply;
-        let mut reply = Reply::Denied;
-        if let Some(access) = paired_drive_access(state, key) {
-            if let (Some(_permit), Ok(operation)) = (
-                state.limiter.acquire_peer(peer_fp),
-                serde_json::from_slice(payload),
-            ) {
-                reply = crate::cluster::operator::browser::paired_drive(operation, access);
-                if paired_drive_access(state, key) != Some(access) {
-                    reply = Reply::Denied;
+        let reply = if !paired_client_may_send_terminal_input(state, key) {
+            Reply::Denied
+        } else if let Ok(operation) = serde_json::from_slice::<Operation>(payload) {
+            if let Some(_permit) = state.limiter.acquire_peer(peer_fp) {
+                if paired_client_may_send_terminal_input(state, key) {
+                    crate::cluster::operator::browser::paired_drive(operation, peer_fp)
+                } else {
+                    Reply::Denied
                 }
+            } else if matches!(operation, Operation::Upload(_)) {
+                Reply::Upload(remuda_core::drive::UploadReply::Busy)
+            } else {
+                Reply::ReadFailed
             }
-        }
+        } else {
+            Reply::Invalid
+        };
         let encoded = serde_json::to_vec(&reply).unwrap_or_default();
         return Some(encoded);
     }

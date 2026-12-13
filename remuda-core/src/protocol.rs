@@ -677,6 +677,7 @@ impl BrowserDocumentRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum WorkspaceDocumentOp {
     Peers,
+    Upload(crate::drive::Upload),
     Poll {
         instance: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
