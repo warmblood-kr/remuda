@@ -7,7 +7,6 @@ rust-version = "1.100"
 publish = false
 
 [lib]
-name = "remuda_android_proof"
 crate-type = ["cdylib"]
 
 [workspace]
