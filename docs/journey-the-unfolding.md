@@ -176,6 +176,11 @@ I built an Inbox, then replies, then a cluster. Each came from a need of its own
 
 A structure could take on a new role and become more closely connected to the other structures in the process.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/20-1.svg' | relative_url }}"><img src="{{ '/assets/journey/20-1.svg' | relative_url }}" width="660" height="620" alt="How the session tree, Inbox, and Drive reinforce one another" loading="lazy"></a>
+  <figcaption>How the session tree, Inbox, and Drive reinforce one another</figcaption>
+</figure>
+
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-20.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-20.png" alt="The original diagram traces how the Inbox, replies, and the cluster support conversation, and how Drive supports sharing documents and skills. Conversation and document viewing come together when we talk about a result." loading="lazy"></a>
   <figcaption>The original diagram traces how the Inbox, replies, and the cluster support conversation, and how Drive supports sharing documents and skills. Conversation and document viewing come together when we talk about a result.</figcaption>
@@ -213,6 +218,11 @@ It was the same with making skills for working with agents. Sometimes I wrote do
 Driver Relay was one of those terms. I separated the Navigator, who kept track of the overall goal and the current state, from the Driver, who would do one short stretch and bring back what it found. I could check the result of each leg and give the next Driver the context it needed, instead of asking the same agent to do everything for as long as it took.
 
 In Living Process Plan, I used the same approach to look for centers the current situation hadn’t quite revealed. After one change, another agent would look at the new situation again. The steps came from what each agent found there, with room for the eventual shape to change. I also used the term *structure-preserving transformation* for making a change while looking after the purpose and relationships of what was already there.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/20-2.svg' | relative_url }}"><img src="{{ '/assets/journey/20-2.svg' | relative_url }}" width="896" height="622" alt="Driver Relay and Living Process Plan" loading="lazy"></a>
+  <figcaption>Driver Relay and Living Process Plan</figcaption>
+</figure>
 
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-nov26-driver.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-nov26-driver.png" alt="November 26, 2026. The Driver Relay skill open in the Document Browser." loading="lazy"></a>

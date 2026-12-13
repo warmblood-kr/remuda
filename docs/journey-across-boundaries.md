@@ -305,6 +305,11 @@ Using it was simple. I listed the files with `remuda vfs ls` and put a Markdown 
 
 Discovery and tool execution still worked differently in different agents. Many of my skills were text about how to work. Being able to read that text in several places handled much of what I needed. Making a new skill and distributing it to several agents became almost the same act.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/14-1.svg' | relative_url }}"><img src="{{ '/assets/journey/14-1.svg' | relative_url }}" width="680" height="412" alt="How Drive grew from sharing artifacts to sharing skills" loading="lazy"></a>
+  <figcaption>How Drive grew from sharing artifacts to sharing skills</figcaption>
+</figure>
+
 ### Ward Cunningham’s wiki
 
 I like designing this way.

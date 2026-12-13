@@ -268,6 +268,11 @@ The first target architecture I had them draw had pieces called Operator Workspa
   <figcaption>December 2, 2026. The first target architecture is at the bottom of the original image.</figcaption>
 </figure>
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/18-1.svg' | relative_url }}"><img src="{{ '/assets/journey/18-1.svg' | relative_url }}" width="680" height="368" alt="Bringing As-Is analysis and To-Be design together" loading="lazy"></a>
+  <figcaption>Bringing As-Is analysis and To-Be design together</figcaption>
+</figure>
+
 ### Seeing the data and seeing the structure
 
 I had the AI look at the As-Is visually. There were hundreds of files and dependencies between them. It could read them in a CSV. I asked it to draw the dependencies and then look at its picture using vision.
@@ -297,6 +302,11 @@ I had them repeat that process.
 Investigate the dependencies in the current code. Draw them. Use vision to look at the drawing. Find a weakness and change the code. Investigate the dependencies again. Draw them again and look again. Is it better than before? Where does it still fall short? Make another change.
 
 I wanted a self-feedback loop. I wanted the agents to be able to look at and evaluate the result of a change, then use what they saw to improve it.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/18-2.svg' | relative_url }}"><img src="{{ '/assets/journey/18-2.svg' | relative_url }}" width="500" height="436" alt="The feedback loop for observing and improving structure" loading="lazy"></a>
+  <figcaption>The feedback loop for observing and improving structure</figcaption>
+</figure>
 
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-18.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-18.png" alt="The original diagram shows the feedback loop from observing dependencies to revising the code and observing again." loading="lazy"></a>

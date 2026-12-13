@@ -249,6 +249,11 @@ I put the context size on Claude Code’s status line. Some Emacs Lisp checked i
 
 I divided up the work between what needed judgment and what could run in a known sequence. I still had the weekly usage problem, but I had less to do by hand.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/04-1.svg' | relative_url }}"><img src="{{ '/assets/journey/04-1.svg' | relative_url }}" width="1052" height="520" alt="Working hours before and after agents began running around the clock" loading="lazy"></a>
+  <figcaption>Working hours before and after agents began running around the clock</figcaption>
+</figure>
+
 ### What I found when I got to work
 
 Working this way brought problems I hadn’t encountered before.

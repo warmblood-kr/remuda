@@ -321,6 +321,11 @@ Sometimes a member finished a task and reported it to the lead, and the lead nev
 
 Finishing one task is different from finishing the work as a whole. Someone needs to check the result, decide what comes next, and hand off that work where necessary. Distributing tasks was only the beginning of orchestrating agents.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/09-1.svg' | relative_url }}"><img src="{{ '/assets/journey/09-1.svg' | relative_url }}" width="1052" height="410" alt="Six checks that keep work moving" loading="lazy"></a>
+  <figcaption>Six checks that keep work moving</figcaption>
+</figure>
+
 I needed to tell whether a message had been sent and read, whether the work had started, whether it was actually moving forward, and whether someone had checked the result.
 
 I also wanted the work to keep moving through each of those steps. One thing I’m interested in is how long agents can keep a piece of work going. The other is whether the result is any good when they do.
