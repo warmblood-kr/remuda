@@ -170,40 +170,47 @@ struct Launched {
 
 #[cfg(unix)]
 fn endpoint(publish: Option<super::tunnel::Publish>) -> Result<Launched, ExitCode> {
-    let runtime = if publish.is_some() {
-        Some(super::tunnel::runtime_dir().map_err(fail)?)
-    } else {
-        None
-    };
-    let socket = match &runtime {
-        Some(dir) => dir.join("app.sock"),
-        None => std::env::temp_dir().join(format!("remuda-codex-{}.sock", std::process::id())),
-    };
-    let server_address = format!("unix://{}", socket.display());
-    let tunnel = match publish {
-        Some(publish) => Some(
-            super::tunnel::start(
-                &socket,
-                runtime.as_ref().expect("runtime with binding"),
-                publish,
-            )
-            .map_err(|error| {
-                drop_runtime(&runtime);
-                fail(error)
-            })?,
-        ),
-        None => None,
-    };
-    let client_address = match tunnel.as_ref() {
-        Some(tunnel) => format!("unix://{}", tunnel.downstream().display()),
-        None => server_address.clone(),
-    };
+    let reporter = crate::agent::attention::Reporter::from_session();
+    let binding_required = publish.is_some();
+    if binding_required || reporter.is_some() {
+        match tunneled_endpoint(publish, reporter) {
+            Ok(launch) => return Ok(launch),
+            Err(error) if binding_required => return Err(fail(error)),
+            Err(_) => {} // Event observation is advisory; Codex can still start.
+        }
+    }
+
+    let socket = std::env::temp_dir().join(format!("remuda-codex-{}.sock", std::process::id()));
+    let address = format!("unix://{}", socket.display());
     Ok(Launched {
         socket,
-        server_address,
-        client_address,
-        tunnel,
-        runtime,
+        server_address: address.clone(),
+        client_address: address,
+        tunnel: None,
+        runtime: None,
+    })
+}
+
+#[cfg(unix)]
+fn tunneled_endpoint(
+    publish: Option<super::tunnel::Publish>,
+    reporter: Option<crate::agent::attention::Reporter>,
+) -> std::io::Result<Launched> {
+    let runtime = super::tunnel::runtime_dir()?;
+    let socket = runtime.join("app.sock");
+    let tunnel = match super::tunnel::start(&socket, &runtime, publish, reporter) {
+        Ok(tunnel) => tunnel,
+        Err(error) => {
+            let _ = std::fs::remove_dir(&runtime);
+            return Err(error);
+        }
+    };
+    Ok(Launched {
+        server_address: format!("unix://{}", socket.display()),
+        client_address: format!("unix://{}", tunnel.downstream().display()),
+        socket,
+        tunnel: Some(tunnel),
+        runtime: Some(runtime),
     })
 }
 

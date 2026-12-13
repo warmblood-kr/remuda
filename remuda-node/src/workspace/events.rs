@@ -3,7 +3,7 @@
 use crate::script::image::{CallerContext, CallerKind};
 use remuda_core::{
     protocol::Response,
-    workspace::events::{AttentionReason, AttentionUpdate, Event, Kind, Page},
+    workspace::events::{AttentionReason, AttentionUpdate, Event, Kind, Page, MAX_REVIEW_ID_BYTES},
     Registry,
 };
 use std::{
@@ -23,8 +23,22 @@ pub(crate) struct Feed(Arc<Mutex<History>>);
 
 struct History {
     start: Option<String>,
-    events: VecDeque<Event>,
+    events: VecDeque<RecordedEvent>,
     pending: HashMap<(String, String, AttentionReason), Event>,
+}
+
+struct RecordedEvent {
+    event: Event,
+    review_id: Option<String>,
+}
+
+impl History {
+    fn record(&mut self, event: Event, review_id: Option<String>) {
+        self.events.push_back(RecordedEvent { event, review_id });
+        if self.events.len() > RETAINED {
+            self.events.pop_front();
+        }
+    }
 }
 
 impl Default for History {
@@ -35,6 +49,17 @@ impl Default for History {
             pending: HashMap::new(),
         }
     }
+}
+
+fn new_event(kind: Kind) -> mlua::Result<Event> {
+    Ok(Event {
+        id: event_id()?,
+        unix_seconds: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        kind,
+    })
 }
 
 fn event_id() -> mlua::Result<String> {
@@ -61,8 +86,14 @@ impl Feed {
             .validate_live_instance(session, instance)
             .map_err(|_| mlua::Error::runtime("session instance is unavailable"))?;
         let recorded = match update {
-            AttentionUpdate::Waiting(reason) => self.attention(session, instance, Some(reason)),
-            AttentionUpdate::Clear => self.attention(session, instance, None),
+            AttentionUpdate::Waiting(reason) => self.attention(session, instance, reason),
+            AttentionUpdate::Clear => {
+                self.clear_attention(session, instance);
+                Ok(true)
+            }
+            AttentionUpdate::AutoReviewDenied { review_id } => {
+                return self.review_denied(session, instance, review_id);
+            }
             AttentionUpdate::Resolved(reason) => Ok(self
                 .0
                 .lock()
@@ -84,12 +115,8 @@ impl Feed {
         &self,
         session: &str,
         instance: &str,
-        reason: Option<AttentionReason>,
+        reason: AttentionReason,
     ) -> mlua::Result<bool> {
-        let Some(reason) = reason else {
-            self.clear_attention(session, instance);
-            return Ok(true);
-        };
         let key = (session.to_owned(), instance.to_owned(), reason);
         let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
         if history.pending.contains_key(&key) {
@@ -98,25 +125,38 @@ impl Feed {
         if history.pending.len() >= MAX_ACTIVE {
             return Err(mlua::Error::runtime("workspace attention capacity reached"));
         }
-        let id = event_id()?;
-        let unix_seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let event = Event {
-            id,
-            unix_seconds,
-            kind: Kind::SessionAttention {
-                session: session.to_owned(),
-                instance_id: instance.to_owned(),
-                reason,
-            },
-        };
+        let event = new_event(Kind::SessionAttention {
+            session: session.to_owned(),
+            instance_id: instance.to_owned(),
+            reason,
+        })?;
         history.pending.insert(key, event.clone());
-        history.events.push_back(event);
-        if history.events.len() > RETAINED {
-            history.events.pop_front();
+        history.record(event, None);
+        Ok(true)
+    }
+
+    fn review_denied(
+        &self,
+        session: &str,
+        instance: &str,
+        review_id: String,
+    ) -> mlua::Result<bool> {
+        if review_id.is_empty() || review_id.len() > MAX_REVIEW_ID_BYTES {
+            return Err(mlua::Error::runtime("invalid auto-review ID"));
         }
+        let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if history.events.iter().any(|record| {
+            record.review_id.as_deref() == Some(review_id.as_str())
+                && matches!(&record.event.kind, Kind::AutoReviewDenied { session: name, instance_id }
+                    if name == session && instance_id == instance)
+        }) {
+            return Ok(false);
+        }
+        let event = new_event(Kind::AutoReviewDenied {
+            session: session.to_owned(),
+            instance_id: instance.to_owned(),
+        })?;
+        history.record(event, Some(review_id));
         Ok(true)
     }
 
@@ -137,22 +177,20 @@ impl Feed {
             history
                 .events
                 .iter()
-                .position(|event| event.id == id)
+                .position(|record| record.event.id == id)
                 .map(|index| index + 1)
         });
         let start = position.unwrap_or_else(|| history.events.len().saturating_sub(PAGE_SIZE));
-        let recent: Vec<_> = history
-            .events
-            .iter()
-            .skip(start)
-            .take(PAGE_SIZE)
-            .cloned()
-            .collect();
-        let cursor = recent
-            .last()
+        let page = history.events.iter().skip(start).take(PAGE_SIZE);
+        let cursor = page
+            .clone()
+            .next_back()
             .or_else(|| history.events.back())
-            .map(|event| event.id.clone())
+            .map(|record| record.event.id.clone())
             .or_else(|| history.start.clone());
+        let (notices, recent) = page
+            .map(|record| record.event.clone())
+            .partition(|event| matches!(event.kind, Kind::AutoReviewDenied { .. }));
         let mut active: Vec<_> = history.pending.values().cloned().collect();
         active.sort_unstable_by(|left, right| {
             (left.unix_seconds, &left.id).cmp(&(right.unix_seconds, &right.id))
@@ -160,6 +198,7 @@ impl Feed {
         Response::WorkspaceEvents(Page {
             active,
             recent,
+            notices,
             cursor,
             continuous: position.is_some(),
         })
@@ -175,13 +214,16 @@ pub(crate) fn install(
 ) -> mlua::Result<()> {
     remuda.set(
         "_workspace_attention",
-        lua.create_function(move |_, event: String| {
+        lua.create_function(move |_, (event, review_id): (String, Option<String>)| {
             let update = match event.as_str() {
                 "permission" => AttentionUpdate::Waiting(AttentionReason::Permission),
                 "question" => AttentionUpdate::Waiting(AttentionReason::Question),
                 "clear-permission" => AttentionUpdate::Resolved(AttentionReason::Permission),
                 "clear-question" => AttentionUpdate::Resolved(AttentionReason::Question),
                 "clear" => AttentionUpdate::Clear,
+                "auto-review-denied" => AttentionUpdate::AutoReviewDenied {
+                    review_id: review_id.unwrap_or_default(),
+                },
                 _ => return Ok(false),
             };
             feed.report(&registry, &caller.borrow(), update)
@@ -201,13 +243,41 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_advances_the_shared_cursor_without_breaking_legacy_readers() {
+        #[derive(serde::Deserialize)]
+        struct LegacyPage {
+            active: Vec<Event>,
+            recent: Vec<Event>,
+            cursor: Option<String>,
+        }
+
+        let feed = Feed::default();
+        let initial = snapshot(&feed, None);
+        assert!(feed
+            .review_denied("work", "instance", "receipt".into())
+            .unwrap());
+        assert!(!feed
+            .review_denied("work", "instance", "receipt".into())
+            .unwrap());
+        let notice = snapshot(&feed, initial.cursor.as_deref());
+        assert!(notice.continuous && notice.active.is_empty() && notice.recent.is_empty());
+        assert_eq!(notice.notices.len(), 1);
+        assert_ne!(notice.cursor, initial.cursor);
+        let legacy: LegacyPage =
+            serde_json::from_value(serde_json::to_value(&notice).unwrap()).unwrap();
+        assert!(legacy.active.is_empty() && legacy.recent.is_empty());
+        assert_eq!(legacy.cursor, notice.cursor);
+        assert!(snapshot(&feed, notice.cursor.as_deref()).notices.is_empty());
+    }
+
+    #[test]
     fn independent_readers_reconcile_waits_even_after_cursor_loss() {
         let feed = Feed::default();
         assert!(feed
-            .attention("work", "instance-1", Some(AttentionReason::Permission))
+            .attention("work", "instance-1", AttentionReason::Permission)
             .unwrap());
         assert!(!feed
-            .attention("work", "instance-1", Some(AttentionReason::Permission))
+            .attention("work", "instance-1", AttentionReason::Permission)
             .unwrap());
         let first = snapshot(&feed, None);
         assert_eq!(first.active, first.recent);
@@ -224,7 +294,7 @@ mod tests {
         assert!(resolved.active.is_empty());
         assert!(resolved.recent.is_empty());
         assert!(feed
-            .attention("work", "instance-2", Some(AttentionReason::Permission))
+            .attention("work", "instance-2", AttentionReason::Permission)
             .unwrap());
         let second = snapshot(&feed, cursor);
         assert_ne!(second.cursor, first.cursor);
@@ -232,7 +302,7 @@ mod tests {
 
         for i in 0..RETAINED {
             let session = i.to_string();
-            feed.attention(&session, "short", Some(AttentionReason::Question))
+            feed.attention(&session, "short", AttentionReason::Question)
                 .unwrap();
             feed.clear_attention(&session, "short");
         }

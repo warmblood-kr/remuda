@@ -910,6 +910,7 @@ impl LocalGui {
         }
         changed |= self.tick_conversation(window, cx);
         self.update_selected_node_status();
+        changed |= self.tick_notification_replies(window, cx);
         changed |= self.tick_catalog(Instant::now());
         if self.notifications.connected() {
             changed |= self.notifications.tick(&self.catalog_state, self.platform);
