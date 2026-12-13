@@ -235,6 +235,11 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_module_readiness(name) -> {status, timeout_ms?, message?}",
     ),
     (
+        "_workspace_attention",
+        "Record or clear a workspace attention signal for the caller's live session. Returns whether the feed changed.",
+        "_workspace_attention(event, review_id?) -> boolean",
+    ),
+    (
         "_timer_after",
         "Internal event-loop one-shot timer binding.",
         "_timer_after(seconds, callback, owner?) -> handle",
