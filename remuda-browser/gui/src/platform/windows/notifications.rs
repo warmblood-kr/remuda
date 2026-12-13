@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::OnceLock};
 use windows::{
-    core::{w, Interface, GUID, PCWSTR, PWSTR},
+    core::{w, Interface, GUID, HSTRING, PCWSTR},
     Win32::{
         Foundation::PROPERTYKEY,
         System::Com::{
@@ -12,7 +12,7 @@ use windows::{
         System::Variant::VT_LPWSTR,
         UI::Shell::{
             FOLDERID_Programs, IShellLinkW, PropertiesSystem::IPropertyStore, SHGetKnownFolderPath,
-            ShellLink, KF_FLAG_DEFAULT,
+            SHStrDupW, ShellLink, KF_FLAG_DEFAULT,
         },
     },
 };
@@ -65,14 +65,8 @@ fn register() -> Result<(), Box<dyn std::error::Error>> {
     let path = PathBuf::from(folder).join("Remuda Browser Notifications.lnk");
     let executable = wide(std::env::current_exe()?);
     let path = wide(path);
-    let mut app_id: Vec<u16> = APPLICATION_ID.encode_utf16().chain([0]).collect();
-    let mut property = PROPVARIANT::default();
-    // SetValue copies the UTF-16 string during the call. The vector retains
-    // ownership, so no COM allocation or PropVariantClear is required.
+    let property = app_id_property()?;
     unsafe {
-        let value = &mut *property.Anonymous.Anonymous;
-        value.vt = VT_LPWSTR;
-        value.Anonymous.pwszVal = PWSTR(app_id.as_mut_ptr());
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(PCWSTR(executable.as_ptr()))?;
         link.SetDescription(w!("Remuda Browser"))?;
@@ -85,7 +79,33 @@ fn register() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn app_id_property() -> windows::core::Result<PROPVARIANT> {
+    let app_id = HSTRING::from(APPLICATION_ID);
+    let mut property = PROPVARIANT::default();
+    // SHStrDupW uses the COM allocator. PROPVARIANT owns the copy and
+    // releases it with PropVariantClear when dropped.
+    unsafe {
+        let owned_id = SHStrDupW(PCWSTR(app_id.as_ptr()))?;
+        let value = &mut *property.Anonymous.Anonymous;
+        value.vt = VT_LPWSTR;
+        value.Anonymous.pwszVal = owned_id;
+    }
+    Ok(property)
+}
+
 fn wide(path: PathBuf) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_notification_app_id_survives_until_property_is_dropped() {
+        let property = super::app_id_property().unwrap();
+        assert_eq!(property.vt(), super::VT_LPWSTR);
+        let value = unsafe { property.Anonymous.Anonymous.Anonymous.pwszVal.to_string() };
+        assert_eq!(value.unwrap(), super::APPLICATION_ID);
+        drop(property);
+    }
 }
