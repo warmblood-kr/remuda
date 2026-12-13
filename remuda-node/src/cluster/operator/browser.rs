@@ -37,6 +37,7 @@ struct SourceRequest<'a> {
 
 #[derive(Serialize, Deserialize)]
 pub enum Operation {
+    Upload(remuda_core::drive::Upload),
     Publish {
         request: DocumentRequest,
     },
@@ -452,7 +453,7 @@ pub fn read_workspace_open_document(
     read_workspace_document_using(uri, OPEN_DOCUMENT_MAX_BYTES, request)
 }
 
-use remuda_client::document::wire::read_workspace as read_workspace_document_using;
+use remuda_client_core::document::wire::read_workspace as read_workspace_document_using;
 
 pub(crate) fn workspace_document_read(uri: &str, offset: u64, revision: Option<&str>) -> Reply {
     read_reply(drive::read_local_chunk(uri, offset, revision).map(Reply::Chunk))
@@ -501,13 +502,32 @@ pub fn read_cluster_source(fingerprint: &str, uri: &str) -> Result<Vec<u8>, Driv
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PairedDriveAccess {
-    Owner,
-    Shared,
+/// Paired workspace Drive uses the authenticated terminal writer's cluster VFS.
+pub(crate) fn paired_drive(operation: Operation, peer: &str) -> Reply {
+    let result = match operation {
+        Operation::List { directory } => {
+            list_local_drive(directory.as_deref(), None).map(Reply::Directory)
+        }
+        Operation::ListMore { directory, after } => {
+            list_local_drive(directory.as_deref(), Some(&after)).map(Reply::Directory)
+        }
+        Operation::ReadChunk {
+            uri,
+            offset,
+            revision,
+        } => return workspace_document_read(&uri, offset, revision.as_deref()),
+        Operation::Upload(upload) => {
+            return Reply::Upload(crate::drive::upload::respond(
+                crate::drive::upload::Uploader::Paired(peer),
+                upload,
+            ))
+        }
+        _ => return Reply::Invalid,
+    };
+    read_reply(result)
 }
 
-fn paired_drive_grant(access: PairedDriveAccess) -> Option<DriveGrant> {
+fn published_document_grant() -> Option<DriveGrant> {
     use std::io::Read as _;
 
     #[derive(Deserialize)]
@@ -528,17 +548,7 @@ fn paired_drive_grant(access: PairedDriveAccess) -> Option<DriveGrant> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let mut policy = match options.open(&path) {
-        Ok(policy) => policy,
-        Err(error)
-            if access == PairedDriveAccess::Owner
-                && error.kind() == io::ErrorKind::NotFound
-                && matches!(std::fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound) =>
-        {
-            return DriveGrant::for_paired_directory("remuda:///").ok();
-        }
-        Err(_) => return None,
-    };
+    let mut policy = options.open(&path).ok()?;
     storage_private_policy(&policy, &path).ok()?;
     let mut bytes = Vec::new();
     if policy.by_ref().take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
@@ -548,32 +558,22 @@ fn paired_drive_grant(access: PairedDriveAccess) -> Option<DriveGrant> {
     DriveGrant::for_paired_directory(&policy.directory?).ok()
 }
 
-/// Serve VFS reads within the authenticated device's workspace or shared folder.
-pub(crate) fn paired_drive(operation: Operation, access: PairedDriveAccess) -> Reply {
-    let Some(grant) = paired_drive_grant(access) else {
+/// Source-side policy for relaying a published Open Document from another node.
+pub(crate) fn relay_published_document(operation: Operation) -> Reply {
+    let Some(grant) = published_document_grant() else {
         return Reply::Denied;
     };
-    let result = match operation {
-        Operation::List { directory } => {
-            grant.list(directory.as_deref(), None).map(Reply::Directory)
-        }
-        Operation::ListMore { directory, after } => grant
-            .list(directory.as_deref(), Some(&after))
-            .map(Reply::Directory),
+    match operation {
         Operation::ReadChunk {
             uri,
             offset,
             revision,
-        } => grant
-            .read_chunk(&uri, offset, revision.as_deref())
-            .map(Reply::Chunk),
-        _ => return Reply::Denied,
-    };
-    match result {
-        Ok(reply) => reply,
-        Err(DriveReadError::Denied) => Reply::Denied,
-        Err(DriveReadError::Changed) => Reply::DocumentChanged,
-        Err(_) => Reply::ReadFailed,
+        } => read_reply(
+            grant
+                .read_chunk(&uri, offset, revision.as_deref())
+                .map(Reply::Chunk),
+        ),
+        _ => Reply::Invalid,
     }
 }
 
@@ -761,7 +761,7 @@ impl Client {
     }
 }
 
-pub use remuda_client::ssh::{ssh_arguments, valid_ssh_destination};
+pub use remuda_client_core::ssh::{ssh_arguments, valid_ssh_destination};
 
 #[cfg(test)]
 mod drive_role_tests {

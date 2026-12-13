@@ -1,7 +1,7 @@
 //! Connections to the remote workspace helper over SSH.
 
 mod remote;
-use remuda_client::ssh as workspace;
+use remuda_client_core::ssh as workspace;
 
 pub(crate) use remote::SshRemoteTransport;
 pub(crate) use workspace::is_queue_refusal;

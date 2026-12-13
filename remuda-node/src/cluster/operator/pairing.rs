@@ -99,7 +99,7 @@ impl PairedInvitation {
     }
 }
 
-pub use remuda_client::pairing::PairedProfile;
+pub use remuda_client_core::pairing::PairedProfile;
 
 #[derive(Clone)]
 pub struct PairedConnection(Arc<Connection>);
@@ -198,7 +198,7 @@ impl PairedConnection {
     /// Create one opaque ID per logical Inbox submission. Reuse it after an
     /// uncertain outcome and keep the original request fields.
     pub fn new_inbox_request_id() -> io::Result<String> {
-        remuda_client::inbox::new_request_id()
+        remuda_client_core::inbox::new_request_id()
     }
 
     /// Access the mailbox through an admitted gateway. Reuse the request ID when retrying a write.
@@ -347,6 +347,47 @@ impl PairedConnection {
             None => Operation::List { directory },
         };
         self.exchange(|exchange| Self::drive_operation(&exchange, &operation))
+    }
+
+    pub fn upload_drive(
+        &self,
+        path: &std::path::Path,
+        directory: Option<&str>,
+    ) -> Result<String, String> {
+        use join::GatewayRoute;
+        use remuda_core::drive::Upload;
+
+        let mut destination = None;
+        remuda_client_core::drive_upload::upload_file(path, directory, |upload| {
+            self.exchange(|exchange| {
+                let operation = Operation::Upload(upload);
+                // Only Begin can select a gateway. All subsequent chunks and the
+                // commit must reach the node holding the staged upload.
+                let (address, key) = match destination {
+                    Some((address, key)) => (address, key),
+                    None if matches!(operation, Operation::Upload(Upload::Begin { .. })) => {
+                        let standby = exchange.route.standby.as_ref();
+                        let (reply, route) = join::client_drive_routed(
+                            exchange.address,
+                            exchange.issuer_key,
+                            exchange.client_key,
+                            exchange.now,
+                            &operation,
+                            standby,
+                        )?;
+                        destination = match route {
+                            GatewayRoute::Issuer => Some((exchange.address, *exchange.issuer_key)),
+                            GatewayRoute::Standby => {
+                                standby.map(|standby| (standby.address, standby.public_key))
+                            }
+                        };
+                        return Ok(reply);
+                    }
+                    None => return Err(io::Error::other("Drive upload was not started")),
+                };
+                join::client_drive(address, &key, exchange.client_key, exchange.now, &operation)
+            })
+        })
     }
 
     pub fn read_drive(&self, uri: &str) -> io::Result<Vec<u8>> {

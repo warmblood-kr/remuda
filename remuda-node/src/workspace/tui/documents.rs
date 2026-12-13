@@ -6,7 +6,7 @@ use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, 
 use crate::drive::chunk::DriveReadError;
 use crate::drive::listing::DriveListing;
 use crossterm::event::KeyCode;
-use remuda_client::document::wire::read_workspace;
+use remuda_client_core::document::wire::read_workspace;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -191,6 +191,16 @@ impl TerminalConnection {
                 _ => Err(DriveReadError::Unavailable),
             },
         }
+    }
+
+    pub(crate) fn upload_drive(
+        &self,
+        path: &Path,
+        directory: Option<&str>,
+    ) -> Result<String, String> {
+        remuda_client_core::drive_upload::upload_file(path, directory, |upload| {
+            self.workspace(None, WorkspaceDocumentOp::Upload(upload))
+        })
     }
 
     pub(crate) fn read_drive(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {

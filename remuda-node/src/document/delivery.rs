@@ -2,7 +2,7 @@
 
 pub mod wire;
 
-pub use remuda_client::document::{
+pub use remuda_client_core::document::{
     subscribe, trace_request, DocumentSource, Receipt, DELIVERY_TTL,
 };
 

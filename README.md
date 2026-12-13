@@ -18,7 +18,7 @@ and open Drive files beside the terminal.
 
 Open a session locally with `remuda gui` or reach an existing host over SSH
 with `remuda browser --gui HOST`. The host keeps the sessions running.
-See the [Browser guide](remuda-browser/gpui/README.md),
+See the [Browser guide](remuda-browser/gui/README.md),
 [chat screenshot](docs/assets/browser-release-chat.png), or
 [Drive screenshot](docs/assets/browser-html-drive.png).
 

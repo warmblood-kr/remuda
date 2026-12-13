@@ -1,7 +1,7 @@
 //! Workspace TUI entry points used by both the Browser executable and the legacy CLI.
 
 use crate::connection::ssh::{BootstrapFailure, SshWorkspace};
-use remuda_client::ssh::ssh_arguments;
+use remuda_client_core::ssh::ssh_arguments;
 use std::{
     path::Path,
     process::{Command, ExitCode},
@@ -186,7 +186,7 @@ pub fn with_existing_daemon(
     path: &Path,
     f: impl FnOnce(&Path) -> ExitCode,
 ) -> ExitCode {
-    match remuda_client::ipc::require_existing(server, path) {
+    match remuda_client_core::ipc::require_existing(server, path) {
         Ok(()) => f(path),
         Err(error) => fail(error),
     }

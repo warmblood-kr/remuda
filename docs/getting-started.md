@@ -48,7 +48,7 @@ Run `remuda browser --gui HOST` on your desktop or `remuda browser HOST`
 in a terminal. Replace `HOST` with the SSH host or alias of a machine running
 Remuda. The sessions keep running on that machine.
 
-See the [Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md)
+See the [Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gui/README.md)
 for connection details, the [client-only setup](reference.html#install-or-upgrade-each-component)
 for a device that connects to other nodes, or the
 [paired Browser guide](operator-browser.html) for iPad and Android.

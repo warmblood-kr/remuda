@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         (Some("ssh"), [destination]) => {
             let Some(destination) = destination
                 .to_str()
-                .filter(|host| remuda_client::ssh::valid_ssh_destination(host))
+                .filter(|host| remuda_client_core::ssh::valid_ssh_destination(host))
             else {
                 return invalid_entry();
             };

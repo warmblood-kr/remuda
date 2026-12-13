@@ -16,6 +16,11 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+enum WriteMode {
+    Replace,
+    Create,
+}
+
 pub use remuda_core::drive::MAX_BLOB_BYTES;
 /// Live paths (files) the store holds. Tombstones do not count.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -30,6 +35,7 @@ pub const GC_GRACE: std::time::Duration = std::time::Duration::from_secs(24 * 60
 pub enum VfsErrorKind {
     NoCluster,
     NotFound,
+    Exists,
     NotLocal,
     BadUri,
     WrongCluster,
@@ -47,6 +53,7 @@ impl VfsErrorKind {
         match self {
             Self::NoCluster => "no_cluster",
             Self::NotFound => "not_found",
+            Self::Exists => "exists",
             Self::NotLocal => "not_local",
             Self::BadUri => "bad_uri",
             Self::WrongCluster => "wrong_cluster",
@@ -676,13 +683,34 @@ impl VfsStore {
 
     /// Store content and name it at `path`. Returns the new entry.
     pub fn put(&self, path: &str, bytes: &[u8], replicas: u8, writer: &str) -> VfsResult<VfsEntry> {
+        self.put_file(path, bytes, replicas, writer, WriteMode::Replace)
+    }
+
+    pub(super) fn put_new(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        replicas: u8,
+        writer: &str,
+    ) -> VfsResult<VfsEntry> {
+        self.put_file(path, bytes, replicas, writer, WriteMode::Create)
+    }
+
+    fn put_file(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        replicas: u8,
+        writer: &str,
+        mode: WriteMode,
+    ) -> VfsResult<VfsEntry> {
         rules::validate_path(path).map_err(|error| VfsError::new(VfsErrorKind::BadUri, error.0))?;
         rules::validate_replicas(replicas)
             .map_err(|error| VfsError::new(VfsErrorKind::BadUri, error.0))?;
         let sha256 = self.put_blob(bytes)?;
         rules::validate_attachment_identity(path, &sha256)
             .map_err(|error| VfsError::new(VfsErrorKind::BadUri, error.0))?;
-        self.write_entry(path, |version, current| VfsEntry {
+        self.write_entry(path, mode, |version, current| VfsEntry {
             path: path.to_owned(),
             sha256,
             size: bytes.len() as u64,
@@ -761,7 +789,7 @@ impl VfsStore {
                 format!("version {} of {path} is not on this node", chosen.version),
             ));
         }
-        self.write_entry(path, |version, current| VfsEntry {
+        self.write_entry(path, WriteMode::Replace, |version, current| VfsEntry {
             version,
             writer: writer.to_owned(),
             mtime: unix_now(),
@@ -773,12 +801,20 @@ impl VfsStore {
     fn write_entry(
         &self,
         path: &str,
+        mode: WriteMode,
         make: impl FnOnce(u64, Option<&VfsEntry>) -> VfsEntry,
     ) -> VfsResult<VfsEntry> {
         let _guard = self.lock()?;
         let mut conn = self.index_db()?;
         let tx = index::write_tx(&mut conn)?;
         let current = index::get(&tx, path)?;
+        if matches!(mode, WriteMode::Create) && current.as_ref().is_some_and(|entry| !entry.deleted)
+        {
+            return Err(VfsError::new(
+                VfsErrorKind::Exists,
+                "a file already exists at this path",
+            ));
+        }
         let entry = make(index::next_version(&tx)?, current.as_ref());
         let mut counts = index::counts(&tx)?;
         if merge_row(&tx, entry.clone(), &mut counts)?.0 == CappedMerge::Full {

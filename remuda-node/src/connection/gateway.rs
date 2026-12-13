@@ -148,7 +148,7 @@ pub(crate) fn forward_request_with_timeout(
     serde_json::to_vec(&response).map_err(|error| error.to_string())
 }
 
-pub use remuda_client::ssh_wire::{
+pub use remuda_client_core::ssh_wire::{
     WorkspacePeerInfo, WorkspacePeerOp, WorkspacePeerRequest, WorkspacePeerSessionOp,
     MAX_FRAME_BYTES, MAX_WORKSPACE_RESPONSE_BYTES, WORKSPACE_COMMAND, WORKSPACE_HELLO,
     WORKSPACE_IDENTITY_REQUEST, WORKSPACE_KEYMAP_REQUEST,

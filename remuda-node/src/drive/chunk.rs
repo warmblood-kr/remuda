@@ -8,8 +8,8 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
 };
 
-pub use remuda_client::drive_chunk::{DriveChunk, DriveReadError, OPEN_DOCUMENT_MAX_BYTES};
-pub(crate) use remuda_client::drive_chunk::{CHUNK_BYTES, DOCUMENT_READ_TIMEOUT};
+pub use remuda_client_core::drive_chunk::{DriveChunk, DriveReadError, OPEN_DOCUMENT_MAX_BYTES};
+pub(crate) use remuda_client_core::drive_chunk::{CHUNK_BYTES, DOCUMENT_READ_TIMEOUT};
 
 pub(crate) fn read_regular_chunk(
     file: &mut File,

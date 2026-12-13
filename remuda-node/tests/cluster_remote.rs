@@ -194,9 +194,9 @@ fn check_gui_inputs(
     });
 }
 
-// Run via remuda-browser/gpui/tests/peer_list_acceptance.sh; the GUI binary is built separately.
+// Run via remuda-browser/gui/tests/peer_list_acceptance.sh; the GUI binary is built separately.
 #[test]
-#[ignore = "requires separately built GUI binary; use remuda-browser/gpui/tests/peer_list_acceptance.sh"]
+#[ignore = "requires separately built GUI binary; use remuda-browser/gui/tests/peer_list_acceptance.sh"]
 fn gui_peer_list_worker_reads_pinned_peer_and_reports_offline() {
     let env = vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())];
     let mut client = Node::start_with_env("gui-client", env.clone());
@@ -1577,6 +1577,18 @@ fn browser_tui_uses_the_ssh_workspace_without_a_local_daemon() {
         cluster_subscriber, herd_subscriber,
         "F6 must retain the current window's document registration"
     );
+    let local_file = runtime.parent().unwrap().join("ssh upload.txt");
+    fs::write(&local_file, b"remote Drive upload").unwrap();
+    tui.writer.write_all(b"d").unwrap();
+    tui.wait_for("u Upload", Duration::from_secs(5));
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("Local file:", Duration::from_secs(5));
+    tui.writer
+        .write_all(format!("\x1b[200~{}\x1b[201~\r", local_file.display()).as_bytes())
+        .unwrap();
+    tui.wait_for("ssh upload.txt", Duration::from_secs(8));
+    tui.writer.write_all(b"d").unwrap();
+    tui.wait_for("d Drive", Duration::from_secs(5));
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("Remuda >", Duration::from_secs(5));
     submit_ssh_fixture_line(&mut tui, "gateway-tree-line", "SSH_ACK", &requests);
@@ -1983,6 +1995,14 @@ fn remote_tui_browses_drive_and_preserves_the_terminal_draft() {
     tui.writer.write_all(b"\r").unwrap();
     tui.wait_for("review.md", timeout);
     tui.wait_for(&format!("{} B", document.len()), timeout);
+    let upload = fixture.ingress.root.join("tui-upload.txt");
+    fs::write(&upload, "written through Drive").unwrap();
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("Local file:", timeout);
+    tui.writer
+        .write_all(format!("\x1b[200~{}\x1b[201~\r", upload.display()).as_bytes())
+        .unwrap();
+    tui.wait_for("tui-upload.txt", timeout);
     tui.writer.write_all(b"\x1b[B\r").unwrap();
     tui.wait_for("Drive-document", timeout);
     assert!(tui.screen_text().contains("DRIVE-TERMINAL"));
@@ -3570,7 +3590,7 @@ fn ipad_terminal_operator_can_send_fresh_input_after_gateway_loss() {
 }
 
 #[test]
-fn ipad_operator_can_read_its_shared_drive_after_gateway_loss() {
+fn ipad_document_operator_can_read_a_published_document_after_gateway_loss() {
     ipad_operator_standby_case(false, true);
 }
 
@@ -6680,54 +6700,49 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         assert!(matches!(submit(&input), Response::Error(_)));
     }
     {
-        use remuda::cluster::operator::browser::{DriveReadError, Operation, Reply};
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = standby.root.join("drive.md");
-        let drive_body = b"# Standby document\n".repeat(2048);
-        fs::write(&file, &drive_body).unwrap();
-        put_fixture_doc(&standby, &file, "remuda:///shared/drive.md", false);
-        put_fixture_doc(&standby, &file, "remuda:///other/private.md", false);
-        let policy = standby.root.join("config/remuda/ipad-drive.json");
-        fs::create_dir_all(policy.parent().unwrap()).unwrap();
-        fs::OpenOptions::new()
-            .mode(0o600)
-            .write(true)
-            .create_new(true)
-            .open(policy)
-            .unwrap()
-            .write_all(br#"{"directory":"remuda:///shared"}"#)
-            .unwrap();
-        if let Some((connection, ..)) = &paired_file {
-            let Reply::Directory(listing) = connection.list_drive(None, None).unwrap() else {
-                panic!("standby did not list its shared folder");
-            };
-            assert_eq!(listing.entries.len(), 1);
-            assert_eq!(listing.entries[0].uri, "remuda:///shared/drive.md");
+        use remuda::cluster::operator::browser::{Operation, Reply};
+        use remuda_core::drive::Upload;
+        let device_key = Zeroizing::new(key.to_vec());
+        let connection = PairedConnection::new(
+            PairedProfile {
+                address: primary_invite.issuer_addr,
+                issuer: primary_invite.issuer_fingerprint.clone(),
+                issuer_key: primary_invite.issuer_static_pubkey,
+                standby: Some(acknowledged.clone()),
+                standby_fingerprint: Some(standby.fingerprint()),
+            },
+            Arc::new(SystemWallClock::new()),
+            move || Ok(device_key.clone()),
+        );
+        let file = standby.root.join("standby-upload.md");
+        let body = b"# Standby document\n".repeat(4096);
+        fs::write(&file, &body).unwrap();
+        if terminal {
+            let uri = connection.upload_drive(&file, None).unwrap();
             assert!(matches!(
-                connection.list_drive(Some("remuda:///other".into()), None),
-                Ok(Reply::Denied)
+                connection.list_drive(None, None).unwrap(),
+                Reply::Directory(page) if page.entries.iter().any(|entry| entry.uri == uri)
             ));
-            assert_eq!(
-                connection.read_drive("remuda:///shared/drive.md").unwrap(),
-                drive_body,
-            );
-            let denied = connection
-                .read_drive("remuda:///other/private.md")
-                .unwrap_err();
-            assert_eq!(
-                denied.get_ref().and_then(|cause| cause.downcast_ref()),
-                Some(&DriveReadError::Denied),
-            );
+            assert_eq!(connection.read_drive(&uri).unwrap(), body);
         } else {
-            let reply = join::client_drive(
-                standby_listener.address,
-                read_pin,
-                key,
-                timestamp(),
-                &Operation::List { directory: None },
-            )
-            .unwrap();
-            assert!(matches!(reply, Reply::Denied));
+            for operation in [
+                Operation::List { directory: None },
+                Operation::Upload(Upload::Begin {
+                    id: "denied-probe".into(),
+                    uri: "remuda:///standby-upload.md".into(),
+                    size: 0,
+                }),
+            ] {
+                let reply = join::client_drive(
+                    standby_listener.address,
+                    read_pin,
+                    key,
+                    timestamp(),
+                    &operation,
+                )
+                .unwrap();
+                assert!(matches!(reply, Reply::Denied));
+            }
         }
     }
     session_node.stop_daemon();
@@ -6769,6 +6784,48 @@ fn start_waiting_attention(node: &Node, session: &str, signal: &str) {
         "'{}' -s '{}' -e \"assert(remuda._workspace_attention('{signal}')); assert(not remuda._workspace_attention('{signal}'))\" && sleep 30",
         node.binary.display(), node.name,
     ));
+}
+
+fn start_workspace_attention_proof(
+    source: &Node,
+    socket: &std::path::Path,
+) -> remuda_core::workspace::events::Page {
+    let outside = source
+        .command()
+        .args([
+            "-e",
+            "assert(not pcall(remuda._workspace_attention, 'question'))",
+        ])
+        .output()
+        .unwrap();
+    assert!(outside.status.success(), "{outside:?}");
+    let signals = r#"
+        assert(remuda._workspace_attention('question'))
+        assert(not remuda._workspace_attention('question'))
+        assert(remuda._workspace_attention('auto-review-denied', 'review-1'))
+        assert(not remuda._workspace_attention('auto-review-denied', 'review-1'))
+    "#;
+    source.start_named_session(
+        "attention-proof",
+        &format!(
+            "'{}' -s '{}' -e \"{signals}\" && sleep 30",
+            source.binary.display(),
+            source.name,
+        ),
+    );
+    let local = || {
+        remuda::connection::local::request(socket, &Request::WorkspaceEvents { after: None })
+            .unwrap()
+    };
+    wait_for(
+        "session attention",
+        Duration::from_secs(4),
+        || matches!(local(), Response::WorkspaceEvents(page) if page.active.len() == 1 && page.notices.len() == 1),
+    );
+    let Response::WorkspaceEvents(page) = local() else {
+        unreachable!()
+    };
+    page
 }
 
 #[test]
@@ -6818,37 +6875,20 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
         Err(_) | Ok(Response::Error(_))
     ));
 
-    let outside = source
-        .command()
-        .args([
-            "-e",
-            "assert(not pcall(remuda._workspace_attention, 'question'))",
-        ])
-        .output()
-        .unwrap();
-    assert!(outside.status.success(), "{outside:?}");
-    start_waiting_attention(&source, "attention-proof", "question");
     let socket = remuda::daemon::socket_path_in(&source.runtime, &source.name);
-    let local = || {
-        remuda::connection::local::request(&socket, &Request::WorkspaceEvents { after: None })
-            .unwrap()
-    };
-    wait_for(
-        "session attention",
-        Duration::from_secs(4),
-        || matches!(local(), Response::WorkspaceEvents(page) if page.active.len() == 1),
-    );
-    let Response::WorkspaceEvents(page) = local() else {
-        unreachable!()
-    };
+    let page = start_workspace_attention_proof(&source, &socket);
     let next = poll(&first, initial.cursor.as_deref());
     assert!(next.continuous);
     assert_eq!(next.active, page.active);
     assert_eq!(next.recent, page.recent);
+    assert_eq!(next.notices, page.notices);
+    assert_eq!(next.notices.len(), 1);
     for browser in [&first, &second] {
         assert_eq!(poll(browser, None), page);
         let unchanged = poll(browser, page.cursor.as_deref());
-        assert!(unchanged.continuous && unchanged.recent.is_empty());
+        assert!(
+            unchanged.continuous && unchanged.recent.is_empty() && unchanged.notices.is_empty()
+        );
         assert_eq!(unchanged.active, page.active);
     }
     let Kind::SessionAttention {
@@ -6861,6 +6901,14 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
     };
     assert_eq!(session, "attention-proof");
     assert!(!instance_id.is_empty());
+    assert_eq!(
+        page.notices[0].kind,
+        Kind::AutoReviewDenied {
+            session: session.clone(),
+            instance_id: instance_id.clone()
+        }
+    );
+    assert!(!serde_json::to_string(&page).unwrap().contains("review-1"));
     let closed = remuda::connection::local::request(
         &socket,
         &Request::Close {
@@ -6891,6 +6939,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
     let gateway_listener = Listener::start(&gateway);
     let peer_listener = Listener::start(&peer);
     point_client_at(&gateway, &peer, &peer_listener);
+    point_client_at(&peer, &gateway, &gateway_listener);
     let url = start_paired_proof_session(&peer);
 
     let (invite, key) = pair_browser_client(&gateway, gateway_listener.address, "--client");
@@ -6952,7 +7001,7 @@ fn ipad_pairing_can_open_peer_terminal_and_document() {
         .unwrap();
     check_paired_session(&connection, &fingerprint, session, &url);
     let (_, owner_key) = pair_browser_client(&gateway, gateway_listener.address, "--owner");
-    check_paired_drive(&connection, &connect(owner_key), &gateway);
+    check_paired_drive(&connection, &connect(owner_key), &gateway, &peer);
     peer.stop_daemon();
     assert!(connection.node_status(Some(&fingerprint)).is_err());
     assert_paired_node_sample(&connection, None);
@@ -7029,75 +7078,71 @@ fn check_paired_drive(
     connection: &remuda::cluster::operator::pairing::PairedConnection,
     owner: &remuda::cluster::operator::pairing::PairedConnection,
     gateway: &Node,
+    peer: &Node,
 ) {
     use remuda::cluster::operator::browser::Reply;
-    let listing = |directory| connection.list_drive(directory, None).unwrap();
-    assert!(matches!(listing(None), Reply::Denied));
-    let file_path = gateway.root.join("drive.md");
-    fs::write(&file_path, b"# Shared Drive document").unwrap();
-    put_fixture_doc(gateway, &file_path, "remuda:///shared/drive.md", false);
-    put_fixture_doc(gateway, &file_path, "remuda:///other/private.md", false);
-    assert!(
-        matches!(owner.list_drive(None, None).unwrap(), Reply::Directory(page) if page.entries.len() == 2)
-    );
-    assert_eq!(
-        owner.read_drive("remuda:///shared/drive.md").unwrap(),
-        b"# Shared Drive document"
-    );
-    assert!(owner
-        .read_drive(url::Url::from_file_path(&file_path).unwrap().as_str())
-        .is_err());
-    let policy_dir = gateway.root.join("config/remuda");
-    fs::create_dir_all(&policy_dir).unwrap();
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut policy = fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(policy_dir.join("ipad-drive.json"))
-        .unwrap();
-    policy
-        .write_all(br#"{"directory":"remuda:///shared"}"#)
-        .unwrap();
-    let Reply::Directory(page) = listing(None) else {
-        panic!("paired Drive could not list its share")
-    };
-    assert_eq!(page.entries.len(), 1);
-    assert_eq!(page.entries[0].uri, "remuda:///shared/drive.md");
+    use remuda_core::protocol::WorkspaceDocumentOp;
+
     assert!(matches!(
-        listing(Some("remuda:///other".into())),
-        Reply::Denied
+        connection.list_drive(None, None).unwrap(),
+        Reply::Directory(_)
     ));
-    assert_eq!(
-        connection.read_drive("remuda:///shared/drive.md").unwrap(),
-        b"# Shared Drive document"
+    let file = gateway.root.join("document for Drive.md");
+    let body = b"# Shared Drive document\n".repeat(4096);
+    fs::write(&file, &body).unwrap();
+    let uri = connection
+        .upload_drive(&file, Some("remuda:///shared"))
+        .unwrap();
+    assert_eq!(uri, "remuda:///shared/document for Drive.md");
+    assert!(matches!(
+        owner.list_drive(Some("remuda:///shared".into()), None).unwrap(),
+        Reply::Directory(page) if page.entries.iter().any(|entry| entry.uri == uri)
+    ));
+    assert_eq!(owner.read_drive(&uri).unwrap(), body);
+
+    let peer_socket = remuda::daemon::socket_path_in(&peer.runtime, &peer.name);
+    wait_for(
+        "the other node can read the uploaded Drive file",
+        Duration::from_secs(8),
+        || {
+            remuda_client_core::document::wire::read_workspace(&uri, 128 * 1024, |operation| {
+                let request = Request::WorkspaceDocument(operation);
+                let response = remuda::connection::local::request(&peer_socket, &request)?;
+                remuda_client_core::document::wire::decode_reply(response)
+            })
+            .is_ok_and(|bytes| bytes == body)
+        },
     );
-    assert!(connection.read_drive("remuda:///other/private.md").is_err());
-    assert!(owner.read_drive("remuda:///other/private.md").is_err());
-    fs::write(
-        policy_dir.join("ipad-drive.json"),
-        br#"{"directory":"remuda:///"}"#,
-    )
+
+    fs::write(&file, b"replacement must not overwrite").unwrap();
+    assert!(owner
+        .upload_drive(&file, Some("remuda:///shared"))
+        .unwrap_err()
+        .contains("already exists"));
+    assert_eq!(connection.read_drive(&uri).unwrap(), body);
+    assert!(owner
+        .read_drive(url::Url::from_file_path(&file).unwrap().as_str())
+        .is_err());
+
+    let local = gateway.root.join("empty.txt");
+    fs::write(&local, []).unwrap();
+    let socket = remuda::daemon::socket_path_in(&gateway.runtime, &gateway.name);
+    let local_uri = remuda_client_core::drive_upload::upload_file(&local, None, |upload| {
+        let request = Request::WorkspaceDocument(WorkspaceDocumentOp::Upload(upload));
+        let reply = remuda::connection::local::request(&socket, &request)?;
+        remuda_client_core::document::wire::decode_reply(reply)
+    })
     .unwrap();
-    let Reply::Directory(root) = listing(None) else {
-        panic!("paired Drive could not list root")
-    };
-    assert!(root
-        .entries
-        .iter()
-        .any(|entry| entry.name == "shared" && entry.is_directory));
-    assert!(root
-        .entries
-        .iter()
-        .any(|entry| entry.name == "other" && entry.is_directory));
-    assert_eq!(
-        connection.read_drive("remuda:///other/private.md").unwrap(),
-        b"# Shared Drive document"
-    );
-    fs::write(policy_dir.join("ipad-drive.json"), br#"{"directory":null}"#).unwrap();
+    assert_eq!(connection.read_drive(&local_uri).unwrap(), b"");
+
+    // The historical paired Drive folder setting no longer gates workspace Drive.
+    let config = gateway.root.join("config/remuda");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("ipad-drive.json"), br#"{"directory":null}"#).unwrap();
+    assert_eq!(connection.read_drive(&uri).unwrap(), body);
     assert!(matches!(
         owner.list_drive(None, None).unwrap(),
-        Reply::Denied
+        Reply::Directory(_)
     ));
 }
 

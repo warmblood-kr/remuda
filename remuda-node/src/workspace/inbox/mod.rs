@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-pub use remuda_client::inbox::*;
+pub use remuda_client_core::inbox::*;
 
 pub struct NativeInbox(PathBuf);
 

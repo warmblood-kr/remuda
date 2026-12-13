@@ -86,7 +86,7 @@ remuda browser open-document remuda:///project/design.md
 ```
 
 The command prints a JSON receipt. Check its status and share the URI if the
-reader needs to open it manually. The [Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md#open-a-document-from-a-session)
+reader needs to open it manually. The [Document Browser guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gui/README.md#open-a-document-from-a-session)
 covers request IDs, multiple windows, permissions, and the legacy credential
 route.
 
@@ -474,10 +474,10 @@ and fail only at runtime. Closing that second axis needs a lint, not a target.
 | Source | Role |
 |---|---|
 | [`remuda-core/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-core/) | Shared domain types, request contracts, and policy |
-| [`remuda-client/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-client/) | Workspace frame validation, input, inbox, document subscriptions, and local and SSH client transport |
+| [`remuda-client-core/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-client-core/) | Workspace frame validation, input, inbox, document subscriptions, and local and SSH client transport |
 | [`remuda-node/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-node/) | CLI, node daemon, session host, and existing native cluster and pairing adapters |
-| [`remuda-browser/gpui/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-browser/gpui/) | Native Browser for macOS, Windows, and iOS |
-| [`remuda-browser/android/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-browser/android/) | Android Browser app and JNI bridge |
+| [`remuda-browser/gui/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-browser/gui/) | Shared native Browser UI for macOS, Windows, iOS, and Android |
+| [`remuda-browser/gui/android/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-browser/gui/android/) | Android integration and packaging |
 | [`remuda-browser/tui/`](https://github.com/warmblood-kr/remuda/tree/main/remuda-browser/tui/) | Separately buildable terminal workspace executable |
 
 The root Cargo workspace contains Core, Client, and Node. The Browser builds

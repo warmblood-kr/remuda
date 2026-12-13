@@ -20,7 +20,7 @@ pub(super) fn open(server: &str, socket: &Path) -> ExitCode {
     match prompt("Choose an option (Enter to close): ") {
         Ok(choice) if choice == "1" => setup(server, socket, cli.as_deref(), node),
         Ok(choice) if choice == "2" => match prompt("SSH host or alias: ") {
-            Ok(host) if remuda_client::ssh::valid_ssh_destination(&host) => {
+            Ok(host) if remuda_client_core::ssh::valid_ssh_destination(&host) => {
                 super::workspace_tui::open_ssh(&host)
             }
             Ok(_) => super::fail("Enter a valid SSH hostname, address, or alias."),
