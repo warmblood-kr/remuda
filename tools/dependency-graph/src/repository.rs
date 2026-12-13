@@ -87,8 +87,15 @@ impl Repository {
         let root = Path::new(std::str::from_utf8(&root)?.trim_end()).canonicalize()?;
         let revision = command("git", &["rev-parse", "HEAD"], &root)?;
         let revision = std::str::from_utf8(&revision)?.trim_end().to_owned();
-        let mut packages = metadata(&root, "Cargo.toml")?.packages;
-        packages.extend(metadata(&root, "remuda-browser/gpui/Cargo.toml")?.packages);
+        let mut packages = Vec::new();
+        for manifest in [
+            "Cargo.toml",
+            "remuda-browser/gui/Cargo.toml",
+            "remuda-browser/gui/android/Cargo.toml",
+            "remuda-browser/tui/Cargo.toml",
+        ] {
+            packages.extend(metadata(&root, manifest)?.packages);
+        }
         packages.sort_by(|a, b| a.manifest_path.cmp(&b.manifest_path));
         packages.dedup_by(|a, b| a.manifest_path == b.manifest_path);
 
@@ -120,7 +127,15 @@ impl Repository {
             let absolute = root.join(file);
             let package = packages
                 .iter()
-                .position(|package| absolute.starts_with(package.manifest_path.parent().unwrap()));
+                .enumerate()
+                .filter_map(|(index, package)| {
+                    let directory = package.manifest_path.parent()?;
+                    absolute
+                        .starts_with(directory)
+                        .then(|| (directory.components().count(), index))
+                })
+                .max()
+                .map(|(_, index)| index);
             let Some(package) = package else { continue };
             if !absolute.is_file() {
                 continue;

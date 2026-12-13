@@ -38,6 +38,14 @@ jobs:
           for file in dependencies.json dependencies.tsv modules.tsv internal.svg internal.png external.svg external.png; do
             test -s "$RUNNER_TEMP/rust-dependency-graph/$file"
           done
+          awk -F '\t' '
+            $1 == "remuda-browser/gui/android/src/lib.rs" && $2 == "remuda-browser-android" { android = 1 }
+            $1 == "remuda-browser/tui/src/main.rs" && $2 == "remuda-tui" { tui = 1 }
+            END { exit !(android && tui) }
+          ' "$RUNNER_TEMP/rust-dependency-graph/modules.tsv" || {
+            echo "::error::Dependency graph must attribute Android and TUI sources to their own packages"
+            exit 1
+          }
       - name: Generate combined dependency graphs
         run: |
           out="$RUNNER_TEMP/rust-dependency-graph/combined"

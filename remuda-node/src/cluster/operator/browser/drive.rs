@@ -10,7 +10,7 @@ use crate::drive::{
     store::{VfsError, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use remuda_client::drive_chunk::Transfer;
+use remuda_client_core::drive_chunk::Transfer;
 use remuda_core::drive::{validate_path, VfsUri};
 use serde::Deserialize;
 use std::{fs::File, io, path::PathBuf, sync::Mutex, time::Instant};

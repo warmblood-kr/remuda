@@ -2,14 +2,14 @@
 
 pub(crate) mod input;
 pub mod keybindings;
-pub use remuda_client::terminal_links as links;
+pub use remuda_client_core::terminal_links as links;
 pub mod mouse;
 #[cfg(test)]
 mod osc_tests;
-pub(crate) use remuda_client::terminal_output as output;
+pub(crate) use remuda_client_core::terminal_output as output;
 pub mod text {
-    pub(crate) use remuda_client::terminal_text::is_terminal_control;
-    pub use remuda_client::terminal_text::strip_terminal_controls;
+    pub(crate) use remuda_client_core::terminal_text::is_terminal_control;
+    pub use remuda_client_core::terminal_text::strip_terminal_controls;
 }
 
 use remuda_core::session::agent::Size;

@@ -30,7 +30,7 @@ pub fn local_node(socket: &Path, cli: Option<&Path>) -> LocalNode {
         connection::local::request_with_timeout(socket, &Request::Version, Duration::from_secs(1));
     match connection {
         Ok(Response::Value(build)) => LocalNode::Running(Some(build)),
-        Ok(Response::Error(reason)) if reason == remuda_client::local::EMPTY_REPLY_ERROR => {
+        Ok(Response::Error(reason)) if reason == remuda_client_core::local::EMPTY_REPLY_ERROR => {
             LocalNode::Unknown(reason)
         }
         Ok(_) => LocalNode::Running(None),

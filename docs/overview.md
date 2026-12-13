@@ -6,7 +6,7 @@ already saddled and stepped forward](remuda.jpg)
 Open local sessions with `remuda gui` or connect over SSH with
 `remuda browser --gui HOST`. The workspace includes a session tree, an
 interactive terminal, and Drive document tabs. The
-[desktop guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gpui/README.md)
+[desktop guide](https://github.com/warmblood-kr/remuda/blob/main/remuda-browser/gui/README.md)
 covers connection requirements and document delivery.
 
 ## tmux for coding agents

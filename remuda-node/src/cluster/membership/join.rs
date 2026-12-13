@@ -815,7 +815,7 @@ pub fn pair_client(
     send_join(invitation, initiator_private, timestamp_seconds, None, true)
 }
 
-pub use remuda_client::pairing::OperatorGateway;
+pub use remuda_client_core::pairing::OperatorGateway;
 
 pub(in crate::cluster) const OPERATOR_STANDBY_STATUS: &[u8] = b"remuda-operator-standby-v1";
 

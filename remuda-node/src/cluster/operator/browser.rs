@@ -452,7 +452,7 @@ pub fn read_workspace_open_document(
     read_workspace_document_using(uri, OPEN_DOCUMENT_MAX_BYTES, request)
 }
 
-use remuda_client::document::wire::read_workspace as read_workspace_document_using;
+use remuda_client_core::document::wire::read_workspace as read_workspace_document_using;
 
 pub(crate) fn workspace_document_read(uri: &str, offset: u64, revision: Option<&str>) -> Reply {
     read_reply(drive::read_local_chunk(uri, offset, revision).map(Reply::Chunk))
@@ -761,7 +761,7 @@ impl Client {
     }
 }
 
-pub use remuda_client::ssh::{ssh_arguments, valid_ssh_destination};
+pub use remuda_client_core::ssh::{ssh_arguments, valid_ssh_destination};
 
 #[cfg(test)]
 mod drive_role_tests {

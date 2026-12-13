@@ -3,7 +3,7 @@
 use remuda_core::protocol::{Request, Response};
 use std::{io, path::PathBuf, time::Duration};
 
-pub use remuda_client::input::*;
+pub use remuda_client_core::input::*;
 
 pub struct LocalInput(pub PathBuf);
 impl InputTransport for LocalInput {

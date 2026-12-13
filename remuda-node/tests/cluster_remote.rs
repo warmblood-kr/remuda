@@ -194,9 +194,9 @@ fn check_gui_inputs(
     });
 }
 
-// Run via remuda-browser/gpui/tests/peer_list_acceptance.sh; the GUI binary is built separately.
+// Run via remuda-browser/gui/tests/peer_list_acceptance.sh; the GUI binary is built separately.
 #[test]
-#[ignore = "requires separately built GUI binary; use remuda-browser/gpui/tests/peer_list_acceptance.sh"]
+#[ignore = "requires separately built GUI binary; use remuda-browser/gui/tests/peer_list_acceptance.sh"]
 fn gui_peer_list_worker_reads_pinned_peer_and_reports_offline() {
     let env = vec![("REMUDA_EXPERIMENTAL_SESSION_HOST".into(), "0".into())];
     let mut client = Node::start_with_env("gui-client", env.clone());

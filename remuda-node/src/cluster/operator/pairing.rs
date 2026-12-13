@@ -99,7 +99,7 @@ impl PairedInvitation {
     }
 }
 
-pub use remuda_client::pairing::PairedProfile;
+pub use remuda_client_core::pairing::PairedProfile;
 
 #[derive(Clone)]
 pub struct PairedConnection(Arc<Connection>);
@@ -198,7 +198,7 @@ impl PairedConnection {
     /// Create one opaque ID per logical Inbox submission. Reuse it after an
     /// uncertain outcome and keep the original request fields.
     pub fn new_inbox_request_id() -> io::Result<String> {
-        remuda_client::inbox::new_request_id()
+        remuda_client_core::inbox::new_request_id()
     }
 
     /// Access the mailbox through an admitted gateway. Reuse the request ID when retrying a write.
