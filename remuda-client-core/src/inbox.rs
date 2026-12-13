@@ -64,12 +64,7 @@ pub trait Inbox: Send + Sync {
     }
 }
 
-/// Create one opaque ID per logical Inbox submission, including retried writes.
-pub fn new_request_id() -> io::Result<String> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
+pub use crate::new_request_id;
 
 pub fn decode_routes(response: Response) -> io::Result<InboxRoutes> {
     match response {

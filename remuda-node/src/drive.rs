@@ -10,3 +10,4 @@ pub mod publish;
 pub mod replication;
 pub mod status;
 pub mod store;
+pub(crate) mod upload;

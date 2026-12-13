@@ -430,6 +430,28 @@ pub fn push_entries(entries: &[VfsEntry]) -> Vec<PushResult> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Announce an upload without waiting on peers in the user's upload request.
+pub(super) fn announce_upload(entry: VfsEntry) {
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    static ANNOUNCEMENTS: OnceLock<Option<SyncSender<VfsEntry>>> = OnceLock::new();
+    let sender = ANNOUNCEMENTS.get_or_init(|| {
+        let (send, receive) = sync_channel(16);
+        std::thread::Builder::new()
+            .name("remuda-drive-upload-announcements".into())
+            .spawn(move || {
+                while let Ok(entry) = receive.recv() {
+                    push_entries(&[entry]);
+                }
+            })
+            .ok()
+            .map(|_| send)
+    });
+    // The ordinary anti-entropy pull catches anything missed here.
+    if let Some(sender) = sender {
+        let _ = sender.try_send(entry);
+    }
+}
+
 /// The batch must fit the server's cap as sent, and also once escaped into
 /// the request JSON (a path may contain quotes), within one cluster request.
 fn batch_fits(entries: &[&VfsEntry]) -> bool {
@@ -1027,6 +1049,7 @@ static PASS_PENDING: AtomicBool = AtomicBool::new(false);
 /// Run `sync_once` on a background thread. At most one pass runs; a request
 /// during a pass makes it run once more.
 pub fn background_pass() {
+    super::upload::expire();
     PASS_PENDING.store(true, Ordering::Release);
     if PASS_RUNNING
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

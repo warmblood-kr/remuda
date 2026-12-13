@@ -28,6 +28,39 @@ pub fn vv_covers(a: &VersionVector, b: &VersionVector) -> bool {
         .all(|(node, count)| a.get(node).is_some_and(|seen| seen >= count))
 }
 
+/// Uploads stay below the request-frame limit after base64 encoding.
+pub const UPLOAD_CHUNK_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Upload {
+    Begin {
+        id: String,
+        uri: String,
+        size: u64,
+    },
+    Chunk {
+        id: String,
+        offset: u64,
+        data: String,
+    },
+    Finish {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum UploadReply {
+    Accepted,
+    Stored,
+    Exists,
+    Busy,
+    Invalid,
+    Unavailable,
+}
+
 /// Why a URI, path or cluster name was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VfsError(pub String);

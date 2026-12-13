@@ -5183,6 +5183,13 @@ fn workspace_event(
     file_loading: &Arc<AtomicBool>,
     connection: &tui_documents::TerminalConnection,
 ) -> WorkspaceEvent {
+    if ui
+        .drive
+        .as_mut()
+        .is_some_and(|drive| drive.upload_event(event, &ui.keymap))
+    {
+        return WorkspaceEvent::Handled;
+    }
     if let Some(preview) = file_preview {
         let (handled, close) = preview.event(event, ui, rows);
         if close {
@@ -5318,9 +5325,14 @@ fn run_loop(
         if let Some(port) = remote_calls.as_mut() {
             ui.apply_remote_replies(port, clock.now());
         }
-        runtime
-            .paste_capture
-            .set(ui.remote_keys_mode.is_some() || ui.composer_focused)?;
+        runtime.paste_capture.set(
+            ui.remote_keys_mode.is_some()
+                || ui.composer_focused
+                || ui
+                    .drive
+                    .as_ref()
+                    .is_some_and(drive::Sidebar::is_editing_upload),
+        )?;
         if let Some(RemoteSelection::Session { node, name, .. }) = &ui.remote_active {
             remote_selection.select(node.clone(), name.clone());
         } else {

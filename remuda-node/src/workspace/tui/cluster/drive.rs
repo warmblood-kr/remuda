@@ -1,12 +1,16 @@
 use super::{pad_to, truncate};
 use crate::drive::chunk::DriveReadError;
 use crate::drive::listing::{DriveEntry, DriveListing};
+use crate::terminal::input::composer::LineComposer;
+use crate::terminal::keybindings::Snapshot;
 use crate::workspace::tui::documents::TerminalConnection;
-use crossterm::event::KeyCode;
+use crossterm::event::{Event, KeyCode, KeyEventKind};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc;
 
 type ListingReply = mpsc::Receiver<Result<DriveListing, DriveReadError>>;
+type UploadReply = mpsc::Receiver<Result<String, String>>;
 
 pub(super) struct Sidebar {
     pub(super) visible: bool,
@@ -16,6 +20,9 @@ pub(super) struct Sidebar {
     selected: Option<(String, bool)>,
     pending: Option<(String, ListingReply)>,
     error: Option<String>,
+    upload_path: Option<LineComposer>,
+    upload: Option<(Option<String>, UploadReply)>,
+    uploaded: bool,
 }
 
 enum Row<'a> {
@@ -47,6 +54,9 @@ impl Sidebar {
             selected: None,
             pending: None,
             error: None,
+            upload_path: None,
+            upload: None,
+            uploaded: false,
         }
     }
 
@@ -58,7 +68,7 @@ impl Sidebar {
     }
 
     fn request(&mut self, directory: String, after: Option<String>) -> bool {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.upload.is_some() {
             return false;
         }
         let (reply, receiver) = mpsc::sync_channel(1);
@@ -83,6 +93,7 @@ impl Sidebar {
     }
 
     pub(super) fn poll(&mut self) {
+        self.poll_upload();
         let Some((_, receiver)) = self.pending.as_ref() else {
             return;
         };
@@ -137,6 +148,12 @@ impl Sidebar {
     }
 
     pub(super) fn key(&mut self, key: KeyCode) -> Action {
+        if key == KeyCode::Char('u') && self.pending.is_none() && self.upload.is_none() {
+            self.upload_path = Some(LineComposer::default());
+            self.error = None;
+            self.uploaded = false;
+            return Action::Handled;
+        }
         let rows = self.rows();
         let index = self.selected_index(&rows);
         let row = match key {
@@ -183,15 +200,103 @@ impl Sidebar {
         Action::Handled
     }
 
+    pub(super) fn is_editing_upload(&self) -> bool {
+        self.upload_path.is_some()
+    }
+
+    pub(super) fn upload_event(&mut self, event: &Event, keymap: &Snapshot) -> bool {
+        let Some(input) = &mut self.upload_path else {
+            return false;
+        };
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Esc => self.upload_path = None,
+                KeyCode::Enter if !input.text().is_empty() => {
+                    let path = PathBuf::from(input.text());
+                    self.start_upload(path);
+                }
+                KeyCode::Enter => {}
+                _ => {
+                    input.handle_key(*key, keymap);
+                }
+            },
+            Event::Paste(path) => {
+                input.insert_text(&crate::terminal::text::strip_terminal_controls(path))
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn start_upload(&mut self, path: PathBuf) {
+        if self.pending.is_some() || self.upload.is_some() {
+            return;
+        }
+        let rows = self.rows();
+        let directory = match rows.get(self.selected_index(&rows)) {
+            Some(Row::Entry(entry, _)) => entry.upload_directory().map(str::to_owned),
+            Some(Row::More(directory, _, _)) => {
+                (!directory.is_empty()).then(|| directory.to_string())
+            }
+            None => None,
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let connection = self.connection.clone();
+        let destination = directory.clone();
+        match std::thread::Builder::new()
+            .name("cluster-drive-upload".into())
+            .spawn(move || {
+                let _ = sender.send(connection.upload_drive(&path, destination.as_deref()));
+            }) {
+            Ok(_) => {
+                self.upload_path = None;
+                self.upload = Some((directory, receiver));
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn poll_upload(&mut self) {
+        let Some((_, receiver)) = &self.upload else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Drive upload stopped.".into()),
+        };
+        let (directory, _) = self.upload.take().expect("polled a pending upload");
+        match result {
+            Ok(_) => {
+                if let Some(folder) = &directory {
+                    self.expanded.insert(folder.clone());
+                }
+                let directory = directory.unwrap_or_default();
+                self.listings.remove(&directory);
+                self.request(directory, None);
+                self.uploaded = true;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     pub(super) fn lines(&self, width: usize) -> Vec<String> {
-        let status = if self.pending.is_some() {
+        let status = if self.upload.is_some() {
+            "Uploading to Drive…"
+        } else if self.pending.is_some() {
             "Loading…"
         } else if let Some(error) = &self.error {
             error
+        } else if self.uploaded {
+            "Uploaded · u Upload"
         } else {
-            "d Sessions"
+            "d Sessions · u Upload"
         };
         let mut lines = vec!["Drive".to_owned(), truncate(status, width)];
+        if let Some(input) = &self.upload_path {
+            lines.extend(input.display_lines("Local file: ", width, 2));
+            lines.push(truncate("Enter Upload · Esc Cancel", width));
+        }
         let rows = self.rows();
         let selected = self.selected_index(&rows);
         for (index, row) in rows.into_iter().enumerate() {

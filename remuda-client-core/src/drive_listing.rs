@@ -11,6 +11,19 @@ pub struct DriveEntry {
     pub size: Option<u64>,
 }
 
+impl DriveEntry {
+    /// A selected file uploads into its parent; a selected folder is the destination.
+    pub fn upload_directory(&self) -> Option<&str> {
+        if self.is_directory {
+            return Some(&self.uri);
+        }
+        let (parent, _) = self.uri.rsplit_once('/')?;
+        remuda_core::drive::VfsUri::parse(parent)
+            .ok()
+            .map(|_| parent)
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DriveListing {
     pub directory: Option<String>,

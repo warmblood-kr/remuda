@@ -193,6 +193,16 @@ impl TerminalConnection {
         }
     }
 
+    pub(crate) fn upload_drive(
+        &self,
+        path: &Path,
+        directory: Option<&str>,
+    ) -> Result<String, String> {
+        remuda_client_core::drive_upload::upload_file(path, directory, |upload| {
+            self.workspace(None, WorkspaceDocumentOp::Upload(upload))
+        })
+    }
+
     pub(crate) fn read_drive(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
         match self {
             Self::Daemon(_) => crate::cluster::operator::browser::read_local_drive(uri),
