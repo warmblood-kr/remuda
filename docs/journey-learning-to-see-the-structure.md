@@ -71,6 +71,11 @@ That brings to mind the fit between form and context in Christopher Alexander’
 
 A form has to work in the context where you put it.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/15-1.svg' | relative_url }}"><img src="{{ '/assets/journey/15-1.svg' | relative_url }}" width="1052" height="468" alt="The same cluster feature in two different settings" loading="lazy"></a>
+  <figcaption>The same cluster feature in two different settings</figcaption>
+</figure>
+
 Two tools can both list cluster support. Setting up a cluster and using it can feel quite different in each.
 
 The prerequisites, the preparation you need to do, and the environment you already work in all affect the experience. The tool I’d made fit my environment better. Someone working in a different environment might reach for a different tool.
@@ -161,6 +166,11 @@ In Remuda, doing work in the terminal and sending me a message were two separate
 
 The agent used a tool call to write and send a message. It could tell me what it had done, what it had found, and where it needed a decision. Sending that message was another action the agent took in addition to the work it had done in the terminal.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/16-1.svg' | relative_url }}"><img src="{{ '/assets/journey/16-1.svg' | relative_url }}" width="958" height="520" alt="Terminal-centered communication and a separate messaging channel" loading="lazy"></a>
+  <figcaption>Terminal-centered communication and a separate messaging channel</figcaption>
+</figure>
+
 In early December I quickly put together a phone app and started using it. Instead of following every line of a terminal on a small screen, I talked through the messages that came in via MCP. We tried out different ways to list the conversation threads and reply inside one.
 
 <figure class="product-figure journey-figure">
@@ -208,6 +218,11 @@ Could I look at the dependencies between software modules as a network? In fact,
 I asked the agents to investigate the dependencies between modules. They drew dependency graphs and block diagrams. We looked at a dendrogram to see which modules clustered together.
 
 I was looking for cohesive groups with plenty of links inside and relatively few links outside. There could still be links between groups. I wanted to be able to see the job of each group and its relationship to the others.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/17-1.svg' | relative_url }}"><img src="{{ '/assets/journey/17-1.svg' | relative_url }}" width="1000" height="546" alt="A dependency network and a dendrogram" loading="lazy"></a>
+  <figcaption>A dependency network and a dendrogram</figcaption>
+</figure>
 
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-dec02-architecture.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-dec02-architecture.png" alt="December 2, 2026. In the original image, the upper left graph shows the dependencies after the changes and the upper right shows them before." loading="lazy"></a>

@@ -72,6 +72,11 @@ Then I embedded the Lua runtime and bound the primitive functions. I made the Re
 
 Now an agent could use those functions just as a person could.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/05-1.svg' | relative_url }}"><img src="{{ '/assets/journey/05-1.svg' | relative_url }}" width="520" height="432" alt="From the Rust core to the Butler application" loading="lazy"></a>
+  <figcaption>From the Rust core to the Butler application</figcaption>
+</figure>
+
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-5.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-5.png" alt="An early diagram of Remuda’s layers. Rust provided terminal and session primitives, Lua exposed the runtime and its functions, and Butler used them to coordinate sessions." loading="lazy"></a>
   <figcaption>An early diagram of Remuda’s layers. Rust provided terminal and session primitives, Lua exposed the runtime and its functions, and Butler used them to coordinate sessions.</figcaption>
@@ -125,6 +130,11 @@ I’d experimented with sending messages through files in cc-butler. In Remuda I
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-20-tree-mail.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-20-tree-mail.png" alt="Remuda as I shared it with GoP on September 29, 2026. A multi-level session tree and mail inbox." loading="lazy"></a>
   <figcaption>Remuda as I shared it with GoP on September 29, 2026. A multi-level session tree and mail inbox.</figcaption>
+</figure>
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/06-1.svg' | relative_url }}"><img src="{{ '/assets/journey/06-1.svg' | relative_url }}" width="738" height="306" alt="How cc-butler and Remuda handle roles and input" loading="lazy"></a>
+  <figcaption>How cc-butler and Remuda handle roles and input</figcaption>
 </figure>
 
 ### The value of a fresh canvas
@@ -192,6 +202,11 @@ I’d use Remuda and find something awkward. In Remuda, I’d give agents the jo
 
 By the end of September I had three Remuda development teams under Butler. Butler spoke to three lead sessions, and each lead spoke to the four or five sessions below it and to Butler above it. The organization developing Remuda consisted of Remuda sessions.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/07-1.svg' | relative_url }}"><img src="{{ '/assets/journey/07-1.svg' | relative_url }}" width="740" height="388" alt="Using Remuda to build Remuda" loading="lazy"></a>
+  <figcaption>Using Remuda to build Remuda</figcaption>
+</figure>
+
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-21-sept29.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-21-sept29.png" alt="I shared the story of the three teams with GoP on September 29, 2026." loading="lazy"></a>
   <figcaption>I shared the story of the three teams with GoP on September 29, 2026.</figcaption>
@@ -229,6 +244,11 @@ I tried several arrangements with different numbers of levels.
 In the setup I was using in late September, Butler had three Remuda team leads and each lead had four or five workers. Butler talked to the three leads and they looked after their workers.
 
 It took a prompt such as “Make a team under you.” I didn’t have to change Remuda’s code.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/08-1.svg' | relative_url }}"><img src="{{ '/assets/journey/08-1.svg' | relative_url }}" width="760" height="454" alt="Choosing organizational hierarchy and model capability independently" loading="lazy"></a>
+  <figcaption>Choosing organizational hierarchy and model capability independently</figcaption>
+</figure>
 
 ### Should the lead be the smartest one?
 

@@ -54,6 +54,11 @@ The screen still took work. I had to decide how to list threads, how to reply wh
 
 I could use the existing virtual drive and document browser to show documents and images during a conversation. I’d made them to see what an agent had produced on another computer. Now they helped with chat too.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/19-1.svg' | relative_url }}"><img src="{{ '/assets/journey/19-1.svg' | relative_url }}" width="650" height="328" alt="One Inbox, several conversation views" loading="lazy"></a>
+  <figcaption>One Inbox, several conversation views</figcaption>
+</figure>
+
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-dec07-centers.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-dec07-centers.png" alt="December 7, 2026. The Inbox and the virtual drive meet in conversation mode." loading="lazy"></a>
   <figcaption>December 7, 2026. The Inbox and the virtual drive meet in conversation mode.</figcaption>
@@ -96,6 +101,11 @@ Remuda’s organization is a tree. The conversations that happen as people work 
 A session can take part in several conversations. Sessions from different teams can gather in one room. A user, a lead, and a member can talk together. The tree can still express who directs or delegates work, while conversations overlap wherever they need to.
 
 In a tree, if two groups overlap, one is contained in the other. In collaboration two groups can share some people without either group containing the other. With the tree already in place, I could try building some other relationships on top of it.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/19-2.svg' | relative_url }}"><img src="{{ '/assets/journey/19-2.svg' | relative_url }}" width="740" height="440" alt="The chain of command and overlapping collaboration groups" loading="lazy"></a>
+  <figcaption>The chain of command and overlapping collaboration groups</figcaption>
+</figure>
 
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-19.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-19.png" alt="In the original diagram, solid lines show who directs the work. Dashed lines show who can come together to discuss a particular task." loading="lazy"></a>
