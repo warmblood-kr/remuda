@@ -184,7 +184,7 @@ impl Feed {
         let page = history.events.iter().skip(start).take(PAGE_SIZE);
         let cursor = page
             .clone()
-            .last()
+            .next_back()
             .or_else(|| history.events.back())
             .map(|record| record.event.id.clone())
             .or_else(|| history.start.clone());
