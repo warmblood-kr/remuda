@@ -92,6 +92,7 @@ pub trait AndroidDocumentHost {
         &self,
         filename: &str,
         bytes: &[u8],
+        open_after_save: bool,
     ) -> Result<async_channel::Receiver<Result<bool, String>>, String>;
 }
 

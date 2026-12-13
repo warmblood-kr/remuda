@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
@@ -13,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.print.PrintManager;
 import android.view.View;
+import android.webkit.MimeTypeMap;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.window.OnBackInvokedCallback;
@@ -22,6 +24,7 @@ import dev.gpui.mobile.GpuiInputActivity;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -31,7 +34,19 @@ public final class MainActivity extends GpuiInputActivity {
     private static final String ATTENTION_CHANNEL = "remuda-attention";
     private static final String REPLIES_CHANNEL = "remuda-replies";
     private boolean notificationPermissionAsked;
-    private byte[] pendingSave;
+    private static final class DocumentSave {
+        final byte[] bytes;
+        final String mime;
+        final boolean open;
+
+        DocumentSave(byte[] bytes, String mime, boolean open) {
+            this.bytes = bytes;
+            this.mime = mime;
+            this.open = open;
+        }
+    }
+
+    private DocumentSave pendingSave;
     private PairingStore credentials;
     private OnBackInvokedCallback backCallback;
     private boolean keyboardVisible;
@@ -167,18 +182,22 @@ public final class MainActivity extends GpuiInputActivity {
         return credentials.legacyKey();
     }
 
-    public void saveDocument(String name, byte[] bytes) {
+    public void saveDocument(String name, byte[] bytes, boolean open) {
         runOnUiThread(() -> {
-            pendingSave = bytes;
+            int dot = name.lastIndexOf('.');
+            String extension = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+            String knownMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+            String mime = knownMime == null ? "application/octet-stream" : knownMime;
+            pendingSave = new DocumentSave(bytes, mime, open);
             Intent chooser = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             chooser.addCategory(Intent.CATEGORY_OPENABLE);
-            chooser.setType("application/octet-stream");
+            chooser.setType(mime);
             chooser.putExtra(Intent.EXTRA_TITLE, name);
             try {
                 startActivityForResult(chooser, CREATE_DOCUMENT);
             } catch (RuntimeException error) {
                 pendingSave = null;
-                nativeSaveResult(false, error.toString());
+                nativeSaveResult(false, "Could not open the save dialog: " + error);
             }
         });
     }
@@ -186,23 +205,38 @@ public final class MainActivity extends GpuiInputActivity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != CREATE_DOCUMENT) return;
-        byte[] bytes = pendingSave;
+        DocumentSave save = pendingSave;
         pendingSave = null;
         Uri target = data == null ? null : data.getData();
-        if (result != RESULT_OK || target == null || bytes == null) {
+        if (result != RESULT_OK || target == null || save == null) {
             nativeSaveResult(false, null);
             return;
         }
         new Thread(() -> {
             try (OutputStream file = getContentResolver().openOutputStream(target, "wt")) {
                 if (file == null) throw new IOException("Could not open the selected file");
-                file.write(bytes);
+                file.write(save.bytes);
             } catch (IOException | RuntimeException error) {
-                nativeSaveResult(false, error.toString());
+                nativeSaveResult(false, "Could not save document: " + error);
                 return;
             }
-            nativeSaveResult(true, null);
+            if (save.open) {
+                runOnUiThread(() -> openSavedDocument(target, save.mime));
+            } else {
+                nativeSaveResult(true, null);
+            }
         }, "Remuda document save").start();
+    }
+
+    private void openSavedDocument(Uri target, String mime) {
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(target, mime);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(intent);
+            nativeSaveResult(true, null);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            nativeSaveResult(true, "Saved the file. No app could open it.");
+        }
     }
 
     public void openDocument(long id, String url, String policy, String interactions,

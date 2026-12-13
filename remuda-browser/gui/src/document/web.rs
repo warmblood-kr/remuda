@@ -163,7 +163,7 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
     let (mime, bytes, scripts) = match ext.as_str() {
         "md" | "markdown" | "txt" | "html" | "htm" => {
             let source =
-                std::str::from_utf8(original).map_err(|_| "This document is not UTF-8 text.")?;
+                super::media::text_source(original).ok_or("This document is not UTF-8 text.")?;
             match ext.as_str() {
                 "md" | "markdown" => {
                     let mut body = markdown_html(source).body;
@@ -179,8 +179,8 @@ pub fn prepare(path: &str, original: &[u8]) -> Result<Page, &'static str> {
             }
         }
         _ => {
-            let text = std::str::from_utf8(original)
-                .map_err(|_| "This document format is unavailable in the WebView.")?;
+            let text = super::media::text_source(original)
+                .ok_or("This document format is unavailable in the WebView.")?;
             (
                 HTML,
                 wrap(&format!("<pre>{}</pre>", escape(text))).into_bytes(),
