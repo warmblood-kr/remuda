@@ -1,0 +1,63 @@
+<!-- Adapted from the wiki attachment remuda-reference-figure-16-clean-polished.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="436" viewBox="0 0 500 436" role="img" aria-labelledby="title"><style>
+:root{--c607d96:#9eb4ce;--c243b50:#e7edf6;--cedf3f8:#2b3848;--c879fb4:#849db8;--c527fa5:#a3c8ed;--ceaf3fa:#293f54;--cedf5f0:#2d4039;--c71998b:#a2d3bd;--c9aafbf:#99b4cb;--ca7b7c5:#b3c6d8;--ceef5fb:#293e53;--ca76f27:#efcb8c;--cf5f8fa:#303840;--ce7f1fa:#30495e;--cdfeaf3:#34465b;--cfbfcfd:#292b30;--ce9f2fa:#31465c;--cedf5ef:#334b3e;--cfbf2df:#514631;--cb18b49:#e7c68c;--cdce6ed:#3c4c60;}
+svg { background: #17191b; }
+</style>
+<title id="title">The feedback loop for observing and improving structure</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M0 0L10 5L0 10Z" fill="var(--c607d96)"/></marker><symbol id="icon-person" viewBox="0 0 24 24">
+<circle cx="12" cy="7" r="3"/>
+<path d="M5 21v-3a7 7 0 0 1 14 0v3M9 16l3 3 3-3"/></symbol><symbol id="icon-terminal" viewBox="0 0 24 24">
+<rect x="2" y="3" width="20" height="17" rx="2"/>
+<path d="m6 8 4 4-4 4m7 0h5"/></symbol><symbol id="icon-target" viewBox="0 0 24 24">
+<circle cx="12" cy="12" r="9"/>
+<circle cx="12" cy="12" r="4"/>
+<path d="m12 12 9-9M16 3h5v5"/></symbol><symbol id="icon-graph" viewBox="0 0 24 24">
+<circle cx="5" cy="5" r="3"/>
+<circle cx="19" cy="8" r="3"/>
+<circle cx="9" cy="19" r="3"/>
+<path d="m8 6 8 1M6 8l2 8m8-6-5 6"/></symbol><symbol id="icon-eye" viewBox="0 0 24 24">
+<path d="M2 12S6 5 12 5s10 7 10 7-4 7-10 7S2 12 2 12Z"/>
+<circle cx="12" cy="12" r="3"/></symbol><symbol id="icon-check" viewBox="0 0 24 24">
+<rect x="4" y="3" width="16" height="19" rx="2"/>
+<path d="m8 12 3 3 6-7M9 3V1m6 2V1"/></symbol><symbol id="icon-code" viewBox="0 0 24 24">
+<path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 3l-4 18"/></symbol><symbol id="icon-message" viewBox="0 0 24 24">
+<path d="M3 3h18v13H10l-7 5V3Z"/>
+<path d="M7 8h10M7 12h7"/></symbol><symbol id="icon-mail" viewBox="0 0 24 24">
+<rect x="2" y="4" width="20" height="16" rx="2"/>
+<path d="m3 5 9 7 9-7"/></symbol><symbol id="icon-group" viewBox="0 0 24 24">
+<circle cx="9" cy="7" r="3"/>
+<path d="M3 21v-3a6 6 0 0 1 12 0v3M17 4a3 3 0 0 1 0 6m1 4a5 5 0 0 1 4 5v2"/></symbol><symbol id="icon-inbox" viewBox="0 0 24 24">
+<path d="M3 4h18v16H3V4ZM3 13h5l2 3h4l2-3h5"/></symbol><symbol id="icon-folder" viewBox="0 0 24 24">
+<path d="M2 6V3h7l3 3h10v15H2V6Z"/>
+<path d="M2 9h20"/></symbol><symbol id="icon-tree" viewBox="0 0 24 24">
+<rect x="9" y="1" width="6" height="6" rx="1"/>
+<rect x="1" y="17" width="6" height="6" rx="1"/>
+<rect x="17" y="17" width="6" height="6" rx="1"/>
+<path d="M12 7v5H4v5m8-5h8v5"/></symbol><symbol id="icon-document" viewBox="0 0 24 24">
+<path d="M5 2h10l4 4v16H5V2Zm10 0v5h4M9 12h6M9 16h6"/></symbol><symbol id="icon-magnify" viewBox="0 0 24 24">
+<circle cx="10" cy="10" r="7"/>
+<path d="m15 15 7 7"/></symbol>
+</defs>
+<rect width="500" height="436" fill="none"/>
+<g font-family="system-ui, sans-serif">
+<path d="M389 386H438V50H389" fill="none" stroke="var(--c527fa5)" stroke-width="2" marker-end="url(#arrow)" stroke-opacity="0.78"/>
+<path d="M206.5 76V108" fill="none" stroke="var(--c607d96)" stroke-width="2" marker-end="url(#arrow)" stroke-opacity="0.78"/>
+<rect x="24" y="24" width="365" height="52" rx="10" fill="var(--cf5f8fa)" stroke="var(--c879fb4)" stroke-width="1.8"/><use href="#icon-code" x="42" y="38" width="24" height="24" fill="none" stroke="var(--c527fa5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="58" text-anchor="start" font-size="20" font-weight="400" fill="var(--c243b50)">Inspect current dependencies</text>
+<path d="M206.5 160V192" fill="none" stroke="var(--c607d96)" stroke-width="2" marker-end="url(#arrow)" stroke-opacity="0.78"/>
+<rect x="24" y="108" width="365" height="52" rx="10" fill="var(--cf5f8fa)" stroke="var(--c879fb4)" stroke-width="1.8"/><use href="#icon-graph" x="42" y="122" width="24" height="24" fill="none" stroke="var(--c527fa5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="142" text-anchor="start" font-size="20" font-weight="400" fill="var(--c243b50)">Draw the dependency graph</text>
+<path d="M206.5 244V276" fill="none" stroke="var(--c607d96)" stroke-width="2" marker-end="url(#arrow)" stroke-opacity="0.78"/>
+<rect x="24" y="192" width="365" height="52" rx="10" fill="var(--ce7f1fa)" stroke="var(--c527fa5)" stroke-width="1.8"/><use href="#icon-eye" x="42" y="206" width="24" height="24" fill="none" stroke="var(--c527fa5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="226" text-anchor="start" font-size="20" font-weight="400" fill="var(--c243b50)">Use vision to see the whole</text>
+<path d="M206.5 328V360" fill="none" stroke="var(--c607d96)" stroke-width="2" marker-end="url(#arrow)" stroke-opacity="0.78"/>
+<rect x="24" y="276" width="365" height="52" rx="10" fill="var(--cf5f8fa)" stroke="var(--c879fb4)" stroke-width="1.8"/><use href="#icon-check" x="42" y="290" width="24" height="24" fill="none" stroke="var(--c527fa5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="310" text-anchor="start" font-size="20" font-weight="400" fill="var(--c243b50)">Find and assess weaknesses</text>
+<rect x="24" y="360" width="365" height="52" rx="10" fill="var(--cf5f8fa)" stroke="var(--c879fb4)" stroke-width="1.8"/><use href="#icon-terminal" x="42" y="374" width="24" height="24" fill="none" stroke="var(--c527fa5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="394" text-anchor="start" font-size="20" font-weight="400" fill="var(--c243b50)">Improve code and module structure</text>
+<g transform="rotate(-90 472 218)">
+<text x="472" y="218" text-anchor="middle" font-size="18" font-weight="400" fill="var(--c527fa5)">Self-feedback loop</text>
+</g>
+</g>
+</svg>

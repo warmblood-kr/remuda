@@ -1,0 +1,23 @@
+---
+layout: site-doc
+title: Blog
+description: Development stories and design notes from Remuda.
+article_class: journey
+---
+<h1>Blog</h1>
+<p class="journey-deck">Development stories and design notes from Remuda.</p>
+
+<section aria-labelledby="unfolding-series">
+  <h2 id="unfolding-series">The Unfolding of Remuda</h2>
+  <p>Jeongsoo Park on how an Emacs utility grew into a workspace for agents, and how building it changed the way he works.</p>
+  <ol class="blog-posts">
+    {% assign posts = site.pages | where_exp: "item", "item.blog_order" | sort: "blog_order" %}
+    {% for post in posts %}
+      <li>
+        <h3><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h3>
+        <p>{{ post.description }}</p>
+      </li>
+    {% endfor %}
+  </ol>
+  <p><a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda">Original in Korean</a></p>
+</section>

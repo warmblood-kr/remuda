@@ -1,0 +1,65 @@
+<!-- Adapted from the wiki attachment remuda-new-11-polished.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1052" height="558" viewBox="24 10 1052 558" role="img"><style>
+:root{--c607d96:#9eb4ce;--c243b50:#e7edf6;--cedf3f8:#2b3848;--c879fb4:#849db8;--c527fa5:#a3c8ed;--ceaf3fa:#293f54;--cedf5f0:#2d4039;--c71998b:#a2d3bd;--c9aafbf:#99b4cb;--ca7b7c5:#b3c6d8;--ceef5fb:#293e53;--ca76f27:#efcb8c;--cf5f8fa:#303840;--ce7f1fa:#30495e;--cdfeaf3:#34465b;--cfbfcfd:#292b30;--ce9f2fa:#31465c;--cedf5ef:#334b3e;--cfbf2df:#514631;--cb18b49:#e7c68c;--cdce6ed:#3c4c60;}
+svg { background: #17191b; }
+</style>
+<rect width="1052" height="558" fill="none" x="24" y="10"/>
+<g font-family="system-ui, sans-serif" fill="var(--c243b50)">
+<text x="550" y="43" font-size="25" text-anchor="middle">Changing agents and interfaces</text>
+<rect x="55" y="78" width="305" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="227.5" y="118" font-size="23" text-anchor="middle">Claude Code</text>
+<rect x="397" y="78" width="305" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="569.5" y="118" font-size="23" text-anchor="middle">Codex</text>
+<rect x="740" y="78" width="305" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="912.5" y="118" font-size="23" text-anchor="middle">OpenCode</text>
+<text x="550" y="188" font-size="23" text-anchor="middle">Differences in input, status, and interfaces</text>
+<rect x="55" y="220" width="470" height="116" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="290" y="284" font-size="23" text-anchor="middle">Capability access</text>
+<text x="290" y="316" font-size="23" text-anchor="middle">CLI, then MCP too</text>
+<rect x="575" y="220" width="470" height="116" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="810" y="284" font-size="23" text-anchor="middle">Input and status</text>
+<text x="810" y="316" font-size="23" text-anchor="middle">Socket path · Codex app-server</text>
+<path d="M55 364H1045" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<text x="550" y="396" font-size="25" text-anchor="middle">The workspace that carries on when agents change</text>
+<rect x="55" y="428" width="305" height="116" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="207.5" y="492" font-size="23" text-anchor="middle">Remuda sessions</text>
+<text x="207.5" y="524" font-size="23" text-anchor="middle">Messages and reports</text>
+<rect x="397" y="428" width="305" height="116" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="549.5" y="492" font-size="23" text-anchor="middle">Files and Git repos</text>
+<text x="549.5" y="524" font-size="23" text-anchor="middle">Saved artifacts</text>
+<rect x="740" y="428" width="305" height="116" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<text x="892.5" y="492" font-size="23" text-anchor="middle">Existing workflows</text>
+<text x="892.5" y="524" font-size="23" text-anchor="middle">Ongoing work</text>
+</g>
+<g transform="translate(120.3515625 98)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="1" y="3" width="22" height="18" rx="2"/>
+<path d="m5 8 4 4-4 4m8 0h6"/>
+</g>
+<g transform="translate(496.732421875 98)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="1" y="3" width="22" height="18" rx="2"/>
+<path d="m5 8 4 4-4 4m8 0h6"/>
+</g>
+<g transform="translate(816.625 98)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="1" y="3" width="22" height="18" rx="2"/>
+<path d="m5 8 4 4-4 4m8 0h6"/>
+</g>
+<g transform="translate(278 234)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="1" y="3" width="22" height="18" rx="2"/>
+<path d="m5 8 4 4-4 4m8 0h6"/>
+</g>
+<g transform="translate(798 234)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2" y="3" width="20" height="14" rx="2"/>
+<path d="M12 17v5m-6 0h12"/>
+</g>
+<g transform="translate(195.5 442)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3 5h18l2 12v4H1v-4L3 5Zm-2 12h7l2 3h4l2-3h7M7 9h10m-10 4h8"/>
+</g>
+<g transform="translate(537.5 442)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M7 2h10l5 5v15H7Zm10 0v5h5M3 5H2v17m9-10h7m-7 4h7"/>
+</g>
+<g transform="translate(880.5 442)" fill="none" stroke="var(--c607d96)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2" y="2" width="7" height="7" rx="1"/>
+<rect x="15" y="15" width="7" height="7" rx="1"/>
+<path d="M9 5h10v10m-4-4 4 4 4-4"/>
+</g>
+</svg>
