@@ -69,6 +69,7 @@ jobs:
           drive_and_bus_open_the_same_reader_across_layouts
           selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fallback
           notification_reveals_the_exact_reply_outside_the_first_history_page
+          windows_notification_app_id_survives_until_property_is_dropped
           conversation_renders_markdown_in_the_thread
           pasted_conversation_image_is_attached_and_sent_with_its_draft
           binary_conversation_attachment_keeps_the_original_for_download
