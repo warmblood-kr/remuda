@@ -107,11 +107,6 @@ In a tree, if two groups overlap, one is contained in the other. In collaboratio
   <figcaption>The chain of command and overlapping collaboration groups</figcaption>
 </figure>
 
-<figure class="product-figure journey-figure">
-  <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-19.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-19.png" alt="In the original diagram, solid lines show who directs the work. Dashed lines show who can come together to discuss a particular task." loading="lazy"></a>
-  <figcaption>In the original diagram, solid lines show who directs the work. Dashed lines show who can come together to discuss a particular task.</figcaption>
-</figure>
-
 I’d made group chats. I still had to learn how to use them to work together.
 
 I’d need to use them seriously and try different things.
@@ -189,11 +184,6 @@ A structure could take on a new role and become more closely connected to the ot
 <figure class="product-figure journey-figure journey-diagram">
   <a href="{{ '/assets/journey/20-1.svg' | relative_url }}"><img src="{{ '/assets/journey/20-1.svg' | relative_url }}" width="660" height="620" alt="How the session tree, Inbox, and Drive reinforce one another" loading="lazy"></a>
   <figcaption>How the session tree, Inbox, and Drive reinforce one another</figcaption>
-</figure>
-
-<figure class="product-figure journey-figure">
-  <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-20.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-20.png" alt="The original diagram traces how the Inbox, replies, and the cluster support conversation, and how Drive supports sharing documents and skills. Conversation and document viewing come together when we talk about a result." loading="lazy"></a>
-  <figcaption>The original diagram traces how the Inbox, replies, and the cluster support conversation, and how Drive supports sharing documents and skills. Conversation and document viewing come together when we talk about a result.</figcaption>
 </figure>
 
 <figure class="product-figure journey-figure">

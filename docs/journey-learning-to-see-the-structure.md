@@ -323,11 +323,6 @@ I wanted a self-feedback loop. I wanted the agents to be able to look at and eva
   <figcaption>The feedback loop for observing and improving structure</figcaption>
 </figure>
 
-<figure class="product-figure journey-figure">
-  <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-18.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-18.png" alt="The original diagram shows the feedback loop from observing dependencies to revising the code and observing again." loading="lazy"></a>
-  <figcaption>The original diagram shows the feedback loop from observing dependencies to revising the code and observing again.</figcaption>
-</figure>
-
 After a few cycles I wanted to draw the To-Be again. Once the structure showed more clearly, I asked the agents to think through its major pieces once more. Entry-point Composition, Remuda Extension Runtime, Operations and Delivery, Cluster and Connections, and Shared Policy emerged.
 
 <figure class="product-figure journey-figure">

@@ -77,11 +77,6 @@ Now an agent could use those functions just as a person could.
   <figcaption>From the Rust core to the Butler application</figcaption>
 </figure>
 
-<figure class="product-figure journey-figure">
-  <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-5.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-5.png" alt="An early diagram of Remuda’s layers. Rust provided terminal and session primitives, Lua exposed the runtime and its functions, and Butler used them to coordinate sessions." loading="lazy"></a>
-  <figcaption>An early diagram of Remuda’s layers. Rust provided terminal and session primitives, Lua exposed the runtime and its functions, and Butler used them to coordinate sessions.</figcaption>
-</figure>
-
 ### Building from the bottom up
 
 In the beginning, every time I wanted a feature, I’d find that the primitive it needed didn’t exist yet. I had to make it first. The Lua libraries were still thin too.
