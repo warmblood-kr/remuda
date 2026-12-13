@@ -32,6 +32,7 @@ use std::{
     sync::{mpsc, Arc},
 };
 
+use super::download::{self, Action as DownloadAction};
 use super::media as browser_media;
 #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
 use super::webview as native_document;
@@ -55,8 +56,6 @@ struct Document {
     request: Option<DocumentRequest>,
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     web_page: Option<Arc<web::Page>>,
-    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-    reader_available: bool,
 }
 
 enum DriveSource {
@@ -2126,7 +2125,60 @@ impl Browser {
         cx.notify();
     }
 
-    fn download_document(&mut self, cx: &mut Context<Self>) {
+    fn download_panel(&self, reason: &str, document: &Document, cx: &Context<Self>) -> AnyElement {
+        let filename = document_filename(&document.uri);
+        let show_open = download::can_open(std::path::Path::new(&filename));
+        div()
+            .id("document-without-preview")
+            .debug_selector(|| "document-without-preview".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Preview unavailable"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme().doc_muted))
+                    .child(reason.to_owned()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        action_button("download-original-file", "Download")
+                            .max_w_full()
+                            .min_w_0()
+                            .disabled(self.download_pending)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.download_document(DownloadAction::Save, window, cx);
+                            })),
+                    )
+                    .when(show_open, |actions| {
+                        actions.child(
+                            action_button("download-and-open-file", DownloadAction::open_label())
+                                .max_w_full()
+                                .min_w_0()
+                                .disabled(self.download_pending)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.download_document(DownloadAction::Open, window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn download_document(
+        &mut self,
+        action: DownloadAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.download_pending {
             return;
         }
@@ -2136,82 +2188,16 @@ impl Browser {
         let document = &tab.document;
         let bytes = document.original.clone();
         let filename = document_filename(&document.uri);
-        #[cfg(target_os = "android")]
-        self.download_with_android_picker(filename, bytes, cx);
-        #[cfg(not(target_os = "android"))]
-        self.download_with_file_picker(filename, bytes, cx);
-    }
-
-    #[cfg(target_os = "android")]
-    fn download_with_android_picker(
-        &mut self,
-        filename: String,
-        bytes: Arc<[u8]>,
-        cx: &mut Context<Self>,
-    ) {
-        let destination = cx
-            .try_global::<native_document::Documents>()
-            .ok_or_else(|| "Android file picker is unavailable".to_string())
-            .and_then(|host| host.0.save(&filename, &bytes));
-        self.download_pending = true;
-        self.download_status = None;
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = match destination {
-                Ok(receiver) => receiver
-                    .recv()
-                    .await
-                    .unwrap_or_else(|_| Err("The save dialog closed unexpectedly.".into())),
-                Err(error) => Err(error),
-            };
-            let status = match result {
-                Ok(true) => Some(format!("Saved {filename}")),
-                Ok(false) => None,
-                Err(error) => Some(format!("Could not save document: {error}")),
-            };
-            let _ = view.update(cx, |this, cx| this.finish_download(status, cx));
-        })
-        .detach();
-    }
-
-    #[cfg(not(target_os = "android"))]
-    fn download_with_file_picker(
-        &mut self,
-        filename: String,
-        bytes: Arc<[u8]>,
-        cx: &mut Context<Self>,
-    ) {
-        let home = std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-        let downloads = home.join("Downloads");
-        let directory = if downloads.is_dir() {
-            &downloads
-        } else {
-            &home
-        };
-        let destination = cx.prompt_for_new_path(directory, Some(&filename));
+        if action.opens_file() && !download::can_open(std::path::Path::new(&filename)) {
+            return;
+        }
         self.download_pending = true;
         self.download_status = None;
         cx.notify();
 
+        let task = download::start(action, filename, bytes, window, cx);
         cx.spawn(async move |view, cx| {
-            let status = match destination.await {
-                Ok(Ok(Some(path))) => {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            save_download(&path, &bytes)?;
-                            Ok::<_, std::io::Error>(path)
-                        })
-                        .await;
-                    Some(match result {
-                        Ok(path) => format!("Saved {}", path.display()),
-                        Err(error) => format!("Could not save document: {error}"),
-                    })
-                }
-                Ok(Ok(None)) => None,
-                Ok(Err(error)) => Some(format!("Could not open save dialog: {error}")),
-                Err(_) => Some("The save dialog closed unexpectedly.".into()),
-            };
+            let status = task.await;
             let _ = view.update(cx, |this, cx| this.finish_download(status, cx));
         })
         .detach();
@@ -2388,7 +2374,9 @@ impl Browser {
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
                     .disabled(self.download_pending)
-                    .on_click(cx.listener(|this, _, _, cx| this.download_document(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.download_document(DownloadAction::Save, window, cx);
+                    })),
             )
             .when(layout_controls, |bar| {
                 bar.child(
@@ -2459,7 +2447,7 @@ impl Browser {
         #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let page_zoom = false;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-        let reader_active = !tab.native_preview.selected && document.reader_available;
+        let reader_active = !tab.native_preview.selected;
         #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let reader_active = true;
         let presentation = (reader_active && tab.unseen()).then(|| {
@@ -2483,20 +2471,21 @@ impl Browser {
         });
         let view = cx.weak_entity();
         let can_open_drive_links = document.uri.starts_with("remuda://");
-        let body = document.media.render(
-            (pane_width - 48.).max(100.),
-            tab.zoom,
-            move |path, _, app| {
-                if !can_open_drive_links {
-                    return;
-                }
-                let _ = view.update(app, |this, cx| {
-                    this.visit(format!("remuda:///{path}"), false, false);
-                    cx.notify();
-                });
-            },
-        );
         let fallback = || {
+            let body = document.media.render(
+                (pane_width - 48.).max(100.),
+                tab.zoom,
+                move |path, _, app| {
+                    if !can_open_drive_links {
+                        return;
+                    }
+                    let _ = view.update(app, |this, cx| {
+                        this.visit(format!("remuda:///{path}"), false, false);
+                        cx.notify();
+                    });
+                },
+                |reason| self.download_panel(reason, document, cx),
+            );
             crate::widgets::scroll_area(
                 &tab.scroll,
                 ScrollbarMode::Always,
@@ -2562,7 +2551,11 @@ impl Browser {
                                 }),
                             )
                     })
-                    .p_6()
+                    .when_else(
+                        document.media.unavailable_reason().is_some(),
+                        |panel| panel.px(px((pane_width * 0.06).clamp(6., 24.))).py_4(),
+                        |panel| panel.p_6(),
+                    )
                     .child(body),
             )
             .into_any_element()
@@ -3182,7 +3175,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         ),
         FileLinkOrigin::Unavailable => return Err("No file access to the session's host.".into()),
     };
-    let mut document = decode_document(url.path(), url.to_string(), bytes, None)?;
+    let mut document = decode_document(url.path(), url.to_string(), bytes, None);
     document.source_node = source_node;
     Ok(document)
 }
@@ -3193,32 +3186,13 @@ fn document_filename(uri: &str) -> String {
     } else {
         url::Url::parse(uri)
             .ok()
-            .and_then(|url| url.to_file_path().ok())
-            .and_then(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
+            .filter(|url| url.scheme() == "file")
+            .and_then(|url| {
+                let segment = url.path_segments()?.next_back()?;
+                remuda::terminal::links::decoded_path(std::iter::once(segment))
             })
     };
-    let name = name.unwrap_or_default().replace(['/', '\\', ':'], "_");
-    let name = name.trim_matches(|c: char| c.is_control() || c == '.' || c == ' ');
-    if name.is_empty() || name.chars().any(char::is_control) {
-        "document".into()
-    } else {
-        name.to_owned()
-    }
-}
-
-#[cfg(any(test, not(target_os = "android")))]
-fn save_download(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(bytes)?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    download::safe_filename(&name.unwrap_or_default())
 }
 
 fn read(
@@ -3230,7 +3204,7 @@ fn read(
         .map_err(|error| error.to_string())?
         .path;
     let bytes = load(&uri)?;
-    decode_document(&path, uri, bytes, request)
+    Ok(decode_document(&path, uri, bytes, request))
 }
 
 fn decode_document(
@@ -3238,30 +3212,15 @@ fn decode_document(
     uri: String,
     bytes: Vec<u8>,
     request: Option<DocumentRequest>,
-) -> Result<Document, String> {
+) -> Document {
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
-    let decoded = browser_media::decode(path, &bytes).or_else(|error| {
-        if path.split('/').next() == Some(remuda_core::drive::ATTACHMENT_DIRECTORY) {
-            Ok(browser_media::unavailable_reader(
-                path,
-                "Use Download to save this attachment.".into(),
-            ))
-        } else {
-            Err(error)
-        }
+    let media = browser_media::decode(path, &bytes).unwrap_or_else(|reason| {
+        browser_media::Document::without_preview(document_filename(&uri), reason)
     });
-    #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-    let (media, reader_available) = match decoded {
-        Ok(media) => (media, true),
-        Err(error) if web_page.is_some() => (browser_media::unavailable_reader(path, error), false),
-        Err(error) => return Err(error),
-    };
-    #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
-    let media = decoded?;
     let revision = remuda::drive::store::sha256_hex(&bytes);
     let original: Arc<[u8]> = Arc::from(bytes);
-    Ok(Document {
+    Document {
         uri,
         fragment: None,
         source_node: None,
@@ -3271,9 +3230,7 @@ fn decode_document(
         request,
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         web_page,
-        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
-        reader_available,
-    })
+    }
 }
 
 fn tab(id: &'static str, label: &'static str, selected: bool) -> Tab {
@@ -3653,7 +3610,7 @@ mod tests {
             document.web_page.as_ref().map(|page| page.bytes.as_slice()),
             Some(html.as_bytes())
         );
-        assert!(!document.reader_available);
+        assert!(document.media.unavailable_reason().is_some());
     }
 
     #[gpui::test]
@@ -3718,6 +3675,128 @@ mod tests {
         let uri = format!("remuda:///conversation-attachments/{hash}/artifact.bin");
         let document = read(|_| Ok(bytes.clone()), uri, None).unwrap();
         assert_eq!(document.original.as_ref(), bytes);
+    }
+
+    #[test]
+    fn files_without_preview_keep_the_original_for_download() {
+        let archive = b"PK\x03\x04\0archive".to_vec();
+        let readable_pdf = b"%PDF-1.0\n1 0 obj\n<<>>\nendobj\n%%EOF".to_vec();
+        let large_text = vec![b'a'; 1024 * 1024 + 1];
+        for (name, bytes) in [
+            ("archive.zip", archive),
+            ("report.pdf", readable_pdf),
+            ("large.txt", large_text),
+        ] {
+            let uri = format!("remuda:///pilot/{name}");
+            let document = read(|_| Ok(bytes.clone()), uri, None).unwrap();
+            assert_eq!(document.media.title, name);
+            assert_eq!(document.original.as_ref(), bytes);
+            assert!(document.media.unavailable_reason().is_some());
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+            assert!(document.web_page.is_none());
+        }
+        assert_eq!(
+            document_filename("file:///home/operator/design%20notes.pdf"),
+            "design notes.pdf",
+        );
+        assert_eq!(
+            document_filename("file:///C:/Work/design%20notes.pdf"),
+            "design notes.pdf",
+        );
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[gpui::test]
+    fn unavailable_preview_saves_before_opening_in_the_host(cx: &mut gpui::TestAppContext) {
+        const BYTES: &[u8] = b"%PDF-1.0\n%%EOF";
+        cx.update(|app| {
+            crate::widgets::init_kit(app);
+            app.set_global(download::DownloadOpener(|path| {
+                assert_eq!(std::fs::read(path).unwrap(), BYTES);
+                std::fs::write(path.with_extension("opened"), b"opened").unwrap();
+                Err("No associated app".into())
+            }));
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            Browser::new(
+                String::new(),
+                DocumentAccess::new(DeliveryConnection::Unsupported, None),
+                None,
+                Screen::default(),
+                focus,
+                cx,
+            )
+        });
+        view.update_in(cx, |browser, window, cx| {
+            let doc = read(
+                |_| Ok(BYTES.to_vec()),
+                "remuda:///pilot/report.pdf".into(),
+                None,
+            )
+            .unwrap();
+            browser.open_document(doc, true, window, cx);
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(320.), px(480.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("document-without-preview").unwrap();
+        let scroll = cx.debug_bounds("browser-document-scroll").unwrap();
+        let save = cx.debug_bounds("download-original-file").unwrap();
+        assert!(
+            scroll.contains(&save.center()),
+            "{scroll:?} {panel:?} {save:?}"
+        );
+        let click_open = |cx: &mut gpui::VisualTestContext| {
+            let open = cx.debug_bounds("download-and-open-file").unwrap();
+            let scroll = cx.debug_bounds("browser-document-scroll").unwrap();
+            assert!(scroll.contains(&open.center()), "{scroll:?} {open:?}");
+            cx.simulate_mouse_move(open.center(), None, gpui::Modifiers::none());
+            cx.simulate_click(open.center(), gpui::Modifiers::none());
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.pdf");
+
+        cx.simulate_mouse_move(save.center(), None, gpui::Modifiers::none());
+        cx.simulate_click(save.center(), gpui::Modifiers::none());
+        assert!(
+            view.read_with(cx, |browser, _| browser.download_pending),
+            "the download button was not clicked: {scroll:?} {panel:?} {save:?}"
+        );
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), BYTES);
+        assert!(!path.with_extension("opened").exists());
+
+        click_open(cx);
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(!path.with_extension("opened").exists());
+
+        let executable = path.with_extension("CMD");
+        click_open(cx);
+        cx.simulate_new_path_selection(|_| Some(executable.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(executable).unwrap(), BYTES);
+        assert!(!path.with_extension("opened").exists());
+
+        click_open(cx);
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(path.with_extension("opened").exists());
+        view.read_with(cx, |browser, _| {
+            assert!(!browser.download_pending);
+            assert!(browser
+                .download_status
+                .as_ref()
+                .unwrap()
+                .starts_with("Could not open the saved file"));
+            assert!(browser
+                .download_status
+                .as_ref()
+                .unwrap()
+                .ends_with("No associated app"));
+        });
     }
 
     #[test]

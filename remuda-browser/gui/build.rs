@@ -14,6 +14,12 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=ios/documents.m");
+        cc::Build::new()
+            .file("ios/documents.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("remuda_documents");
         println!("cargo:rerun-if-changed=ios/dictation.m");
         cc::Build::new()
             .file("ios/dictation.m")

@@ -66,6 +66,7 @@ impl AndroidDocumentHost for WebViews {
         &self,
         filename: &str,
         bytes: &[u8],
+        open_after_save: bool,
     ) -> Result<async_channel::Receiver<SaveResult>, String> {
         let (sender, receiver) = async_channel::bounded(1);
         {
@@ -81,8 +82,12 @@ impl AndroidDocumentHost for WebViews {
             env.call_method(
                 host,
                 jni_str!("saveDocument"),
-                jni_sig!("(Ljava/lang/String;[B)V"),
-                &[JValue::Object(&filename), JValue::Object(&bytes)],
+                jni_sig!("(Ljava/lang/String;[BZ)V"),
+                &[
+                    JValue::Object(&filename),
+                    JValue::Object(&bytes),
+                    JValue::Bool(open_after_save),
+                ],
             )?;
             Ok(())
         }) {

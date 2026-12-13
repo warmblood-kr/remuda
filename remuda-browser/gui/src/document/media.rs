@@ -23,6 +23,7 @@ pub(crate) struct Document {
 enum Body {
     Text(html::Document, Vec<InlineImage>, Vec<LineStyle>),
     Image(Raster),
+    Unavailable(String),
 }
 
 #[derive(Clone)]
@@ -82,8 +83,7 @@ pub(crate) fn decode(path: &str, bytes: &[u8]) -> Result<Document, String> {
     {
         return Err("This image is damaged or uses an unsupported format".into());
     }
-    let source =
-        std::str::from_utf8(bytes).map_err(|_| "This document format is unsupported".to_owned())?;
+    let source = text_source(bytes).ok_or("This file type is not supported for preview.")?;
     let (mut projected, mut images, mut styles) =
         if lower.ends_with(".html") || lower.ends_with(".htm") {
             let (document, images) = html::parse_with_images(path, source)?;
@@ -134,23 +134,32 @@ pub(crate) fn conversation_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
         .map(|raster| raster.image)
 }
 
-pub(crate) fn unavailable_reader(path: &str, error: String) -> Document {
-    let title = path.rsplit('/').next().unwrap_or(path).to_owned();
-    Document {
-        title: title.clone(),
-        body: Body::Text(
-            html::Document {
-                title,
-                lines: vec![format!("Reader preview unavailable: {error}")],
-                links: Vec::new(),
-            },
-            Vec::new(),
-            Vec::new(),
-        ),
+pub(super) fn text_source(bytes: &[u8]) -> Option<&str> {
+    if bytes.starts_with(b"%PDF-") {
+        return None;
     }
+    let text = std::str::from_utf8(bytes).ok()?;
+    (!text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+    .then_some(text)
 }
 
 impl Document {
+    pub(super) fn without_preview(title: String, reason: String) -> Self {
+        Self {
+            title,
+            body: Body::Unavailable(reason),
+        }
+    }
+
+    pub(super) fn unavailable_reason(&self) -> Option<&str> {
+        match &self.body {
+            Body::Unavailable(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Release uploaded textures when replacing this document. CPU pixels
     /// are reclaimed when the document and any in-flight references drop.
     pub(crate) fn release_images(&self, window: &mut Window) {
@@ -163,6 +172,7 @@ impl Document {
                     let _ = window.drop_image(raster.image.clone());
                 }
             }
+            Body::Unavailable(_) => {}
         }
     }
 
@@ -175,7 +185,7 @@ impl Document {
     pub(crate) fn asset_paths(&self) -> impl Iterator<Item = &str> {
         let images = match &self.body {
             Body::Text(_, images, _) => images.as_slice(),
-            Body::Image(_) => &[],
+            Body::Image(_) | Body::Unavailable(_) => &[],
         };
         images
             .iter()
@@ -221,9 +231,11 @@ impl Document {
         viewport_width: f32,
         zoom: f32,
         open: impl Fn(String, &mut Window, &mut App) + Clone + 'static,
+        unavailable: impl FnOnce(&str) -> AnyElement,
     ) -> AnyElement {
         match &self.body {
             Body::Image(image) => image.render(viewport_width, zoom),
+            Body::Unavailable(reason) => unavailable(reason),
             Body::Text(document, images, styles) => {
                 // Render only the inert VFS projection. Treat link targets as
                 // typed local paths; the receiver rechecks read authorization.
