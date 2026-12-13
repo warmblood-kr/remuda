@@ -154,31 +154,6 @@ fn same_address(left: &GroupRecipient, right: &GroupRecipient) -> bool {
 }
 
 impl LocalGui {
-    pub(super) fn verified_group_root(&self) -> Option<&Message> {
-        let ConversationOwner::Thread(key) = self.conversation_owner()? else {
-            return None;
-        };
-        let timeline = &self.conversation_state()?.timeline;
-        timeline
-            .group_reply_parent
-            .iter()
-            .chain(
-                timeline
-                    .page
-                    .iter()
-                    .flat_map(|page| page.topics.iter().filter_map(|topic| topic.root.as_ref())),
-            )
-            .chain(timeline.page.iter().flat_map(|page| &page.messages))
-            .find(|message| {
-                message.message_id == key.id
-                    && message.thread_id == key.id
-                    && message.in_reply_to_id().is_none()
-                    && message.source.is_some()
-                    && message.storage_node() == key.mailbox.as_deref()
-                    && can_reply_all(message)
-            })
-    }
-
     pub(super) fn new_topic_seed(&self) -> Option<(inbox::InboxSource, Vec<GroupRecipient>)> {
         let state = self.conversation_state()?;
         let (_, source) = super::roster::anchor(state)?;
@@ -306,14 +281,24 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = self.conversation_state().filter(|state| !state.unconfirmed) else {
+        let Some(state) = self
+            .conversation_state_mut()
+            .filter(|state| !state.unconfirmed)
+        else {
             return;
         };
         let source = source.or_else(|| state.timeline.source.clone());
         let editor = state.editor.clone();
-        self.start_group(Kind::ReplyAll(message_id, source), window, cx);
+        if state.timeline.group_reply_parent.is_some() {
+            state.clear_reply(cx);
+            state.group = None;
+            state.notice = None;
+        } else {
+            self.start_group(Kind::ReplyAll(message_id, source), window, cx);
+        }
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         self.platform.request_keyboard(window);
+        cx.notify();
     }
 
     pub(super) fn group_reply_targets(
@@ -827,4 +812,35 @@ pub(super) fn message_actions(
 
 pub(super) fn can_reply_all(message: &Message) -> bool {
     message.receipt_of.is_none() && !message.recipients.is_empty()
+}
+
+/// Prefer the canonical group envelope. A participant's mailbox may only
+/// contain replies, so use its first visible group envelope or loaded history.
+pub(super) fn reply_parent<'a>(
+    topics: &'a [inbox::TopicSummary],
+    messages: &'a [Message],
+    previous: Option<&'a Message>,
+    thread: &str,
+    source: Option<&inbox::InboxSource>,
+) -> Option<&'a Message> {
+    previous
+        .into_iter()
+        .chain(
+            topics
+                .iter()
+                .flat_map(|topic| topic.root.iter().chain(&topic.first_visible)),
+        )
+        .chain(messages)
+        .filter(|message| {
+            message.thread_id == thread
+                && message.storage_node() == source.map(inbox::InboxSource::destination)
+                && can_reply_all(message)
+        })
+        // Keep the same envelope unless history provides a more complete audience.
+        .min_by_key(|message| {
+            (
+                message.message_id != thread || message.in_reply_to_id().is_some(),
+                std::cmp::Reverse(message.recipients.len()),
+            )
+        })
 }

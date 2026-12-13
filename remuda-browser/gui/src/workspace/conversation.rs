@@ -402,17 +402,11 @@ impl WorkspaceConversation {
             }
             return false;
         }
-        let group_root = self
+        let group_parent = self
             .origin_state(&origin)
             .and_then(|state| state.timeline.page.as_ref())
             .and_then(|page| {
-                page.topics.iter().find(|topic| {
-                    topic.thread_id == key.id && topic.storage_node() == key.mailbox.as_deref()
-                })
-            })
-            .and_then(|topic| topic.root.as_ref())
-            .filter(|root| {
-                root.message_id == key.id && root.thread_id == key.id && group::can_reply_all(root)
+                group::reply_parent(&page.topics, &page.messages, None, &key.id, source.as_ref())
             })
             .cloned();
         let state = self
@@ -428,8 +422,8 @@ impl WorkspaceConversation {
         if state.timeline.source.is_none() {
             state.timeline.source = source;
         }
-        if group_root.is_some() {
-            state.timeline.group_reply_parent = group_root;
+        if state.timeline.group_reply_parent.is_none() {
+            state.timeline.group_reply_parent = group_parent;
         }
         self.open_threads.insert(origin, key);
         true
@@ -1277,6 +1271,19 @@ impl Timeline {
             now + Duration::from_secs(4)
         };
         let mut changed = self.page.is_none();
+        if let Some(thread) = self.thread_id.as_deref() {
+            let parent = group::reply_parent(
+                &batch.topics,
+                &batch.messages,
+                self.group_reply_parent.as_ref(),
+                thread,
+                self.source.as_ref(),
+            );
+            if parent != self.group_reply_parent.as_ref() {
+                self.group_reply_parent = parent.cloned();
+                changed = true;
+            }
+        }
         let page = self.page.get_or_insert_with(|| Page {
             messages: Vec::new(),
             topics: Vec::new(),
@@ -1358,16 +1365,6 @@ impl Timeline {
                         right.message_id.as_str(),
                     ))
             });
-        }
-        // Keep the default audience stable while newer pages arrive.
-        if self.group_reply_parent.is_none() {
-            if let Some(thread) = self.thread_id.as_deref() {
-                self.group_reply_parent = page
-                    .messages
-                    .iter()
-                    .find(|message| message.thread_id == thread && group::can_reply_all(message))
-                    .cloned();
-            }
         }
         let sent_visible = self.reveal_sent.as_ref().is_some_and(|sent| {
             page.messages

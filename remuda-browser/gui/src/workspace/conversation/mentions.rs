@@ -151,7 +151,12 @@ impl LocalGui {
         {
             return None;
         }
-        let parent = self.verified_group_root()?;
+        let parent = state
+            .mentions
+            .replies(editor)
+            .next()
+            .map(|reply| &reply.parent)
+            .or(state.timeline.group_reply_parent.as_ref())?;
         let query = query(editor.value().as_ref(), selection.start);
         if query.is_some() && *state.mentions.dismissed.borrow() == query {
             return None;

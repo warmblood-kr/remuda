@@ -2596,14 +2596,21 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                 &operator,
                 "2026-12-07T00:00:02Z",
             );
-            let mut group = message("group", "group", &local, &operator, "2026-12-07T00:00:03Z");
+            let mut group = message(
+                "first-visible",
+                "group",
+                &local,
+                &operator,
+                "2026-12-07T00:00:03Z",
+            );
+            group["in_reply_to"] = json!("group");
             group["recipients"] = json!([
                 {"role": "to", "address": operator},
                 {"role": "cc", "address": remote},
                 {"role": "cc", "address": other}
             ]);
             let mut private = message("narrow", "group", &operator, &local, "2026-12-07T00:00:04Z");
-            private["recipients"] = json!([{"role": "to", "address": local}]);
+            private["in_reply_to"] = json!("first-visible");
             let response = match op {
                 InboxOp::History {
                     thread_id,
@@ -2612,7 +2619,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                 } => {
                     if thread_id.is_none() && after_seq.is_none() {
                         json!({"messages": [root, answer, private], "newest_seq": 4,
-                            "topics": [{"thread_id": "group", "root": group, "reply_count": 1}]})
+                            "topics": [{"thread_id": "group", "root": null, "first_visible": group, "reply_count": 1}]})
                     } else {
                         let messages = match thread_id.as_deref() {
                             _ if after_seq.is_some() => vec![],
@@ -2691,7 +2698,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     assert_eq!(
         writes.lock().unwrap()[1],
         InboxOp::ReplyAll {
-            message_id: "group".into(),
+            message_id: "first-visible".into(),
             text: "group reply".into(),
         }
     );
@@ -2744,7 +2751,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             session: "remote-agent".into(),
             instance_id: "original-instance".into(),
             node: Some("peer".into()),
-            message_id: "group".into(),
+            message_id: "first-visible".into(),
             text: "private reply".into(),
         }
     );
@@ -2776,7 +2783,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             session: "remote-agent".into(),
             instance_id: "original-instance".into(),
             node: Some("peer".into()),
-            message_id: "group".into(),
+            message_id: "first-visible".into(),
             text: "한🙂 @remote-agent:peer 끝".into(),
         }
     );
@@ -2819,7 +2826,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     });
     assert!(
         matches!(&writes.lock().unwrap()[4], InboxOp::ReplyAll { message_id, text }
-        if message_id == "group" && text.trim() == "To all @remote-agent:peer")
+        if message_id == "first-visible" && text.trim() == "To all @remote-agent:peer")
     );
 
     click(cx, "conversation-draft");
@@ -2879,7 +2886,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     assert_eq!(
         replies[2].1,
         InboxOp::ReplyMany {
-            message_id: "group".into(),
+            message_id: "first-visible".into(),
             text: draft.to_string(),
             recipients: vec![
                 GroupRecipient {
