@@ -37,7 +37,7 @@ svg { background: #17191b; }
 </text>
 <path d="M820 342V390" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-dasharray="8 8" stroke-opacity="0.78"/>
 <rect x="685" y="390" width="270" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
-<text x="840" y="428" text-anchor="middle" font-size="18"><tspan x="840" dy="0">Terminal execution</tspan>
+<text x="857" y="428" text-anchor="middle" font-size="18"><tspan x="857" dy="0">Terminal execution</tspan>
 </text>
 <text x="500" y="504" text-anchor="middle" font-size="18"><tspan x="500" dy="0">Doing the work and talking to the user are separate acts</tspan>
 </text>
