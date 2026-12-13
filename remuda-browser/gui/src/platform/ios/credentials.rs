@@ -8,7 +8,7 @@ use security_framework::{
 use std::io;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "dev.remuda.ipad-local.client-key";
+const SERVICE: &str = "dev.remuda.browser.client-key";
 const ITEM_NOT_FOUND: i32 = -25300;
 
 pub(crate) struct Keychain;
