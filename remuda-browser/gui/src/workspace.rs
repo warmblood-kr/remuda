@@ -498,8 +498,7 @@ impl LocalGui {
             }
         }
         if self.line_input.is_some() {
-            self.focus_terminal_input(window, cx);
-            self.platform.request_keyboard(window);
+            self.activate_terminal_composer(window, cx);
             cx.notify();
         } else {
             self.attach_input(window, cx, true);
@@ -536,9 +535,10 @@ impl LocalGui {
                     });
                     self.live_notice = None;
                     self.terminal.start_preview();
-                    self.focus_terminal_input(window, cx);
                     if compose {
-                        self.platform.request_keyboard(window);
+                        self.activate_terminal_composer(window, cx);
+                    } else {
+                        self.focus_terminal_input(window, cx);
                     }
                 }
                 Err(error) => {
@@ -549,6 +549,13 @@ impl LocalGui {
                 }
             }
             cx.notify();
+        }
+    }
+
+    fn activate_terminal_composer(&self, window: &mut Window, cx: &mut App) {
+        if self.platform.focus_composer_automatically {
+            self.focus_terminal_input(window, cx);
+            self.platform.request_keyboard(window);
         }
     }
 
@@ -3460,6 +3467,37 @@ printf '\001'"#,
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         assert!(cx.read(|app| view.read(app).expanded_peers.is_empty()));
     }
+    #[gpui::test]
+    fn dictation_profile_reveals_the_composer_without_focusing_the_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Focusable;
+
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut platform = WorkspacePlatform::touch(|window| Bounds {
+                origin: gpui::point(px(0.), px(0.)),
+                size: window.viewport_size(),
+            });
+            platform.focus_composer_automatically = false;
+            let mut gui = LocalGui::with_platform(platform);
+            gui.catalog_state.sessions.replace(vec![row("agent")]);
+            pause_preview_worker(&mut gui);
+            gui.select_session(None, gui.catalog_state.sessions[0].clone());
+            gui.open_session_composer(window, cx);
+            gui
+        });
+        let editor = cx.debug_bounds("terminal-composer-editor").unwrap();
+        cx.update(|window, cx| {
+            let editor = &view.read(cx).line_input.as_ref().unwrap().state;
+            assert!(!editor.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_click(editor.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            let editor = &view.read(cx).line_input.as_ref().unwrap().state;
+            assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        });
+    }
+
     #[gpui::test]
     fn workspace_touch_profile_controls_composer_and_divider(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|window, cx| {

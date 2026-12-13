@@ -58,7 +58,7 @@ pub(crate) struct LineInput {
     image_upload: Option<ImageUpload>,
 }
 
-pub(crate) const MOBILE_COMPOSER_BUTTON_HEIGHT: f32 = 24.;
+pub(crate) const MOBILE_COMPOSER_BUTTON_HEIGHT: f32 = 32.;
 
 impl LineInput {
     pub(crate) fn with_history(

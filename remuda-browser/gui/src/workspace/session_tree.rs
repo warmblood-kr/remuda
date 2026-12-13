@@ -2130,11 +2130,7 @@ impl Render for LocalGui {
                                                             .track_focus(&session_action_focus)
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
-                                                                    if this.line_input.is_some() {
-                                                                        this.focus_terminal_input(window, cx);
-                                                                    } else {
-                                                                        this.attach_input(window, cx, true);
-                                                                    }
+                                                                    this.open_session_composer(window, cx);
                                                                 },
                                                             )),
                                                     )

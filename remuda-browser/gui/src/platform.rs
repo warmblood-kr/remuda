@@ -58,6 +58,7 @@ pub(crate) struct WorkspacePlatform {
     pub(crate) inset_workspace: bool,
     pub(crate) mobile: bool,
     pub(crate) composer: ComposerControls,
+    pub(crate) focus_composer_automatically: bool,
     pub(crate) touch_dividers: bool,
     pub(crate) sidebar_toolbar: bool,
     pub(crate) font_family: Option<&'static str>,
@@ -66,7 +67,10 @@ pub(crate) struct WorkspacePlatform {
 impl WorkspacePlatform {
     pub(crate) fn current() -> Self {
         #[cfg(target_os = "ios")]
-        let platform = Self::touch(crate::platform::ios::viewport::usable_bounds);
+        let platform = Self {
+            focus_composer_automatically: false,
+            ..Self::touch(crate::platform::ios::viewport::usable_bounds)
+        };
         #[cfg(target_os = "android")]
         let platform = Self::touch(window_bounds);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -82,6 +86,7 @@ impl WorkspacePlatform {
             inset_workspace: false,
             mobile: false,
             composer: ComposerControls::Keyboard,
+            focus_composer_automatically: true,
             touch_dividers: false,
             sidebar_toolbar: true,
             font_family: cfg!(target_os = "macos").then_some("Menlo"),
@@ -96,6 +101,7 @@ impl WorkspacePlatform {
             inset_workspace: true,
             mobile: true,
             composer: ComposerControls::SendButton,
+            focus_composer_automatically: true,
             touch_dividers: true,
             sidebar_toolbar: false,
             font_family: None,
