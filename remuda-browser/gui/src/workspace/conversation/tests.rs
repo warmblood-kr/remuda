@@ -223,7 +223,7 @@ fn send_stays_available_during_a_background_history_refresh(cx: &mut TestAppCont
     ));
     finish_send.send(()).unwrap();
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     view.read_with(cx, |gui, app| {
         assert_eq!(
@@ -900,7 +900,7 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
     view.update_in(cx, |gui, window, cx| {
         let owner = gui.conversation_owner().unwrap();
         let state = gui.conversation_state_mut().unwrap();
-        state.notice = Some("Saved to inbox".into());
+        state.notice = Some(Notice::delivery(false));
         state.complete(
             ResultPage {
                 owner,
@@ -925,7 +925,10 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
     click(cx, "conversation-retry-read");
     wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_none());
     view.read_with(cx, |gui, app| {
-        assert_eq!(state(gui).notice.as_deref(), Some("Saved to inbox"));
+        assert_eq!(
+            state(gui).notice.as_ref().map(Notice::text),
+            Some("Saved to inbox")
+        );
         assert_eq!(
             state(gui).editor.read(app).value().as_ref(),
             "Keep this draft"
@@ -1509,7 +1512,7 @@ fn direct_mobile_composer_keeps_send_inline_and_scrolls_after_two_rows(cx: &mut 
     }
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert!(requests
         .lock()
@@ -1600,7 +1603,12 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
                 cx.notify();
             });
         }
+        view.update(cx, |gui, cx| {
+            gui.conversation_state_mut().unwrap().notice = Some(Notice::delivery(false));
+            cx.notify();
+        });
         let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
+        let notice = cx.debug_bounds("conversation-notice").unwrap();
         let incoming = cx.debug_bounds("conversation-message-topic").unwrap();
         let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
         let incoming_avatar = cx.debug_bounds("conversation-avatar-topic").unwrap();
@@ -1611,7 +1619,13 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
         assert_eq!(outgoing.top() - incoming.bottom(), px(16.));
         assert!(outgoing.bottom() <= timeline.bottom());
         assert!(timeline.bottom() - outgoing.bottom() <= px(16.));
-        assert!(timeline.bottom() <= draft.top());
+        assert!(timeline.bottom() <= notice.top());
+        assert!(notice.bottom() <= draft.top());
+        assert_eq!(notice.left(), incoming_avatar.left());
+        assert_eq!(
+            notice.right(),
+            cx.debug_bounds("conversation-send").unwrap().right()
+        );
         assert!(outgoing.left() > incoming.left());
         assert!(outgoing.right() <= timeline.right());
         for (avatar, block) in [(incoming_avatar, incoming), (outgoing_avatar, outgoing)] {
@@ -1628,12 +1642,33 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
     }
 
     view.update(cx, |gui, cx| {
-        let timeline = &mut gui.conversation_state_mut().unwrap().timeline;
+        let state = gui.conversation_state_mut().unwrap();
+        let saved_at = Instant::now();
+        state.notice = Some(Notice::SavedToInbox(saved_at));
+        let starts_fading = saved_at + INBOX_RECEIPT_HOLD;
+        assert!(!state.poll_notice(starts_fading));
+        let fading = starts_fading + INBOX_RECEIPT_FADE / 2;
+        assert!(state.poll_notice(fading));
+        assert_eq!(state.notice.as_ref().unwrap().opacity_at(fading), 0.5);
+        let expired = starts_fading + INBOX_RECEIPT_FADE;
+        assert!(state.poll_notice(expired));
+        assert!(state.notice.is_none());
+
+        state.notice = Some(Notice::delivery(true));
+        assert!(!state.poll_notice(expired));
+        assert_eq!(
+            state.notice.as_ref().map(Notice::text),
+            Some("Message queued for delivery")
+        );
+        state.notice = None;
+
+        let timeline = &mut state.timeline;
         let page = timeline.page.as_mut().unwrap();
         page.messages[0].text = "An incoming line of the transcript. ".repeat(170);
         timeline.scroll.scroll_to_bottom();
         cx.notify();
     });
+    assert!(cx.debug_bounds("conversation-notice").is_none());
     let timeline = cx.debug_bounds("conversation-thread-timeline").unwrap();
     let outgoing = cx.debug_bounds("conversation-message-outgoing").unwrap();
     assert!(outgoing.bottom() <= timeline.bottom());
@@ -2053,7 +2088,7 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
     assert!(cx.debug_bounds("conversation-pane").is_some());
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     let requests = requests.lock().unwrap();
     assert!(requests.iter().any(|command| matches!(command, InboxOp::List {
@@ -2622,7 +2657,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     set_draft(&view, cx, "direct reply");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert_eq!(
         writes.lock().unwrap().as_slice(),
@@ -2642,7 +2677,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     set_draft(&view, cx, "group reply");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert_eq!(
         writes.lock().unwrap()[1],
@@ -2682,7 +2717,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     click(cx, "group-reply-recipient-1");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert_eq!(
         writes.lock().unwrap()[2],
@@ -2714,7 +2749,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     });
     cx.simulate_keystrokes("enter");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert_eq!(
         writes.lock().unwrap()[3],
@@ -2761,7 +2796,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     });
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert!(
         matches!(&writes.lock().unwrap()[4], InboxOp::ReplyAll { message_id, text }
@@ -2804,7 +2839,8 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("mention-menu").is_none());
     cx.simulate_keystrokes("enter");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Upgrade Butler to reply to multiple recipients")
+        state(gui).notice.as_ref().map(Notice::text)
+            == Some("Upgrade Butler to reply to multiple recipients")
     });
     assert_eq!(
         view.read_with(cx, |gui, app| state(gui).editor.read(app).value()),
@@ -2814,7 +2850,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     wait_for_layout(&view, cx, "conversation-retry-send");
     click(cx, "conversation-retry-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
     assert_eq!(writes.lock().unwrap().len(), 5);
     let replies = scoped_replies.lock().unwrap();
@@ -2940,7 +2976,7 @@ fn compact_chat_starts_without_a_selection_and_retries_the_same_delivery(cx: &mu
     click(cx, "conversation-retry-send");
     wait_for(&view, cx, |gui| {
         state(gui).timeline.thread_id.as_deref() == Some("new-chat")
-            && state(gui).notice.as_deref() == Some("Message queued for delivery")
+            && state(gui).notice.as_ref().map(Notice::text) == Some("Message queued for delivery")
             && !gui.conversation.composing_chat
     });
     let writes = writes.lock().unwrap();
@@ -3339,7 +3375,7 @@ fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
     click(cx, "group-recipient-2-CC");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Preparing thread participants…")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Preparing thread participants…")
     });
     assert!(
         view.read_with(cx, |gui, app| state(gui).editor.read(app).value().as_ref()
@@ -3594,7 +3630,7 @@ fn session_history_includes_threads_stored_in_the_operator_default_mailbox(
     set_draft(&view, cx, "new conversation");
     click(cx, "conversation-send");
     wait_for(&view, cx, |gui| {
-        state(gui).notice.as_deref() == Some("Saved to inbox")
+        state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
     });
 }
 

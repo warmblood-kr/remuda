@@ -9,9 +9,18 @@ use gpui::{
     div, prelude::*, px, relative, rgb, Context, Div, Entity, FontWeight, SharedString, Stateful,
 };
 
-pub(super) const CONVERSATION_MAX_WIDTH: f32 = 912.;
+const CONVERSATION_MAX_WIDTH: f32 = 912.;
 const MESSAGE_MAX_WIDTH: f32 = 812.;
 const MESSAGE_ROW_GAP: f32 = 16.;
+
+pub(super) fn content_column() -> Div {
+    div()
+        .min_w_0()
+        .w_full()
+        .max_w(px(CONVERSATION_MAX_WIDTH))
+        .mx_auto()
+        .px_3()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct MessageLayout {
@@ -249,16 +258,12 @@ pub(super) fn thread_messages(
         .when_some(timeline.page.as_ref(), |list, page| {
             let messages = &page.messages;
             list.child(
-                div()
+                content_column()
                     .flex()
                     .flex_col()
                     .flex_none()
                     .justify_end()
                     .min_h(relative(1.))
-                    .max_w(px(CONVERSATION_MAX_WIDTH))
-                    .w_full()
-                    .mx_auto()
-                    .px_3()
                     .pt_2()
                     .pb_3()
                     .gap(px(MESSAGE_ROW_GAP))
@@ -508,14 +513,10 @@ pub(super) fn topic_list(
         .when_some(state.timeline.page.as_ref(), |list, page| {
             let topics = topics(page);
             list.child(
-                div()
+                content_column()
                     .flex()
                     .flex_col()
                     .gap(px(MESSAGE_ROW_GAP))
-                    .max_w(px(CONVERSATION_MAX_WIDTH))
-                    .w_full()
-                    .mx_auto()
-                    .px_3()
                     .pt_2()
                     .pb_3()
                     .when(
