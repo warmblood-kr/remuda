@@ -15,7 +15,7 @@ host or alias. The remote workspace can run without a local Remuda daemon.
 Use **Sessions** to select and interact with a running terminal. Use **Drive**
 to open project documents in tabs. A wide window opens the document beside the terminal. Use each pane header
 to maximize its pane or restore the split.
-See the [desktop and Document Browser guide](remuda-browser/gpui/README.md) for supported
+See the [desktop and Document Browser guide](remuda-browser/gui/README.md) for supported
 formats, connection requirements, and document delivery.
 
 ![Remuda desktop Sessions tab with a session tree and release-check terminal](docs/assets/desktop-sessions.png)
@@ -23,7 +23,7 @@ formats, connection requirements, and document delivery.
 ![Remuda desktop Drive tab with an example folder, terminal, and Markdown document side by side](docs/assets/desktop-drive.png)
 
 The images show a macOS development build and use example data. See the
-[capture details](remuda-browser/gpui/README.md#desktop-capture-and-verification).
+[capture details](remuda-browser/gui/README.md#desktop-capture-and-verification).
 
 ## Terminal and CLI
 
@@ -101,7 +101,7 @@ remuda browser open-document remuda:///project/design.md
 ```
 
 The command prints a JSON receipt. Check its status and share the URI if the
-reader needs to open it manually. The [Document Browser guide](remuda-browser/gpui/README.md#open-a-document-from-a-session)
+reader needs to open it manually. The [Document Browser guide](remuda-browser/gui/README.md#open-a-document-from-a-session)
 covers request IDs, multiple windows, permissions, and the legacy credential
 route.
 
@@ -511,10 +511,10 @@ and fail only at runtime. Closing that second axis needs a lint, not a target.
 | Source | Role |
 |---|---|
 | [`remuda-core/`](remuda-core/) | Shared domain types, request contracts, and policy |
-| [`remuda-client/`](remuda-client/) | Workspace frame validation, input, inbox, document subscriptions, and local and SSH client transport |
+| [`remuda-client-core/`](remuda-client-core/) | Workspace frame validation, input, inbox, document subscriptions, and local and SSH client transport |
 | [`remuda-node/`](remuda-node/) | CLI, node daemon, session host, and existing native cluster and pairing adapters |
-| [`remuda-browser/gpui/`](remuda-browser/gpui/) | Native Browser for macOS, Windows, and iOS |
-| [`remuda-browser/android/`](remuda-browser/android/) | Android Browser app and JNI bridge |
+| [`remuda-browser/gui/`](remuda-browser/gui/) | Shared native Browser UI for macOS, Windows, iOS, and Android |
+| [`remuda-browser/gui/ios/`](remuda-browser/gui/ios/) and [`remuda-browser/gui/android/`](remuda-browser/gui/android/) | Mobile platform integration and packaging |
 | [`remuda-browser/tui/`](remuda-browser/tui/) | Separately buildable terminal workspace executable |
 
 The root Cargo workspace contains Core, Client, and Node. The Browser builds

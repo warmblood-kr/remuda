@@ -1,4 +1,4 @@
-use remuda_client::ssh::valid_ssh_destination as valid_destination;
+use remuda_client_core::ssh::valid_ssh_destination as valid_destination;
 use std::io::{self, IsTerminal};
 #[cfg(any(target_os = "macos", windows))]
 use std::process::Command;

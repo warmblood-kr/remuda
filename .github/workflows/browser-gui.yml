@@ -4,9 +4,10 @@ on:
   pull_request:
     paths:
       - '.github/workflows/browser-gui.yml'
-      - 'remuda-browser/gpui/**'
+      - 'remuda-browser/gui/**'
+      - '!remuda-browser/gui/android/**'
       - 'remuda-core/**'
-      - 'remuda-client/**'
+      - 'remuda-client-core/**'
       - 'remuda-node/**'
       - 'vendor/**'
       - 'Cargo.*'
@@ -52,16 +53,16 @@ jobs:
           key: browser-ci-${{ matrix.platform }}
           workspaces: |
             . -> target
-            remuda-browser/gpui -> target
+            remuda-browser/gui -> target
           env-vars: GPUI_FXC_PATH
           cache-bin: false
           save-if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Build Browser
-        run: cargo build --locked --manifest-path remuda-browser/gpui/Cargo.toml
+        run: cargo build --locked --manifest-path remuda-browser/gui/Cargo.toml
       - name: Verify Windows worker, workspace refresh, Kit composer and scrollbar
         if: runner.os == 'Windows'
         run: >-
-          cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
+          cargo test --locked --manifest-path remuda-browser/gui/Cargo.toml --lib
           -- --test-threads=1 --nocapture
           workspace::worker::windows_tests line_input::tests
           workspace_refresh_survives_a_reentrant_window_update
@@ -90,12 +91,12 @@ jobs:
           $daemon = Start-Process -FilePath ./target/debug/${{ matrix.cli }} -ArgumentList daemon -PassThru
           try {
             for ($attempt = 0; $attempt -lt 30; $attempt++) {
-              $sessions = & ./remuda-browser/gpui/target/debug/${{ matrix.executable }} --internal-list-worker
+              $sessions = & ./remuda-browser/gui/target/debug/${{ matrix.executable }} --internal-list-worker
               if ($LASTEXITCODE -eq 0) { break }
               Start-Sleep -Milliseconds 200
             }
             if ($LASTEXITCODE -ne 0 -or $sessions -ne '[]') { throw 'GUI could not read the local node session list' }
-            $nodes = & ./remuda-browser/gpui/target/debug/${{ matrix.executable }} --internal-nodes-worker
+            $nodes = & ./remuda-browser/gui/target/debug/${{ matrix.executable }} --internal-nodes-worker
             if ($LASTEXITCODE -ne 0 -or $nodes -ne '[]') { throw 'An unconfigured cluster should have no peer rows' }
           } finally {
             Stop-Process -Id $daemon.Id -ErrorAction SilentlyContinue
@@ -105,7 +106,7 @@ jobs:
       - name: Verify macOS Drive and session tree
         if: runner.os == 'macOS'
         run: >-
-          cargo test --locked --manifest-path remuda-browser/gpui/Cargo.toml --lib
+          cargo test --locked --manifest-path remuda-browser/gui/Cargo.toml --lib
           -- drive_and_bus_open_the_same_reader_across_layouts
           attention_center_opens_the_exact_session_once
           notification_reveals_the_exact_reply_outside_the_first_history_page
@@ -117,23 +118,23 @@ jobs:
       - if: runner.os == 'macOS'
         shell: bash
         run: |
-          ./remuda-browser/gpui/target/debug/${{ matrix.executable }} --internal-build-id
-          ./remuda-browser/gpui/target/debug/${{ matrix.executable }} --internal-font-check
+          ./remuda-browser/gui/target/debug/${{ matrix.executable }} --internal-build-id
+          ./remuda-browser/gui/target/debug/${{ matrix.executable }} --internal-font-check
           ./target/debug/${{ matrix.cli }} browser --help
           ./target/debug/${{ matrix.cli }} tray --help
           mkdir browser-artifact
-          cp ./remuda-browser/gpui/target/debug/${{ matrix.executable }} ./target/debug/${{ matrix.cli }} browser-artifact/
+          cp ./remuda-browser/gui/target/debug/${{ matrix.executable }} ./target/debug/${{ matrix.cli }} browser-artifact/
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          & ./remuda-browser/gpui/target/debug/${{ matrix.executable }} --internal-build-id
+          & ./remuda-browser/gui/target/debug/${{ matrix.executable }} --internal-build-id
           if ($LASTEXITCODE -ne 0) { throw "GUI build-ID probe exited with $LASTEXITCODE" }
           & ./target/debug/${{ matrix.cli }} browser --help
           if ($LASTEXITCODE -ne 0) { throw "CLI help exited with $LASTEXITCODE" }
           & ./target/debug/${{ matrix.cli }} tray --help
           if ($LASTEXITCODE -ne 0) { throw "Tray help exited with $LASTEXITCODE" }
           New-Item -ItemType Directory browser-artifact
-          Copy-Item ./remuda-browser/gpui/target/debug/${{ matrix.executable }}, ./target/debug/${{ matrix.cli }} browser-artifact/
+          Copy-Item ./remuda-browser/gui/target/debug/${{ matrix.executable }}, ./target/debug/${{ matrix.cli }} browser-artifact/
       - uses: actions/upload-artifact@v4
         with:
           name: remuda-browser-${{ matrix.platform }}

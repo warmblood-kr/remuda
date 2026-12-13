@@ -2,4 +2,4 @@
 
 pub mod remote;
 
-pub use remuda_client::catalog::*;
+pub use remuda_client_core::catalog::*;

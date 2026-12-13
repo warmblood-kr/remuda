@@ -7083,7 +7083,7 @@ fn with_extension_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCod
 }
 
 fn with_existing_daemon(server: &str, path: &Path, f: impl Fn(&Path) -> ExitCode) -> ExitCode {
-    match remuda_client::ipc::require_existing(server, path) {
+    match remuda_client_core::ipc::require_existing(server, path) {
         Ok(()) => f(path),
         Err(error) => fail(error),
     }

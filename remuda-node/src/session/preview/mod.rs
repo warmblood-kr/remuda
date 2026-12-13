@@ -3,8 +3,8 @@
 use remuda_core::protocol::Response;
 use std::{io, sync::Arc};
 
-pub(crate) use remuda_client::preview::expand_preview_rows;
-pub use remuda_client::preview::{
+pub(crate) use remuda_client_core::preview::expand_preview_rows;
+pub use remuda_client_core::preview::{
     CaptureError, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
 };
 
@@ -17,7 +17,7 @@ pub fn decode_capture(
 ) -> Result<PreviewFrame, CaptureError> {
     let response = response
         .map_err(|error| CaptureError::from_transport(capture_failure(&error), &error, output))?;
-    remuda_client::preview::decode_capture(response, expected, identity, output, remote)
+    remuda_client_core::preview::decode_capture(response, expected, identity, output, remote)
 }
 
 pub fn capture_failure(error: &io::Error) -> CaptureFailure {

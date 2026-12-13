@@ -84,13 +84,13 @@ def publishes(workflow, path):
 release_workflows = ("release.yml", "browser-release.yml", "tui-release.yml")
 if all(name in workflows for name in release_workflows):
     for path, expected in {
-        "remuda-browser/gpui/src/document/web.rs": (False, True, False),
-        "remuda-browser/gpui/Cargo.lock": (False, True, False),
-        "remuda-browser/gpui/ios/dictation.m": (False, False, False),
-        "remuda-browser/android/src/lib.rs": (False, False, False),
+        "remuda-browser/gui/src/document/web.rs": (False, True, False),
+        "remuda-browser/gui/Cargo.lock": (False, True, False),
+        "remuda-browser/gui/ios/dictation.m": (False, False, False),
+        "remuda-browser/gui/android/src/lib.rs": (False, False, False),
         "remuda-node/src/session/host.rs": (True, False, True),
         "remuda-core/src/protocol.rs": (True, True, True),
-        "remuda-client/src/preview.rs": (True, True, True),
+        "remuda-client-core/src/preview.rs": (True, True, True),
         "docs/latest.json": (False, False, False),
         "docs/browser-latest.json": (False, False, False),
         "docs/tui-latest.json": (False, False, False),
@@ -106,12 +106,12 @@ if "ci.yml" in workflows:
     node_ci = push_triggers(workflows["ci.yml"])
     paths_ignored_by_node_ci = node_ci.get("paths-ignore", [])
     for path, should_skip in {
-        "remuda-browser/gpui/src/document/web.rs": True,
-        "remuda-browser/android/src/lib.rs": True,
+        "remuda-browser/gui/src/document/web.rs": True,
+        "remuda-browser/gui/android/src/lib.rs": True,
         "remuda-browser/tui/src/main.rs": True,
         "docs/browser-latest.json": True,
         "docs/tui-latest.json": True,
-        "remuda-client/src/preview.rs": False,
+        "remuda-client-core/src/preview.rs": False,
         "remuda-node/src/session/host.rs": False,
     }.items():
         suppressed = not node_ci or any(

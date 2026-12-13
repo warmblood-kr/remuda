@@ -1,6 +1,6 @@
 //! Shared IPC and the node's captured-handle wake for attached terminals.
 
-pub use remuda_client::ipc::*;
+pub use remuda_client_core::ipc::*;
 
 #[derive(Clone, Copy)]
 pub(crate) enum WakeHandle {

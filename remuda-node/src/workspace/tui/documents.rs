@@ -6,7 +6,7 @@ use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, 
 use crate::drive::chunk::DriveReadError;
 use crate::drive::listing::DriveListing;
 use crossterm::event::KeyCode;
-use remuda_client::document::wire::read_workspace;
+use remuda_client_core::document::wire::read_workspace;
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};

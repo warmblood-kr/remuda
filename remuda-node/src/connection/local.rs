@@ -7,7 +7,7 @@ use crate::connection::ipc::{self, Stream, TryClone};
 use crate::connection::reply_limit::max_reply_wire_bytes;
 #[cfg(unix)]
 use interprocess::local_socket::traits::Stream as _;
-use remuda_client::local::{reply_too_large, send};
+use remuda_client_core::local::{reply_too_large, send};
 use remuda_core::protocol::{Request, Response};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -412,7 +412,7 @@ fn report_test_attach_dropped_count(queue: &AttachInputQueue) {
 #[cfg(not(debug_assertions))]
 fn report_test_attach_dropped_count(_queue: &AttachInputQueue) {}
 
-pub use remuda_client::local::EMPTY_REPLY_ERROR;
+pub use remuda_client_core::local::EMPTY_REPLY_ERROR;
 
 const RESET_INPUT_MODES: &[u8] =
     b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?2004l";
@@ -1023,7 +1023,7 @@ pub fn request_with_timeout(
     request: &Request,
     timeout: Duration,
 ) -> std::io::Result<Response> {
-    remuda_client::local::request_with_timeout(
+    remuda_client_core::local::request_with_timeout(
         crate::distribution::BUILD_VERSION,
         path,
         request,
@@ -1033,11 +1033,11 @@ pub fn request_with_timeout(
 
 #[cfg(any(windows, test))]
 fn read_response(stream: &Stream) -> std::io::Result<Response> {
-    remuda_client::local::read_response(stream, crate::distribution::BUILD_VERSION)
+    remuda_client_core::local::read_response(stream, crate::distribution::BUILD_VERSION)
 }
 
 fn interpret(line: &str) -> Response {
-    remuda_client::local::interpret(line, crate::distribution::BUILD_VERSION)
+    remuda_client_core::local::interpret(line, crate::distribution::BUILD_VERSION)
 }
 
 /// Read one bounded protocol line without buffering bytes beyond its newline.

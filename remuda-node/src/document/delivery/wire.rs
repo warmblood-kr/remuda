@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-pub use remuda_client::document::wire::{decode_reply, finish, poll, poll_excluding, Reply};
+pub use remuda_client_core::document::wire::{decode_reply, finish, poll, poll_excluding, Reply};
 
 const OPERATOR_SUBSCRIBER_PREFIX: &str = "operator-";
 

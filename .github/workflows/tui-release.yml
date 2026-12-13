@@ -14,7 +14,7 @@ on:
       - '.cargo/**'
       - 'Cargo.toml'
       - 'remuda-core/**'
-      - 'remuda-client/**'
+      - 'remuda-client-core/**'
       # The standalone TUI still links the Node library during the migration.
       - 'remuda-node/**'
       - 'vendor/**'

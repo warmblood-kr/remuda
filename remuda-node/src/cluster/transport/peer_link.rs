@@ -17,7 +17,7 @@ pub const VFS_RATE_LIMITED: &str = "vfs rate limit exceeded";
 pub(crate) const OLD_BUILD_REFUSALS: [&str; 2] =
     ["invalid remote request", "invalid cluster request"];
 
-pub use remuda_client::peer::PeerLink;
+pub use remuda_client_core::peer::PeerLink;
 
 pub(crate) struct NoiseLink {
     local_static_private: Zeroizing<Vec<u8>>,
