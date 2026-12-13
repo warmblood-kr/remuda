@@ -46,6 +46,11 @@ There were already places where AI could write and execute code. The terminal, t
 
 An AI could do the things a developer did in the terminal. Giving it a fixed set of features felt very different from letting it into the working environment itself.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/01-1.svg' | relative_url }}"><img src="{{ '/assets/journey/01-1.svg' | relative_url }}" width="904" height="248" alt="From writing code to running it and seeing the result" loading="lazy"></a>
+  <figcaption>From writing code to running it and seeing the result</figcaption>
+</figure>
+
 I began using Claude Code around April 2025, before its general release.
 
 ### Get your money’s worth
@@ -127,6 +132,11 @@ Then one day I started building it.
 
 I put the session list in its own panel. When I selected a session, Emacs took me there.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/02-1.svg' | relative_url }}"><img src="{{ '/assets/journey/02-1.svg' | relative_url }}" width="792" height="388" alt="The Emacs session list beside a Claude Code terminal" loading="lazy"></a>
+  <figcaption>The Emacs session list beside a Claude Code terminal</figcaption>
+</figure>
+
 That was it.
 
 The first version was code in my own Emacs configuration. I could change what I was using and try the change right away. I could even ask Claude Code to change the Emacs I was using to talk to it.
@@ -183,6 +193,11 @@ I’d tell Butler about the work. Butler would talk to another session, and the 
 
 Butler and the workers were all Claude Code. I’d given one of the existing sessions tools to list other sessions, read their output, and send them input. I also gave it a way to collect reports from the workers.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/03-1.svg' | relative_url }}"><img src="{{ '/assets/journey/03-1.svg' | relative_url }}" width="700" height="338" alt="The human, Butler, and workers in Emacs" loading="lazy"></a>
+  <figcaption>The human, Butler, and workers in Emacs</figcaption>
+</figure>
+
 Once I’d made it, I barely used it at first. At my desk it was easier to select a session and speak to it directly. It was different when I was out. I could connect Claude Code’s remote control to just Butler and ask about all the other sessions.
 
 One day Butler was reading the workers’ reports when it noticed that a change one of them had put into production might conflict with another worker’s task. It told them to stop and check. I hadn’t given it that specific instruction. The tools to read reports and speak to other sessions were already there, and Butler had put them together in a way I hadn’t expected.
@@ -213,6 +228,11 @@ At first, I had all ten or fifteen sessions report to Butler. When I tried to ta
 I’d want to bring up some new work, but it was already occupied with reports and instructions for everything in progress. I’d made Butler for myself, and I could hardly get a word in.
 
 So I made a role called Steward. Butler spoke to Steward, and Steward managed the other sessions. That separated what I wanted from Butler from the work of managing all the running tasks. It helped.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/03-2.svg' | relative_url }}"><img src="{{ '/assets/journey/03-2.svg' | relative_url }}" width="760" height="326" alt="Before and after adding a Steward" loading="lazy"></a>
+  <figcaption>Before and after adding a Steward</figcaption>
+</figure>
 
 ### Agents can have management bottlenecks too
 
@@ -248,6 +268,11 @@ As I ran cc-butler around the clock, I gradually built some supporting tools. Co
 I put the context size on Claude Code’s status line. Some Emacs Lisp checked it periodically and notified Steward when it passed a threshold. But did that mean it was time to compact? The agent might be in the middle of something. I had Steward decide when the time was right, then let code carry out the fixed steps.
 
 I divided up the work between what needed judgment and what could run in a known sequence. I still had the weekly usage problem, but I had less to do by hand.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/04-1.svg' | relative_url }}"><img src="{{ '/assets/journey/04-1.svg' | relative_url }}" width="1052" height="520" alt="Working hours before and after agents began running around the clock" loading="lazy"></a>
+  <figcaption>Working hours before and after agents began running around the clock</figcaption>
+</figure>
 
 ### What I found when I got to work
 

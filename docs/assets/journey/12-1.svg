@@ -1,0 +1,112 @@
+<!-- Adapted from the wiki attachment remuda-reference-figure-10-clean-polished.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="500" viewBox="0 0 980 500" role="img" aria-labelledby="title"><style>
+:root{--c607d96:#9eb4ce;--c243b50:#e7edf6;--cedf3f8:#2b3848;--c879fb4:#849db8;--c527fa5:#a3c8ed;--ceaf3fa:#293f54;--cedf5f0:#2d4039;--c71998b:#a2d3bd;--c9aafbf:#99b4cb;--ca7b7c5:#b3c6d8;--ceef5fb:#293e53;--ca76f27:#efcb8c;--cf5f8fa:#303840;--ce7f1fa:#30495e;--cdfeaf3:#34465b;--cfbfcfd:#292b30;--ce9f2fa:#31465c;--cedf5ef:#334b3e;--cfbf2df:#514631;--cb18b49:#e7c68c;--cdce6ed:#3c4c60;}
+svg { background: #17191b; }
+</style>
+<title id="title">Managing sessions on three nodes through one interface</title>
+<rect width="980" height="500" fill="none"/>
+<g font-family="system-ui, sans-serif" font-size="18" fill="var(--c243b50)">
+<path d="M490 88V112H170V144M490 112V144M490 112H810V144" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="354" y="24" width="272" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(372 44)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2" y="3" width="20" height="14" rx="2"/>
+<path d="M12 17v5M6 22h12"/>
+</g>
+<text x="507" y="62" text-anchor="middle" font-size="18">One interface</text>
+<rect x="24" y="144" width="292" height="236" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(114 163)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2" y="3" width="20" height="14" rx="2"/>
+<path d="M12 17v5M6 22h12"/>
+</g>
+<text x="186" y="182" text-anchor="middle" font-size="18" font-weight="700">Node 1</text>
+<rect x="44" y="208" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(62 228)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="118" y="246" text-anchor="middle" font-size="18">Agent</text>
+<rect x="182" y="208" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(200 228)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="256" y="246" text-anchor="middle" font-size="18">Agent</text>
+<rect x="44" y="288" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(62 308)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="118" y="326" text-anchor="middle" font-size="18">Agent</text>
+<rect x="182" y="288" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(200 308)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="256" y="326" text-anchor="middle" font-size="18">Agent</text>
+<rect x="344" y="144" width="292" height="236" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(434 163)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2" y="3" width="20" height="14" rx="2"/>
+<path d="M12 17v5M6 22h12"/>
+</g>
+<text x="506" y="182" text-anchor="middle" font-size="18" font-weight="700">Node 2</text>
+<rect x="364" y="208" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(382 228)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="438" y="246" text-anchor="middle" font-size="18">Agent</text>
+<rect x="502" y="208" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(520 228)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="576" y="246" text-anchor="middle" font-size="18">Agent</text>
+<rect x="364" y="288" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(382 308)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="438" y="326" text-anchor="middle" font-size="18">Agent</text>
+<rect x="502" y="288" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(520 308)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="576" y="326" text-anchor="middle" font-size="18">Agent</text>
+<rect x="664" y="144" width="292" height="236" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(754 163)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2" y="3" width="20" height="14" rx="2"/>
+<path d="M12 17v5M6 22h12"/>
+</g>
+<text x="826" y="182" text-anchor="middle" font-size="18" font-weight="700">Node 3</text>
+<rect x="684" y="208" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(702 228)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="758" y="246" text-anchor="middle" font-size="18">Agent</text>
+<rect x="822" y="208" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(840 228)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="896" y="246" text-anchor="middle" font-size="18">Agent</text>
+<rect x="684" y="288" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(702 308)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="758" y="326" text-anchor="middle" font-size="18">Agent</text>
+<rect x="822" y="288" width="114" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(840 308)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="896" y="326" text-anchor="middle" font-size="18">Agent</text>
+<rect x="24" y="412" width="932" height="64" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(42 432)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M2 6h8l3 3h9v13H2zM2 6V3h8l3 3h9v3"/>
+</g>
+<text x="507" y="450" text-anchor="middle" font-size="18">Cluster-wide Session Directory · Inbox</text>
+</g>
+</svg>

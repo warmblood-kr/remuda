@@ -54,6 +54,11 @@ The screen still took work. I had to decide how to list threads, how to reply wh
 
 I could use the existing virtual drive and document browser to show documents and images during a conversation. I’d made them to see what an agent had produced on another computer. Now they helped with chat too.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/19-1.svg' | relative_url }}"><img src="{{ '/assets/journey/19-1.svg' | relative_url }}" width="650" height="328" alt="One Inbox, several conversation views" loading="lazy"></a>
+  <figcaption>One Inbox, several conversation views</figcaption>
+</figure>
+
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-dec07-centers.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-dec07-centers.png" alt="December 7, 2026. The Inbox and the virtual drive meet in conversation mode." loading="lazy"></a>
   <figcaption>December 7, 2026. The Inbox and the virtual drive meet in conversation mode.</figcaption>
@@ -96,6 +101,11 @@ Remuda’s organization is a tree. The conversations that happen as people work 
 A session can take part in several conversations. Sessions from different teams can gather in one room. A user, a lead, and a member can talk together. The tree can still express who directs or delegates work, while conversations overlap wherever they need to.
 
 In a tree, if two groups overlap, one is contained in the other. In collaboration two groups can share some people without either group containing the other. With the tree already in place, I could try building some other relationships on top of it.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/19-2.svg' | relative_url }}"><img src="{{ '/assets/journey/19-2.svg' | relative_url }}" width="740" height="440" alt="The chain of command and overlapping collaboration groups" loading="lazy"></a>
+  <figcaption>The chain of command and overlapping collaboration groups</figcaption>
+</figure>
 
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-19.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-19.png" alt="In the original diagram, solid lines show who directs the work. Dashed lines show who can come together to discuss a particular task." loading="lazy"></a>
@@ -176,6 +186,11 @@ I built an Inbox, then replies, then a cluster. Each came from a need of its own
 
 A structure could take on a new role and become more closely connected to the other structures in the process.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/20-1.svg' | relative_url }}"><img src="{{ '/assets/journey/20-1.svg' | relative_url }}" width="660" height="620" alt="How the session tree, Inbox, and Drive reinforce one another" loading="lazy"></a>
+  <figcaption>How the session tree, Inbox, and Drive reinforce one another</figcaption>
+</figure>
+
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-20.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-diagram-20.png" alt="The original diagram traces how the Inbox, replies, and the cluster support conversation, and how Drive supports sharing documents and skills. Conversation and document viewing come together when we talk about a result." loading="lazy"></a>
   <figcaption>The original diagram traces how the Inbox, replies, and the cluster support conversation, and how Drive supports sharing documents and skills. Conversation and document viewing come together when we talk about a result.</figcaption>
@@ -213,6 +228,11 @@ It was the same with making skills for working with agents. Sometimes I wrote do
 Driver Relay was one of those terms. I separated the Navigator, who kept track of the overall goal and the current state, from the Driver, who would do one short stretch and bring back what it found. I could check the result of each leg and give the next Driver the context it needed, instead of asking the same agent to do everything for as long as it took.
 
 In Living Process Plan, I used the same approach to look for centers the current situation hadn’t quite revealed. After one change, another agent would look at the new situation again. The steps came from what each agent found there, with room for the eventual shape to change. I also used the term *structure-preserving transformation* for making a change while looking after the purpose and relationships of what was already there.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/20-2.svg' | relative_url }}"><img src="{{ '/assets/journey/20-2.svg' | relative_url }}" width="896" height="622" alt="Driver Relay and Living Process Plan" loading="lazy"></a>
+  <figcaption>Driver Relay and Living Process Plan</figcaption>
+</figure>
 
 <figure class="product-figure journey-figure">
   <a href="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-nov26-driver.png"><img src="https://wiki.wooridle.net/TheUnfoldingOfRemuda?action=AttachFile&amp;do=get&amp;target=remuda-v1-nov26-driver.png" alt="November 26, 2026. The Driver Relay skill open in the Document Browser." loading="lazy"></a>

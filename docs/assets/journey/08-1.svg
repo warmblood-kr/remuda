@@ -1,0 +1,115 @@
+<!-- Adapted from the wiki attachment remuda-reference-figure-07-clean-polished.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="454" viewBox="0 0 760 454" role="img" aria-labelledby="title"><style>
+:root{--c607d96:#9eb4ce;--c243b50:#e7edf6;--cedf3f8:#2b3848;--c879fb4:#849db8;--c527fa5:#a3c8ed;--ceaf3fa:#293f54;--cedf5f0:#2d4039;--c71998b:#a2d3bd;--c9aafbf:#99b4cb;--ca7b7c5:#b3c6d8;--ceef5fb:#293e53;--ca76f27:#efcb8c;--cf5f8fa:#303840;--ce7f1fa:#30495e;--cdfeaf3:#34465b;--cfbfcfd:#292b30;--ce9f2fa:#31465c;--cedf5ef:#334b3e;--cfbf2df:#514631;--cb18b49:#e7c68c;--cdce6ed:#3c4c60;}
+svg { background: #17191b; }
+</style>
+<title id="title">Choosing organizational hierarchy and model capability independently</title>
+<rect width="760" height="454" fill="none"/>
+<g font-family="system-ui, sans-serif" font-size="18" fill="var(--c243b50)">
+<path d="M380 84 L188 120" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<path d="M380 84 L572 120" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="312" y="24" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(330 42)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="397" y="60" text-anchor="middle" font-size="18">Butler</text>
+<path d="M188 180 L92 216" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<path d="M188 180 L284 216" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="120" y="120" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(138 138)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="205" y="156" text-anchor="middle" font-size="18">PO A</text>
+<path d="M572 180 L476 216" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<path d="M572 180 L668 216" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="504" y="120" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(522 138)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="589" y="156" text-anchor="middle" font-size="18">PO B</text>
+<rect x="24" y="216" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(42 234)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="109" y="252" text-anchor="middle" font-size="18">Lead</text>
+<rect x="216" y="216" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(234 234)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="301" y="252" text-anchor="middle" font-size="18">Lead</text>
+<rect x="408" y="216" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(426 234)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="493" y="252" text-anchor="middle" font-size="18">Lead</text>
+<rect x="600" y="216" width="136" height="60" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(618 234)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="685" y="252" text-anchor="middle" font-size="18">Lead</text>
+<path d="M92 276L52 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="24" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(40 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="52" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M92 276L132 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="104" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(120 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="132" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M284 276L244 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="216" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(232 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="244" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M284 276L324 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="296" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(312 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="324" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M476 276L436 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="408" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(424 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="436" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M476 276L516 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="488" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(504 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="516" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M668 276L628 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="600" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(616 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="628" y="373" text-anchor="middle" font-size="18">M</text>
+<path d="M668 276L708 312" fill="none" stroke="var(--c607d96)" stroke-width="2" stroke-opacity="0.78"/>
+<rect x="680" y="312" width="56" height="78" rx="12" fill="var(--cedf3f8)" stroke="var(--c607d96)" stroke-width="2"/>
+<g transform="translate(696 324)" fill="none" stroke="var(--c607d96)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6" width="18" height="16" rx="4"/>
+<path d="M12 2v4M7 12h2m6 0h2M8 17h8"/>
+</g>
+<text x="708" y="373" text-anchor="middle" font-size="18">M</text>
+<text x="380" y="430" text-anchor="middle" font-size="18">You can choose the hierarchy and model capability independently.</text>
+</g>
+</svg>

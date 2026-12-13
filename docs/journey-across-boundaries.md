@@ -54,6 +54,11 @@ Check periodically to see if the account has new Matrix messages. If it does, tu
 
 The Inbox was already there. I could connect the external and internal messaging systems and use the communication structure I had. The Matrix bridge is in the September 17 Git history.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/10-1.svg' | relative_url }}"><img src="{{ '/assets/journey/10-1.svg' | relative_url }}" width="700" height="444" alt="Connecting a Matrix room to Butler Inboxes" loading="lazy"></a>
+  <figcaption>Connecting a Matrix room to Butler Inboxes</figcaption>
+</figure>
+
 ### A room full of Butlers
 
 For a while I found this very useful.
@@ -130,6 +135,11 @@ Each agent accepts input, describes its state, and exposes its capabilities a li
 
 If I changed agents, I wanted to keep the working environment I’d made. That experience also influenced how I thought about keeping skills and guides later.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/11-1.svg' | relative_url }}"><img src="{{ '/assets/journey/11-1.svg' | relative_url }}" width="1052" height="558" alt="Changing agents while keeping the working environment" loading="lazy"></a>
+  <figcaption>Changing agents while keeping the working environment</figcaption>
+</figure>
+
 People on the office side had a harder time moving the artifacts, scheduled tasks, and Cowork sessions they’d set up in the service. Changing a model and starting your work all over again are two different things. I wanted to keep using good models and keep my work somewhere I could take it with me.
 
 I couldn’t have chosen the circumstances. They pushed Remuda toward being able to work with different kinds of agents.
@@ -179,6 +189,11 @@ To do that, the copies of Remuda on those machines had to talk to each other. I 
 
 I began connecting Remuda instances into a cluster. Node identities and registration, and reading a remote session tree, show up in the Git history on September 29.
 
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/12-1.svg' | relative_url }}"><img src="{{ '/assets/journey/12-1.svg' | relative_url }}" width="980" height="500" alt="Managing sessions on three nodes through one interface" loading="lazy"></a>
+  <figcaption>Managing sessions on three nodes through one interface</figcaption>
+</figure>
+
 I wanted to use the nodes as one logical pool. I borrowed the way kubeadm bootstraps a cluster when I designed how a node would join. Sessions and their relationships had already existed on one node. I wanted to be able to work with those on another node in the same way.
 
 ### Working without thinking about which computer
@@ -226,6 +241,11 @@ Once there was a cluster, I could see that the boundary around the computing res
 Do the members of a team have to be on the same computer? Do the agents a PO manages have to run on the same node as the PO?
 
 They might not have to.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/13-1.svg' | relative_url }}"><img src="{{ '/assets/journey/13-1.svg' | relative_url }}" width="816" height="580" alt="Two ways to place intelligence across a cluster" loading="lazy"></a>
+  <figcaption>Two ways to place intelligence across a cluster</figcaption>
+</figure>
 
 A computer is where an agent runs. An organization describes the relationships the agents work in.
 
@@ -304,6 +324,11 @@ Using it was simple. I listed the files with `remuda vfs ls` and put a Markdown 
 </figure>
 
 Discovery and tool execution still worked differently in different agents. Many of my skills were text about how to work. Being able to read that text in several places handled much of what I needed. Making a new skill and distributing it to several agents became almost the same act.
+
+<figure class="product-figure journey-figure journey-diagram">
+  <a href="{{ '/assets/journey/14-1.svg' | relative_url }}"><img src="{{ '/assets/journey/14-1.svg' | relative_url }}" width="680" height="412" alt="How Drive grew from sharing artifacts to sharing skills" loading="lazy"></a>
+  <figcaption>How Drive grew from sharing artifacts to sharing skills</figcaption>
+</figure>
 
 ### Ward Cunningham’s wiki
 
