@@ -1,6 +1,6 @@
 //! Inline recipient selection for an authenticated group reply.
 
-use super::{action_button, theme, InboxSource, LocalGui, Message, ReplyTo, Request, Selection};
+use super::{theme, InboxSource, LocalGui, Message, ReplyTo, Request, Selection};
 use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, Focusable, KeyDownEvent,
     ScrollHandle, Window,
@@ -151,7 +151,12 @@ impl LocalGui {
         {
             return None;
         }
-        let parent = self.verified_group_root()?;
+        let parent = state
+            .mentions
+            .replies(editor)
+            .next()
+            .map(|reply| &reply.parent)
+            .or(state.timeline.group_reply_parent.as_ref())?;
         let query = query(editor.value().as_ref(), selection.start);
         if query.is_some() && *state.mentions.dismissed.borrow() == query {
             return None;
@@ -235,7 +240,7 @@ impl LocalGui {
                         .into_iter()
                         .enumerate()
                         .map(|(index, candidate)| {
-                            action_button(
+                            super::group::recipient_button(
                                 format!("mention-recipient-{index}"),
                                 candidate.label,
                                 index == active,

@@ -136,9 +136,51 @@ struct ReadFailure {
     retry: ConversationRequest,
 }
 
+impl ReadFailure {
+    fn is_history(&self) -> bool {
+        matches!(self.retry, ConversationRequest::History(_))
+    }
+}
+
 const PREPARATION_RETRY_INTERVAL: Duration = Duration::from_millis(600);
 const PREPARATION_RETRY_WINDOW: Duration = Duration::from_secs(10);
 const PREPARATION_EXPIRED: &str = "Thread preparation is taking longer than expected. Draft kept.";
+const INBOX_RECEIPT_HOLD: Duration = Duration::from_secs(3);
+const INBOX_RECEIPT_FADE: Duration = Duration::from_millis(600);
+
+enum Notice {
+    Status(String),
+    SavedToInbox(Instant),
+}
+
+impl Notice {
+    fn delivery(queued: bool) -> Self {
+        if queued {
+            Self::Status("Message queued for delivery".into())
+        } else {
+            Self::SavedToInbox(Instant::now())
+        }
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Self::Status(text) => text,
+            Self::SavedToInbox(_) => "Saved to inbox",
+        }
+    }
+
+    fn opacity_at(&self, now: Instant) -> f32 {
+        match self {
+            Self::Status(_) => 1.,
+            Self::SavedToInbox(saved_at) => {
+                let fade_elapsed = now
+                    .saturating_duration_since(*saved_at)
+                    .saturating_sub(INBOX_RECEIPT_HOLD);
+                1. - (fade_elapsed.as_secs_f32() / INBOX_RECEIPT_FADE.as_secs_f32()).min(1.)
+            }
+        }
+    }
+}
 
 struct PreparingSend {
     request: ScopedRequest,
@@ -167,7 +209,7 @@ struct Conversation {
     mentions: mentions::Draft,
     group: Option<group::Composition>,
     roster: roster::Participants,
-    notice: Option<String>,
+    notice: Option<Notice>,
     unconfirmed: bool,
     pending_write: Option<ScopedRequest>,
     preparing_send: Option<PreparingSend>,
@@ -360,17 +402,11 @@ impl WorkspaceConversation {
             }
             return false;
         }
-        let group_root = self
+        let group_parent = self
             .origin_state(&origin)
             .and_then(|state| state.timeline.page.as_ref())
             .and_then(|page| {
-                page.topics.iter().find(|topic| {
-                    topic.thread_id == key.id && topic.storage_node() == key.mailbox.as_deref()
-                })
-            })
-            .and_then(|topic| topic.root.as_ref())
-            .filter(|root| {
-                root.message_id == key.id && root.thread_id == key.id && group::can_reply_all(root)
+                group::reply_parent(&page.topics, &page.messages, None, &key.id, source.as_ref())
             })
             .cloned();
         let state = self
@@ -386,8 +422,8 @@ impl WorkspaceConversation {
         if state.timeline.source.is_none() {
             state.timeline.source = source;
         }
-        if group_root.is_some() {
-            state.timeline.group_reply_parent = group_root;
+        if state.timeline.group_reply_parent.is_none() {
+            state.timeline.group_reply_parent = group_parent;
         }
         self.open_threads.insert(origin, key);
         true
@@ -702,7 +738,7 @@ impl WorkspaceConversation {
                     );
                     let owner = self.active_owner(&ThreadOrigin::Overview);
                     if let Some(state) = self.states.get_mut(&owner) {
-                        state.notice = Some(delivery_notice(*queued).into());
+                        state.notice = Some(Notice::delivery(*queued));
                     }
                 }
             }
@@ -752,10 +788,12 @@ impl WorkspaceConversation {
                     owner == ConversationOwner::List(ThreadOrigin::Overview);
                 state
             });
+            let now = Instant::now();
+            changed |= state.poll_notice(now);
             let (prepared, expired) = if self.mail_pending {
                 (None, false)
             } else {
-                state.poll_preparing_send(Instant::now())
+                state.poll_preparing_send(now)
             };
             changed |= expired;
             let notification_open = (!self.mail_pending && prepared.is_none())
@@ -856,13 +894,24 @@ impl Conversation {
         self.mentions.clear(&self.editor, cx);
     }
 
+    fn poll_notice(&mut self, now: Instant) -> bool {
+        let Some(notice @ Notice::SavedToInbox(_)) = &self.notice else {
+            return false;
+        };
+        let opacity = notice.opacity_at(now);
+        if opacity == 0. {
+            self.notice = None;
+        }
+        opacity < 1.
+    }
+
     fn poll_preparing_send(&mut self, now: Instant) -> (Option<ScopedRequest>, bool) {
         let Some(preparing) = self.preparing_send.as_mut() else {
             return (None, false);
         };
         if now >= preparing.deadline {
             self.preparing_send = None;
-            self.notice = Some(PREPARATION_EXPIRED.into());
+            self.notice = Some(Notice::Status(PREPARATION_EXPIRED.into()));
             return (None, true);
         }
         if preparing.retry_at.is_some_and(|due| now >= due) {
@@ -879,14 +928,15 @@ impl Conversation {
             ConversationReply::History(request, result, route_unavailable, default_mailbox) => {
                 self.timeline.default_mailbox = default_mailbox;
                 let route_changed = self.timeline.route_unavailable != route_unavailable;
-                let route_recovered = self.timeline.route_unavailable && !route_unavailable;
                 self.timeline.checked_routes = !route_unavailable;
                 self.timeline.route_unavailable = route_unavailable;
                 return match result {
                     Ok(batch) => {
-                        let recovered = self.timeline.read_failure.as_ref().is_some_and(|failure| {
-                            matches!(failure.retry, ConversationRequest::History(retry) if retry == request || route_recovered)
-                        });
+                        let recovered = self
+                            .timeline
+                            .read_failure
+                            .as_ref()
+                            .is_some_and(ReadFailure::is_history);
                         if recovered {
                             self.timeline.read_failure = None;
                         }
@@ -926,7 +976,7 @@ impl Conversation {
                     .timeline
                     .read_failure
                     .as_ref()
-                    .is_none_or(|failure| matches!(failure.retry, ConversationRequest::History(_)))
+                    .is_none_or(ReadFailure::is_history)
                 {
                     changed |= self
                         .timeline
@@ -959,9 +1009,9 @@ impl Conversation {
                             retry_at: Some(retry_at),
                             deadline,
                         });
-                        self.notice = Some("Preparing thread participants…".into());
+                        self.notice = Some(Notice::Status("Preparing thread participants…".into()));
                     } else {
-                        self.notice = Some(PREPARATION_EXPIRED.into());
+                        self.notice = Some(Notice::Status(PREPARATION_EXPIRED.into()));
                     }
                     return true;
                 }
@@ -1024,7 +1074,7 @@ impl Conversation {
                 if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
                     self.roster.refresh = true;
                 }
-                self.notice = Some(delivery_notice(queued).into());
+                self.notice = Some(Notice::delivery(queued));
                 if !new_topic {
                     let now = Instant::now();
                     self.timeline.reveal_sent = Some(SentMessage {
@@ -1042,7 +1092,7 @@ impl Conversation {
                     matches!(request, Request::Group(InboxOp::ThreadRemove { .. }))
                         && !error.uncertain;
                 if !self.unconfirmed || rejected_removal {
-                    self.notice = Some(error.message);
+                    self.notice = Some(Notice::Status(error.message));
                 }
                 self.unconfirmed |= error.uncertain;
                 if error.uncertain {
@@ -1064,14 +1114,6 @@ impl Conversation {
             }
         }
         true
-    }
-}
-
-fn delivery_notice(queued: bool) -> &'static str {
-    if queued {
-        "Message queued for delivery"
-    } else {
-        "Saved to inbox"
     }
 }
 
@@ -1229,6 +1271,19 @@ impl Timeline {
             now + Duration::from_secs(4)
         };
         let mut changed = self.page.is_none();
+        if let Some(thread) = self.thread_id.as_deref() {
+            let parent = group::reply_parent(
+                &batch.topics,
+                &batch.messages,
+                self.group_reply_parent.as_ref(),
+                thread,
+                self.source.as_ref(),
+            );
+            if parent != self.group_reply_parent.as_ref() {
+                self.group_reply_parent = parent.cloned();
+                changed = true;
+            }
+        }
         let page = self.page.get_or_insert_with(|| Page {
             messages: Vec::new(),
             topics: Vec::new(),
@@ -1310,16 +1365,6 @@ impl Timeline {
                         right.message_id.as_str(),
                     ))
             });
-        }
-        // Keep the default audience stable while newer pages arrive.
-        if self.group_reply_parent.is_none() {
-            if let Some(thread) = self.thread_id.as_deref() {
-                self.group_reply_parent = page
-                    .messages
-                    .iter()
-                    .find(|message| message.thread_id == thread && group::can_reply_all(message))
-                    .cloned();
-            }
         }
         let sent_visible = self.reveal_sent.as_ref().is_some_and(|sent| {
             page.messages
@@ -1842,7 +1887,9 @@ impl LocalGui {
             });
             let Some((parent, selection, thread_source)) = reply else {
                 if let Some(state) = self.conversation_state_mut() {
-                    state.notice = Some("A reply recipient is required. Draft kept.".into());
+                    state.notice = Some(Notice::Status(
+                        "A reply recipient is required. Draft kept.".into(),
+                    ));
                     cx.notify();
                 }
                 return;
@@ -1863,7 +1910,7 @@ impl LocalGui {
                 Ok(request) => ConversationRequest::ScopedMail(request),
                 Err(error) => {
                     if let Some(state) = self.conversation_state_mut() {
-                        state.notice = Some(error.message);
+                        state.notice = Some(Notice::Status(error.message));
                         cx.notify();
                     }
                     return;
@@ -2002,7 +2049,7 @@ impl LocalGui {
                 }
                 Ok(None) => {}
                 Err(notice) => {
-                    state.notice = Some(notice.into());
+                    state.notice = Some(Notice::Status(notice.into()));
                     cx.notify();
                     return;
                 }
@@ -2042,7 +2089,9 @@ impl LocalGui {
                     .or_else(|| state.timeline.source.clone())
             } else {
                 if state.timeline.route_unavailable || !state.timeline.checked_routes {
-                    state.notice = Some("Inbox routing unavailable. Draft kept.".into());
+                    state.notice = Some(Notice::Status(
+                        "Inbox routing unavailable. Draft kept.".into(),
+                    ));
                     cx.notify();
                     return;
                 }
@@ -2054,7 +2103,9 @@ impl LocalGui {
                 {
                     Some((source, true)) => Some(source.clone()),
                     Some((_, false)) => {
-                        state.notice = Some("Session inbox unavailable. Draft kept.".into());
+                        state.notice = Some(Notice::Status(
+                            "Session inbox unavailable. Draft kept.".into(),
+                        ));
                         cx.notify();
                         return;
                     }
@@ -2277,7 +2328,7 @@ impl LocalGui {
                     )
                     .when_some(state.timeline.read_failure.as_ref(), |pane, failure| {
                         pane.child(
-                            div()
+                            presentation::content_column()
                                 .id("conversation-read-failure")
                                 .debug_selector(|| "conversation-read-failure".into())
                                 .flex()
@@ -2292,17 +2343,23 @@ impl LocalGui {
                                         .text_color(rgb(theme().muted))
                                         .child(failure.message.clone()),
                                 )
-                                .child(
-                                    action_button("conversation-retry-read", "Retry", false)
-                                        .disabled(busy || !current)
-                                        .on_click(cx.listener(|gui, _, window, cx| {
-                                            gui.retry_conversation_read(window, cx);
-                                        })),
-                                ),
+                                .when(!failure.is_history(), |row| {
+                                    row.child(
+                                        action_button("conversation-retry-read", "Retry", false)
+                                            .disabled(busy || !current)
+                                            .on_click(cx.listener(|gui, _, window, cx| {
+                                                gui.retry_conversation_read(window, cx);
+                                            })),
+                                    )
+                                }),
                         )
                     })
                     .when_some(state.group.as_ref(), |pane, composition| {
-                        pane.child(self.group_fields(composition, busy || state.unconfirmed, cx))
+                        pane.child(presentation::content_column().child(self.group_fields(
+                            composition,
+                            busy || state.unconfirmed,
+                            cx,
+                        )))
                     })
                     .when_some(state.reply_to.as_ref(), |pane, reply| {
                         let parent = &reply.parent;
@@ -2311,11 +2368,10 @@ impl LocalGui {
                             .as_ref()
                             .map_or(parent.from.alias.as_str(), |target| target.name.as_str());
                         pane.child(
-                            div()
+                            presentation::content_column()
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .min_w_0()
                                 .child(div().flex_1().min_w_0().truncate().text_sm().child(
                                     format!(
                                         "Replying to {} · {}",
@@ -2335,14 +2391,18 @@ impl LocalGui {
                                 ),
                         )
                     })
-                    .when_some(state.notice.as_ref(), |pane, notice| {
-                        pane.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme().muted))
-                                .child(notice.clone()),
-                        )
-                    })
+                    .children(state.notice.iter().filter_map(|notice| {
+                        let opacity = notice.opacity_at(Instant::now());
+                        (opacity > 0.).then(|| {
+                            presentation::content_column().child(
+                                div()
+                                    .debug_selector(|| "conversation-notice".into())
+                                    .text_xs()
+                                    .text_color(rgb(theme().muted).opacity(opacity))
+                                    .child(notice.text().to_owned()),
+                            )
+                        })
+                    }))
                     .when_some(state.pending_write.as_ref(), |pane, pending| {
                         let pending = pending.clone();
                         pane.child(
@@ -2475,16 +2535,12 @@ impl LocalGui {
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
 
-        div()
+        presentation::content_column()
             .debug_selector(|| "conversation-composer".into())
             .flex()
             .flex_col()
             .flex_none()
             .gap_1()
-            .min_w_0()
-            .w_full()
-            .max_w(px(presentation::CONVERSATION_MAX_WIDTH))
-            .mx_auto()
             .pt_2()
             .border_t_1()
             .border_color(rgb(theme().border))
@@ -2493,7 +2549,7 @@ impl LocalGui {
                 |composer| composer.child(self.overview_reply_control(state, disabled, cx)),
             )
             .when_some(group_parent, |composer, parent| {
-                composer.child(self.group_reply_controls(state, parent, disabled, cx))
+                composer.child(self.group_reply_controls(state, parent, disabled, window, cx))
             })
             .when_some(recipient_label, |composer, label| {
                 composer.child(
@@ -2603,7 +2659,7 @@ impl LocalGui {
             })
             .when_some(reply, |row, message| {
                 row.child(
-                    action_button(
+                    group::recipient_button(
                         "overview-reply-to-sender",
                         format!("Reply to {}", message.from.alias),
                         false,

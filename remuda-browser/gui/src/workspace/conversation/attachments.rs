@@ -1,4 +1,4 @@
-use super::{Conversation, LocalGui, WorkspaceConversation};
+use super::{Conversation, LocalGui, Notice, WorkspaceConversation};
 use crate::{document::browser::icon_button, terminal::clipboard_image, theme::theme};
 use gpui::{div, prelude::*, px, rgb, Context, Image, PathPromptOptions, Window};
 use gpui_kit::assets::IconName;
@@ -139,7 +139,9 @@ impl LocalGui {
             return;
         };
         let Some(inbox) = inbox.filter(|inbox| inbox.supports_attachments()) else {
-            state.notice = Some("This connection cannot upload Drive attachments.".into());
+            state.notice = Some(Notice::Status(
+                "This connection cannot upload Drive attachments.".into(),
+            ));
             cx.notify();
             return;
         };
@@ -150,7 +152,7 @@ impl LocalGui {
             return;
         }
         state.attachment_pending = true;
-        state.notice = Some("Attaching to Drive…".into());
+        state.notice = Some(Notice::Status("Attaching to Drive…".into()));
         cx.notify();
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
@@ -181,7 +183,7 @@ impl LocalGui {
                             None
                         }
                         Ok(None) => None,
-                        Err(error) => Some(error),
+                        Err(error) => Some(Notice::Status(error)),
                     };
                     cx.notify();
                 }
