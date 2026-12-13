@@ -136,6 +136,12 @@ struct ReadFailure {
     retry: ConversationRequest,
 }
 
+impl ReadFailure {
+    fn is_history(&self) -> bool {
+        matches!(self.retry, ConversationRequest::History(_))
+    }
+}
+
 const PREPARATION_RETRY_INTERVAL: Duration = Duration::from_millis(600);
 const PREPARATION_RETRY_WINDOW: Duration = Duration::from_secs(10);
 const PREPARATION_EXPIRED: &str = "Thread preparation is taking longer than expected. Draft kept.";
@@ -928,14 +934,15 @@ impl Conversation {
             ConversationReply::History(request, result, route_unavailable, default_mailbox) => {
                 self.timeline.default_mailbox = default_mailbox;
                 let route_changed = self.timeline.route_unavailable != route_unavailable;
-                let route_recovered = self.timeline.route_unavailable && !route_unavailable;
                 self.timeline.checked_routes = !route_unavailable;
                 self.timeline.route_unavailable = route_unavailable;
                 return match result {
                     Ok(batch) => {
-                        let recovered = self.timeline.read_failure.as_ref().is_some_and(|failure| {
-                            matches!(failure.retry, ConversationRequest::History(retry) if retry == request || route_recovered)
-                        });
+                        let recovered = self
+                            .timeline
+                            .read_failure
+                            .as_ref()
+                            .is_some_and(ReadFailure::is_history);
                         if recovered {
                             self.timeline.read_failure = None;
                         }
@@ -975,7 +982,7 @@ impl Conversation {
                     .timeline
                     .read_failure
                     .as_ref()
-                    .is_none_or(|failure| matches!(failure.retry, ConversationRequest::History(_)))
+                    .is_none_or(ReadFailure::is_history)
                 {
                     changed |= self
                         .timeline
@@ -2324,7 +2331,7 @@ impl LocalGui {
                     )
                     .when_some(state.timeline.read_failure.as_ref(), |pane, failure| {
                         pane.child(
-                            div()
+                            presentation::content_column()
                                 .id("conversation-read-failure")
                                 .debug_selector(|| "conversation-read-failure".into())
                                 .flex()
@@ -2339,17 +2346,23 @@ impl LocalGui {
                                         .text_color(rgb(theme().muted))
                                         .child(failure.message.clone()),
                                 )
-                                .child(
-                                    action_button("conversation-retry-read", "Retry", false)
-                                        .disabled(busy || !current)
-                                        .on_click(cx.listener(|gui, _, window, cx| {
-                                            gui.retry_conversation_read(window, cx);
-                                        })),
-                                ),
+                                .when(!failure.is_history(), |row| {
+                                    row.child(
+                                        action_button("conversation-retry-read", "Retry", false)
+                                            .disabled(busy || !current)
+                                            .on_click(cx.listener(|gui, _, window, cx| {
+                                                gui.retry_conversation_read(window, cx);
+                                            })),
+                                    )
+                                }),
                         )
                     })
                     .when_some(state.group.as_ref(), |pane, composition| {
-                        pane.child(self.group_fields(composition, busy || state.unconfirmed, cx))
+                        pane.child(presentation::content_column().child(self.group_fields(
+                            composition,
+                            busy || state.unconfirmed,
+                            cx,
+                        )))
                     })
                     .when_some(state.reply_to.as_ref(), |pane, reply| {
                         let parent = &reply.parent;
@@ -2358,11 +2371,10 @@ impl LocalGui {
                             .as_ref()
                             .map_or(parent.from.alias.as_str(), |target| target.name.as_str());
                         pane.child(
-                            div()
+                            presentation::content_column()
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .min_w_0()
                                 .child(div().flex_1().min_w_0().truncate().text_sm().child(
                                     format!(
                                         "Replying to {} · {}",
@@ -2540,7 +2552,7 @@ impl LocalGui {
                 |composer| composer.child(self.overview_reply_control(state, disabled, cx)),
             )
             .when_some(group_parent, |composer, parent| {
-                composer.child(self.group_reply_controls(state, parent, disabled, cx))
+                composer.child(self.group_reply_controls(state, parent, disabled, window, cx))
             })
             .when_some(recipient_label, |composer, label| {
                 composer.child(
@@ -2650,7 +2662,7 @@ impl LocalGui {
             })
             .when_some(reply, |row, message| {
                 row.child(
-                    action_button(
+                    group::recipient_button(
                         "overview-reply-to-sender",
                         format!("Reply to {}", message.from.alias),
                         false,

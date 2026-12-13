@@ -1,8 +1,8 @@
 //! Addressing and actions for composed group mail in the workspace.
 
 use super::{
-    action_button, inbox, theme, Conversation, ConversationOwner, LocalGui, Message, Request,
-    Selection,
+    action_button, action_control, inbox, theme, Conversation, ConversationOwner, LocalGui,
+    Message, Request, Selection,
 };
 use gpui::{div, prelude::*, px, rgb, App, Context, Entity, SharedString, Window};
 use gpui_kit::{
@@ -12,6 +12,25 @@ use gpui_kit::{
 use remuda_core::workspace::inbox::InboxOp;
 
 use inbox::{GroupRecipient, RecipientRole};
+
+pub(super) fn recipient_button(
+    id: impl Into<SharedString>,
+    label: String,
+    selected: bool,
+) -> Button {
+    action_control(id, selected)
+        .min_w_0()
+        .max_w_full()
+        .accessibility_label(label.clone())
+        .tooltip({
+            let label = label.clone();
+            move |_, cx| {
+                cx.new(|_| crate::widgets::FullName(label.clone().into()))
+                    .into()
+            }
+        })
+        .child(div().min_w_0().truncate().child(label))
+}
 
 pub(super) enum Kind {
     New(Option<inbox::InboxSource>),
@@ -326,8 +345,11 @@ impl LocalGui {
         state: &Conversation,
         parent: &Message,
         disabled: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let viewport = self.platform.viewport(window);
+        let picker_width = (viewport.size.width - px(24.)).min(px(360.)).max(px(0.));
         let disabled = disabled || state.unconfirmed;
         let addressed = state.reply_context(cx);
         let selected = addressed.and_then(|(_, recipient)| recipient).cloned();
@@ -361,14 +383,19 @@ impl LocalGui {
                 };
                 row.child(
                     Popover::new("group-reply-recipient-picker")
+                        .min_w_0()
+                        .max_w_full()
                         .anchor(gpui::Anchor::BottomLeft)
+                        .boundary(viewport)
                         .trigger(
-                            action_button("group-reply-to", label, addressed.is_some())
+                            recipient_button("group-reply-to", label, addressed.is_some())
                                 .disabled(disabled),
                         )
                         .content(move |_, _, popover_cx| {
                             div()
                                 .id("group-reply-recipient-list")
+                                .debug_selector(|| "group-reply-recipient-list".into())
+                                .w(picker_width)
                                 .flex()
                                 .flex_col()
                                 .gap_1()
@@ -381,7 +408,7 @@ impl LocalGui {
                                 .bg(rgb(theme().panel))
                                 .children(targets.iter().enumerate().map(
                                     |(index, (name, target))| {
-                                        let button = action_button(
+                                        let button = recipient_button(
                                             format!("group-reply-recipient-{index}"),
                                             name.clone(),
                                             selected.as_ref() == Some(target),

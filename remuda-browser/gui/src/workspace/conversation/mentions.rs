@@ -1,6 +1,6 @@
 //! Inline recipient selection for an authenticated group reply.
 
-use super::{action_button, theme, InboxSource, LocalGui, Message, ReplyTo, Request, Selection};
+use super::{theme, InboxSource, LocalGui, Message, ReplyTo, Request, Selection};
 use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, Focusable, KeyDownEvent,
     ScrollHandle, Window,
@@ -235,7 +235,7 @@ impl LocalGui {
                         .into_iter()
                         .enumerate()
                         .map(|(index, candidate)| {
-                            action_button(
+                            super::group::recipient_button(
                                 format!("mention-recipient-{index}"),
                                 candidate.label,
                                 index == active,

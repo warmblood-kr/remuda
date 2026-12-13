@@ -462,7 +462,10 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
     assert_eq!(inbox.local_calls.load(Relaxed), 0);
 
     inbox.discovery_ready.store(true, Relaxed);
-    click(cx, "conversation-retry-read");
+    assert!(cx.debug_bounds("conversation-retry-read").is_none());
+    view.update(cx, |gui, _| {
+        gui.conversation_state_mut().unwrap().timeline.next_refresh = Instant::now();
+    });
     wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
 
     inbox.history_denied.store(true, Relaxed);
@@ -474,7 +477,10 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
     );
 
     inbox.history_denied.store(false, Relaxed);
-    click(cx, "conversation-retry-read");
+    assert!(cx.debug_bounds("conversation-retry-read").is_none());
+    view.update(cx, |gui, _| {
+        gui.conversation_state_mut().unwrap().timeline.next_refresh = Instant::now();
+    });
     wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_none());
     view.read_with(cx, |gui, app| {
         assert_eq!(
@@ -907,7 +913,7 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
                 started_at: Instant::now(),
                 mailbox_revision: None,
                 result: ConversationReply::History(
-                    state.timeline.history.read(false),
+                    history::Read::recent(),
                     Err(inbox::Failure {
                         message: "Timeline is temporarily unavailable".into(),
                         uncertain: false,
@@ -922,7 +928,10 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
         cx.notify();
     });
     assert!(cx.debug_bounds("conversation-read-failure").is_some());
-    click(cx, "conversation-retry-read");
+    assert!(cx.debug_bounds("conversation-retry-read").is_none());
+    view.update(cx, |gui, _| {
+        gui.conversation_state_mut().unwrap().timeline.next_refresh = Instant::now();
+    });
     wait_for(&view, cx, |gui| state(gui).timeline.read_failure.is_none());
     view.read_with(cx, |gui, app| {
         assert_eq!(
@@ -2563,7 +2572,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
         ) -> io::Result<Response> {
             assert_eq!(target, "mailbox");
             let operator = json!({"alias": "operator", "kind": "operator", "host": "local"});
-            let remote = json!({"alias": "remote-agent", "kind": "session",
+            let remote = json!({"alias": "remote-agent-with-a-long-display-name-".repeat(12), "kind": "session",
                 "host": "cluster:peer", "session": "remote-agent", "instance_id": "original-instance"});
             let local = json!({"alias": "local-agent", "kind": "session",
                 "host": "local", "session": "local-agent", "instance_id": "local-instance"});
@@ -2688,9 +2697,19 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     );
 
     set_draft(&view, cx, "private reply");
+    cx.simulate_resize(gpui::size(px(360.), px(780.)));
+    advance_sidebar_motion(cx, Duration::from_millis(200));
     click(cx, "group-reply-to");
     wait_for_layout(&view, cx, "group-reply-recipient-1");
+    let picker = cx.debug_bounds("group-reply-recipient-list").unwrap();
+    let candidate = cx.debug_bounds("group-reply-recipient-1").unwrap();
+    assert!(picker.left() >= px(0.));
+    assert!(picker.right() <= px(360.));
+    assert!(candidate.left() >= picker.left());
+    assert!(candidate.right() <= picker.right());
     click(cx, "group-reply-recipient-1");
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    advance_sidebar_motion(cx, Duration::from_millis(200));
     view.read_with(cx, |gui, app| {
         let conversation = state(gui);
         assert_eq!(
