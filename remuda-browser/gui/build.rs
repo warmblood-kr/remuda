@@ -13,6 +13,9 @@ fn main() {
             .compile("remuda_notifications");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         println!("cargo:rerun-if-changed=ios/documents.m");
         cc::Build::new()
