@@ -1275,8 +1275,8 @@ fn expected_instance_input_bindings(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn native_inline_capabilities(table: &Table) -> mlua::Result<()> {
     let Ok(executable) = std::env::current_exe() else {
         return Ok(());
     };
@@ -1285,14 +1285,20 @@ fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
         .to_str()
         .filter(|_| executable.is_absolute() && executable.is_file())
     {
-        table.set("_codex_inline_helper", path)?;
-        table.set("_codex_inline_version", 1)?;
-        table.set("_codex_inline_probe_version", 1)?;
-        table.set("_codex_inline_named_senders", true)?;
-        table.set(
-            "_codex_inline_body_bytes",
-            remuda_core::workspace::inbox::INLINE_BODY_BYTES,
-        )?;
+        table.set("_inline_agent_helper", path)?;
+        table.set("_opencode_inline_version", 1)?;
+        #[cfg(target_os = "macos")]
+        {
+            table.set("_codex_inline_helper", path)?;
+            table.set("_codex_inline_version", 1)?;
+            table.set("_codex_inline_probe_version", 1)?;
+            table.set("_codex_inline_named_senders", true)?;
+            table.set("_codex_inline_reply_command", true)?;
+            table.set(
+                "_codex_inline_body_bytes",
+                remuda_core::workspace::inbox::INLINE_BODY_BYTES,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1316,8 +1322,8 @@ pub(crate) fn bindings(
     timers: crate::script::image::timers::SharedTimerService,
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    #[cfg(target_os = "macos")]
-    codex_inline_capability(&table)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    native_inline_capabilities(&table)?;
     let at = || socket.to_path_buf();
     let registry = sessions.registry();
     let input_registry = Arc::clone(registry);

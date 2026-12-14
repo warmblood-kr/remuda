@@ -1,18 +1,13 @@
 //! Deliver Butler inbox text to a pinned Codex thread and verify its presentation.
 
 use super::{
-    emit_fields, emit_status, platform_supported, request_binding, token, validate_request_identity,
+    emit_fields, emit_status, platform_supported, request_binding, validate_request_identity,
 };
 use super::{Manifest, Pin, Request};
-use remuda_core::workspace::inbox::INLINE_BODY_BYTES;
-use serde::Deserialize;
+use crate::agent::inline::{self, ProbeRequest};
 use serde_json::json;
 use std::path::Path;
 use std::process::ExitCode;
-
-const LEGACY_PREVIEW_BYTES: usize = 512;
-const FOOTER_PREFIX: &str = "\n\nmessage from ";
-const MAX_SENDER_BYTES: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum InlineOutcome {
@@ -39,7 +34,7 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args == ["--probe"] {
-        return run_probe();
+        return inline::probe(probe_binding);
     }
     if !args.is_empty() {
         return InlineOutcome::NotWritten("invalid_args").emit();
@@ -64,45 +59,11 @@ fn run_request() -> Result<InlineOutcome, &'static str> {
     Ok(deliver(&request, &manifest, &pin))
 }
 
-// The async process seam has no stdin. This JSON contains only the existing
-// binding identity and a correlation ID, with no message or endpoint data.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProbeRequest {
-    id: String,
-    binding: String,
-    nonce: String,
-    session: String,
-}
-
-fn run_probe() -> ExitCode {
-    let Ok(raw) = std::env::var("REMUDA_CODEX_INLINE_PROBE") else {
-        return emit_status("unavailable", "invalid_request");
-    };
-    let Ok(request) = serde_json::from_str::<ProbeRequest>(&raw) else {
-        return emit_status("unavailable", "invalid_request");
-    };
-    let result = probe_binding(&request);
-    match result {
-        Ok(()) => emit_fields(json!({"id": request.id, "outcome": "available"})),
-        Err(reason) => emit_fields(json!({
-            "id": request.id, "outcome": "unavailable", "reason": reason
-        })),
-    }
-}
-
 fn probe_binding(request: &ProbeRequest) -> Result<(), &'static str> {
     if !platform_supported() {
         return Err("unsupported_platform");
     }
     let path = Path::new(&request.binding);
-    if !token(&request.id)
-        || !token(&request.nonce)
-        || !token(&request.session)
-        || !path.is_absolute()
-    {
-        return Err("invalid_request");
-    }
     let (manifest, pin) = request_binding(path, &request.nonce, &request.session)?;
     #[cfg(unix)]
     return transport::probe(&manifest, &pin);
@@ -115,61 +76,7 @@ fn probe_binding(request: &ProbeRequest) -> Result<(), &'static str> {
 
 fn validate_inline_request(request: &Request) -> Result<(), &'static str> {
     validate_request_identity(request)?;
-    let [message_id] = request.message_ids.as_slice() else {
-        return Err("invalid_request");
-    };
-    let (body, footer) = request
-        .text
-        .rsplit_once(FOOTER_PREFIX)
-        .ok_or("invalid_request")?;
-    let (sender_and_time, reply_id) = footer
-        .rsplit_once(" · reply to ")
-        .ok_or("invalid_request")?;
-    let (sender, timestamp) = sender_and_time
-        .rsplit_once(" at ")
-        .ok_or("invalid_request")?;
-    if sender.trim().is_empty()
-        || sender.len() > MAX_SENDER_BYTES
-        || sender.chars().any(char::is_control)
-        || !timestamp_is_canonical(timestamp)
-        || body.is_empty()
-        || body.chars().any(disallowed_control)
-    {
-        return Err("invalid_request");
-    }
-    if reply_id == message_id && body.len() <= INLINE_BODY_BYTES {
-        return Ok(());
-    }
-    let preview_footer = format!("{message_id}\nFull message: remuda butler inbox {message_id}");
-    let preview_body = body.strip_suffix('…').map(str::len);
-    if reply_id == preview_footer
-        && preview_body.is_some_and(|length| {
-            [INLINE_BODY_BYTES, LEGACY_PREVIEW_BYTES]
-                .iter()
-                .any(|&limit| (limit - 3..=limit).contains(&length))
-        })
-    {
-        return Ok(());
-    }
-    Err("invalid_request")
-}
-
-fn timestamp_is_canonical(timestamp: &str) -> bool {
-    timestamp.len() == 20
-        && timestamp
-            .bytes()
-            .zip(b"0000-00-00T00:00:00Z")
-            .all(|(actual, expected)| {
-                if *expected == b'0' {
-                    actual.is_ascii_digit()
-                } else {
-                    actual == *expected
-                }
-            })
-}
-
-fn disallowed_control(ch: char) -> bool {
-    ch.is_control() && !matches!(ch, '\t' | '\r' | '\n')
+    inline::validate_text(&request.text, &request.message_ids)
 }
 
 #[cfg(all(test, unix))]
@@ -391,7 +298,8 @@ mod tests {
 
     #[test]
     fn inline_validates_the_utf8_preview_bound_and_preserves_the_same_mail_id() {
-        let footer = "\n\nmessage from user at 2026-12-04T15:21:00Z · reply to 01ABC";
+        let footer =
+            "\n\nmessage from user at 2026-12-04T15:21:00Z · reply via remuda butler reply 01ABC";
         let short = "한".repeat(682); // 2046 bytes; the next code point crosses the limit.
         let exact = format!("{short}ab");
         assert!(validate_inline_request(&request(format!("{exact}{footer}"))).is_ok());
