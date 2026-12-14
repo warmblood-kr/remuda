@@ -124,9 +124,9 @@ fn probe_binding(request: &ProbeRequest) -> Result<(), &'static str> {
         }
         Binding::Adopted(manifest) => {
             adopt::validate_manifest(&request.nonce, &request.session, &manifest)?;
-            adopt::check_process(&manifest, &process_identity)?;
+            adopt::check_process(&manifest, process_identity)?;
             check_target(&adopted_target(&manifest), http)?;
-            adopt::check_process(&manifest, &process_identity)?;
+            adopt::check_process(&manifest, process_identity)?;
         }
     }
     Ok(())
