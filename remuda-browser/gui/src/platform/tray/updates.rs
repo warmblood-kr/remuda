@@ -7,25 +7,31 @@ use gpui_kit::base::Button;
 use remuda::workspace::onboarding::{self, UpdateRow, UpdateStatus};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Once,
+    },
     time::Duration,
 };
 
 static UPDATE_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn watch() {
+    static WATCH: Once = Once::new();
     let Some(cli) = onboarding::desktop_cli() else {
         return;
     };
-    std::thread::spawn(move || loop {
-        let available = read_status(&cli).is_ok_and(|status| {
-            status
-                .components
-                .iter()
-                .any(|row| row.upgrade_args().is_some())
+    WATCH.call_once(|| {
+        std::thread::spawn(move || loop {
+            let available = read_status(&cli).is_ok_and(|status| {
+                status
+                    .components
+                    .iter()
+                    .any(|row| row.upgrade_args().is_some())
+            });
+            UPDATE_AVAILABLE.store(available, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(30 * 60));
         });
-        UPDATE_AVAILABLE.store(available, Ordering::Relaxed);
-        std::thread::sleep(Duration::from_secs(30 * 60));
     });
 }
 
