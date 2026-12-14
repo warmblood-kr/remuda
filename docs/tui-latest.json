@@ -3,24 +3,24 @@
   "stable": {},
   "nightly": {
     "aarch64-apple-darwin": {
-      "version": "0.1.0-nightly.20261214015031.41c652d",
-      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
-      "sha256": "96a2d9a1b0476f6719b8ad0df1551304080697bcabb06aa655ee87135e880333"
+      "version": "0.1.0-nightly.20261214100651.07f28e4",
+      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
+      "sha256": "4fcb074f46b4448ea8a32ee878e56a54f56b2632e83834ce84e328b5f1ef5cc0"
     },
     "x86_64-pc-windows-msvc": {
-      "version": "0.1.0-nightly.20261214015031.41c652d",
-      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
-      "sha256": "9a4c76bd6816fadfa007ec8db55ee313f8c3b8d993d30acab3bf3eae7ef62431"
+      "version": "0.1.0-nightly.20261214100651.07f28e4",
+      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
+      "sha256": "039966def2cbee61f8c6aaacc22f210e3987500160fca8f8d392fb296a308321"
     },
     "x86_64-unknown-linux-gnu": {
-      "version": "0.1.0-nightly.20261214015031.41c652d",
-      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
-      "sha256": "3975ca9c9fcd86ae30f5d61f19c2cc81b1e653e680a764cc82e401c3a941e9fe"
+      "version": "0.1.0-nightly.20261214100651.07f28e4",
+      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
+      "sha256": "beb87b6bc42b4e9be02a30695c955511d3ee03a78fa92b7c58241737749225ae"
     },
     "aarch64-linux-android": {
-      "version": "0.1.0-nightly.20261214015031.41c652d",
-      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
-      "sha256": "4d6015c74a8bc692e0966f1d1fec004b39032dc69937afc92cf988bbf0b73076"
+      "version": "0.1.0-nightly.20261214100651.07f28e4",
+      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
+      "sha256": "fd77f61a1bd6c940000d362cd8b419a06d59b7b48dfbcbf53b6cc1142e15feaf"
     }
   }
 }
