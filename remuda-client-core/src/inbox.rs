@@ -547,7 +547,8 @@ impl Request {
                 InboxOp::SendMany { text, .. }
                 | InboxOp::ReplyAll { text, .. }
                 | InboxOp::ReplyMany { text, .. }
-                | InboxOp::ThreadSend { text, .. },
+                | InboxOp::ThreadSend { text, .. }
+                | InboxOp::ThreadAdmit { text, .. },
             ) => Some(text),
             Self::Group(InboxOp::Forward { text, .. }) => Some(text.as_deref().unwrap_or("")),
             _ => None,
@@ -731,7 +732,8 @@ impl Request {
             InboxOp::Forward { recipients, .. }
             | InboxOp::SendMany { recipients, .. }
             | InboxOp::ReplyMany { recipients, .. }
-            | InboxOp::ThreadSend { recipients, .. } => recipients.as_mut_slice(),
+            | InboxOp::ThreadSend { recipients, .. }
+            | InboxOp::ThreadAdmit { recipients, .. } => recipients.as_mut_slice(),
             InboxOp::ThreadRemove { recipient, .. } => std::slice::from_mut(recipient),
             _ => &mut [],
         };
@@ -784,10 +786,20 @@ impl Request {
     fn decode_response(&self, response: io::Result<Response>) -> Result<Reply, Failure> {
         match response {
             Ok(Response::Value(json)) => self.decode(&json).ok_or_else(|| Failure::unknown(self)),
-            Ok(Response::Error(message)) => Err(Failure {
-                message,
-                uncertain: false,
-            }),
+            Ok(Response::Error(message)) => {
+                let message = if matches!(self, Self::Group(InboxOp::ThreadAdmit { .. }))
+                    && (message.contains("unknown variant `thread_admit`")
+                        || message.contains("unknown operator mail request"))
+                {
+                    "Update Remuda and Butler on this thread's inbox node to add participants. Draft kept.".to_owned()
+                } else {
+                    message
+                };
+                Err(Failure {
+                    message,
+                    uncertain: false,
+                })
+            }
             Err(error)
                 if matches!(
                     error.kind(),

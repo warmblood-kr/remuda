@@ -1,7 +1,11 @@
 //! OS notification presentation is independent of workspace event delivery.
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+
 #[derive(Clone, Copy)]
 pub struct NotificationHooks {
+    #[cfg(not(target_os = "macos"))]
     pub enable: fn(),
     pub show: fn(&str, &str, bool),
 }
@@ -10,6 +14,7 @@ impl Default for NotificationHooks {
     fn default() -> Self {
         #[cfg(any(target_os = "ios", target_os = "macos"))]
         return Self {
+            #[cfg(target_os = "ios")]
             enable: apple::enable,
             show: apple::show,
         };
@@ -90,6 +95,7 @@ pub(super) fn initialize() {
     super::windows::notifications::enable();
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn test_notification(hooks: NotificationHooks) {
     (hooks.show)(TEST_EVENT_ID, "Remuda test notification", true);
 }
@@ -202,6 +208,7 @@ mod apple {
         #[cfg(target_os = "macos")]
         fn remuda_notifications_available() -> bool;
         fn remuda_notifications_initialize();
+        #[cfg(target_os = "ios")]
         fn remuda_notifications_enable();
         fn remuda_notifications_show(id: *const c_char, title: *const c_char, sound: bool);
     }
@@ -215,6 +222,7 @@ mod apple {
         unsafe { remuda_notifications_initialize() };
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn enable() {
         unsafe { remuda_notifications_enable() };
     }

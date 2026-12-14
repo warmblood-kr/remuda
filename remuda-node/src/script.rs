@@ -42,7 +42,7 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
+pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
     "_call",
     "_caller_live",
@@ -50,6 +50,12 @@ pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
     "_codex_inline_body_bytes",
     #[cfg(target_os = "macos")]
     "_codex_inline_helper",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_named_senders",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_probe_version",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_reply_command",
     #[cfg(target_os = "macos")]
     "_codex_inline_version",
     "_daemon_reload_check",
@@ -59,6 +65,8 @@ pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
     "_exec_commands",
     "_extension_commands",
     "_function_source",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_inline_agent_helper",
     "_input_instance_bound_version",
     "_input_key_if_instance",
     "_input_submit",
@@ -68,6 +76,8 @@ pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
     "_load_extension_command",
     "_module_readiness",
     "_module_resume_supported",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_opencode_inline_version",
     "_pending_create",
     "_pending_events",
     "_pending_line_events",
@@ -185,9 +195,33 @@ const WORDS: &[(&str, &str, &str)] = &[
     ),
     #[cfg(target_os = "macos")]
     (
+        "_codex_inline_named_senders",
+        "Whether the Codex helper accepts inline messages from named senders.",
+        "_codex_inline_named_senders -> true",
+    ),
+    #[cfg(target_os = "macos")]
+    (
+        "_codex_inline_probe_version",
+        "Capability version for a read-only probe of the pinned Codex conversation.",
+        "_codex_inline_probe_version -> 1",
+    ),
+    #[cfg(target_os = "macos")]
+    (
+        "_codex_inline_reply_command",
+        "Whether the Codex helper accepts the explicit Butler reply command in the inline footer.",
+        "_codex_inline_reply_command -> true",
+    ),
+    #[cfg(target_os = "macos")]
+    (
         "_codex_inline_version",
         "Capability version for native Codex conversation input and a verified presentation receipt.",
         "_codex_inline_version -> 1",
+    ),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_inline_agent_helper",
+        "Absolute CLI executable path for native inline input and health probes.",
+        "_inline_agent_helper -> path | nil",
     ),
     (
         "_input_instance_bound_version",
@@ -218,6 +252,12 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_input_type_text_if_instance",
         "Deliver and submit text using the expected captured session instance and the full type_text semantics. WrongInstance and NotStarted are refused before writing; after the write path starts, errors have an uncertain outcome. Returns 'submitted', 'unverified' or 'late'.",
         "_input_type_text_if_instance(name, expected_instance, text, settle?) -> status",
+    ),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_opencode_inline_version",
+        "Capability version for native OpenCode prompt input with queue acknowledgment.",
+        "_opencode_inline_version -> 1",
     ),
     (
         "caller",
@@ -1267,22 +1307,30 @@ fn expected_instance_input_bindings(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn native_inline_capabilities(table: &Table) -> mlua::Result<()> {
     let Ok(executable) = std::env::current_exe() else {
         return Ok(());
     };
+    let executable = crate::daemon::executable::agent_cli(executable);
     if let Some(path) = executable
         .to_str()
         .filter(|_| executable.is_absolute() && executable.is_file())
     {
-        table.set("_codex_inline_helper", path)?;
-        table.set("_codex_inline_version", 1)?;
-        table.set("_codex_inline_named_senders", true)?;
-        table.set(
-            "_codex_inline_body_bytes",
-            remuda_core::workspace::inbox::INLINE_BODY_BYTES,
-        )?;
+        table.set("_inline_agent_helper", path)?;
+        table.set("_opencode_inline_version", 1)?;
+        #[cfg(target_os = "macos")]
+        {
+            table.set("_codex_inline_helper", path)?;
+            table.set("_codex_inline_version", 1)?;
+            table.set("_codex_inline_probe_version", 1)?;
+            table.set("_codex_inline_named_senders", true)?;
+            table.set("_codex_inline_reply_command", true)?;
+            table.set(
+                "_codex_inline_body_bytes",
+                remuda_core::workspace::inbox::INLINE_BODY_BYTES,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1306,8 +1354,8 @@ pub(crate) fn bindings(
     timers: crate::script::image::timers::SharedTimerService,
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    #[cfg(target_os = "macos")]
-    codex_inline_capability(&table)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    native_inline_capabilities(&table)?;
     let at = || socket.to_path_buf();
     let registry = sessions.registry();
     let input_registry = Arc::clone(registry);

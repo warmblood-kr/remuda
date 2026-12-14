@@ -137,6 +137,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
         | InboxOp::ReplyAll { .. }
         | InboxOp::ReplyMany { .. }
         | InboxOp::ThreadSend { .. }
+        | InboxOp::ThreadAdmit { .. }
         | InboxOp::ThreadRemove { .. }
         | InboxOp::Forward { .. } => valid_group_operation(operation),
     };
@@ -157,7 +158,12 @@ fn valid_group_operation(operation: &InboxOp) -> bool {
                 && subject.as_deref().is_none_or(valid_subject)
         }
         InboxOp::ReplyAll { message_id, text } => valid_identity(message_id) && valid_body(text),
-        InboxOp::ReplyMany {
+        InboxOp::ThreadAdmit {
+            message_id,
+            text,
+            recipients,
+        }
+        | InboxOp::ReplyMany {
             message_id,
             text,
             recipients,
@@ -244,7 +250,10 @@ pub(super) fn run(
     }
     if matches!(
         operation,
-        InboxOp::ThreadRoster { .. } | InboxOp::ThreadSend { .. } | InboxOp::ThreadRemove { .. }
+        InboxOp::ThreadRoster { .. }
+            | InboxOp::ThreadSend { .. }
+            | InboxOp::ThreadAdmit { .. }
+            | InboxOp::ThreadRemove { .. }
     ) && remuda
         .get::<Option<Table>>("_butler_managed_threads")?
         .is_none()

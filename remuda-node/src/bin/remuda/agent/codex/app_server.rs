@@ -486,14 +486,15 @@ pub(crate) fn validate_adopt(request: &AdoptRequest) -> Result<(), &'static str>
 /// The manifest must describe the same declaration the pin recorded, so a
 /// stale or swapped manifest cannot retarget an otherwise valid binding.
 pub(crate) fn validate_manifest(
-    request: &Request,
+    nonce: &str,
+    session: &str,
     manifest: &Manifest,
     pin: &Pin,
 ) -> Result<(), &'static str> {
     if manifest.schema != PIN_SCHEMA
         || manifest.protocol != PROTOCOL
-        || manifest.nonce != request.nonce
-        || manifest.session != request.session
+        || manifest.nonce != nonce
+        || manifest.session != session
         || manifest.mode != MODE_ADD_ONLY
         || !thread_uuid(&manifest.thread)
         || manifest.socket.is_empty()
@@ -901,14 +902,21 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
 }
 
 fn dispatch(request: &Request) -> Outcome {
-    match request_binding(request) {
+    match request_binding(
+        Path::new(&request.binding),
+        &request.nonce,
+        &request.session,
+    ) {
         Ok((manifest, pin)) => deliver(request, &manifest, &pin),
         Err(reason) => Outcome::NotWritten(reason),
     }
 }
 
-fn request_binding(request: &Request) -> Result<(Manifest, Pin), &'static str> {
-    let path = Path::new(&request.binding);
+fn request_binding(
+    path: &Path,
+    nonce: &str,
+    session: &str,
+) -> Result<(Manifest, Pin), &'static str> {
     // The manifest publishes the pin written first, so a missing leaf is a
     // proven pre-write state. Only Butler knows if a publication disappeared.
     if crate::agent::notice::binding_missing(path) {
@@ -916,7 +924,7 @@ fn request_binding(request: &Request) -> Result<(Manifest, Pin), &'static str> {
     }
     let manifest = load_manifest(path)?;
     let pin = load_pin(&pin_path(path))?;
-    validate_manifest(request, &manifest, &pin)?;
+    validate_manifest(nonce, session, &manifest, &pin)?;
     Ok((manifest, pin))
 }
 
@@ -1047,7 +1055,7 @@ pub(crate) use inline_delivery::run as run_inline;
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use super::inline_delivery::{deliver as deliver_inline, InlineOutcome};
+    use super::inline_delivery::{deliver as deliver_inline, probe_inline, InlineOutcome};
     use super::*;
 
     const THREAD: &str = "01a1ab7b-7f46-73f0-a024-10063f94f0c3";
@@ -1450,7 +1458,7 @@ mod tests {
             live(),
         );
         let manifest = sample_manifest();
-        assert!(validate_manifest(&request, &manifest, &pin).is_ok());
+        assert!(validate_manifest(&request.nonce, &request.session, &manifest, &pin).is_ok());
 
         let mut swapped = manifest.clone();
         swapped.socket = std::env::temp_dir()
@@ -1458,35 +1466,35 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(
-            validate_manifest(&request, &swapped, &pin),
+            validate_manifest(&request.nonce, &request.session, &swapped, &pin),
             Err("invalid_binding")
         );
 
         let mut mode = manifest.clone();
         mode.mode = "queue-start".into();
         assert_eq!(
-            validate_manifest(&request, &mode, &pin),
+            validate_manifest(&request.nonce, &request.session, &mode, &pin),
             Err("invalid_binding")
         );
 
         let mut stale = manifest.clone();
         stale.generation = "stale".into();
         assert_eq!(
-            validate_manifest(&request, &stale, &pin),
+            validate_manifest(&request.nonce, &request.session, &stale, &pin),
             Err("invalid_binding")
         );
 
         let mut nonce = manifest.clone();
         nonce.nonce = "nonce-2".into();
         assert_eq!(
-            validate_manifest(&request, &nonce, &pin),
+            validate_manifest(&request.nonce, &request.session, &nonce, &pin),
             Err("invalid_binding")
         );
 
         let mut protocol = manifest.clone();
         protocol.protocol = "codex-uds-v1".into();
         assert_eq!(
-            validate_manifest(&request, &protocol, &pin),
+            validate_manifest(&request.nonce, &request.session, &protocol, &pin),
             Err("invalid_binding")
         );
 
@@ -1669,7 +1677,7 @@ mod tests {
         assert!(!methods.iter().any(|method| method == "thread/queue/add"));
         let pin = load_pin(&dir.join("pin.json")).expect("pin");
         let manifest = load_manifest(&binding).expect("manifest");
-        assert!(validate_manifest(&sample_request(), &manifest, &pin).is_ok());
+        assert!(validate_manifest(&manifest.nonce, &manifest.session, &manifest, &pin).is_ok());
         assert_eq!(pin.generation, generation);
         assert_eq!(pin.socket, socket_path.to_string_lossy());
         assert_eq!(pin.thread, THREAD);
@@ -1802,6 +1810,8 @@ mod tests {
         MixedEnvelope,
         CloseAfterAdd,
         PreflightOnly,
+        InlineProbe,
+        InlineProbeUnsupported,
         InlineBusy,
         InlineMismatch,
         InlinePresented,
@@ -1812,7 +1822,7 @@ mod tests {
         fn inline(self) -> bool {
             matches!(
                 self,
-                Self::InlineBusy | Self::InlineMismatch | Self::InlinePresented
+                Self::InlineProbe | Self::InlineBusy | Self::InlineMismatch | Self::InlinePresented
             )
         }
     }
@@ -1908,7 +1918,10 @@ mod tests {
             {
                 break;
             }
-            if method == "thread/loaded/list" && behavior == Behavior::PreflightOnly {
+            if (method == "thread/loaded/list"
+                && matches!(behavior, Behavior::PreflightOnly | Behavior::InlineProbe))
+                || (method == "initialize" && behavior == Behavior::InlineProbeUnsupported)
+            {
                 break;
             }
         }
@@ -2004,6 +2017,40 @@ mod tests {
         assert_eq!(outcome, Outcome::Uncertain("transport_closed"));
         assert_eq!(adds(&methods), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_health_probe_only_reads_the_pinned_thread() {
+        let (outcome, methods, dir) = transport_fixture_with(
+            "inline-health",
+            Behavior::InlineProbe,
+            |_, manifest, pin| probe_inline(manifest, pin),
+        );
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "initialized",
+                "thread/read",
+                "thread/loaded/list"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_health_probe_reports_an_unsupported_server_before_input() {
+        let (outcome, methods, dir) = transport_fixture_with(
+            "health-old",
+            Behavior::InlineProbeUnsupported,
+            |_, manifest, pin| probe_inline(manifest, pin),
+        );
+        assert_eq!(outcome, Err("version_unsupported"));
+        assert_eq!(methods, ["initialize"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
