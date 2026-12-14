@@ -99,6 +99,12 @@ pub enum InboxOp {
         text: String,
         recipients: Vec<GroupRecipient>,
     },
+    /// Add To recipients and send to the active thread audience.
+    ThreadAdmit {
+        message_id: String,
+        text: String,
+        recipients: Vec<GroupRecipient>,
+    },
     ThreadRemove {
         message_id: String,
         recipient: GroupRecipient,
@@ -181,6 +187,7 @@ impl std::fmt::Debug for InboxOp {
             Self::ReplyMany { .. } => "InboxOp::ReplyMany",
             Self::ThreadRoster { .. } => "InboxOp::ThreadRoster",
             Self::ThreadSend { .. } => "InboxOp::ThreadSend",
+            Self::ThreadAdmit { .. } => "InboxOp::ThreadAdmit",
             Self::ThreadRemove { .. } => "InboxOp::ThreadRemove",
             Self::ScheduledMail { .. } => "InboxOp::ScheduledMail",
             Self::Forward { .. } => "InboxOp::Forward",

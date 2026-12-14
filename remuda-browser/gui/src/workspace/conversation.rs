@@ -994,7 +994,11 @@ impl Conversation {
         };
         if matches!(
             request,
-            Request::Group(InboxOp::ThreadSend { .. } | InboxOp::ReplyMany { .. })
+            Request::Group(
+                InboxOp::ThreadSend { .. }
+                    | InboxOp::ThreadAdmit { .. }
+                    | InboxOp::ReplyMany { .. }
+            )
         ) {
             let preparing = self.preparing_send.take();
             if let (Err(error), Some(scoped)) = (&result, scoped.as_ref()) {
@@ -1071,7 +1075,10 @@ impl Conversation {
                 }
                 self.reply_to = None;
                 self.group = None;
-                if matches!(request, Request::Group(InboxOp::ThreadSend { .. })) {
+                if matches!(
+                    request,
+                    Request::Group(InboxOp::ThreadSend { .. } | InboxOp::ThreadAdmit { .. })
+                ) {
                     self.roster.refresh = true;
                 }
                 self.notice = Some(Notice::delivery(queued));
@@ -2042,7 +2049,7 @@ impl LocalGui {
         }
         let has_body = !text.trim().is_empty();
         if has_body && state.group.is_none() {
-            match state.mentions.multiple_reply(state.editor.read(cx), &text) {
+            match state.mentions.routed_reply(state.editor.read(cx), &text) {
                 Ok(Some((request, source))) => {
                     self.conversation_action_at(request, Some(source), window, cx);
                     return;
@@ -2475,11 +2482,15 @@ impl LocalGui {
         } else {
             None
         };
-        let has_target = group.is_some()
+        let adding_participants = state.mentions.adding_participants(state.editor.read(cx));
+        let has_target = adding_participants
+            || group.is_some()
             || target.is_some()
             || (state.timeline.page.is_some() && (group_parent.is_some() || !overview))
             || (!overview && state.timeline.thread_id.is_none());
-        let recipient_label = if overview && group.is_none() && group_parent.is_none() {
+        let recipient_label = if adding_participants {
+            Some("To · Current and newly mentioned participants".to_owned())
+        } else if overview && group.is_none() && group_parent.is_none() {
             target
                 .as_ref()
                 .map(|(_, target)| format!("To · {}", target.name))
@@ -2545,12 +2556,19 @@ impl LocalGui {
             .border_t_1()
             .border_color(rgb(theme().border))
             .when(
-                overview && group.is_none() && group_parent.is_none() && target.is_none(),
+                overview
+                    && group.is_none()
+                    && group_parent.is_none()
+                    && target.is_none()
+                    && !adding_participants,
                 |composer| composer.child(self.overview_reply_control(state, disabled, cx)),
             )
-            .when_some(group_parent, |composer, parent| {
-                composer.child(self.group_reply_controls(state, parent, disabled, window, cx))
-            })
+            .when_some(
+                group_parent.filter(|_| !adding_participants),
+                |composer, parent| {
+                    composer.child(self.group_reply_controls(state, parent, disabled, window, cx))
+                },
+            )
             .when_some(recipient_label, |composer, label| {
                 composer.child(
                     div()

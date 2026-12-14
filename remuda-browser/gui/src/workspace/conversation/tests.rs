@@ -35,6 +35,7 @@ impl Inbox for Fixture {
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
+            | InboxOp::ThreadAdmit { .. }
             | InboxOp::ThreadRemove { .. } => {
                 panic!("unexpected managed thread request")
             }
@@ -2546,6 +2547,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     struct ReplyInbox {
         writes: Arc<Mutex<Vec<InboxOp>>>,
         scoped_replies: Arc<Mutex<Vec<(String, InboxOp)>>>,
+        admissions: Arc<Mutex<Vec<InboxOp>>>,
     }
 
     impl Inbox for ReplyInbox {
@@ -2606,9 +2608,16 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                 {"role": "to", "address": operator},
                 {"role": "cc", "address": remote}
             ]);
-            let mut local_reply = message("narrow", "group", &local, &operator, "2026-12-07T00:00:04Z");
+            let mut local_reply =
+                message("narrow", "group", &local, &operator, "2026-12-07T00:00:04Z");
             local_reply["in_reply_to"] = json!("first-visible");
-            let mut remote_reply = message("other-narrow", "group", &remote, &operator, "2026-12-07T00:00:05Z");
+            let mut remote_reply = message(
+                "other-narrow",
+                "group",
+                &remote,
+                &operator,
+                "2026-12-07T00:00:05Z",
+            );
             remote_reply["in_reply_to"] = json!("first-visible");
             let response = match op {
                 InboxOp::History {
@@ -2626,7 +2635,8 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                             Some("group") => vec![local_reply, remote_reply],
                             _ => panic!("unexpected thread"),
                         };
-                        let topics = if thread_id.as_deref() == Some("group") && after_seq.is_none() {
+                        let topics = if thread_id.as_deref() == Some("group") && after_seq.is_none()
+                        {
                             let mut anchor = group;
                             anchor["text"] = json!("");
                             json!([{"thread_id": "group", "reply_anchor": anchor, "reply_count": 2}])
@@ -2640,6 +2650,11 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                     assert!(request_id.is_some());
                     self.writes.lock().unwrap().push(op);
                     json!({"message_id": "sent"})
+                }
+                InboxOp::ThreadAdmit { .. } => {
+                    assert!(request_id.is_some());
+                    self.admissions.lock().unwrap().push(op);
+                    json!({"message_id": "admitted"})
                 }
                 InboxOp::ReplyMany { .. } => {
                     let mut replies = self.scoped_replies.lock().unwrap();
@@ -2662,11 +2677,13 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
 
     let writes = Arc::new(Mutex::new(Vec::new()));
     let scoped_replies = Arc::new(Mutex::new(Vec::new()));
+    let admissions = Arc::new(Mutex::new(Vec::new()));
     let (view, cx) = cx.add_window_view(|_, _| {
         let mut gui = LocalGui::new();
         gui.conversation = WorkspaceConversation::with_inbox(ReplyInbox {
             writes: writes.clone(),
             scoped_replies: scoped_replies.clone(),
+            admissions: admissions.clone(),
         });
         gui
     });
@@ -2911,6 +2928,61 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             ],
         }
     );
+    drop(replies);
+
+    view.update_in(cx, |gui, _, _| {
+        gui.catalog_state.sessions.replace(vec![Session {
+            name: "new-agent".into(),
+            instance_id: Some("new-instance".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: Default::default(),
+            leader: None,
+            remote_leader: None,
+        }]);
+    });
+    for (thread, parent) in [("group", "first-visible"), ("direct", "answer")] {
+        if thread == "direct" {
+            click(cx, "conversation-back-from-thread");
+            click(cx, "overview-thread-mailbox-direct");
+            wait_for_layout(&view, cx, "conversation-composer-recipient");
+        }
+        click(cx, "conversation-draft");
+        cx.simulate_input("Please join @new");
+        wait_for_layout(&view, cx, "mention-recipient-0");
+        click(cx, "mention-recipient-0");
+        assert_eq!(
+            view.read_with(cx, |gui, app| {
+                state(gui)
+                    .editor
+                    .read(app)
+                    .value()
+                    .as_ref()
+                    .trim()
+                    .to_owned()
+            }),
+            "Please join @new-agent"
+        );
+        click(cx, "conversation-send");
+        wait_for(&view, cx, |gui| {
+            state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
+        });
+        let writes = admissions.lock().unwrap();
+        let Some(InboxOp::ThreadAdmit {
+            message_id,
+            text,
+            recipients,
+        }) = writes.last()
+        else {
+            panic!("typed mention did not submit an admission");
+        };
+        assert_eq!(message_id, parent);
+        assert_eq!(text.trim(), "Please join @new-agent");
+        assert_eq!(recipients.len(), 1);
+        assert_eq!(recipients[0].instance_id, "new-instance");
+    }
+    assert_eq!(admissions.lock().unwrap().len(), 2);
 }
 
 #[gpui::test]
