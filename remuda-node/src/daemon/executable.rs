@@ -43,7 +43,7 @@ pub(super) fn cli_sibling(daemon: &Path) -> PathBuf {
 
 /// Hidden agent commands are implemented by the CLI, including when their
 /// caller is the dedicated daemon. Legacy processes already are the CLI.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn agent_cli(executable: PathBuf) -> PathBuf {
     if executable.file_name().is_some_and(|name| name == DAEMON) {
         cli_sibling(&executable)
@@ -52,7 +52,7 @@ pub(crate) fn agent_cli(executable: PathBuf) -> PathBuf {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn agent_commands_use_the_cli_in_a_split_install() {
     let directory = Path::new("/remuda/bin");
