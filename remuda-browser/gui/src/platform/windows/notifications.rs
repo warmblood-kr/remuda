@@ -30,15 +30,15 @@ pub(crate) fn enable() {
     });
 }
 
-pub(crate) fn show(id: &str, title: &str, sound: bool) {
-    let (id, title) = (id.to_owned(), title.to_owned());
+pub(crate) fn show(id: &str, title: &str, body: &str, sound: bool) {
+    let (id, title, body) = (id.to_owned(), title.to_owned(), body.to_owned());
     std::thread::spawn(move || {
         if !REGISTERED.get_or_init(|| register().is_ok()) {
             return;
         }
         let _ = winrt_notification::Toast::new(APPLICATION_ID)
             .title(&title)
-            .text1("Open Remuda to view.")
+            .text1(&body)
             .sound(sound.then_some(winrt_notification::Sound::Default))
             .on_activated(move |_| {
                 crate::platform::notifications::activate(id.clone());

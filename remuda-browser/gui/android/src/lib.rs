@@ -58,17 +58,19 @@ fn enable_notifications() {
     });
 }
 
-fn notify(event_id: &str, title: &str, sound: bool) {
+fn notify(event_id: &str, title: &str, body: &str, sound: bool) {
     let _ = with_activity(|env, host| {
         let event_id = env.new_string(event_id)?;
         let title = env.new_string(title)?;
+        let body = env.new_string(body)?;
         env.call_method(
             host,
             jni_str!("showNotification"),
-            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"),
             &[
                 JValue::Object(&event_id),
                 JValue::Object(&title),
+                JValue::Object(&body),
                 JValue::Bool(sound),
             ],
         )?;

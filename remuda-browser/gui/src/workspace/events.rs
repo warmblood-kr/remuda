@@ -20,6 +20,7 @@ use std::{
     sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 const RETAINED: usize = 128;
 const MIN_INTERVAL: Duration = Duration::from_secs(3);
@@ -129,6 +130,10 @@ struct ReplyEvent {
     created_at: String,
     #[serde(default)]
     subject: String,
+    #[serde(default)]
+    sender: Option<String>,
+    #[serde(default)]
+    preview: Option<String>,
 }
 
 impl From<ReplyEvent> for Event {
@@ -139,10 +144,28 @@ impl From<ReplyEvent> for Event {
                 .map_or(0, |time| time.timestamp().max(0) as u64),
             kind: Kind::ChatReply {
                 thread_id: reply.thread_id,
-                subject: reply.subject,
+                subject: preview_text(&reply.subject, 120),
+                sender: preview_text(reply.sender.as_deref().unwrap_or_default(), 80),
+                preview: preview_text(reply.preview.as_deref().unwrap_or_default(), 160),
             },
         }
     }
+}
+
+fn preview_text(text: &str, limit: usize) -> String {
+    let text: String = text
+        .chars()
+        .filter(|ch| {
+            (!ch.is_control() || ch.is_whitespace())
+                && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = text.grapheme_indices(true).nth(limit) {
+        text.truncate(end);
+        text.push('…');
+    }
+    text
 }
 
 struct ReturnToWorkspace {
@@ -631,7 +654,7 @@ impl LocalGui {
     }
 }
 
-pub(crate) fn title(kind: &Kind) -> &'static str {
+pub(crate) fn title(kind: &Kind) -> String {
     match kind {
         Kind::SessionAttention {
             reason: AttentionReason::Permission,
@@ -642,8 +665,12 @@ pub(crate) fn title(kind: &Kind) -> &'static str {
             ..
         } => "Response needed",
         Kind::AutoReviewDenied { .. } => "Automatic approval denied",
+        Kind::ChatReply { sender, .. } if !sender.is_empty() => {
+            return format!("New chat reply · {sender}");
+        }
         Kind::ChatReply { .. } => "New chat reply",
     }
+    .into()
 }
 
 impl LocalGui {
@@ -717,6 +744,31 @@ impl LocalGui {
         cx.notify();
         true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reply_events_accept_legacy_pages_and_bound_plain_text() {
+    let legacy = serde_json::json!({
+        "message_id": "legacy",
+        "thread_id": "thread",
+        "created_at": "2026-12-14T01:00:00Z",
+        "subject": "Re: topic",
+    });
+    let mut enriched = legacy.clone();
+    enriched["sender"] = serde_json::json!(" builder ");
+    enriched["preview"] = serde_json::json!(" 준비됐습니다.\n\t<check> & results\0 ");
+    let to_event = |json| Event::from(serde_json::from_value::<ReplyEvent>(json).unwrap());
+    let event = to_event(enriched);
+    assert_eq!(title(&event.kind), "New chat reply · builder");
+    assert!(
+        matches!(&event.kind, Kind::ChatReply { thread_id, preview, .. }
+        if thread_id == "thread" && preview == "준비됐습니다. <check> & results")
+    );
+    let old = to_event(legacy);
+    assert_eq!(title(&old.kind), "New chat reply");
+    assert!(matches!(&old.kind, Kind::ChatReply { preview, .. } if preview.is_empty()));
+    assert_eq!(preview_text("한👩‍💻글", 2), "한👩‍💻…");
 }
 
 #[cfg(all(test, target_os = "macos"))]
