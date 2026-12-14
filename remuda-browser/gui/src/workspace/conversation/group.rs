@@ -308,6 +308,7 @@ impl LocalGui {
     ) -> Vec<(String, Selection)> {
         let mut targets = Vec::new();
         for sender in std::iter::once(&parent.from)
+            .chain(parent.to.iter().filter(|_| parent.recipients.is_empty()))
             .chain(parent.recipients.iter().map(|recipient| &recipient.address))
         {
             let Some(target) = self.message_recipient(state, parent, sender) else {
@@ -421,7 +422,7 @@ impl LocalGui {
             })
     }
 
-    fn group_candidates(&self) -> Vec<(String, GroupRecipient)> {
+    pub(super) fn group_candidates(&self) -> Vec<(String, GroupRecipient)> {
         let Some(inbox) = self.conversation.inbox.as_ref() else {
             return Vec::new();
         };

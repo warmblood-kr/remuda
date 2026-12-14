@@ -1,6 +1,7 @@
-//! Inline recipient selection for an authenticated group reply.
+//! Inline addressing for replies in a scoped conversation.
 
 use super::{theme, InboxSource, LocalGui, Message, ReplyTo, Request, Selection};
+use crate::workspace::node_operations::NodeTarget;
 use gpui::{
     div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, Focusable, KeyDownEvent,
     ScrollHandle, Window,
@@ -43,6 +44,7 @@ fn query(text: &str, caret: usize) -> Option<Query> {
 #[derive(Default)]
 pub(super) struct Draft {
     targets: HashMap<String, ReplyTo>,
+    admissions: HashSet<String>,
     dismissed: RefCell<Option<Query>>,
     active: usize,
     scroll: ScrollHandle,
@@ -59,21 +61,31 @@ impl Draft {
             .filter_map(move |span| self.targets.get(span.token().id().as_ref()))
     }
 
-    pub(super) fn multiple_reply(
+    pub(super) fn adding_participants(&self, editor: &TextareaState) -> bool {
+        editor
+            .tokens()
+            .iter()
+            .any(|span| self.admissions.contains(span.token().id().as_ref()))
+    }
+
+    pub(super) fn routed_reply(
         &self,
         editor: &TextareaState,
         text: &str,
     ) -> Result<Option<(Request, InboxSource)>, &'static str> {
-        let replies: Vec<_> = self.replies(editor).collect();
-        let [first, _, ..] = replies.as_slice() else {
+        let admitting = self.adding_participants(editor);
+        let mut replies = self.replies(editor).peekable();
+        let Some(first) = replies.peek().copied() else {
             return Ok(None);
         };
-        let first = *first;
+        if !admitting && self.replies(editor).count() < 2 {
+            return Ok(None);
+        }
         const WRONG_SCOPE: &str =
             "The selected recipients no longer share this thread. Draft kept.";
         let source = first.parent.source.as_ref().ok_or(WRONG_SCOPE)?;
         let mut seen = HashSet::new();
-        let mut recipients = Vec::with_capacity(replies.len());
+        let mut recipients = Vec::new();
         for reply in replies {
             if reply.parent.message_id != first.parent.message_id
                 || reply.parent.source.as_ref() != Some(source)
@@ -90,20 +102,29 @@ impl Draft {
                 });
             }
         }
-        Ok((recipients.len() > 1).then(|| {
-            (
-                Request::Group(InboxOp::ReplyMany {
-                    message_id: first.parent.message_id.clone(),
-                    recipients,
-                    text: text.to_owned(),
-                }),
-                source.clone(),
-            )
-        }))
+        let message_id = first.parent.message_id.clone();
+        let text = text.to_owned();
+        let operation = if admitting {
+            InboxOp::ThreadAdmit {
+                message_id,
+                recipients,
+                text,
+            }
+        } else if recipients.len() > 1 {
+            InboxOp::ReplyMany {
+                message_id,
+                recipients,
+                text,
+            }
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((Request::Group(operation), source.clone())))
     }
 
     pub(super) fn clear(&mut self, editor: &Entity<TextareaState>, cx: &mut App) {
         self.targets.clear();
+        self.admissions.clear();
         self.dismissed.take();
         self.active = 0;
         editor.update(cx, |editor, cx| {
@@ -119,6 +140,7 @@ struct Candidate {
     label: String,
     mention: String,
     target: Selection,
+    admission: bool,
 }
 
 struct Picker<'a> {
@@ -156,7 +178,26 @@ impl LocalGui {
             .replies(editor)
             .next()
             .map(|reply| &reply.parent)
-            .or(state.timeline.group_reply_parent.as_ref())?;
+            .or(state.timeline.group_reply_parent.as_ref())
+            .or_else(|| {
+                self.addressed_thread_reply(state, cx)
+                    .map(|(message, _)| message)
+            })
+            .or_else(|| {
+                let thread = state.timeline.thread_id.as_deref()?;
+                state
+                    .timeline
+                    .page
+                    .as_ref()?
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| {
+                        message.thread_id == thread
+                            && message.receipt_of.is_none()
+                            && message.source.is_some()
+                    })
+            })?;
         let query = query(editor.value().as_ref(), selection.start);
         if query.is_some() && *state.mentions.dismissed.borrow() == query {
             return None;
@@ -168,28 +209,64 @@ impl LocalGui {
             .replies(editor)
             .filter_map(|reply| reply.selected_recipient.as_ref())
             .collect();
-        let candidates: Vec<_> = self
-            .group_reply_targets(state, parent)
+        let source = parent.source.as_ref().or(state.timeline.source.as_ref());
+        let mut participants = self.group_reply_targets(state, parent);
+        if let Some(source) = source {
+            if let Some(roster) = state.roster.current_recipients(source) {
+                participants = roster
+                    .into_iter()
+                    .map(|recipient| {
+                        let target = self.mention_selection(recipient);
+                        (self.mention_label(&target), target)
+                    })
+                    .collect();
+            }
+        }
+        let current: HashSet<_> = participants
+            .iter()
+            .map(|(_, target)| target.clone())
+            .collect();
+        let mailbox = source.map(InboxSource::destination);
+        let mut others = if source.is_some() {
+            self.group_candidates()
+                .into_iter()
+                .map(|(label, recipient)| (label, self.mention_selection(recipient)))
+                .filter(|(_, target)| !current.contains(target))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        others.sort_by_key(|(_, target)| self.mention_node(target) != mailbox);
+        let candidates: Vec<_> = participants
             .into_iter()
-            .filter(|(_, target)| !selected.contains(target))
-            .filter_map(|(label, target)| {
-                let node = target
-                    .peer
-                    .as_deref()
-                    .or(self.catalog_state.primary_fingerprint.as_deref());
-                let mention = match node.filter(|node| Some(*node) != parent.storage_node()) {
+            .map(|(label, target)| (label, target, false))
+            .chain(
+                others
+                    .into_iter()
+                    .map(|(label, target)| (label, target, true)),
+            )
+            .filter(|(_, target, _)| !selected.contains(target))
+            .filter_map(|(label, target, admission)| {
+                let mention = match self
+                    .mention_node(&target)
+                    .filter(|node| Some(*node) != mailbox)
+                {
                     Some(node) => {
-                        let label = self.conversation_node_label(node);
-                        format!("@{}:{label}", target.name)
+                        format!("@{}:{}", target.name, self.conversation_node_label(node))
                     }
                     None => format!("@{}", target.name),
                 };
                 (mention.to_lowercase().contains(&query.needle)
                     || label.to_lowercase().contains(&query.needle))
-                .then_some(Candidate {
-                    label,
+                .then(|| Candidate {
+                    label: if admission {
+                        format!("Add {label}")
+                    } else {
+                        label
+                    },
                     mention,
                     target,
+                    admission,
                 })
             })
             .collect();
@@ -203,6 +280,33 @@ impl LocalGui {
             candidates,
             active,
         })
+    }
+
+    fn mention_selection(&self, recipient: GroupRecipient) -> Selection {
+        Selection {
+            peer: recipient.node.filter(|node| {
+                !matches!(
+                    self.catalog_state.bind_node(None),
+                    Some(NodeTarget::Primary)
+                ) || Some(node) != self.catalog_state.primary_fingerprint.as_ref()
+            }),
+            name: recipient.session,
+            instance: recipient.instance_id,
+        }
+    }
+
+    fn mention_node<'a>(&'a self, target: &'a Selection) -> Option<&'a str> {
+        target
+            .peer
+            .as_deref()
+            .or(self.catalog_state.primary_fingerprint.as_deref())
+    }
+
+    fn mention_label(&self, target: &Selection) -> String {
+        target.peer.as_deref().map_or_else(
+            || target.name.clone(),
+            |node| format!("{} / {}", self.conversation_node_label(node), target.name),
+        )
     }
 
     pub(super) fn mention_menu(
@@ -321,7 +425,12 @@ impl LocalGui {
                 .find(|candidate| &candidate.target == target),
             None => candidates.into_iter().nth(active),
         };
-        let parent = parent.clone();
+        let mut parent = parent.clone();
+        if parent.source.is_none() {
+            parent.source = self
+                .conversation_state()
+                .and_then(|state| state.timeline.source.clone());
+        }
         let state = self
             .conversation_state_mut()
             .expect("a mention picker has a draft");
@@ -349,6 +458,11 @@ impl LocalGui {
             true
         });
         if inserted {
+            if candidate.admission {
+                state.mentions.admissions.insert(id.clone());
+            } else {
+                state.mentions.admissions.remove(&id);
+            }
             state.mentions.targets.insert(
                 id,
                 ReplyTo {
