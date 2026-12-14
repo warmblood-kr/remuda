@@ -195,15 +195,33 @@ const WORDS: &[(&str, &str, &str)] = &[
     ),
     #[cfg(target_os = "macos")]
     (
+        "_codex_inline_named_senders",
+        "Whether the Codex helper accepts inline messages from named senders.",
+        "_codex_inline_named_senders -> true",
+    ),
+    #[cfg(target_os = "macos")]
+    (
         "_codex_inline_probe_version",
         "Capability version for a read-only probe of the pinned Codex conversation.",
         "_codex_inline_probe_version -> 1",
     ),
     #[cfg(target_os = "macos")]
     (
+        "_codex_inline_reply_command",
+        "Whether the Codex helper accepts the explicit Butler reply command in the inline footer.",
+        "_codex_inline_reply_command -> true",
+    ),
+    #[cfg(target_os = "macos")]
+    (
         "_codex_inline_version",
         "Capability version for native Codex conversation input and a verified presentation receipt.",
         "_codex_inline_version -> 1",
+    ),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_inline_agent_helper",
+        "Absolute CLI executable path for native inline input and health probes.",
+        "_inline_agent_helper -> path | nil",
     ),
     (
         "_input_instance_bound_version",
@@ -234,6 +252,12 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_input_type_text_if_instance",
         "Deliver and submit text using the expected captured session instance and the full type_text semantics. WrongInstance and NotStarted are refused before writing; after the write path starts, errors have an uncertain outcome. Returns 'submitted', 'unverified' or 'late'.",
         "_input_type_text_if_instance(name, expected_instance, text, settle?) -> status",
+    ),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_opencode_inline_version",
+        "Capability version for native OpenCode prompt input with queue acknowledgment.",
+        "_opencode_inline_version -> 1",
     ),
     (
         "caller",
