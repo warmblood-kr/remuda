@@ -42,7 +42,7 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
+pub const BINDINGS: [&str; 117 + 4 * cfg!(target_os = "macos") as usize] = [
     "_advice_reattach",
     "_call",
     "_caller_live",
@@ -50,6 +50,8 @@ pub const BINDINGS: [&str; 117 + 3 * cfg!(target_os = "macos") as usize] = [
     "_codex_inline_body_bytes",
     #[cfg(target_os = "macos")]
     "_codex_inline_helper",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_probe_version",
     #[cfg(target_os = "macos")]
     "_codex_inline_version",
     "_daemon_reload_check",
@@ -182,6 +184,12 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_codex_inline_helper",
         "Absolute executable path for the loaded daemon's Codex conversation helper.",
         "_codex_inline_helper -> path | nil",
+    ),
+    #[cfg(target_os = "macos")]
+    (
+        "_codex_inline_probe_version",
+        "Capability version for a read-only probe of the pinned Codex conversation.",
+        "_codex_inline_probe_version -> 1",
     ),
     #[cfg(target_os = "macos")]
     (
@@ -1272,12 +1280,14 @@ fn codex_inline_capability(table: &Table) -> mlua::Result<()> {
     let Ok(executable) = std::env::current_exe() else {
         return Ok(());
     };
+    let executable = crate::daemon::executable::agent_cli(executable);
     if let Some(path) = executable
         .to_str()
         .filter(|_| executable.is_absolute() && executable.is_file())
     {
         table.set("_codex_inline_helper", path)?;
         table.set("_codex_inline_version", 1)?;
+        table.set("_codex_inline_probe_version", 1)?;
         table.set("_codex_inline_named_senders", true)?;
         table.set(
             "_codex_inline_body_bytes",

@@ -1,11 +1,13 @@
 //! Deliver Butler inbox text to a pinned Codex thread and verify its presentation.
 
 use super::{
-    emit_fields, emit_status, platform_supported, request_binding, validate_request_identity,
+    emit_fields, emit_status, platform_supported, request_binding, token, validate_request_identity,
 };
 use super::{Manifest, Pin, Request};
 use remuda_core::workspace::inbox::INLINE_BODY_BYTES;
+use serde::Deserialize;
 use serde_json::json;
+use std::path::Path;
 use std::process::ExitCode;
 
 const LEGACY_PREVIEW_BYTES: usize = 512;
@@ -36,6 +38,9 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
         println!("remuda _codex_inline\nRead one Butler inbox delivery from stdin and return a typed presentation outcome.");
         return ExitCode::SUCCESS;
     }
+    if args == ["--probe"] {
+        return run_probe();
+    }
     if !args.is_empty() {
         return InlineOutcome::NotWritten("invalid_args").emit();
     }
@@ -51,8 +56,61 @@ fn run_request() -> Result<InlineOutcome, &'static str> {
     let text = crate::agent::notice::read_stdin()?;
     let request: Request = serde_json::from_str(&text).map_err(|_| "invalid_request")?;
     validate_inline_request(&request)?;
-    let (manifest, pin) = request_binding(&request)?;
+    let (manifest, pin) = request_binding(
+        Path::new(&request.binding),
+        &request.nonce,
+        &request.session,
+    )?;
     Ok(deliver(&request, &manifest, &pin))
+}
+
+// The async process seam has no stdin. This JSON contains only the existing
+// binding identity and a correlation ID, with no message or endpoint data.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeRequest {
+    id: String,
+    binding: String,
+    nonce: String,
+    session: String,
+}
+
+fn run_probe() -> ExitCode {
+    let Ok(raw) = std::env::var("REMUDA_CODEX_INLINE_PROBE") else {
+        return emit_status("unavailable", "invalid_request");
+    };
+    let Ok(request) = serde_json::from_str::<ProbeRequest>(&raw) else {
+        return emit_status("unavailable", "invalid_request");
+    };
+    let result = probe_binding(&request);
+    match result {
+        Ok(()) => emit_fields(json!({"id": request.id, "outcome": "available"})),
+        Err(reason) => emit_fields(json!({
+            "id": request.id, "outcome": "unavailable", "reason": reason
+        })),
+    }
+}
+
+fn probe_binding(request: &ProbeRequest) -> Result<(), &'static str> {
+    if !platform_supported() {
+        return Err("unsupported_platform");
+    }
+    let path = Path::new(&request.binding);
+    if !token(&request.id)
+        || !token(&request.nonce)
+        || !token(&request.session)
+        || !path.is_absolute()
+    {
+        return Err("invalid_request");
+    }
+    let (manifest, pin) = request_binding(path, &request.nonce, &request.session)?;
+    #[cfg(unix)]
+    return transport::probe(&manifest, &pin);
+    #[cfg(not(unix))]
+    {
+        let _ = (manifest, pin);
+        Err("unsupported_platform")
+    }
 }
 
 fn validate_inline_request(request: &Request) -> Result<(), &'static str> {
@@ -114,6 +172,9 @@ fn disallowed_control(ch: char) -> bool {
     ch.is_control() && !matches!(ch, '\t' | '\r' | '\n')
 }
 
+#[cfg(all(test, unix))]
+pub(super) use transport::probe as probe_inline;
+
 #[cfg(unix)]
 mod transport {
     use super::{InlineOutcome, Manifest, Pin, Request};
@@ -131,21 +192,34 @@ mod transport {
     const POLL_DELAY: Duration = Duration::from_millis(100);
     const RECENT_ITEM_LIMIT: usize = 16;
 
+    fn ready(
+        manifest: &Manifest,
+        pin: &Pin,
+    ) -> Result<(UnixStream, LiveIdentity, u64, bool), &'static str> {
+        let socket = Path::new(&manifest.socket);
+        let (mut stream, live) = connect_pinned(manifest, pin)?;
+        let (id, idle) = preflight_minimum(&mut stream, &manifest.thread, MIN_CODEX_INLINE)
+            .map_err(|reason| match reason {
+                "transport" | "transport_closed" => "preflight_transport",
+                _ => reason,
+            })?;
+        if !fingerprint_still(socket, live) {
+            return Err("endpoint_unverified");
+        }
+        Ok((stream, live, id, idle))
+    }
+
+    pub(in super::super) fn probe(manifest: &Manifest, pin: &Pin) -> Result<(), &'static str> {
+        ready(manifest, pin).map(|_| ())
+    }
+
     pub(super) fn deliver(request: &Request, manifest: &Manifest, pin: &Pin) -> InlineOutcome {
-        let (mut stream, live) = match connect_pinned(manifest, pin) {
-            Ok(connected) => connected,
+        let (mut stream, live, id, idle) = match ready(manifest, pin) {
+            Ok(ready) => ready,
             Err(reason) => return InlineOutcome::NotWritten(reason),
         };
         let thread = &manifest.thread;
         let socket = Path::new(&manifest.socket);
-        let (id, idle) = match preflight_minimum(&mut stream, thread, MIN_CODEX_INLINE) {
-            Ok(id) => id,
-            Err(reason) => return InlineOutcome::NotWritten(reason),
-        };
-        if !fingerprint_still(socket, live) {
-            return InlineOutcome::NotWritten("endpoint_unverified");
-        }
-
         let add = add_request(request, thread, id);
         match exchange(&mut stream, &add, id) {
             Ok(reply) => match add_outcome(&reply, id, &request.request_id, &request.text) {

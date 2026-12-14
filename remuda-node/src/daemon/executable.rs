@@ -40,3 +40,22 @@ pub fn explicit_start_required(cli: &Path) -> bool {
 pub(super) fn cli_sibling(daemon: &Path) -> PathBuf {
     daemon.with_file_name(CLI)
 }
+
+/// Hidden agent commands are implemented by the CLI, including when their
+/// caller is the dedicated daemon. Legacy processes already are the CLI.
+#[cfg(target_os = "macos")]
+pub(crate) fn agent_cli(executable: PathBuf) -> PathBuf {
+    if executable.file_name().is_some_and(|name| name == DAEMON) {
+        cli_sibling(&executable)
+    } else {
+        executable
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn agent_commands_use_the_cli_in_a_split_install() {
+    let directory = Path::new("/remuda/bin");
+    assert_eq!(agent_cli(directory.join(DAEMON)), directory.join(CLI));
+    assert_eq!(agent_cli(directory.join(CLI)), directory.join(CLI));
+}
