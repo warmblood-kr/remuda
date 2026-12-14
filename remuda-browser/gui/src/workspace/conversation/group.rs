@@ -825,11 +825,13 @@ pub(super) fn reply_parent<'a>(
 ) -> Option<&'a Message> {
     previous
         .into_iter()
-        .chain(
-            topics
+        .chain(topics.iter().flat_map(|topic| {
+            topic
+                .reply_anchor
                 .iter()
-                .flat_map(|topic| topic.root.iter().chain(&topic.first_visible)),
-        )
+                .chain(&topic.root)
+                .chain(&topic.first_visible)
+        }))
         .chain(messages)
         .filter(|message| {
             message.thread_id == thread

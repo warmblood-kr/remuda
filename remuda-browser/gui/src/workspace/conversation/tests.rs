@@ -2576,8 +2576,6 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                 "host": "cluster:peer", "session": "remote-agent", "instance_id": "original-instance"});
             let local = json!({"alias": "local-agent", "kind": "session",
                 "host": "local", "session": "local-agent", "instance_id": "local-instance"});
-            let other = json!({"alias": "other-agent", "kind": "session",
-                "host": "cluster:peer-b", "session": "other-agent", "instance_id": "other-instance"});
             let message = |id: &str, thread: &str, from: &_, to: &_, time: &str| {
                 json!({"message_id": id, "thread_id": thread, "from": from, "to": to,
                     "subject": thread, "created_at": time, "text": id, "is_read": true})
@@ -2606,11 +2604,12 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             group["in_reply_to"] = json!("group");
             group["recipients"] = json!([
                 {"role": "to", "address": operator},
-                {"role": "cc", "address": remote},
-                {"role": "cc", "address": other}
+                {"role": "cc", "address": remote}
             ]);
-            let mut private = message("narrow", "group", &operator, &local, "2026-12-07T00:00:04Z");
-            private["in_reply_to"] = json!("first-visible");
+            let mut local_reply = message("narrow", "group", &local, &operator, "2026-12-07T00:00:04Z");
+            local_reply["in_reply_to"] = json!("first-visible");
+            let mut remote_reply = message("other-narrow", "group", &remote, &operator, "2026-12-07T00:00:05Z");
+            remote_reply["in_reply_to"] = json!("first-visible");
             let response = match op {
                 InboxOp::History {
                     thread_id,
@@ -2618,16 +2617,23 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                     ..
                 } => {
                     if thread_id.is_none() && after_seq.is_none() {
-                        json!({"messages": [root, answer, private], "newest_seq": 4,
-                            "topics": [{"thread_id": "group", "root": null, "first_visible": group, "reply_count": 1}]})
+                        json!({"messages": [root, answer, local_reply, remote_reply], "newest_seq": 5,
+                            "topics": [{"thread_id": "group", "root": null, "first_visible": local_reply, "reply_count": 2}]})
                     } else {
                         let messages = match thread_id.as_deref() {
                             _ if after_seq.is_some() => vec![],
                             Some("direct") => vec![root, answer],
-                            Some("group") => vec![private],
+                            Some("group") => vec![local_reply, remote_reply],
                             _ => panic!("unexpected thread"),
                         };
-                        json!({"messages": messages, "newest_seq": 4})
+                        let topics = if thread_id.as_deref() == Some("group") && after_seq.is_none() {
+                            let mut anchor = group;
+                            anchor["text"] = json!("");
+                            json!([{"thread_id": "group", "reply_anchor": anchor, "reply_count": 2}])
+                        } else {
+                            json!([])
+                        };
+                        json!({"messages": messages, "newest_seq": 5, "topics": topics})
                     }
                 }
                 InboxOp::Reply { .. } | InboxOp::ReplyAll { .. } => {
@@ -2689,6 +2695,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     click(cx, "conversation-back-from-thread");
     click(cx, "overview-thread-mailbox-group");
     wait_for_layout(&view, cx, "group-reply-all");
+    assert!(cx.debug_bounds("overview-reply-to-sender").is_none());
     wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
     set_draft(&view, cx, "group reply");
     click(cx, "conversation-send");
@@ -2834,8 +2841,8 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     wait_for_layout(&view, cx, "mention-recipient-0");
     click(cx, "mention-recipient-0");
     cx.simulate_input("@");
-    wait_for_layout(&view, cx, "mention-recipient-1");
-    assert!(cx.debug_bounds("mention-recipient-2").is_none());
+    wait_for_layout(&view, cx, "mention-recipient-0");
+    assert!(cx.debug_bounds("mention-recipient-1").is_none());
     cx.simulate_input("rem");
     cx.simulate_keystrokes("enter");
     view.update_in(cx, |gui, _, cx| {
