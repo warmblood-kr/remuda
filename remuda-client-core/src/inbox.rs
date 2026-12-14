@@ -146,6 +146,9 @@ pub struct TopicSummary {
     pub root: Option<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_visible: Option<Message>,
+    /// An authorized group envelope for replying, independent of the visible page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_anchor: Option<Message>,
     pub reply_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply_at: Option<String>,
@@ -762,7 +765,12 @@ impl Request {
                 }
                 for topic in &mut page.topics {
                     topic.source = Some(source.clone());
-                    for message in topic.root.iter_mut().chain(&mut topic.first_visible) {
+                    for message in topic
+                        .root
+                        .iter_mut()
+                        .chain(&mut topic.first_visible)
+                        .chain(&mut topic.reply_anchor)
+                    {
                         message.source = Some(source.clone());
                     }
                 }
@@ -966,6 +974,7 @@ mod tests {
             source: same_row.source.clone(),
             root: None,
             first_visible: None,
+            reply_anchor: None,
             reply_count: 0,
             last_reply_at: None,
             unread_count: None,
