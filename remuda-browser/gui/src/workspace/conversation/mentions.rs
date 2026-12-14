@@ -74,16 +74,7 @@ impl Draft {
         text: &str,
     ) -> Result<Option<(Request, InboxSource)>, &'static str> {
         let admitting = self.adding_participants(editor);
-        let mut replies = editor
-            .tokens()
-            .iter()
-            .filter_map(|span| {
-                let id = span.token().id().as_ref();
-                self.targets
-                    .get(id)
-                    .filter(|_| !admitting || self.admissions.contains(id))
-            })
-            .peekable();
+        let mut replies = self.replies(editor).peekable();
         let Some(first) = replies.peek().copied() else {
             return Ok(None);
         };
