@@ -42,7 +42,7 @@ use std::time::Duration;
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
-pub const BINDINGS: [&str; 117 + 4 * cfg!(target_os = "macos") as usize] = [
+pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
     "_call",
     "_caller_live",
@@ -51,7 +51,11 @@ pub const BINDINGS: [&str; 117 + 4 * cfg!(target_os = "macos") as usize] = [
     #[cfg(target_os = "macos")]
     "_codex_inline_helper",
     #[cfg(target_os = "macos")]
+    "_codex_inline_named_senders",
+    #[cfg(target_os = "macos")]
     "_codex_inline_probe_version",
+    #[cfg(target_os = "macos")]
+    "_codex_inline_reply_command",
     #[cfg(target_os = "macos")]
     "_codex_inline_version",
     "_daemon_reload_check",
@@ -61,6 +65,8 @@ pub const BINDINGS: [&str; 117 + 4 * cfg!(target_os = "macos") as usize] = [
     "_exec_commands",
     "_extension_commands",
     "_function_source",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_inline_agent_helper",
     "_input_instance_bound_version",
     "_input_key_if_instance",
     "_input_submit",
@@ -70,6 +76,8 @@ pub const BINDINGS: [&str; 117 + 4 * cfg!(target_os = "macos") as usize] = [
     "_load_extension_command",
     "_module_readiness",
     "_module_resume_supported",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_opencode_inline_version",
     "_pending_create",
     "_pending_events",
     "_pending_line_events",
