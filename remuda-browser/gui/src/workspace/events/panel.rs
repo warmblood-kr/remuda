@@ -433,26 +433,33 @@ impl LocalGui {
         pending: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let detail = match (source, &event.kind) {
+        let (detail, preview) = match (source, &event.kind) {
             (
                 Destination::Session(node),
                 Kind::SessionAttention { session, .. } | Kind::AutoReviewDenied { session, .. },
-            ) => {
+            ) => (
                 format!(
                     "{} / {}",
                     self.notification_node(node.as_deref()),
                     session_tree::display_label(session)
-                )
-            }
-            (Destination::Chat(source), Kind::ChatReply { subject, .. }) => {
+                ),
+                None,
+            ),
+            (
+                Destination::Chat(source),
+                Kind::ChatReply {
+                    subject, preview, ..
+                },
+            ) => {
                 let node = self.notification_node(Some(source.destination()));
-                if subject.is_empty() {
+                let detail = if subject.is_empty() {
                     node
                 } else {
-                    format!("{node} / {}", session_tree::display_label(subject))
-                }
+                    format!("{node} / {subject}")
+                };
+                (detail, (!preview.is_empty()).then_some(preview))
             }
-            _ => String::new(),
+            _ => (String::new(), None),
         };
         let event_id = event.id.clone();
         let unread = self.notifications.unread_notices.contains(&event_id);
@@ -473,11 +480,25 @@ impl LocalGui {
             })
             .min_w_0()
             .flex_1()
-            .child(div().text_sm().child(match (&event.kind, pending) {
-                (Kind::SessionAttention { .. }, false) => "Response request closed",
-                _ => title(&event.kind),
-            }))
-            .child(div().text_xs().text_color(rgb(theme().muted)).child(detail))
+            .child(
+                div()
+                    .text_sm()
+                    .truncate()
+                    .child(match (&event.kind, pending) {
+                        (Kind::SessionAttention { .. }, false) => "Response request closed".into(),
+                        _ => title(&event.kind),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(rgb(theme().muted))
+                    .child(detail),
+            )
+            .when_some(preview, |row, preview| {
+                row.child(div().mt_1().text_sm().line_clamp(3).child(preview.clone()))
+            })
             .when(can_open, |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(rgb(theme().selected)))

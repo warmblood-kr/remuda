@@ -69,11 +69,11 @@ void remuda_notifications_enable(void) {
 #endif
 
 static void remuda_submit_notification(UNUserNotificationCenter *center,
-                                       NSString *eventID, NSString *title, bool sound,
+                                       NSString *eventID, NSString *title, NSString *body, bool sound,
                                        void (^completion)(NSError *)) {
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = title;
-    content.body = @"Open Remuda to view.";
+    content.body = body;
     if (sound) content.sound = UNNotificationSound.defaultSound;
     UNNotificationRequest *request = [UNNotificationRequest
         requestWithIdentifier:eventID
@@ -82,11 +82,12 @@ static void remuda_submit_notification(UNUserNotificationCenter *center,
     [center addNotificationRequest:request withCompletionHandler:completion];
 }
 
-void remuda_notifications_show(const char *event_id, const char *title, bool sound) {
+void remuda_notifications_show(const char *event_id, const char *title, const char *body, bool sound) {
     UNUserNotificationCenter *center = remuda_notification_center();
     if (center == nil) return;
     remuda_submit_notification(center, [NSString stringWithUTF8String:event_id],
-                               [NSString stringWithUTF8String:title], sound, nil);
+                               [NSString stringWithUTF8String:title],
+                               [NSString stringWithUTF8String:body], sound, nil);
 }
 
 #if TARGET_OS_OSX
@@ -126,7 +127,7 @@ void remuda_macos_notification_action(bool requestPermission, const char *testID
             complete(context, status);
             return;
         }
-        remuda_submit_notification(center, identifier, @"Remuda test notification", true,
+        remuda_submit_notification(center, identifier, @"Remuda test notification", @"Open Remuda to view.", true,
             ^(NSError *error) {
                 complete(context, error ? RemudaNotificationFailed : RemudaTestSubmitted);
             });

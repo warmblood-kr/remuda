@@ -80,7 +80,7 @@ public final class MainActivity extends GpuiInputActivity {
         });
     }
 
-    public void showNotification(String eventId, String title, boolean sound) {
+    public void showNotification(String eventId, String title, String body, boolean sound) {
         runOnUiThread(() -> {
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager == null || !manager.areNotificationsEnabled()) return;
@@ -98,7 +98,8 @@ public final class MainActivity extends GpuiInputActivity {
             Notification notification = new Notification.Builder(this, channelId)
                     .setSmallIcon(getApplicationInfo().icon)
                     .setContentTitle(title)
-                    .setContentText("Open Remuda to view.")
+                    .setContentText(body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body))
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setContentIntent(activate)
                     .setAutoCancel(true)
