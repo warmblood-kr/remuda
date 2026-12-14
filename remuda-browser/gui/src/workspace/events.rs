@@ -157,6 +157,10 @@ struct ReturnToWorkspace {
 pub(super) struct Notifications {
     pub(super) open: bool,
     settings_open: bool,
+    #[cfg(target_os = "macos")]
+    macos_status: Option<crate::platform::notifications::macos::Status>,
+    #[cfg(target_os = "macos")]
+    macos_check_running: bool,
     opening: Option<(String, Instant)>,
     previous: Option<ReturnToWorkspace>,
     connection: Option<Connection>,
@@ -688,6 +692,7 @@ mod tests {
     fn review_notice_is_unread_once_and_opens_the_session(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut workspace = LocalGui::new();
+            workspace.notifications.connect(Connection::Local);
             workspace.catalog_state.sessions.replace(vec![Session {
                 name: "review-work".into(),
                 instance_id: Some("instance".into()),
@@ -731,9 +736,11 @@ mod tests {
             cx.notify();
             workspace
         });
+        assert!(cx.debug_bounds("workspace-notification-count").is_some());
         let item = cx.debug_bounds("workspace-event-review-notice").unwrap();
         cx.simulate_click(item.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("workspace-notification-center").is_none());
+        assert!(cx.debug_bounds("workspace-notification-count").is_none());
         view.read_with(cx, |gui, _| {
             assert_eq!(gui.notifications.badge_count(), 0);
             assert_eq!(gui.selection.as_ref().unwrap().instance, "instance");

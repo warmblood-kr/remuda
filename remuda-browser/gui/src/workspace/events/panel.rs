@@ -21,33 +21,31 @@ impl LocalGui {
             format!("Notifications, {count} pending or unread")
         };
         Some(
-            div()
-                .flex()
-                .items_center()
-                .child(
-                    browser::icon_button(
-                        "workspace-notifications",
-                        IconName::Bell,
-                        "Notifications",
-                    )
-                    .accessibility_label(label)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.notifications.open {
-                            this.close_notifications(window, cx);
-                        } else {
-                            this.notifications.open = true;
-                            cx.notify();
-                        }
-                    })),
-                )
+            browser::icon_button("workspace-notifications", IconName::Bell, "Notifications")
+                .accessibility_label(label)
                 .when(count > 0, |button| {
                     button.child(
                         div()
+                            .id("workspace-notification-count")
+                            .debug_selector(|| "workspace-notification-count".into())
+                            .min_w(px(18.))
+                            .px_1()
+                            .rounded_full()
+                            .bg(rgb(theme().primary))
+                            .text_color(rgb(theme().on_primary))
                             .text_xs()
-                            .text_color(rgb(theme().subtle))
+                            .text_center()
                             .child(count.to_string()),
                     )
                 })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.notifications.open {
+                        this.close_notifications(window, cx);
+                    } else {
+                        this.notifications.open = true;
+                        cx.notify();
+                    }
+                }))
                 .into_any_element(),
         )
     }
@@ -160,6 +158,11 @@ impl LocalGui {
                                         |this, _, _, cx| {
                                             this.notifications.settings_open =
                                                 !this.notifications.settings_open;
+                                            #[cfg(target_os = "macos")]
+                                            if this.notifications.settings_open {
+                                                use crate::platform::notifications::macos::Action;
+                                                this.macos_notification_action(Action::Check, cx);
+                                            }
                                             cx.notify();
                                         },
                                     )),
@@ -209,37 +212,143 @@ impl LocalGui {
         use crate::workspace::session_tree::action_button;
         div()
             .flex()
-            .flex_wrap()
-            .gap_2()
+            .flex_col()
+            .gap_1()
             .px_2()
             .py_1()
             .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(self.system_notification_actions(cx))
+                    .child(
+                        action_button(
+                            "toggle-reply-sound",
+                            if host::reply_sound() {
+                                "Reply sound on"
+                            } else {
+                                "Reply sound off"
+                            },
+                            host::reply_sound(),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            host::toggle_reply_sound();
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when_some(self.system_notification_status(), |panel, status| {
+                panel.child(div().text_xs().text_color(rgb(theme().muted)).child(status))
+            })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn system_notification_status(&self) -> Option<&'static str> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn system_notification_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use session_tree::action_button;
+        vec![
+            action_button(
+                "enable-system-notifications",
+                "Enable system notifications",
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, _| this.platform.enable_notifications()))
+            .into_any_element(),
+            action_button("test-system-notification", "Test notification", false)
+                .on_click(cx.listener(|this, _, _, _| this.platform.test_notification()))
+                .into_any_element(),
+        ]
+    }
+
+    #[cfg(target_os = "macos")]
+    fn system_notification_status(&self) -> Option<&'static str> {
+        if self.notifications.macos_check_running {
+            return Some("Checking macOS notifications…");
+        }
+        self.notifications.macos_status.map(|status| status.label())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn system_notification_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::platform::notifications::macos::{self, Action, Status};
+        use session_tree::action_button;
+
+        let status = self.notifications.macos_status;
+        if status == Some(Status::NotBundled) {
+            return Vec::new();
+        }
+        let busy = self.notifications.macos_check_running;
+        let mut actions = Vec::new();
+        if status == Some(Status::AskPermission) {
+            actions.push(
                 action_button(
                     "enable-system-notifications",
                     "Enable system notifications",
                     false,
                 )
-                .on_click(cx.listener(|this, _, _, _| this.platform.enable_notifications())),
-            )
-            .child(
-                action_button("test-system-notification", "Test notification", false)
-                    .on_click(cx.listener(|this, _, _, _| this.platform.test_notification())),
-            )
-            .child(
-                action_button(
-                    "toggle-reply-sound",
-                    if host::reply_sound() {
-                        "Reply sound on"
-                    } else {
-                        "Reply sound off"
-                    },
-                    host::reply_sound(),
+                .disabled(busy)
+                .on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.macos_notification_action(Action::Enable, cx)
+                    }),
                 )
-                .on_click(cx.listener(|_, _, _, cx| {
-                    host::toggle_reply_sound();
-                    cx.notify();
-                })),
+                .into_any_element(),
+            );
+        }
+        actions.push(
+            action_button("test-system-notification", "Test notification", false)
+                .disabled(busy)
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.macos_notification_action(Action::Test, cx)),
+                )
+                .into_any_element(),
+        );
+        actions.push(
+            action_button(
+                "open-system-notification-settings",
+                "Open System Settings",
+                false,
             )
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !macos::open_settings() {
+                    this.notifications.macos_status = Some(Status::SettingsFailed);
+                    cx.notify();
+                }
+            }))
+            .into_any_element(),
+        );
+        actions
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_notification_action(
+        &mut self,
+        action: crate::platform::notifications::macos::Action,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::platform::notifications::macos::{self, Status};
+
+        if self.notifications.macos_check_running {
+            return;
+        }
+        self.notifications.macos_check_running = true;
+        cx.notify();
+        let result = macos::run(action);
+        cx.spawn(async move |view, cx| {
+            let status = result.recv().await.unwrap_or(Status::Failed);
+            let _ = view.update(cx, |view, cx| {
+                view.notifications.macos_status = Some(status);
+                view.notifications.macos_check_running = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn notification_row(
@@ -437,4 +546,24 @@ impl LocalGui {
                 .into_any_element(),
         )
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[gpui::test]
+fn notification_settings_report_an_unbundled_browser(cx: &mut gpui::TestAppContext) {
+    use crate::platform::notifications::macos::Status;
+
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut workspace = LocalGui::new();
+        workspace.notifications.open = true;
+        workspace
+    });
+    let settings = cx.debug_bounds("notification-settings").unwrap();
+    cx.simulate_click(settings.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    view.read_with(cx, |gui, _| {
+        assert!(gui.notifications.macos_status == Some(Status::NotBundled));
+        assert!(!gui.notifications.macos_check_running);
+    });
+    assert!(cx.debug_bounds("test-system-notification").is_none());
 }

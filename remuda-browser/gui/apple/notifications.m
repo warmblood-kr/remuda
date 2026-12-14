@@ -1,6 +1,9 @@
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 #import <UserNotifications/UserNotifications.h>
+#if TARGET_OS_OSX
+#import <AppKit/AppKit.h>
+#endif
 #include <stdbool.h>
 
 extern void remuda_notification_activate(const char *event_id);
@@ -57,22 +60,97 @@ void remuda_notifications_initialize(void) {
     (void)remuda_notification_center();
 }
 
+#if TARGET_OS_IOS
 void remuda_notifications_enable(void) {
     UNUserNotificationCenter *center = remuda_notification_center();
     [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                            completionHandler:^(__unused BOOL granted, __unused NSError *error) {}];
 }
+#endif
+
+static void remuda_submit_notification(UNUserNotificationCenter *center,
+                                       NSString *eventID, NSString *title, bool sound,
+                                       void (^completion)(NSError *)) {
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.title = title;
+    content.body = @"Open Remuda to view.";
+    if (sound) content.sound = UNNotificationSound.defaultSound;
+    UNNotificationRequest *request = [UNNotificationRequest
+        requestWithIdentifier:eventID
+        content:content
+        trigger:nil];
+    [center addNotificationRequest:request withCompletionHandler:completion];
+}
 
 void remuda_notifications_show(const char *event_id, const char *title, bool sound) {
     UNUserNotificationCenter *center = remuda_notification_center();
     if (center == nil) return;
-    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-    content.title = [NSString stringWithUTF8String:title];
-    content.body = @"Open Remuda to view.";
-    if (sound) content.sound = UNNotificationSound.defaultSound;
-    UNNotificationRequest *request = [UNNotificationRequest
-        requestWithIdentifier:[NSString stringWithUTF8String:event_id]
-        content:content
-        trigger:nil];
-    [center addNotificationRequest:request withCompletionHandler:nil];
+    remuda_submit_notification(center, [NSString stringWithUTF8String:event_id],
+                               [NSString stringWithUTF8String:title], sound, nil);
 }
+
+#if TARGET_OS_OSX
+// These values are shared with the macOS notification adapter in Rust.
+typedef enum {
+    RemudaNotBundled = 0,
+    RemudaAskPermission = 1,
+    RemudaNotificationsOff = 2,
+    RemudaBannersOff = 3,
+    RemudaBannersOn = 4,
+    RemudaTestSubmitted = 5,
+    RemudaNotificationFailed = 6,
+} RemudaNotificationResult;
+
+static RemudaNotificationResult remuda_notification_status(UNNotificationSettings *settings) {
+    switch (settings.authorizationStatus) {
+        case UNAuthorizationStatusNotDetermined: return RemudaAskPermission;
+        case UNAuthorizationStatusDenied: return RemudaNotificationsOff;
+        default:
+            return settings.alertSetting == UNNotificationSettingEnabled &&
+                   settings.alertStyle != UNAlertStyleNone
+                ? RemudaBannersOn : RemudaBannersOff;
+    }
+}
+
+void remuda_macos_notification_action(bool requestPermission, const char *testID, void *context,
+                                     void (*complete)(void *, int)) {
+    UNUserNotificationCenter *center = remuda_notification_center();
+    if (center == nil) {
+        complete(context, RemudaNotBundled);
+        return;
+    }
+    NSString *identifier = testID ? [NSString stringWithUTF8String:testID] : nil;
+    void (^check)(UNNotificationSettings *) = ^(UNNotificationSettings *settings) {
+        RemudaNotificationResult status = remuda_notification_status(settings);
+        if (identifier == nil || status != RemudaBannersOn) {
+            complete(context, status);
+            return;
+        }
+        remuda_submit_notification(center, identifier, @"Remuda test notification", true,
+            ^(NSError *error) {
+                complete(context, error ? RemudaNotificationFailed : RemudaTestSubmitted);
+            });
+    };
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        if (requestPermission && remuda_notification_status(settings) == RemudaAskPermission) {
+            [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                                  completionHandler:^(__unused BOOL granted, NSError *error) {
+                if (error) {
+                    complete(context, RemudaNotificationFailed);
+                } else {
+                    [center getNotificationSettingsWithCompletionHandler:check];
+                }
+            }];
+        } else {
+            check(settings);
+        }
+    }];
+}
+
+bool remuda_macos_open_notification_settings(void) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension"];
+    if ([workspace openURL:url]) return true;
+    return [workspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.notifications"]];
+}
+#endif

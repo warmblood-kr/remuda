@@ -125,10 +125,12 @@ impl WorkspacePlatform {
         notifications::initialize();
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn enable_notifications(self) {
         (self.notifications.enable)();
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn test_notification(self) {
         notifications::test_notification(self.notifications);
     }
