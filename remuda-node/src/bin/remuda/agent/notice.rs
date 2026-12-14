@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use super::inline::{self, ProbeRequest};
 use super::opencode::adopt::{self, AdoptedManifest};
 use super::opencode::tui::{
     fixed_conversation, generation_for, generation_matches, loopback_endpoint, process_identity,
@@ -62,7 +63,11 @@ pub fn run(args: &[&str]) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if !args.is_empty() {
+    if args == ["--probe"] {
+        return inline::probe(probe_binding);
+    }
+    let inline = args == ["--inline"];
+    if !args.is_empty() && !inline {
         return emit("definitely_not_written", "invalid_args");
     }
     if !platform_supported() {
@@ -76,7 +81,13 @@ pub fn run(args: &[&str]) -> ExitCode {
         Ok(request) => request,
         Err(_) => return emit("definitely_not_written", "invalid_request"),
     };
-    if let Err(reason) = validate_request(&request) {
+    let validation = if inline {
+        validate_request_identity(&request)
+            .and_then(|()| inline::validate_text(&request.text, &request.message_ids))
+    } else {
+        validate_request(&request)
+    };
+    if let Err(reason) = validation {
         return emit("definitely_not_written", reason);
     }
     // No publication leaf exists under a valid private parent: a proven
@@ -90,7 +101,35 @@ pub fn run(args: &[&str]) -> ExitCode {
         Err(reason) => return emit("definitely_not_written", reason),
     };
     let (outcome, reason) = deliver_binding(&request, binding);
-    emit(outcome, reason)
+    if inline && outcome == "accepted_queue" {
+        emit("queued", "")
+    } else {
+        emit(outcome, reason)
+    }
+}
+
+fn probe_binding(request: &ProbeRequest) -> Result<(), &'static str> {
+    if !platform_supported() {
+        return Err("unsupported_platform");
+    }
+    if binding_missing(Path::new(&request.binding)) {
+        return Err("binding_missing");
+    }
+    match load_binding(&request.binding)? {
+        Binding::Owned(manifest) => {
+            validate_owned_identity(&request.nonce, &request.session, &manifest)?;
+            check_processes(&manifest, process_identity)?;
+            check_target(&owned_target(&manifest), http)?;
+            check_processes(&manifest, process_identity)?;
+        }
+        Binding::Adopted(manifest) => {
+            adopt::validate_manifest(&request.nonce, &request.session, &manifest)?;
+            adopt::check_process(&manifest, process_identity)?;
+            check_target(&adopted_target(&manifest), http)?;
+            adopt::check_process(&manifest, process_identity)?;
+        }
+    }
+    Ok(())
 }
 
 enum Binding {
@@ -175,7 +214,7 @@ where
 }
 
 fn platform_supported() -> bool {
-    cfg!(unix)
+    super::opencode::tui::platform_supported()
 }
 
 /// Missing only when a valid private parent opens and `openat` says ENOENT
@@ -221,19 +260,24 @@ pub(crate) fn read_stdin() -> Result<String, &'static str> {
 }
 
 fn validate_request(request: &Request) -> Result<(), &'static str> {
+    validate_request_identity(request)?;
+    if request.text.len() > MAX_NOTICE
+        || request.text.contains('\r')
+        || request.text.contains('\n')
+        || request.text != canonical_notice(&request.message_ids)
+    {
+        return Err("invalid_request");
+    }
+    Ok(())
+}
+
+fn validate_request_identity(request: &Request) -> Result<(), &'static str> {
     if request.version != 1
         || request.binding.is_empty()
         || request.nonce.is_empty()
         || request.session.is_empty()
         || request.instance.is_empty()
         || request.message_ids.is_empty()
-    {
-        return Err("invalid_request");
-    }
-    if request.text.len() > MAX_NOTICE
-        || request.text.contains('\r')
-        || request.text.contains('\n')
-        || request.text != canonical_notice(&request.message_ids)
     {
         return Err("invalid_request");
     }
@@ -286,10 +330,18 @@ fn load_manifest(path: &str) -> Result<Manifest, &'static str> {
 }
 
 fn validate_manifest(request: &Request, manifest: &Manifest) -> Result<(), &'static str> {
+    validate_owned_identity(&request.nonce, &request.session, manifest)
+}
+
+fn validate_owned_identity(
+    nonce: &str,
+    session: &str,
+    manifest: &Manifest,
+) -> Result<(), &'static str> {
     if manifest.schema != 1
         || manifest.protocol != "opencode-http-v1"
-        || manifest.nonce != request.nonce
-        || manifest.session != request.session
+        || manifest.nonce != nonce
+        || manifest.session != session
         || manifest.wrapper_pid == 0
         || manifest.server_pid == 0
         || manifest.wrapper_pid == manifest.server_pid
@@ -357,11 +409,12 @@ fn deliver(
     request: &Request,
     manifest: &Manifest,
 ) -> Result<(&'static str, &'static str), &'static str> {
-    deliver_with(request, manifest, |method, url, auth, body| {
-        http(method, url, auth, body)
+    deliver_target_with(request, &owned_target(manifest), http, || {
+        check_processes(manifest, process_identity)
     })
 }
 
+#[cfg(test)]
 fn deliver_with<F>(
     request: &Request,
     manifest: &Manifest,
@@ -397,27 +450,13 @@ where
     F: FnMut(&str, String, &str, String) -> Result<remuda::connection::http::HttpResponse, String>,
     G: FnMut() -> Result<(), &'static str>,
 {
-    let auth = basic(target.password);
-    let info = http(
-        "GET",
-        target.endpoint.to_string() + "/api/info",
-        &auth,
-        String::new(),
-    )
-    .map_err(|_| "server_unverified")?;
-    if info.status != 200 || !server_identity(&info.body, target) {
-        return Ok(("definitely_not_written", "server_identity"));
-    }
-    let url = format!("{}/api/session/{}", target.endpoint, target.conversation);
-    let response =
-        http("GET", url.clone(), &auth, String::new()).map_err(|_| "target_unverified")?;
-    if !target_matches(&response, target.conversation) {
-        return match response.status {
-            401 | 403 => Ok(("definitely_not_written", "auth")),
-            404 => Ok(("definitely_not_written", "target_missing")),
-            _ => Err("target_unverified"),
-        };
-    }
+    let (url, auth) = match check_target(target, &mut http) {
+        Ok(target) => target,
+        Err(reason @ ("server_identity" | "auth" | "target_missing")) => {
+            return Ok(("definitely_not_written", reason));
+        }
+        Err(reason) => return Err(reason),
+    };
     // The GETs can block while the local server is replaced. Recheck the
     // adopted server generation at the last boundary before the one POST.
     if let Err(reason) = pre_post() {
@@ -432,6 +471,34 @@ where
     .to_string();
     let response = http("POST", url + "/prompt", &auth, body).map_err(|_| "transport")?;
     Ok(classify_response(&response, request, target.conversation))
+}
+
+fn check_target<F>(target: &Target<'_>, mut http: F) -> Result<(String, String), &'static str>
+where
+    F: FnMut(&str, String, &str, String) -> Result<remuda::connection::http::HttpResponse, String>,
+{
+    let auth = basic(target.password);
+    let info = http(
+        "GET",
+        target.endpoint.to_string() + "/api/info",
+        &auth,
+        String::new(),
+    )
+    .map_err(|_| "server_unverified")?;
+    if info.status != 200 || !server_identity(&info.body, target) {
+        return Err("server_identity");
+    }
+    let url = format!("{}/api/session/{}", target.endpoint, target.conversation);
+    let response =
+        http("GET", url.clone(), &auth, String::new()).map_err(|_| "target_unverified")?;
+    if !target_matches(&response, target.conversation) {
+        return match response.status {
+            401 | 403 => Err("auth"),
+            404 => Err("target_missing"),
+            _ => Err("target_unverified"),
+        };
+    }
+    Ok((url, auth))
 }
 
 fn server_identity(body: &[u8], target: &Target<'_>) -> bool {
@@ -913,6 +980,51 @@ mod tests {
             load_binding(unknown.to_str().expect("utf8")),
             Err("invalid_binding")
         ));
+    }
+
+    #[test]
+    fn open_code_probe_only_gets_the_pinned_server_and_conversation() {
+        let manifest = sample_manifest();
+        let mut calls = Vec::new();
+        let (url, _) = check_target(&owned_target(&manifest), |method, url, _, body| {
+            assert_eq!(method, "GET");
+            assert!(body.is_empty());
+            let reply = if calls.is_empty() {
+                assert!(url.ends_with("/api/info"));
+                response(200, INFO_OK)
+            } else {
+                assert!(url.ends_with(&format!("/api/session/{CONVERSATION}")));
+                target_ok()
+            };
+            calls.push(url);
+            Ok(reply)
+        })
+        .expect("pinned OpenCode endpoint responded");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1], url);
+    }
+
+    #[test]
+    fn open_code_inline_preserves_one_body_and_correlates_queue_acceptance() {
+        let mut request = request();
+        request.text = "Review the thread\n\nmessage from user at 2026-12-14T01:00:00Z · reply via remuda butler reply 01ABC".into();
+        assert!(validate_request_identity(&request).is_ok());
+        assert!(inline::validate_text(&request.text, &request.message_ids).is_ok());
+        assert!(validate_request(&request).is_err());
+        let manifest = sample_manifest();
+        let mut replies = vec![response(200, INFO_OK), target_ok()];
+        let receipt = json!({"data":{"id":request.request_id,"sessionID":CONVERSATION,
+            "payload":{"text":request.text}}});
+        let outcome = deliver_with(&request, &manifest, |method, _, _, body| {
+            if method == "POST" {
+                assert!(replies.is_empty());
+                let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(payload["text"], request.text);
+                return Ok(response(200, &receipt.to_string()));
+            }
+            Ok(replies.remove(0))
+        });
+        assert_eq!(outcome, Ok(("accepted_queue", "")));
     }
 
     #[test]
