@@ -3,24 +3,24 @@
   "stable": {},
   "nightly": {
     "aarch64-apple-darwin": {
-      "version": "0.1.0-nightly.20261213133202.3c0fe50",
-      "build": "0.1.0-nightly.20261213133202.3c0fe50+gha.12.1.3c0fe50413a65b0faf3c57dd51bd4f5dff1a7679",
-      "sha256": "1836a35fdbd42ea0445e1071e15a352204222a6e9cad64ba3ddc5dedc5388bd5"
+      "version": "0.1.0-nightly.20261214015031.41c652d",
+      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
+      "sha256": "96a2d9a1b0476f6719b8ad0df1551304080697bcabb06aa655ee87135e880333"
     },
     "x86_64-pc-windows-msvc": {
-      "version": "0.1.0-nightly.20261213133202.3c0fe50",
-      "build": "0.1.0-nightly.20261213133202.3c0fe50+gha.12.1.3c0fe50413a65b0faf3c57dd51bd4f5dff1a7679",
-      "sha256": "0885e8f86081cbf5ef01011a316f66436bf128badf6a058896deb8bba3028b17"
+      "version": "0.1.0-nightly.20261214015031.41c652d",
+      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
+      "sha256": "9a4c76bd6816fadfa007ec8db55ee313f8c3b8d993d30acab3bf3eae7ef62431"
     },
     "x86_64-unknown-linux-gnu": {
-      "version": "0.1.0-nightly.20261213133202.3c0fe50",
-      "build": "0.1.0-nightly.20261213133202.3c0fe50+gha.12.1.3c0fe50413a65b0faf3c57dd51bd4f5dff1a7679",
-      "sha256": "b60543d04f55b04500c09a66eea474190ed473dd8b04799822d92b063abf5827"
+      "version": "0.1.0-nightly.20261214015031.41c652d",
+      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
+      "sha256": "3975ca9c9fcd86ae30f5d61f19c2cc81b1e653e680a764cc82e401c3a941e9fe"
     },
     "aarch64-linux-android": {
-      "version": "0.1.0-nightly.20261213133202.3c0fe50",
-      "build": "0.1.0-nightly.20261213133202.3c0fe50+gha.12.1.3c0fe50413a65b0faf3c57dd51bd4f5dff1a7679",
-      "sha256": "7f4ab461c3e2880ec563303949a35ef73e28ff946d54ca0a3e7776f91ee55a2d"
+      "version": "0.1.0-nightly.20261214015031.41c652d",
+      "build": "0.1.0-nightly.20261214015031.41c652d+gha.13.1.41c652d7417cb1402feb5331eb3de8e51f67e0f5",
+      "sha256": "4d6015c74a8bc692e0966f1d1fec004b39032dc69937afc92cf988bbf0b73076"
     }
   }
 }
