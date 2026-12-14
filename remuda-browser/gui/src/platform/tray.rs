@@ -27,6 +27,14 @@ pub fn updates_window() {
     updates::open();
 }
 
+pub(crate) fn watch_updates() {
+    updates::watch();
+}
+
+pub(crate) fn updates_available() -> bool {
+    updates::available()
+}
+
 pub(crate) fn open_updates() {
     launch(&["--updates"]);
 }

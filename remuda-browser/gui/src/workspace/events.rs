@@ -3,6 +3,8 @@
 mod panel;
 mod reply;
 
+pub(super) use panel::Placement;
+
 use super::{catalog::CatalogState, session_tree, LocalGui};
 use gpui::{Context, Window};
 use remuda_client_core::inbox::{ConversationSources, Inbox, InboxSource};
@@ -156,6 +158,11 @@ struct ReturnToWorkspace {
 #[derive(Default)]
 pub(super) struct Notifications {
     pub(super) open: bool,
+    pub(super) placement: Placement,
+    pub(super) button_focus: Option<gpui::FocusHandle>,
+    pub(super) panel_focus: Option<gpui::FocusHandle>,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) updates_available: bool,
     settings_open: bool,
     #[cfg(target_os = "macos")]
     macos_status: Option<crate::platform::notifications::macos::Status>,
@@ -417,14 +424,43 @@ impl Notifications {
 }
 
 impl LocalGui {
-    pub(super) fn notifications_can_go_back(&self) -> bool {
-        self.notifications.open || self.notifications.previous.is_some()
+    pub(super) fn notification_panel_has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        [&self.notifications.panel_focus, &self.notifications.button_focus]
+            .into_iter()
+            .flatten()
+            .any(|focus| focus.contains_focused(window, cx))
+    }
+
+    pub(super) fn notification_panel_handles_back(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.notifications.open
+            && (self.notifications.placement != Placement::Docked
+                || self.notification_panel_has_focus(window, cx))
+    }
+
+    pub(super) fn notifications_can_go_back(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.notification_panel_handles_back(window, cx) || self.notifications.previous.is_some()
     }
 
     pub(super) fn close_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel_focused = self.notifications.panel_focus.as_ref().is_some_and(|panel| {
+            panel.contains_focused(window, cx)
+        });
         self.dismiss_notification_reply(window, cx);
         self.notifications.open = false;
+        if panel_focused {
+            if let Some(focus) = &self.notifications.button_focus {
+                focus.focus(window, cx);
+            }
+        }
         cx.notify();
+    }
+
+    fn leave_notification_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notifications.placement == Placement::Docked {
+            self.dismiss_notification_reply(window, cx);
+        } else {
+            self.close_notifications(window, cx);
+        }
     }
 
     pub(super) fn route_system_notification(
@@ -585,7 +621,7 @@ impl LocalGui {
             }
             (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
                 self.remember_workspace(window, cx);
-                self.close_notifications(window, cx);
+                self.leave_notification_for_workspace(window, cx);
                 self.drive_selected = false;
                 self.open_notified_reply(thread_id, id.into(), source, window, cx);
             }
@@ -670,7 +706,7 @@ impl LocalGui {
         };
         self.remember_workspace(window, cx);
         self.workspace_notice = None;
-        self.close_notifications(window, cx);
+        self.leave_notification_for_workspace(window, cx);
         self.drive_selected = false;
         self.select_session(peer.cloned(), item);
         self.select_conversation(false, window, cx);
@@ -736,6 +772,7 @@ mod tests {
             cx.notify();
             workspace
         });
+        cx.simulate_resize(gpui::size(gpui::px(920.), gpui::px(660.)));
         assert!(cx.debug_bounds("workspace-notification-count").is_some());
         let item = cx.debug_bounds("workspace-event-review-notice").unwrap();
         cx.simulate_click(item.center(), gpui::Modifiers::none());
@@ -792,6 +829,7 @@ mod tests {
             workspace.notifications.open = true;
             workspace
         });
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(720.)));
         assert_eq!(
             view.read_with(cx, |gui, _| gui.notifications.history.len()),
             1
@@ -799,7 +837,7 @@ mod tests {
         assert!(cx.debug_bounds("workspace-notification-center").is_some());
         let item = cx.debug_bounds("workspace-event-fixture").unwrap();
         cx.simulate_click(item.center(), gpui::Modifiers::none());
-        assert!(cx.debug_bounds("workspace-notification-center").is_none());
+        assert!(cx.debug_bounds("workspace-notification-center").is_some());
         assert_eq!(
             view.read_with(cx, |gui, _| gui
                 .selection
