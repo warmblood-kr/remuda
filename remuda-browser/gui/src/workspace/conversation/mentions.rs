@@ -105,7 +105,7 @@ impl Draft {
         let message_id = first.parent.message_id.clone();
         let text = text.to_owned();
         let operation = if admitting {
-            InboxOp::ThreadAdmit {
+            InboxOp::ThreadSend {
                 message_id,
                 recipients,
                 text,

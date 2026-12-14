@@ -2489,7 +2489,7 @@ impl LocalGui {
             || (state.timeline.page.is_some() && (group_parent.is_some() || !overview))
             || (!overview && state.timeline.thread_id.is_none());
         let recipient_label = if adding_participants {
-            Some("To · Current and newly mentioned participants".to_owned())
+            Some("To · Mentioned sessions".to_owned())
         } else if overview && group.is_none() && group_parent.is_none() {
             target
                 .as_ref()

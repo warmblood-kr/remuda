@@ -2651,7 +2651,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
                     self.writes.lock().unwrap().push(op);
                     json!({"message_id": "sent"})
                 }
-                InboxOp::ThreadAdmit { .. } => {
+                InboxOp::ThreadSend { .. } => {
                     assert!(request_id.is_some());
                     self.admissions.lock().unwrap().push(op);
                     json!({"message_id": "admitted"})
@@ -2969,7 +2969,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
             state(gui).notice.as_ref().map(Notice::text) == Some("Saved to inbox")
         });
         let writes = admissions.lock().unwrap();
-        let Some(InboxOp::ThreadAdmit {
+        let Some(InboxOp::ThreadSend {
             message_id,
             text,
             recipients,
