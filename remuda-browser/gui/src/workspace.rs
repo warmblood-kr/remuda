@@ -923,17 +923,31 @@ impl LocalGui {
             changed |= self.notifications.updates_available != updates_available;
             self.notifications.updates_available = updates_available;
         }
+        let review_current = self.review_current(window);
         if let Some(documents) = &self.documents {
             let before = documents.read(cx);
             let was_document = before.showing_document();
             let was_unseen = before.unseen_document();
-            let drive_open = documents.update(cx, |docs, cx| docs.tick(window, cx));
+            let drive_open = documents.update(cx, |docs, cx| {
+                docs.tick_with_review(window, cx, review_current)
+            });
             let after = documents.read(cx);
             let showing_document = after.showing_document();
             let became_document = !was_document && showing_document;
+            let review_finished = review_current && !after.review_pending();
             changed |= drive_open.opened()
                 || was_document != showing_document
                 || was_unseen != after.unseen_document();
+            match &drive_open {
+                browser::DriveOpen::ReviewFailed(error) => {
+                    self.workspace_notice = Some(format!("Could not review the document: {error}"));
+                    changed = true;
+                }
+                _ => {}
+            }
+            if review_finished {
+                self.finish_review();
+            }
             if drive_open.opened() {
                 self.close_sidebar_overlay(window, cx);
                 if drive_open == browser::DriveOpen::FocusDocument {
@@ -941,6 +955,7 @@ impl LocalGui {
                 }
             }
             if became_document
+                && drive_open != browser::DriveOpen::Review
                 && browser::Browser::wide(window)
                 && self.showing_conversation(window)
             {

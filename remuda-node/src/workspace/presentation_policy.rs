@@ -18,6 +18,10 @@ impl Policy {
         Self::new(std::env::var_os(name).map(PathBuf::from))
     }
 
+    pub fn configured(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub fn open_chat(&self, compact: bool) -> bool {
         self.select("compact", compact, b"session.open_chat")
     }
