@@ -72,5 +72,20 @@ choice at click time.
 
 Rust checks the active thread, message, link and request before calling the
 completion policy. Denied, superseded or no-longer-current reads do not call it.
-The cluster TUI owns its own Conversation and Drive preview dispatch. The
-shared session-open intent is wired to Browser and local TUI Browse Enter.
+### Cluster TUI workspace
+
+The cluster TUI handles Conversation in the workspace loop while keeping the
+session tree and peer state live. F7 switches between Terminal and Conversation.
+F6 moves between the session tree and Conversation. The shared
+`REMUDA_TUI_SESSION_OPEN_LUA` action also applies to Enter on a current session
+row. The unconfigured path retains the native terminal action.
+
+When reading a message, use `[` and `]` to select an explicit Drive link and
+`d` to open it. A wide terminal can show the conversation and text document
+together. Tab changes the active pane, and Esc in the document returns to the
+same conversation. Narrow terminals show the document on its own. The same
+`REMUDA_BROWSER_REVIEW_LUA` completion policy can request document-only on
+wide terminals as well.
+
+The TUI uses the bounded UTF-8 Drive reader. Formats that need graphical
+rendering are available through the Browser document viewer.

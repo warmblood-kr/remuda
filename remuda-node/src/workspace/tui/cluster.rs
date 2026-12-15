@@ -932,7 +932,7 @@ impl ClusterUi {
             && self.keymap.resolve("cluster.runtime", key).is_none()
     }
 
-    fn select_conversation_target(&mut self) -> Option<Selection> {
+    fn conversation_target(&self) -> Option<Selection> {
         match self.current_tree_selection() {
             TreeSelection::LocalSession(index) => {
                 let row = self.sessions.get(index)?;
@@ -948,8 +948,6 @@ impl ClusterUi {
                     name: row.name.clone(),
                     instance: instance.clone(),
                 };
-                self.active = index;
-                self.remote_active = None;
                 Some(target)
             }
             TreeSelection::RemoteSession {
@@ -976,10 +974,29 @@ impl ClusterUi {
                     name: row.wire_name.clone(),
                     instance: row.instance_id.clone(),
                 };
-                self.remote_active = Some(preview);
                 Some(target)
             }
             TreeSelection::LocalNode | TreeSelection::RemoteNode(_) => None,
+        }
+    }
+
+    fn conversation_current(&self, target: &Selection) -> bool {
+        match &target.peer {
+            None => matches!(
+                self.local_session_state(&target.name, &target.instance),
+                SelectedSession::Current(_)
+            ),
+            Some(key) => self
+                .remote_snapshot
+                .nodes
+                .iter()
+                .find(|peer| &peer.registry_key == key)
+                .is_some_and(|peer| {
+                    matches!(
+                        peer.session_state(&target.name, &target.instance),
+                        SelectedSession::Current(_)
+                    )
+                }),
         }
     }
 
@@ -4963,13 +4980,17 @@ impl DocumentPreview {
         }
     }
 
-    fn document_lines(&mut self, cols: u16, rows: u16) -> Vec<String> {
+    fn poll_content(&mut self) {
         if self.content.is_none() {
             self.content = self
                 .result
                 .as_ref()
                 .and_then(|result| result.try_recv().ok());
         }
+    }
+
+    fn document_lines(&mut self, cols: u16, rows: u16) -> Vec<String> {
+        self.poll_content();
         let header = if self.focus == PreviewPane::Document {
             "> "
         } else {
@@ -5172,7 +5193,6 @@ enum WorkspaceEvent {
     Ignored,
     Handled,
     PreviewChanged,
-    Quit,
 }
 
 fn workspace_event(
@@ -5218,31 +5238,177 @@ fn workspace_event(
     }
 }
 
-fn conversation_event(
+fn open_conversation(
     ui: &mut ClusterUi,
-    event: &crossterm::event::Event,
+    key: crossterm::event::KeyEvent,
     conversations: &mut conversation::Conversations,
-    paste: &mut BracketedPasteCapture<std::io::Stdout>,
+    policy: &crate::workspace::presentation_policy::Policy,
     now: Duration,
-) -> io::Result<WorkspaceEvent> {
-    let crossterm::event::Event::Key(key) = event else {
-        return Ok(WorkspaceEvent::Ignored);
-    };
-    if !ui.conversation_key(*key) {
-        return Ok(WorkspaceEvent::Ignored);
+) -> bool {
+    use crate::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
+    use crossterm::event::{KeyCode, KeyEventKind};
+
+    let explicit = ui.conversation_key(key);
+    let activate = !explicit
+        && policy.configured()
+        && ui.inbox_available
+        && ui.ended.is_none()
+        && DocumentPreview::terminal_navigation(ui)
+        && ui.drive.as_ref().is_none_or(|sidebar| !sidebar.visible)
+        && key.kind == KeyEventKind::Press
+        && key.code == KeyCode::Enter
+        && key.modifiers.is_empty()
+        && ui.keymap.resolve("cluster.tree", key) == Some("cluster.select")
+        && ui.keymap.resolve("cluster.runtime", key).is_none();
+
+    if (!explicit && !activate)
+        || !ui
+            .visible_tree_rows(now)
+            .contains(&ui.current_tree_selection())
+    {
+        return false;
     }
-    let Some(target) = ui.select_conversation_target() else {
-        ui.notice = Some((
-            "Select an available session to open its conversation".into(),
-            now,
-        ));
-        return Ok(WorkspaceEvent::Handled);
+    let Some(target) = ui
+        .conversation_target()
+        .filter(|target| conversations.supports(target))
+    else {
+        if explicit {
+            ui.notice = Some((
+                "Select an available session to open its conversation".into(),
+                now,
+            ));
+        }
+        return explicit;
     };
-    paste.set(true)?;
-    Ok(match conversations.open(target, &ui.keymap)? {
-        conversation::Exit::Terminal => WorkspaceEvent::PreviewChanged,
-        conversation::Exit::Quit => WorkspaceEvent::Quit,
-    })
+    if activate
+        && policy.session_open(SessionOpen { compact: false }) != SessionOpenIntent::Conversation
+    {
+        return false;
+    }
+
+    // Select the preview without entering terminal input. The native
+    // activation handler still owns the terminal route and its key bindings.
+    match ui.current_tree_selection() {
+        TreeSelection::LocalSession(index) => {
+            ui.active = index;
+            ui.remote_active = None;
+        }
+        TreeSelection::RemoteSession { .. } => ui.remote_active = ui.remote_selected.clone(),
+        _ => return false,
+    }
+    conversations.activate(target);
+    true
+}
+
+fn render_conversation(
+    ui: &ClusterUi,
+    conversations: &mut conversation::Conversations,
+    cols: u16,
+    rows: u16,
+    now: Duration,
+) -> String {
+    if usize::from(cols) < SPLIT_MIN_COLS {
+        return conversations.frame(cols, rows).unwrap_or_default();
+    }
+    let tree_cols = ui.tree_width(usize::from(cols), now) as u16;
+    let tree = scroll_tree_to_selection(
+        ui.tree_lines(usize::from(tree_cols), now),
+        usize::from(rows),
+    );
+    let chat = conversations
+        .frame(cols - tree_cols - 1, rows)
+        .unwrap_or_default();
+    join_preview_columns(
+        tree.iter().map(String::as_str),
+        tree_cols,
+        chat.lines().map(str::to_owned).collect(),
+        rows,
+    )
+    .join("\n")
+}
+
+struct ConversationDocument {
+    target: Selection,
+    link: Option<conversation::DocumentLink>,
+    preview: DocumentPreview,
+    presentation: Option<crate::workspace::presentation_policy::ReviewPresentation>,
+}
+
+impl ConversationDocument {
+    fn split_width(cols: u16) -> bool {
+        usize::from(cols.saturating_sub((cols / 3).max(28) + 1)) >= SPLIT_MIN_COLS
+    }
+
+    fn poll(&mut self, cols: u16) -> Result<(), String> {
+        use crate::workspace::presentation_policy::ReviewLayout;
+        self.preview.poll_content();
+        match &self.preview.content {
+            Some(Err(error)) => return Err(error.clone()),
+            Some(Ok(_)) => {}
+            None => return Ok(()),
+        }
+        if let Some(presentation) = self.presentation.take() {
+            if Self::split_width(cols) && presentation.ready() == ReviewLayout::DocumentOnly {
+                self.preview.maximized = Some(PreviewPane::Document);
+            }
+        }
+        Ok(())
+    }
+
+    fn render(
+        &mut self,
+        ui: &ClusterUi,
+        conversations: &mut conversation::Conversations,
+        cols: u16,
+        rows: u16,
+        now: Duration,
+    ) -> String {
+        if self.preview.maximized == Some(PreviewPane::Document) || !Self::split_width(cols) {
+            let mut document = self.preview.document_lines(cols, rows.saturating_sub(1));
+            document.push("Esc back to conversation".into());
+            return document.join("\n");
+        }
+        let document_cols = (cols / 3).max(28);
+        let chat_cols = cols - document_cols - 1;
+        let chat = render_conversation(ui, conversations, chat_cols, rows, now);
+        let mut document = self
+            .preview
+            .document_lines(document_cols, rows.saturating_sub(1));
+        document.push("Tab focus · Esc back".into());
+        join_preview_columns(chat.lines(), chat_cols, document, rows).join("\n")
+    }
+
+    fn event(&mut self, event: &crossterm::event::Event, cols: u16, rows: u16) -> (bool, bool) {
+        use crossterm::event::{Event, KeyCode, KeyEventKind};
+        let focused = self.preview.focus == PreviewPane::Document
+            || self.preview.maximized.is_some()
+            || !Self::split_width(cols);
+        let Event::Key(key) = event else {
+            return (focused, false);
+        };
+        if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+            return (focused, false);
+        }
+        if key.code == KeyCode::Tab && self.preview.maximized.is_none() && Self::split_width(cols) {
+            self.preview.focus = if focused {
+                PreviewPane::Terminal
+            } else {
+                PreviewPane::Document
+            };
+            return (true, false);
+        }
+        if !focused {
+            return (false, false);
+        }
+        if key.code == KeyCode::Esc {
+            return (true, true);
+        }
+        if let Some(Ok(body)) = self.preview.content.as_ref() {
+            self.preview.offset =
+                tui_documents::scroll(body, self.preview.offset, key.code, rows.saturating_sub(1));
+        }
+        (true, false)
+    }
 }
 
 fn is_file_link(cell: &vt100::Cell) -> bool {
@@ -5302,6 +5468,12 @@ fn run_loop(
     ui.drive = Some(drive::Sidebar::new(document_connection.clone()));
     let mut conversations = conversation::Conversations::new(endpoint.inbox());
     ui.inbox_available = conversations.is_available();
+    let session_open_policy =
+        crate::workspace::presentation_policy::Policy::from_variable("REMUDA_TUI_SESSION_OPEN_LUA");
+    let review_policy =
+        crate::workspace::presentation_policy::Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA");
+    let mut chat_document: Option<ConversationDocument> = None;
+    let mut chat_focused = true;
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
@@ -5325,8 +5497,16 @@ fn run_loop(
         if let Some(port) = remote_calls.as_mut() {
             ui.apply_remote_replies(port, clock.now());
         }
+        if conversations
+            .active()
+            .is_some_and(|target| !ui.conversation_current(target))
+        {
+            conversations.deactivate();
+        }
+        let showing_chat = conversations.active().is_some();
         runtime.paste_capture.set(
-            ui.remote_keys_mode.is_some()
+            showing_chat
+                || ui.remote_keys_mode.is_some()
                 || ui.composer_focused
                 || ui
                     .drive
@@ -5344,6 +5524,19 @@ fn run_loop(
         }
         let terminal_size = crossterm::terminal::size().unwrap_or((80, 24));
         let (cols, rows) = normalized_terminal_size(terminal_size.0, terminal_size.1);
+        if let Some(document) = &mut chat_document {
+            if conversations.active() != Some(&document.target)
+                || document
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| conversations.document_link().as_ref() != Some(link))
+            {
+                chat_document = None;
+            } else if let Err(error) = document.poll(cols) {
+                conversations.notice(format!("Could not review the document: {error}"));
+                chat_document = None;
+            }
+        }
         if file_preview
             .as_ref()
             .and_then(|preview| preview.origin.as_ref())
@@ -5352,7 +5545,8 @@ fn run_loop(
             file_preview = None;
             previous = None;
         }
-        if DocumentPreview::terminal_navigation(&ui)
+        if !showing_chat
+            && DocumentPreview::terminal_navigation(&ui)
             && file_preview
                 .as_ref()
                 .is_none_or(|preview| preview.presentation.is_none())
@@ -5371,6 +5565,7 @@ fn run_loop(
                 .map(|cols| (cols, rows.saturating_sub(1).max(1))),
             None => Some((cols, rows)),
         };
+        let resize = if showing_chat { None } else { resize };
         if let Some((cols, rows)) = resize {
             resize_active_pane(
                 &mut ui,
@@ -5383,13 +5578,29 @@ fn run_loop(
         }
         let captured = resize.and_then(|_| capture_local_pane(&mut ui, endpoint, clock));
         let body = captured.unwrap_or_default();
-        let frame = match (layout, &mut file_preview) {
-            (Some(layout), Some(preview)) => preview.frame(layout, &ui, cols, rows, &body, clock),
-            _ => ui.render(cols, rows, &body, clock),
+        let frame = if let Some(document) = &mut chat_document {
+            document.render(&ui, &mut conversations, cols, rows, now)
+        } else if showing_chat && !chat_focused && usize::from(cols) < SPLIT_MIN_COLS {
+            let mut tree = scroll_tree_to_selection(
+                ui.tree_lines(usize::from(cols), now),
+                usize::from(rows.saturating_sub(1)),
+            );
+            tree.push("Enter open session · F6 conversation · F7 terminal".into());
+            tree.join("\n")
+        } else if showing_chat {
+            render_conversation(&ui, &mut conversations, cols, rows, now)
+        } else {
+            match (layout, &mut file_preview) {
+                (Some(layout), Some(preview)) => {
+                    preview.frame(layout, &ui, cols, rows, &body, clock)
+                }
+                _ => ui.render(cols, rows, &body, clock),
+            }
         };
         let mut next = vt100::Parser::new(rows, cols, 0);
         next.process(format!("\x1b[H\x1b[2J{}", terminal_frame(&frame)).as_bytes());
-        let links_active = file_preview.is_none()
+        let links_active = !showing_chat
+            && file_preview.is_none()
             && matches!(ui.remote_active, Some(RemoteSelection::Session { .. }))
             && (0..rows).any(|row| {
                 (0..cols).any(|col| next.screen().cell(row, col).is_some_and(is_file_link))
@@ -5411,7 +5622,7 @@ fn run_loop(
             if let (
                 Some(PreviewLayout::Split { .. } | PreviewLayout::Document { .. }),
                 Some(preview),
-            ) = (layout, &mut file_preview)
+            ) = (layout.filter(|_| !showing_chat), &mut file_preview)
             {
                 documents.presented(&mut preview.presentation, rows.saturating_sub(1));
             }
@@ -5425,26 +5636,106 @@ fn run_loop(
             crossterm::event::poll,
             wake,
             seen,
-            ui.input_wait(Instant::now()),
+            ui.input_wait(Instant::now()).min(if showing_chat {
+                Duration::from_millis(60)
+            } else {
+                INPUT_WAIT
+            }),
         )? {
             let event = crossterm::event::read()?;
-            let effect = workspace_event(
-                &mut ui,
-                &mut file_preview,
-                &event,
-                rows,
-                &file_loading,
-                &document_connection,
-            );
-            let effect = match effect {
-                WorkspaceEvent::Ignored => conversation_event(
+            use crossterm::event::{Event, KeyCode, KeyEventKind};
+            if let Some(document) = &mut chat_document {
+                let (handled, close) = document.event(&event, cols, rows);
+                if close {
+                    chat_document = None;
+                }
+                if handled {
+                    continue;
+                }
+            }
+            if showing_chat
+                && matches!(&event, Event::Key(key)
+                if key.kind == KeyEventKind::Press && key.code == KeyCode::F(6) && key.modifiers.is_empty())
+            {
+                chat_focused = !chat_focused;
+                continue;
+            }
+            if showing_chat && chat_focused {
+                if matches!(&event, Event::Key(key)
+                    if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
+                {
+                    if let Some(link) = conversations.document_link() {
+                        if chat_document
+                            .as_ref()
+                            .is_some_and(|document| document.link.as_ref() == Some(&link))
+                        {
+                            if let Some(document) = &mut chat_document {
+                                document.preview.focus = PreviewPane::Document;
+                            }
+                            continue;
+                        }
+                        if let Some(preview) = DocumentPreview::load_drive(
+                            document_connection.clone(),
+                            link.uri.clone(),
+                            None,
+                            file_loading.clone(),
+                        ) {
+                            let presentation = ConversationDocument::split_width(cols)
+                                .then(|| review_policy.begin_review())
+                                .flatten()
+                                .unwrap_or_default();
+                            chat_document = Some(ConversationDocument {
+                                target: link.target.clone(),
+                                link: Some(link),
+                                preview,
+                                presentation: Some(presentation),
+                            });
+                        } else {
+                            conversations.notice("Drive is unavailable or busy. Try again.".into());
+                        }
+                        continue;
+                    }
+                }
+                match conversations.event(event, &ui.keymap) {
+                    Some(conversation::Exit::Terminal) => {
+                        conversations.deactivate();
+                        previous = None;
+                    }
+                    Some(conversation::Exit::Quit) => return Ok(()),
+                    None => {}
+                }
+                continue;
+            }
+            let effect = if let Some(target) = conversations.active().cloned() {
+                match drive_event(&mut ui, &event, false) {
+                    Some(drive::Action::Open { uri, size }) => {
+                        if let Some(preview) = DocumentPreview::load_drive(
+                            document_connection.clone(),
+                            uri,
+                            size,
+                            file_loading.clone(),
+                        ) {
+                            chat_document = Some(ConversationDocument {
+                                target,
+                                link: None,
+                                preview,
+                                presentation: None,
+                            });
+                        }
+                        WorkspaceEvent::Handled
+                    }
+                    Some(drive::Action::Handled) => WorkspaceEvent::Handled,
+                    None => WorkspaceEvent::Ignored,
+                }
+            } else {
+                workspace_event(
                     &mut ui,
+                    &mut file_preview,
                     &event,
-                    &mut conversations,
-                    runtime.paste_capture,
-                    clock.now(),
-                )?,
-                other => other,
+                    rows,
+                    &file_loading,
+                    &document_connection,
+                )
             };
             match effect {
                 WorkspaceEvent::Ignored => {}
@@ -5453,7 +5744,26 @@ fn run_loop(
                     previous = None;
                     continue;
                 }
-                WorkspaceEvent::Quit => return Ok(()),
+            }
+            if let crossterm::event::Event::Key(key) = &event {
+                if showing_chat && ui.conversation_key(*key) {
+                    conversations.deactivate();
+                    previous = None;
+                    continue;
+                }
+                if open_conversation(&mut ui, *key, &mut conversations, &session_open_policy, now) {
+                    chat_focused = true;
+                    previous = None;
+                    continue;
+                }
+                if showing_chat
+                    && key.kind == KeyEventKind::Press
+                    && ui.keymap.resolve("cluster.tree", *key) == Some("cluster.select")
+                    && ui.conversation_target().is_some()
+                {
+                    conversations.deactivate();
+                    previous = None;
+                }
             }
             if let crossterm::event::Event::Mouse(mouse) = event {
                 use crossterm::event::{MouseButton, MouseEventKind};
@@ -5682,6 +5992,150 @@ mod tests {
         let mut ui = ClusterUi::new(node, sessions, at);
         ui.set_keymap(crate::terminal::keybindings::test_snapshot(""));
         ui
+    }
+
+    #[test]
+    fn workspace_session_open_shares_lua_intent_and_renders_conversation_in_the_tree_frame() {
+        use crate::workspace::inbox::Inbox;
+        use crate::workspace::presentation_policy::{Policy, TestPolicyFile};
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+        struct TestInbox;
+        impl Inbox for TestInbox {
+            fn supports(&self, _: &crate::workspace::inbox::Selection) -> bool {
+                true
+            }
+
+            fn request(
+                &self,
+                operation: remuda_core::workspace::inbox::InboxOp,
+            ) -> std::io::Result<Response> {
+                use remuda_core::workspace::inbox::InboxOp;
+                let message = serde_json::json!({
+                    "message_id": "review-msg",
+                    "thread_id": "review-thread",
+                    "from": {"alias": "agent"},
+                    "subject": "Review request",
+                    "created_at": "2026-12-15",
+                    "text": "Review remuda:///proof/notes.md",
+                    "is_read": false
+                });
+                let result = match operation {
+                    InboxOp::List { .. } => serde_json::json!({"messages":[message]}),
+                    InboxOp::Open { message_id } if message_id == "review-msg" => message,
+                    _ => return Ok(Response::Error("unexpected fixture request".into())),
+                };
+                Ok(Response::Value(result.to_string()))
+            }
+        }
+
+        let mut rows = sessions();
+        rows[0].instance_id = Some("current-instance".into());
+        let mut ui = make_ui("studio", rows, Duration::ZERO);
+        ui.expanded = true;
+        ui.select_target(Some("studio/dev")).unwrap();
+        ui.inbox_available = true;
+        let mut conversations = super::conversation::Conversations::new(Some(Arc::new(TestInbox)));
+        let file = TestPolicyFile::new("cluster-workspace-session");
+        let policy = Policy::new(Some(file.0.clone()));
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        assert!(!super::open_conversation(
+            &mut ui,
+            enter,
+            &mut conversations,
+            &policy,
+            Duration::ZERO
+        ));
+        std::fs::write(&file.0, "return 'session.open_chat'").unwrap();
+        assert!(super::open_conversation(
+            &mut ui,
+            enter,
+            &mut conversations,
+            &policy,
+            Duration::ZERO
+        ));
+        assert_eq!(conversations.active().unwrap().instance, "current-instance");
+        let frame = super::render_conversation(&ui, &mut conversations, 100, 24, Duration::ZERO);
+        assert!(
+            frame.contains("studio") && frame.contains("│Conversation · dev"),
+            "{frame}"
+        );
+        let frame = super::render_conversation(&ui, &mut conversations, 40, 24, Duration::ZERO);
+        assert!(
+            frame.starts_with("Conversation · dev") && !frame.contains('│'),
+            "{frame}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !conversations
+            .frame(70, 24)
+            .unwrap()
+            .contains("Review request")
+        {
+            assert!(Instant::now() < deadline, "Inbox list did not complete");
+            std::thread::yield_now();
+        }
+        conversations.event(Event::Key(enter), &ui.keymap);
+        let link = loop {
+            conversations.frame(70, 24);
+            if let Some(link) = conversations.document_link() {
+                break link;
+            }
+            assert!(Instant::now() < deadline, "Inbox message did not open");
+            std::thread::yield_now();
+        };
+        assert_eq!(link.uri, "remuda:///proof/notes.md");
+        let mut review = super::ConversationDocument {
+            target: link.target.clone(),
+            link: Some(link),
+            preview: super::DocumentPreview::load(
+                "notes.md".into(),
+                None,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                || Ok(b"VERIFIED_DOCUMENT".to_vec()),
+            )
+            .unwrap(),
+            presentation: Some(Default::default()),
+        };
+        while review.presentation.is_some() {
+            review.poll(132).unwrap();
+            assert!(Instant::now() < deadline, "Drive document did not complete");
+            std::thread::yield_now();
+        }
+        let frame = review.render(&ui, &mut conversations, 132, 24, Duration::ZERO);
+        assert!(
+            frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
+            "{frame}"
+        );
+        let frame = review.render(&ui, &mut conversations, 48, 24, Duration::ZERO);
+        assert!(
+            !frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
+            "{frame}"
+        );
+        assert_eq!(
+            review.event(
+                &Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                48,
+                24
+            ),
+            (true, true)
+        );
+        assert!(conversations
+            .frame(70, 24)
+            .unwrap()
+            .contains("Review request"));
+
+        assert!(matches!(
+            conversations.event(
+                Event::Key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE)),
+                &ui.keymap
+            ),
+            Some(super::conversation::Exit::Terminal)
+        ));
+        let mut replacement = sessions();
+        replacement[0].instance_id = Some("replacement".into());
+        ui.sessions_synced(replacement, Duration::ZERO);
+        assert!(!ui.conversation_current(conversations.active().unwrap()));
     }
 
     #[test]
