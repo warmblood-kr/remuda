@@ -53,6 +53,8 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
+#[path = "remuda/butler_tunnel.rs"]
+mod butler_tunnel;
 #[path = "remuda/component_inventory.rs"]
 mod component_inventory;
 #[cfg(any(target_os = "macos", windows))]
@@ -174,6 +176,12 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         if let Some(exit) = upgrade_inventory(args, server, stdin_enabled) {
             return exit;
         }
+    }
+    if let ["butler", "tunnel", rest @ ..] = argv.as_slice() {
+        if stdin_enabled {
+            return fail("--stdin is not supported for remuda butler tunnel");
+        }
+        return butler_tunnel::run(server, &daemon::socket_path(server), rest);
     }
     if argv.first() == Some(&"app") {
         if stdin_enabled {
@@ -511,6 +519,10 @@ fn dispatch_cli_command(
         "repl" => match ensure_no_args("repl", rest) {
             Err(code) => code,
             Ok(()) => with_daemon(server, path, repl),
+        },
+        "mcp" if rest == ["--butler"] => match remuda::mcp::butler::serve(path) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(format!("butler MCP: {error}")),
         },
         "mcp" => match ensure_no_args("mcp", rest) {
             Err(code) => code,
