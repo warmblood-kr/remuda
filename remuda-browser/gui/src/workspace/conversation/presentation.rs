@@ -354,6 +354,25 @@ pub(super) fn thread_messages(
                                             reader: reader.clone(),
                                         })
                                     })
+                                    .children(
+                                        gui.review_targets(message).into_iter().enumerate().map(
+                                            |(index, target)| {
+                                                let name = target
+                                                    .uri
+                                                    .rsplit('/')
+                                                    .next()
+                                                    .unwrap_or("document");
+                                                action_button(
+                                                    format!("conversation-review-{index}"),
+                                                    format!("Review {name}"),
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |gui, _, window, cx| {
+                                                    gui.review_document(target.clone(), window, cx);
+                                                }))
+                                            },
+                                        ),
+                                    )
                                     .child(
                                         div()
                                             .flex()

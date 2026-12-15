@@ -53,6 +53,8 @@ extern "C" fn record_join_interrupt(signal: libc::c_int) {
 mod agent;
 #[path = "remuda/browser.rs"]
 mod browser;
+#[path = "remuda/butler_tunnel.rs"]
+mod butler_tunnel;
 #[path = "remuda/component_inventory.rs"]
 mod component_inventory;
 #[cfg(any(target_os = "macos", windows))]
@@ -174,6 +176,12 @@ fn run_cli(args: Vec<String>) -> ExitCode {
         if let Some(exit) = upgrade_inventory(args, server, stdin_enabled) {
             return exit;
         }
+    }
+    if let ["butler", "tunnel", rest @ ..] = argv.as_slice() {
+        if stdin_enabled {
+            return fail("--stdin is not supported for remuda butler tunnel");
+        }
+        return butler_tunnel::run(server, &daemon::socket_path(server), rest);
     }
     if argv.first() == Some(&"app") {
         if stdin_enabled {
@@ -511,6 +519,10 @@ fn dispatch_cli_command(
         "repl" => match ensure_no_args("repl", rest) {
             Err(code) => code,
             Ok(()) => with_daemon(server, path, repl),
+        },
+        "mcp" if rest == ["--butler"] => match remuda::mcp::butler::serve(path) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(format!("butler MCP: {error}")),
         },
         "mcp" => match ensure_no_args("mcp", rest) {
             Err(code) => code,
@@ -8081,10 +8093,8 @@ fn reload_mod_in_daemon(server: &str, path: &Path, name: &str) -> Result<(), Str
     }
 }
 
-fn mod_cli_spec() -> remuda::cli_parse::Spec {
-    use remuda::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
-
-    let option = |long: &str, value: Option<&str>, help: &str| OptionSpec {
+fn mod_cli_option(long: &str, value: Option<&str>, help: &str) -> remuda::cli_parse::OptionSpec {
+    remuda::cli_parse::OptionSpec {
         long: long.into(),
         short: None,
         value: value.map(str::to_owned),
@@ -8092,7 +8102,12 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
         global: false,
         required: false,
         repeat_policy: Default::default(),
-    };
+    }
+}
+
+fn mod_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, Spec, VerbSpec};
+
     let arg = |name: &str, help: &str, required| ArgSpec {
         name: name.into(),
         help: help.into(),
@@ -8113,13 +8128,22 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
         verbs: vec![
             verb(
                 "install",
-                "Install a Lua mod from GitHub",
+                "Install a Lua mod from a release or GitHub repository",
                 "remuda mod list",
                 vec![arg("OWNER/REPO", "GitHub repository", true)],
                 vec![
-                    option("ref", Some("REF"), "Git ref to install"),
-                    option("force", None, "Replace an installed mod"),
-                    option("reload", None, "Reload the mod in the running daemon"),
+                    mod_cli_option(
+                        "ref",
+                        Some("REF"),
+                        "Install this Git ref instead of a release",
+                    ),
+                    mod_cli_option(
+                        "channel",
+                        Some("CHANNEL"),
+                        "Official Butler release: stable (default) or nightly",
+                    ),
+                    mod_cli_option("force", None, "Replace an installed mod"),
+                    mod_cli_option("reload", None, "Reload the mod in the running daemon"),
                 ],
             ),
             verb(
@@ -8127,7 +8151,7 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "List installed mods",
                 "remuda mod info NAME",
                 vec![],
-                vec![option(
+                vec![mod_cli_option(
                     "format",
                     Some("FORMAT"),
                     "Output format: rst, markdown, or json",
@@ -8138,7 +8162,7 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "Show a mod manifest",
                 "remuda mod list",
                 vec![arg("NAME", "Installed mod name", true)],
-                vec![option(
+                vec![mod_cli_option(
                     "format",
                     Some("FORMAT"),
                     "Output format: rst, markdown, or json",
@@ -8157,8 +8181,13 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "remuda mod list",
                 vec![arg("NAME", "Installed mod name", false)],
                 vec![
-                    option("all", None, "Upgrade all installed mods"),
-                    option(
+                    mod_cli_option("all", None, "Upgrade all installed mods"),
+                    mod_cli_option(
+                        "channel",
+                        Some("CHANNEL"),
+                        "Switch Butler to stable or nightly",
+                    ),
+                    mod_cli_option(
                         "reload",
                         None,
                         "Reload the upgraded mod in the running daemon",
@@ -8325,7 +8354,8 @@ fn mod_install_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let reference = values.get("ref").and_then(serde_json::Value::as_str);
     let force = mod_cli_flag(&values, "force");
     let reload = mod_cli_flag(&values, "reload");
-    match remuda::packages::install(repository, reference, force) {
+    let channel = values.get("channel").and_then(serde_json::Value::as_str);
+    match remuda::packages::install(repository, reference, force, channel) {
         Ok(report) => {
             if reload {
                 match install_reload_lines(&report, || {
@@ -8539,6 +8569,10 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             "`remuda mod upgrade --all --reload` is disabled; update and reload mods individually",
         );
     }
+    let channel = values.get("channel").and_then(serde_json::Value::as_str);
+    if all && channel.is_some() {
+        return mod_cli_usage_error("upgrade", "--channel requires a single mod NAME");
+    }
     if all {
         return mod_update_all();
     }
@@ -8546,7 +8580,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let result = if reload {
         match remuda::packages::manifest(name) {
             Ok(Some(manifest)) if manifest.lifecycle.is_some() => {
-                remuda::packages::update_lifecycle(name)
+                remuda::packages::update_from_channel(name, channel, true)
             }
             Ok(Some(_)) => {
                 return fail(format!(
@@ -8562,7 +8596,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) => return fail(error),
         }
     } else {
-        remuda::packages::update(name)
+        remuda::packages::update_from_channel(name, channel, false)
     };
     match result {
         Ok(report) => {

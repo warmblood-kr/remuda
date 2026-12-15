@@ -16,16 +16,24 @@ check_stable_fails() {
 	tmp=$(mktemp -d)
 	export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" REMUDA_INSTALL_DIR="$tmp/bin"
 	unset REMUDA_CHANNEL
-	mkdir -p "$HOME" "$XDG_DATA_HOME" "$REMUDA_INSTALL_DIR"
+	mkdir -p "$HOME" "$XDG_DATA_HOME" "$REMUDA_INSTALL_DIR" "$tmp/mock"
+	# Production now has a stable release. Reproduce the old index state with a
+	# fixture so this check keeps covering the no-release diagnostic.
+	cat > "$tmp/mock/curl" <<'FETCH'
+#!/bin/sh
+[ "$*" = '-fsSL https://warmblood-kr.github.io/remuda/latest.json' ] || exit 22
+printf '%s\n' '{"stable":"0.0.0","nightly":"0.1.0-nightly.20261215000000.1234567"}'
+FETCH
+	chmod +x "$tmp/mock/curl"
 
 	set +e
-	out=$(sh "$ROOT/docs/install.sh" 2>&1)
+	out=$(PATH="$tmp/mock:$PATH" sh "$ROOT/docs/install.sh" 2>&1)
 	status=$?
 	set -e
 
 	if [ "$status" -eq 0 ]; then
 		rm -rf "$tmp"
-		echo "check-cold-install: expected a cold stable install to fail (no stable release published), it succeeded" >&2
+		echo "check-cold-install: expected the cold stable install to refuse the placeholder index, it succeeded" >&2
 		exit 1
 	fi
 	case "$out" in
@@ -90,4 +98,4 @@ check_nightly_succeeds() {
 
 check_stable_fails
 check_nightly_succeeds
-echo "ok — cold stable install fails with an actionable message, REMUDA_CHANNEL=nightly still installs"
+echo "ok — unavailable stable has an actionable message, REMUDA_CHANNEL=nightly still installs"
