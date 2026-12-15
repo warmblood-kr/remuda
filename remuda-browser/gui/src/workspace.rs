@@ -24,7 +24,6 @@ mod pairing;
 pub(crate) use pairing::import_paired_profile;
 mod schedule;
 pub(crate) mod session;
-mod session_open_policy;
 mod session_tree;
 mod sidebar;
 #[cfg(any(test, not(target_os = "android")))]
@@ -155,7 +154,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
-    session_open_policy: session_open_policy::Policy,
+    session_open_policy: remuda::workspace::presentation_policy::Policy,
     threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
     sidebar_menu_focus: Option<gpui::FocusHandle>,
@@ -261,7 +260,9 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
-            session_open_policy: session_open_policy::Policy::from_environment(),
+            session_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_SESSION_OPEN_LUA",
+            ),
             threads_view: Default::default(),
             sidebar: sidebar::SidebarNavigation::default(),
             sidebar_menu_focus: None,
@@ -395,29 +396,30 @@ impl LocalGui {
         }
     }
 
-    fn select_session(&mut self, peer: Option<String>, row: Session) {
+    fn select_session(&mut self, peer: Option<String>, row: Session) -> bool {
         self.schedules.clear();
         self.node_details_requested = false;
         let Some(instance) = row.instance_id else {
             self.clear_preview();
-            return;
+            return false;
         };
         let Some(s) = self.catalog_state.bind_selection(peer, row.name, instance) else {
-            return;
+            return false;
         };
         if !self.selection_current(&s) {
             if self.line_input.is_none() {
                 self.clear_preview();
             }
-            return;
+            return false;
         }
         self.select_sessions_surface();
         if self.selection.as_ref() == Some(&s) {
-            return;
+            return true;
         }
         self.clear_preview();
         self.selection = Some(s);
         self.schedule_preview();
+        true
     }
     fn schedule_preview(&mut self) {
         let Some(selection) = self
@@ -483,6 +485,11 @@ impl LocalGui {
 
     fn activate_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_sidebar_overlay(window, cx);
+        self.apply_session_open_policy(window);
+        self.open_session_composer(window, cx);
+    }
+
+    fn apply_session_open_policy(&mut self, window: &Window) -> bool {
         self.conversation.policy_open_chat = false;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection) && self.conversation.supports(Some(selection))
@@ -495,7 +502,7 @@ impl LocalGui {
             self.stop_terminal_for_conversation();
             self.conversation.policy_open_chat = true;
         }
-        self.open_session_composer(window, cx);
+        self.conversation.policy_open_chat
     }
 
     fn open_session_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -916,21 +923,39 @@ impl LocalGui {
             changed |= self.notifications.updates_available != updates_available;
             self.notifications.updates_available = updates_available;
         }
+        let review_current = self.review_current(window);
         if let Some(documents) = &self.documents {
             let before = documents.read(cx);
             let was_document = before.showing_document();
             let was_unseen = before.unseen_document();
-            let opened_from_drive = documents.update(cx, |docs, cx| docs.tick(window, cx));
+            let drive_open = documents.update(cx, |docs, cx| {
+                docs.tick_with_review(window, cx, review_current)
+            });
             let after = documents.read(cx);
             let showing_document = after.showing_document();
             let became_document = !was_document && showing_document;
-            changed |= opened_from_drive
+            let review_finished = review_current && !after.review_pending();
+            changed |= drive_open.opened()
                 || was_document != showing_document
                 || was_unseen != after.unseen_document();
-            if opened_from_drive {
+            match &drive_open {
+                browser::DriveOpen::ReviewFailed(error) => {
+                    self.workspace_notice = Some(format!("Could not review the document: {error}"));
+                    changed = true;
+                }
+                _ => {}
+            }
+            if review_finished {
+                self.finish_review();
+            }
+            if drive_open.opened() {
                 self.close_sidebar_overlay(window, cx);
+                if drive_open == browser::DriveOpen::FocusDocument {
+                    self.sidebar.restore_after_exit = None;
+                }
             }
             if became_document
+                && drive_open != browser::DriveOpen::Review
                 && browser::Browser::wide(window)
                 && self.showing_conversation(window)
             {

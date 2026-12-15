@@ -145,7 +145,8 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
             requests: Default::default(),
             message: json!({}),
         });
-        gui.session_open_policy = super::super::session_open_policy::Policy(Some(policy.clone()));
+        gui.session_open_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
         gui
     });
     cx.simulate_resize(gpui::size(px(1100.), px(620.)));
@@ -162,7 +163,15 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("conversation-pane").is_none());
     assert!(cx.debug_bounds("line-composer").is_some());
 
+    click(cx, "node-local");
+    click(cx, "node-detail-session-0");
+    assert!(cx.debug_bounds("conversation-pane").is_none());
+
     std::fs::write(&policy, "return 'session.open_chat'").unwrap();
+    click(cx, "node-local");
+    click(cx, "node-detail-session-0");
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+
     view.update(cx, |gui, cx| {
         gui.conversation = WorkspaceConversation::unavailable();
         cx.notify();
@@ -696,6 +705,149 @@ fn notification_reveals_the_exact_reply_outside_the_first_history_page(cx: &mut 
     assert!(calls.iter().any(|(node, call, _)| {
         node == "m2" && matches!(call, InboxOp::Open { message_id } if message_id == "older")
     }));
+}
+
+#[gpui::test]
+fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let policy = directory.path().join("reply.lua");
+    std::fs::write(&policy, "return 'notification.session_chat'").unwrap();
+    let routed = Arc::new(Mutex::new(RoutedState {
+        overview: true,
+        ..RoutedState::default()
+    }));
+    let inbox = RoutedFixture(Arc::clone(&routed));
+    let source = ConversationSources::discover_mailboxes(&inbox, &[])
+        .unwrap()
+        .unwrap()
+        .all
+        .into_iter()
+        .find(|source| source.destination() == "m2")
+        .unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(inbox);
+        gui.conversation.reply_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+        gui
+    });
+    view.update_in(cx, |gui, window, cx| {
+        let origin = ThreadOrigin::Session(gui.selection.clone().unwrap());
+        gui.conversation
+            .show_thread(origin, "inquiry".into(), Some(source.clone()), window, cx);
+        gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
+        assert!(matches!(
+            gui.conversation_origin(),
+            Some(ThreadOrigin::Session(_))
+        ));
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.page.as_ref().is_some_and(|page| {
+            page.messages.iter().any(|message| {
+                message.message_id == "older"
+                    && message.storage_node() == Some("m2")
+                    && message.is_read
+            })
+        })
+    });
+    assert!(cx.debug_bounds("conversation-message-older").is_some());
+    assert!(routed.lock().unwrap().calls.iter().any(|(node, call, _)| {
+        node == "m2" && matches!(call, InboxOp::Open { message_id } if message_id == "older")
+    }));
+    view.update_in(cx, |gui, window, cx| {
+        let origin = ThreadOrigin::Session(gui.selection.clone().unwrap());
+        gui.conversation
+            .open_threads
+            .get_mut(&origin)
+            .unwrap()
+            .mailbox = Some("m1".into());
+        gui.open_notified_reply("inquiry".into(), "older".into(), source, window, cx);
+        assert_eq!(gui.conversation_origin(), Some(ThreadOrigin::Overview));
+    });
+}
+
+#[gpui::test]
+fn review_policy_opens_the_current_threads_document_alongside_chat(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let policy = directory.path().join("review.lua");
+    std::fs::write(&policy, "return 'review.side_by_side'").unwrap();
+    let routed = Arc::new(Mutex::new(RoutedState {
+        overview: true,
+        ..RoutedState::default()
+    }));
+    let inbox = RoutedFixture(routed);
+    let source = ConversationSources::discover_mailboxes(&inbox, &[])
+        .unwrap()
+        .unwrap()
+        .all
+        .into_iter()
+        .find(|source| source.destination() == "m2")
+        .unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(inbox);
+        gui.conversation.review_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+        let focus = cx.focus_handle();
+        gui.documents =
+            Some(cx.new(|cx| crate::document::browser::Browser::with_review_fixture(focus, cx)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1300.), px(720.)));
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_notified_reply("inquiry".into(), "older".into(), source, window, cx);
+    });
+    wait_for(&view, cx, |gui| {
+        state(gui).timeline.page.as_ref().is_some_and(|page| {
+            page.messages
+                .iter()
+                .any(|message| message.message_id == "older")
+        })
+    });
+    view.update_in(cx, |gui, _, cx| {
+        let message = gui
+            .conversation_state_mut()
+            .unwrap()
+            .timeline
+            .page
+            .as_mut()
+            .unwrap()
+            .messages
+            .iter_mut()
+            .find(|message| message.message_id == "older")
+            .unwrap();
+        message.text = "Read remuda:///fixture/review.md".into();
+        cx.notify();
+    });
+    click(cx, "conversation-review-0");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let opened = view.update_in(cx, |gui, window, cx| {
+            gui.tick(window, cx);
+            let docs = gui.documents.as_ref().unwrap().read(cx);
+            docs.showing_document() && docs.split_requested() && gui.showing_conversation(window)
+        });
+        if opened {
+            break;
+        }
+        assert!(Instant::now() < deadline, "review document did not open");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("conversation-message-older").is_some());
 }
 
 #[gpui::test]

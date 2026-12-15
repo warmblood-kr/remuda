@@ -760,6 +760,7 @@ impl LocalGui {
             let fp = peer.clone();
             div()
                 .id(SharedString::from(format!("node-detail-session-{index}")))
+                .debug_selector(move || format!("node-detail-session-{index}").into())
                 .flex()
                 .justify_between()
                 .gap_2()
@@ -774,9 +775,13 @@ impl LocalGui {
                 .when(enabled, |el| {
                     el.cursor_pointer()
                         .hover(|el| el.bg(rgb(theme().hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.focused_row = TreeRow::session(fp.clone(), &row);
-                            this.select_session(fp.clone(), row.clone());
+                            if this.select_session(fp.clone(), row.clone())
+                                && this.apply_session_open_policy(window)
+                            {
+                                this.open_session_composer(window, cx);
+                            }
                             cx.notify();
                         }))
                 })

@@ -56,6 +56,15 @@ enum ThreadOrigin {
     Overview,
 }
 
+#[derive(Clone)]
+struct ReviewTarget {
+    origin: ThreadOrigin,
+    thread: ThreadKey,
+    mailbox: String,
+    message: String,
+    uri: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ConversationOwner {
     List(ThreadOrigin),
@@ -72,6 +81,9 @@ impl ConversationOwner {
 
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
+    reply_policy: remuda::workspace::presentation_policy::Policy,
+    review_policy: remuda::workspace::presentation_policy::Policy,
+    pending_review: Option<ReviewTarget>,
     preference: Option<bool>,
     pub(super) policy_open_chat: bool,
     states: HashMap<ConversationOwner, Conversation>,
@@ -294,6 +306,13 @@ impl WorkspaceConversation {
     pub(super) fn unavailable() -> Self {
         Self {
             inbox: None,
+            reply_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_REPLY_OPEN_LUA",
+            ),
+            review_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_REVIEW_LUA",
+            ),
+            pending_review: None,
             preference: None,
             policy_open_chat: false,
             states: HashMap::new(),
@@ -1526,6 +1545,7 @@ impl LocalGui {
             .conversation
             .show_thread(origin, thread_id, source, window, cx)
         {
+            self.finish_review();
             self.tick_conversation(window, cx);
             cx.notify();
         }
@@ -1545,6 +1565,7 @@ impl LocalGui {
         if self.conversation.open_threads.remove(&origin).is_none() {
             return false;
         }
+        self.finish_review();
         if origin == ThreadOrigin::Overview {
             self.restore_threads_focus();
         }
@@ -1561,6 +1582,98 @@ impl LocalGui {
         window.dismiss_virtual_keyboard();
         cx.notify();
         true
+    }
+
+    fn review_targets(&self, message: &inbox::Message) -> Vec<ReviewTarget> {
+        if !self.conversation.review_policy.configured() || self.documents.is_none() {
+            return Vec::new();
+        }
+        let (Some(origin), Some(ConversationOwner::Thread(thread)), Some(mailbox)) = (
+            self.conversation_origin(),
+            self.conversation_owner(),
+            message.storage_node(),
+        ) else {
+            return Vec::new();
+        };
+        remuda::document::links::in_message(&message.text)
+            .into_iter()
+            .map(|uri| ReviewTarget {
+                origin: origin.clone(),
+                thread: thread.clone(),
+                mailbox: mailbox.to_owned(),
+                message: message.message_id.clone(),
+                uri,
+            })
+            .collect()
+    }
+
+    fn review_target_current(&self, target: &ReviewTarget, window: &Window) -> bool {
+        self.showing_conversation(window)
+            && !self.drive_selected
+            && match &target.origin {
+                ThreadOrigin::Session(selection) => self.selection_current(selection),
+                _ => true,
+            }
+            && self.conversation_origin().as_ref() == Some(&target.origin)
+            && self.conversation.open_threads.get(&target.origin) == Some(&target.thread)
+            && self.conversation_state().is_some_and(|state| {
+                state.timeline.page.as_ref().is_some_and(|page| {
+                    page.messages.iter().any(|message| {
+                        message.message_id == target.message
+                            && message.storage_node() == Some(target.mailbox.as_str())
+                            && remuda::document::links::in_message(&message.text)
+                                .contains(&target.uri)
+                    })
+                })
+            })
+    }
+
+    pub(super) fn finish_review(&mut self) {
+        self.conversation.pending_review = None;
+    }
+
+    pub(super) fn review_current(&mut self, window: &Window) -> bool {
+        let current = self
+            .conversation
+            .pending_review
+            .as_ref()
+            .is_some_and(|target| {
+                crate::document::browser::Browser::wide(window)
+                    && self.review_target_current(target, window)
+            });
+        if !current {
+            self.conversation.pending_review = None;
+        }
+        current
+    }
+
+    fn review_document(
+        &mut self,
+        target: ReviewTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.review_target_current(&target, window) {
+            return;
+        }
+        let Some(reader) = &self.documents else {
+            return;
+        };
+        let side_by_side = crate::document::browser::Browser::wide(window)
+            && self
+                .conversation
+                .review_policy
+                .select("wide", true, b"review.side_by_side");
+        if side_by_side {
+            if reader.update(cx, |reader, _| reader.open_review_link(&target.uri)) {
+                self.conversation.pending_review = Some(target);
+            } else {
+                self.workspace_notice = Some("Drive is unavailable or busy. Try again.".into());
+            }
+        } else {
+            reader.update(cx, |reader, _| reader.open_drive_link(&target.uri));
+        }
+        cx.notify();
     }
 
     fn conversation_state(&self) -> Option<&Conversation> {
@@ -1583,12 +1696,14 @@ impl LocalGui {
     }
 
     pub(super) fn select_sessions_surface(&mut self) {
+        self.finish_review();
         self.schedules.clear();
         self.conversation.threads_visible = false;
         self.conversation.archive_visible = false;
     }
 
     pub(super) fn select_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_review();
         self.schedules.clear();
         self.conversation.threads_visible = true;
         self.conversation.archive_visible = false;
@@ -1624,8 +1739,34 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_threads(window, cx);
-        self.open_thread_from_overview(thread_id.clone(), Some(source.clone()), window, cx);
+        let existing_session_thread = self.selection.as_ref().is_some_and(|selection| {
+            self.selection_current(selection)
+                && self.conversation.supports(Some(selection))
+                && self
+                    .conversation
+                    .open_threads
+                    .get(&ThreadOrigin::Session(selection.clone()))
+                    .is_some_and(|key| {
+                        key.id == thread_id && key.mailbox.as_deref() == Some(source.destination())
+                    })
+        });
+        if existing_session_thread
+            && self.conversation.reply_policy.select(
+                "compact",
+                self.platform.defaults_to_conversation(window),
+                b"notification.session_chat",
+            )
+        {
+            self.select_sessions_surface();
+            self.conversation.policy_open_chat = true;
+            self.node_details_requested = false;
+            self.close_sidebar_overlay(window, cx);
+            self.stop_terminal_for_conversation();
+            self.open_session_composer(window, cx);
+        } else {
+            self.select_threads(window, cx);
+            self.open_thread_from_overview(thread_id.clone(), Some(source.clone()), window, cx);
+        }
         let Some(state) = self.conversation_state_mut().filter(|state| {
             state.timeline.thread_id.as_deref() == Some(thread_id.as_str())
                 && state
@@ -1668,6 +1809,7 @@ impl LocalGui {
     }
 
     pub(super) fn select_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_review();
         self.conversation.archive_from_threads = self.conversation.threads_visible;
         self.conversation.threads_visible = false;
         self.conversation.archive_visible = true;

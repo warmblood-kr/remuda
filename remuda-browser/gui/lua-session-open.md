@@ -15,14 +15,34 @@ Click a running session in the sidebar or focus its row and press Enter. Edit th
 
 Rust resolves the current session instance and checks that its inbox supports Conversation before consulting the policy. Each activation uses a fresh Lua state with no host API or standard library in the script environment. Source is limited to 16 KiB, Lua memory to 256 KiB and execution to 10,000 VM instructions. A missing file, invalid result, or script failure uses the normal open path. The manual mode buttons and explicit notification destinations still use their own native handlers.
 
-## Candidate behavior hooks
+## Implementation sequence
 
-| Candidate | Lua choice | Rust owns |
+| Step | Lua choice | Rust owns |
 | --- | --- | --- |
-| Node details session row | Native selection or open Conversation | Exact row binding and the existing selection-only default |
-| Drive file open | Native split or focus the reader after a successful open | Drive grant, origin, revision, result handling and document focus |
-| TUI session open in Browse mode | Native action or navigate to Conversation | Key dispatch mode, modal priority and instance validation |
-| Reply notification presentation | Native destination presentation or another supported view of the same reply | Exact peer, thread and message, authorization and return focus |
-| Explicit Review action | A predefined sequence, such as thread then related document | Per-step identity and authorization checks, cancellation and error recovery |
+| 1. Drive file open | Native split or focus the reader after a successful open | Drive grant, origin, revision, result handling and document focus |
+| 2. Node details session row | Native selection or open Conversation | Exact row binding and the existing selection-only default |
+| 3. TUI session open in Browse mode | Native action or navigate to Conversation | Key dispatch mode, modal priority and instance validation |
+| 4. Reply notification presentation | Native destination presentation or another supported view of the same reply | Exact peer, thread and message, authorization and return focus |
+| 5. Explicit Review action | Keep the current thread alongside its linked document | Per-step identity and authorization checks, cancellation and error recovery |
 
-Try Drive as the second distinct action. It can reuse the Browser's existing document focus operations after access succeeds and test whether the small policy interface generalizes to a second transition. A TUI adapter can then be evaluated against its own input modes. Notification choices and multi-step actions need their own acceptance scenarios.
+Drive comes first because its existing request ticket lets a second action prove the native transition and preserve async ordering. Node Details then reuses session selection. After those two actions established the boundary, TUI reuses the bounded evaluator. Notification routing requires an exact existing thread. Review performs a scoped document read from a visible thread and validates that context before presentation.
+
+## Drive reader focus
+
+Set `REMUDA_BROWSER_DRIVE_OPEN_LUA` to the absolute path of a local policy returning `"document.focus"` or `"default"`. Click a Drive file or open it from the Drive list with the keyboard. The policy can move keyboard focus to the reader once the latest requested document opens successfully. It applies while Drive still holds focus and preserves the native split layout. The decision is made when the file is requested, so edits take effect at the next open. Document links and background results use the native behavior.
+
+The same session policy applies when you click a running row in Node Details. The native behavior there selects the session without attaching the terminal composer.
+
+## TUI Browse
+
+Set `REMUDA_TUI_SESSION_OPEN_LUA` to the absolute path of a local policy returning `"session.open_chat"` or `"default"` before launching the TUI. An unmodified Enter from the session list can open the selected session's Conversation if its instance is current and an inbox is available. The TUI sets `compact` to false. Explicit key bindings, visual selection, permission overlays, terminal focus, and Compose retain their native dispatch.
+
+## Reply notifications
+
+Set `REMUDA_BROWSER_REPLY_OPEN_LUA` to a local policy returning `"notification.session_chat"` to reveal a reply in the selected session's Conversation when that exact source and thread are already open there. Other replies open the existing Threads view. The normal notification path still requests the exact message from its original Inbox.
+
+## Review a linked document
+
+Set `REMUDA_BROWSER_REVIEW_LUA` to a local policy returning `"review.side_by_side"` to use **Review [filename]** in a thread with a Drive link. On a wide workspace, the thread remains visible next to the document. A compact workspace or a default policy uses the normal link behavior.
+
+Rust checks that the exact message from the same Inbox still contains the link. The existing scoped Drive reader performs the read. If the thread changes, the workspace narrows, a newer request replaces the review, or the read is denied, the review stops before displaying the file. The selected message and its draft stay in the existing thread.

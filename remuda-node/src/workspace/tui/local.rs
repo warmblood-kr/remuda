@@ -149,6 +149,7 @@ pub struct Ui {
     node_status: crate::daemon::status::Status,
     cluster_browser: bool,
     inbox_available: bool,
+    session_open_policy: crate::workspace::presentation_policy::Policy,
     pub sessions: CatalogSnapshot<SessionSummary>,
     catalog_refresh: RefreshLane,
     pub selected: usize,
@@ -237,6 +238,9 @@ impl Ui {
             node_status: crate::daemon::status::Status::default(),
             cluster_browser: false,
             inbox_available: false,
+            session_open_policy: crate::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_TUI_SESSION_OPEN_LUA",
+            ),
             sessions: CatalogSnapshot::new(sessions),
             catalog_refresh: RefreshLane::default(),
             selected: 0,
@@ -1001,6 +1005,7 @@ impl Ui {
                 Action::Nothing
             }
             KeyCode::Char('p') => Action::Paste,
+            KeyCode::Enter if key.modifiers.is_empty() => self.open_browse_session(),
             KeyCode::Enter | KeyCode::Char('i') => self.focus_session(),
             _ => Action::Nothing,
         }
@@ -3213,8 +3218,19 @@ impl Ui {
         self.sessions.is_current() && self.node_stale.is_none() && self.daemon_gone.is_none()
     }
 
-    fn conversation_action(&mut self) -> Action {
-        let target = self.selected().and_then(|session| {
+    fn open_browse_session(&mut self) -> Action {
+        if self.inbox_available {
+            if let Some(selection) = self.conversation_target() {
+                if self.session_open_policy.open_chat(false) {
+                    return Action::Conversation(selection);
+                }
+            }
+        }
+        self.focus_session()
+    }
+
+    fn conversation_target(&self) -> Option<Selection> {
+        self.selected().and_then(|session| {
             let instance = session.instance_id.as_deref()?;
             matches!(
                 self.session_state(&session.name, Some(instance)),
@@ -3225,8 +3241,11 @@ impl Ui {
                 name: session.name.clone(),
                 instance: instance.into(),
             })
-        });
-        if let Some(target) = target {
+        })
+    }
+
+    fn conversation_action(&mut self) -> Action {
+        if let Some(target) = self.conversation_target() {
             Action::Conversation(target)
         } else {
             self.notice = Some("Select an available session to open its conversation".into());
@@ -4941,6 +4960,56 @@ mod composer_tests {
 
     fn type_text(ui: &mut Ui, text: &str) -> Vec<Action> {
         text.chars().map(|c| press(ui, KeyCode::Char(c))).collect()
+    }
+
+    #[test]
+    fn session_open_policy_applies_to_browse_enter_only() {
+        let fixture = crate::workspace::presentation_policy::TestPolicyFile::new("tui-open");
+        let path = &fixture.0;
+        std::fs::write(path, "return 'session.open_chat'").unwrap();
+        let configured = || {
+            let mut user = ui();
+            user.inbox_available = true;
+            user.session_open_policy =
+                crate::workspace::presentation_policy::Policy::new(Some(path.clone()));
+            user
+        };
+
+        let mut browse = configured();
+        assert!(matches!(press(&mut browse, KeyCode::Enter),
+            Action::Conversation(target) if target.name == "agent" && target.instance == "instance-agent"
+        ));
+        assert_eq!(browse.focus, Focus::List);
+
+        let mut compose = configured();
+        assert_eq!(press(&mut compose, KeyCode::Char('m')), Action::Nothing);
+        type_text(&mut compose, "hello");
+        assert!(matches!(
+            press(&mut compose, KeyCode::Enter),
+            Action::SendLine { .. }
+        ));
+
+        let mut terminal = configured();
+        assert_eq!(
+            press(&mut terminal, KeyCode::Char('i')),
+            Action::Focus("agent".into())
+        );
+        assert!(!matches!(
+            press(&mut terminal, KeyCode::Enter),
+            Action::Conversation(_)
+        ));
+
+        let mut unavailable = configured();
+        unavailable.inbox_available = false;
+        assert_eq!(
+            press(&mut unavailable, KeyCode::Enter),
+            Action::Focus("agent".into())
+        );
+        std::fs::write(path, "return 'default'").unwrap();
+        assert_eq!(
+            press(&mut browse, KeyCode::Enter),
+            Action::Focus("agent".into())
+        );
     }
 
     #[test]
