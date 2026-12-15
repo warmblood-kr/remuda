@@ -1,11 +1,12 @@
 //! Read published manifests from the same sources that mod install and update use.
 
-use super::{manifests, mods_dir, parse_manifest, read_source_metadata, MAX_MANIFEST_BYTES};
+use super::{
+    artifact, manifests, mods_dir, parse_manifest, read_source_metadata, MAX_MANIFEST_BYTES,
+};
 use crate::distribution::download;
 use std::time::{Duration, Instant};
 use url::Url;
 
-const CATALOG: &[(&str, &str)] = &[("butler", "warmblood-kr/remuda-butler")];
 const LOOKUP_BUDGET: Duration = Duration::from_secs(4);
 const LOOKUP_CONCURRENCY: usize = 4;
 
@@ -15,6 +16,8 @@ pub struct Entry {
     pub latest: Option<String>,
     pub source: Option<String>,
     pub reference: Option<String>,
+    pub channel: Option<&'static str>,
+    migrating: bool,
     installed_commit: Option<String>,
     latest_commit: Option<String>,
 }
@@ -31,6 +34,18 @@ impl Entry {
         let Some(installed) = self.installed.as_deref() else {
             return "installable";
         };
+        if self.migrating {
+            return "package available";
+        }
+        if self.channel.is_some() {
+            return if installed == latest {
+                "current"
+            } else if crate::distribution::is_newer(latest, installed) {
+                "upgrade available"
+            } else {
+                "source older"
+            };
+        }
         match (&self.installed_commit, &self.latest_commit) {
             (Some(current), Some(upstream)) if current.eq_ignore_ascii_case(upstream) => "current",
             (Some(_), Some(_)) if crate::distribution::is_newer(installed, latest) => {
@@ -48,34 +63,42 @@ pub fn entries() -> Result<Vec<Entry>, String> {
     let mut entries: Vec<_> = manifests()?
         .into_iter()
         .map(|installed| {
-            let (source, reference, installed_commit) =
-                match read_source_metadata(&root.join(&installed.name).join("source")) {
-                    Ok(source) => (Some(source.repository), source.reference, source.commit),
-                    Err(_) => (None, None, None),
-                };
+            let metadata = read_source_metadata(&root.join(&installed.name).join("source")).ok();
+            let channel = metadata.as_ref().and_then(|source| {
+                artifact::update_channel(source, &installed.name, None)
+                    .ok()
+                    .flatten()
+            });
+            let migrating =
+                channel.is_some() && metadata.as_ref().is_some_and(|s| s.channel.is_none());
+            let (source, reference, installed_commit) = metadata.map_or((None, None, None), |s| {
+                (Some(s.repository), s.reference, s.commit)
+            });
             Entry {
                 name: installed.name,
                 installed: Some(installed.version),
                 latest: None,
                 source,
                 reference,
+                channel: channel.map(artifact::Channel::name),
+                migrating,
                 installed_commit,
                 latest_commit: None,
             }
         })
         .collect();
-    for (name, source) in CATALOG.iter().copied() {
-        if !entries.iter().any(|entry| entry.name == name) {
-            entries.push(Entry {
-                name: name.to_owned(),
-                installed: None,
-                latest: None,
-                source: Some(source.to_owned()),
-                reference: None,
-                installed_commit: None,
-                latest_commit: None,
-            });
-        }
+    if !entries.iter().any(|entry| entry.name == artifact::NAME) {
+        entries.push(Entry {
+            name: artifact::NAME.to_owned(),
+            installed: None,
+            latest: None,
+            source: Some(artifact::REPOSITORY.to_owned()),
+            reference: None,
+            channel: Some("stable"),
+            migrating: false,
+            installed_commit: None,
+            latest_commit: None,
+        });
     }
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     let deadline = Instant::now() + LOOKUP_BUDGET;
@@ -87,16 +110,26 @@ pub fn entries() -> Result<Vec<Entry>, String> {
             for entry in batch {
                 if entry.source.is_some() {
                     scope.spawn(move || {
-                        if let Some((version, commit)) =
-                            entry.source.as_deref().and_then(|source| {
+                        let release = match entry
+                            .channel
+                            .and_then(|value| artifact::Channel::parse(value).ok())
+                        {
+                            Some(channel) => artifact::lookup(
+                                channel,
+                                deadline.saturating_duration_since(Instant::now()),
+                            )
+                            .ok()
+                            .map(|package| (package.version, Some(package.commit))),
+                            None => entry.source.as_deref().and_then(|source| {
                                 latest_release(
                                     &entry.name,
                                     source,
                                     entry.reference.as_deref(),
                                     deadline,
                                 )
-                            })
-                        {
+                            }),
+                        };
+                        if let Some((version, commit)) = release {
                             entry.latest = Some(version);
                             entry.latest_commit = commit;
                         }

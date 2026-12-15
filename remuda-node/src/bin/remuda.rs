@@ -8113,11 +8113,20 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
         verbs: vec![
             verb(
                 "install",
-                "Install a Lua mod from GitHub",
+                "Install a Lua mod from a release or GitHub repository",
                 "remuda mod list",
                 vec![arg("OWNER/REPO", "GitHub repository", true)],
                 vec![
-                    option("ref", Some("REF"), "Git ref to install"),
+                    option(
+                        "ref",
+                        Some("REF"),
+                        "Install this Git ref instead of a release",
+                    ),
+                    option(
+                        "channel",
+                        Some("CHANNEL"),
+                        "Official Butler release: stable (default) or nightly",
+                    ),
                     option("force", None, "Replace an installed mod"),
                     option("reload", None, "Reload the mod in the running daemon"),
                 ],
@@ -8158,6 +8167,11 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 vec![arg("NAME", "Installed mod name", false)],
                 vec![
                     option("all", None, "Upgrade all installed mods"),
+                    option(
+                        "channel",
+                        Some("CHANNEL"),
+                        "Switch Butler to stable or nightly",
+                    ),
                     option(
                         "reload",
                         None,
@@ -8325,7 +8339,8 @@ fn mod_install_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let reference = values.get("ref").and_then(serde_json::Value::as_str);
     let force = mod_cli_flag(&values, "force");
     let reload = mod_cli_flag(&values, "reload");
-    match remuda::packages::install(repository, reference, force) {
+    let channel = values.get("channel").and_then(serde_json::Value::as_str);
+    match remuda::packages::install(repository, reference, force, channel) {
         Ok(report) => {
             if reload {
                 match install_reload_lines(&report, || {
@@ -8539,6 +8554,10 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             "`remuda mod upgrade --all --reload` is disabled; update and reload mods individually",
         );
     }
+    let channel = values.get("channel").and_then(serde_json::Value::as_str);
+    if all && channel.is_some() {
+        return mod_cli_usage_error("upgrade", "--channel requires a single mod NAME");
+    }
     if all {
         return mod_update_all();
     }
@@ -8546,7 +8565,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     let result = if reload {
         match remuda::packages::manifest(name) {
             Ok(Some(manifest)) if manifest.lifecycle.is_some() => {
-                remuda::packages::update_lifecycle(name)
+                remuda::packages::update_from_channel(name, channel, true)
             }
             Ok(Some(_)) => {
                 return fail(format!(
@@ -8562,7 +8581,7 @@ fn mod_update_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) => return fail(error),
         }
     } else {
-        remuda::packages::update(name)
+        remuda::packages::update_from_channel(name, channel, false)
     };
     match result {
         Ok(report) => {

@@ -513,6 +513,22 @@ cargo test --workspace --all-targets
 cargo check -p remuda-core --target wasm32-unknown-unknown    # the boundary gate
 ```
 
+## Butler packages
+
+`remuda mod install warmblood-kr/remuda-butler` installs the latest stable
+Butler package. Add `--channel nightly` to follow Butler's main branch
+releases. `remuda mod` shows the installed and available version for the
+selected source.
+
+`remuda mod upgrade butler` keeps the recorded channel. Existing unpinned
+installs of the official repository move to the nightly package, preserving
+their main-branch update cadence. Use `--channel stable` or
+`--channel nightly` with a single mod to switch channels. Pass `--reload`
+to activate the new version in the daemon.
+
+`remuda mod install OWNER/REPO --ref REF` keeps tracking the specified Git
+ref. Other GitHub repositories continue to install and upgrade through Git.
+
 ## Development source refresh
 
 For installed lifecycle mods, `REMUDA_RELOAD_SOURCE=1 remuda MOD COMMAND` checks

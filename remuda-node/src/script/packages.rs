@@ -6,6 +6,7 @@
 //! its old definitions until the caller explicitly re-execs the module or
 //! restarts the daemon.
 
+mod artifact;
 pub mod inventory;
 
 use std::fs;
@@ -212,46 +213,50 @@ fn manifest_from_spec(spec: ModSpec, source: &str) -> Manifest {
     }
 }
 
-/// Clone and install one GitHub extension. A missing reference follows the
-/// repository's default branch; a supplied reference is passed as an exact
-/// `git clone --branch` argument after rejecting shell/control syntax.
+/// Install the official Butler mod from its release channel. Other mods and
+/// explicit refs continue to use Git checkouts.
 pub fn install(
     repository: &str,
     reference: Option<&str>,
     force: bool,
+    channel: Option<&str>,
 ) -> Result<InstallReport, String> {
-    let github = github_repository(repository)?;
+    let (owner, repo, url) = github_repository(repository)?;
     if let Some(reference) = reference {
         validate_reference(reference)?;
     }
-    let checkout = temporary_path("checkout")?;
-    let result = install_from_checkout(
-        &checkout,
-        &github,
-        reference.map(str::to_string),
-        force,
-        None,
-        false,
-    );
-    cleanup_tree(&checkout);
-    result
+    let repository = format!("{owner}/{repo}");
+    let channel = channel.map(artifact::Channel::parse).transpose()?;
+    let use_release = reference.is_none() && artifact::official(&repository);
+    if channel.is_some() && !use_release {
+        return Err(
+            "--channel is only available for the official Butler repository without --ref".into(),
+        );
+    }
+    let source = if use_release {
+        ModOrigin::Release(channel.unwrap_or(artifact::Channel::Stable))
+    } else {
+        ModOrigin::Git {
+            url,
+            reference: reference.map(str::to_owned),
+        }
+    };
+    let name = use_release.then_some(artifact::NAME);
+    install_from_source(&repository, source, force, name, false)
 }
 
-/// Update one installed mod from the repository and reference recorded at
-/// install time. The clone is fully validated before the existing directory
-/// is moved aside, so a failed fetch or validation leaves the old mod intact.
+/// Upgrade an installed mod, retaining its source and reference. Unpinned
+/// official Butler installs move from Git to published nightly packages.
 pub fn update(name: &str) -> Result<InstallReport, String> {
-    update_inner(name, false)
+    update_from_channel(name, None, false)
 }
 
-/// Update a mod only when the fetched candidate still opts into the in-process
-/// lifecycle. Candidate validation happens before the installed directory is
-/// changed.
-pub fn update_lifecycle(name: &str) -> Result<InstallReport, String> {
-    update_inner(name, true)
-}
-
-fn update_inner(name: &str, require_lifecycle: bool) -> Result<InstallReport, String> {
+/// Validate the replacement and its lifecycle before changing installed files.
+pub fn update_from_channel(
+    name: &str,
+    channel: Option<&str>,
+    require_lifecycle: bool,
+) -> Result<InstallReport, String> {
     if !valid_component(name) {
         return Err(format!("invalid installed mod name {name:?}"));
     }
@@ -268,18 +273,21 @@ fn update_inner(name: &str, require_lifecycle: bool) -> Result<InstallReport, St
         ));
     }
     let source = read_source_metadata(&root.join("source"))?;
-    let github = github_repository(&source.repository)?;
-    let checkout = temporary_path("update")?;
-    let result = install_from_checkout(
-        &checkout,
-        &github,
-        source.reference,
+    let channel = channel.map(artifact::Channel::parse).transpose()?;
+    let origin = match artifact::update_channel(&source, name, channel)? {
+        Some(channel) => ModOrigin::Release(channel),
+        None => ModOrigin::Git {
+            url: github_repository(&source.repository)?.2,
+            reference: source.reference,
+        },
+    };
+    install_from_source(
+        &source.repository,
+        origin,
         true,
         Some(name),
         require_lifecycle,
-    );
-    cleanup_tree(&checkout);
-    result
+    )
 }
 
 /// Update every installed mod, preserving each mod's recorded source and
@@ -388,17 +396,60 @@ pub fn test_path(path: &Path) -> Result<ModSpec, String> {
     Ok(spec)
 }
 
-fn install_from_checkout(
-    checkout: &Path,
-    (owner, repo, url): &(String, String, String),
-    reference: Option<String>,
+enum ModOrigin {
+    Git {
+        url: String,
+        reference: Option<String>,
+    },
+    Release(artifact::Channel),
+}
+
+fn install_from_source(
+    repository: &str,
+    origin: ModOrigin,
     force: bool,
     expected_name: Option<&str>,
     require_lifecycle: bool,
 ) -> Result<InstallReport, String> {
+    let checkout = StagingDir::create(temporary_path("checkout")?);
+    let (commit, reference, channel, expected_version) = match origin {
+        ModOrigin::Git { url, reference } => (
+            clone_package(checkout.path(), repository, &url, reference.as_deref())?,
+            reference,
+            None,
+            None,
+        ),
+        ModOrigin::Release(channel) => {
+            let package = artifact::fetch(channel)?;
+            package.download_into(checkout.path())?;
+            (package.commit, None, Some(channel), Some(package.version))
+        }
+    };
+    let source = SourceMetadata {
+        repository: repository.to_owned(),
+        reference,
+        commit: Some(commit),
+        channel,
+    };
+    install_from_checkout(
+        checkout.path(),
+        source,
+        expected_name,
+        expected_version.as_deref(),
+        force,
+        require_lifecycle,
+    )
+}
+
+fn clone_package(
+    checkout: &Path,
+    repository: &str,
+    url: &str,
+    reference: Option<&str>,
+) -> Result<String, String> {
     let mut command = Command::new("git");
     command.args(["clone", "--depth", "1", "--no-tags"]);
-    if let Some(reference) = &reference {
+    if let Some(reference) = reference {
         command.args(["--branch", reference]);
     }
     command.arg(url).arg(checkout);
@@ -407,12 +458,31 @@ fn install_from_checkout(
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "git clone failed for {owner}/{repo}: {}",
+            "git clone failed for {repository}: {}",
             command_error(&output.stderr)
         ));
     }
+    git_commit(checkout)
+}
+
+fn install_from_checkout(
+    checkout: &Path,
+    source: SourceMetadata,
+    expected_name: Option<&str>,
+    expected_version: Option<&str>,
+    force: bool,
+    require_lifecycle: bool,
+) -> Result<InstallReport, String> {
     let manifest_path = checkout.join("extension.toml");
     let spec = read_manifest(&manifest_path)?;
+    if let Some(version) = expected_version {
+        if version != spec.version {
+            return Err(format!(
+                "package manifest version {} does not match release {version}",
+                spec.version
+            ));
+        }
+    }
     for (dependency, constraint) in &spec.requires {
         check_requirement(&spec.name, dependency, constraint)?;
     }
@@ -447,15 +517,9 @@ fn install_from_checkout(
     let mut staging =
         stage_package_tree(&data, &canonical_package, package_relative, &asset_paths)?;
     copy_file_with_safe_mode(&manifest_path, &staging.path().join("extension.toml"))?;
-    let commit = git_commit(checkout)?;
-    let mut source = format!("https://github.com/{owner}/{repo}.git\ncommit={commit}\n");
-    if let Some(reference) = &reference {
-        source.push_str("ref=");
-        source.push_str(reference);
-        source.push('\n');
-    }
+    let commit = source.commit.as_deref().ok_or("mod source has no commit")?;
     let source_path = staging.path().join("source");
-    fs::write(&source_path, source)
+    fs::write(&source_path, source.encode(commit))
         .map_err(|error| format!("cannot write source metadata: {error}"))?;
     mask_installed_file_mode(&source_path)?;
     if fs::symlink_metadata(&target).is_ok() {
@@ -485,9 +549,9 @@ fn install_from_checkout(
     Ok(InstallReport {
         manifest: manifest_from_spec(spec, "disk"),
         path: target,
-        repository: format!("{owner}/{repo}"),
-        reference,
-        commit,
+        repository: source.repository,
+        reference: source.reference,
+        commit: commit.to_owned(),
     })
 }
 
@@ -1027,6 +1091,23 @@ struct SourceMetadata {
     repository: String,
     reference: Option<String>,
     commit: Option<String>,
+    channel: Option<artifact::Channel>,
+}
+
+impl SourceMetadata {
+    fn encode(&self, commit: &str) -> String {
+        let mut text = format!(
+            "https://github.com/{}.git\ncommit={commit}\n",
+            self.repository
+        );
+        if let Some(reference) = &self.reference {
+            text.push_str(&format!("ref={reference}\n"));
+        }
+        if let Some(channel) = self.channel {
+            text.push_str(&format!("channel={}\n", channel.name()));
+        }
+        text
+    }
 }
 
 fn read_source_metadata(path: &Path) -> Result<SourceMetadata, String> {
@@ -1051,6 +1132,7 @@ fn read_source_metadata(path: &Path) -> Result<SourceMetadata, String> {
     let mut repository = None;
     let mut reference = None;
     let mut commit = None;
+    let mut channel = None;
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("https://github.com/") {
             repository = Some(value.strip_suffix(".git").unwrap_or(value).to_string());
@@ -1059,15 +1141,21 @@ fn read_source_metadata(path: &Path) -> Result<SourceMetadata, String> {
             reference = Some(value.to_string());
         } else if let Some(value) = line.strip_prefix("commit=").filter(|sha| github_sha(sha)) {
             commit = Some(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("channel=") {
+            channel = Some(artifact::Channel::parse(value)?);
         }
     }
     let repository =
         repository.ok_or_else(|| "mod source metadata has no GitHub repository".to_string())?;
     github_repository(&repository)?;
+    if channel.is_some() && (!artifact::official(&repository) || reference.is_some()) {
+        return Err("release channel conflicts with the recorded mod source".into());
+    }
     Ok(SourceMetadata {
         repository,
         reference,
         commit,
+        channel,
     })
 }
 
