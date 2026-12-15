@@ -30,3 +30,5 @@ Try Drive as the second distinct action. It can reuse the Browser's existing doc
 ## Drive reader focus
 
 Set `REMUDA_BROWSER_DRIVE_OPEN_LUA` to the absolute path of a local policy returning `"document.focus"` or `"default"`. Click a Drive file or open it from the Drive list with the keyboard. The policy can move keyboard focus to the reader once the latest requested document opens successfully. It applies while Drive still holds focus and preserves the native split layout. The decision is made when the file is requested, so edits take effect at the next open. Document links and background results use the native behavior.
+
+The same session policy applies when you click a running row in Node Details. The native behavior there selects the session without attaching the terminal composer.

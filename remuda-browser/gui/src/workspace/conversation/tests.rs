@@ -162,7 +162,15 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("conversation-pane").is_none());
     assert!(cx.debug_bounds("line-composer").is_some());
 
+    click(cx, "node-local");
+    click(cx, "node-detail-session-0");
+    assert!(cx.debug_bounds("conversation-pane").is_none());
+
     std::fs::write(&policy, "return 'session.open_chat'").unwrap();
+    click(cx, "node-local");
+    click(cx, "node-detail-session-0");
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+
     view.update(cx, |gui, cx| {
         gui.conversation = WorkspaceConversation::unavailable();
         cx.notify();

@@ -395,29 +395,30 @@ impl LocalGui {
         }
     }
 
-    fn select_session(&mut self, peer: Option<String>, row: Session) {
+    fn select_session(&mut self, peer: Option<String>, row: Session) -> bool {
         self.schedules.clear();
         self.node_details_requested = false;
         let Some(instance) = row.instance_id else {
             self.clear_preview();
-            return;
+            return false;
         };
         let Some(s) = self.catalog_state.bind_selection(peer, row.name, instance) else {
-            return;
+            return false;
         };
         if !self.selection_current(&s) {
             if self.line_input.is_none() {
                 self.clear_preview();
             }
-            return;
+            return false;
         }
         self.select_sessions_surface();
         if self.selection.as_ref() == Some(&s) {
-            return;
+            return true;
         }
         self.clear_preview();
         self.selection = Some(s);
         self.schedule_preview();
+        true
     }
     fn schedule_preview(&mut self) {
         let Some(selection) = self
@@ -483,6 +484,11 @@ impl LocalGui {
 
     fn activate_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_sidebar_overlay(window, cx);
+        self.apply_session_open_policy(window);
+        self.open_session_composer(window, cx);
+    }
+
+    fn apply_session_open_policy(&mut self, window: &Window) -> bool {
         self.conversation.policy_open_chat = false;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection) && self.conversation.supports(Some(selection))
@@ -495,7 +501,7 @@ impl LocalGui {
             self.stop_terminal_for_conversation();
             self.conversation.policy_open_chat = true;
         }
-        self.open_session_composer(window, cx);
+        self.conversation.policy_open_chat
     }
 
     fn open_session_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
