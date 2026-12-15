@@ -781,9 +781,23 @@ fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAp
 
 #[gpui::test]
 fn review_policy_opens_the_current_threads_document_alongside_chat(cx: &mut TestAppContext) {
+    assert_review_policy(cx, false);
+}
+
+#[gpui::test]
+fn review_policy_composes_document_only_and_returns_to_the_same_draft(cx: &mut TestAppContext) {
+    assert_review_policy(cx, true);
+}
+
+fn assert_review_policy(cx: &mut TestAppContext, document_only: bool) {
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("review.lua");
-    std::fs::write(&policy, "return 'review.side_by_side'").unwrap();
+    let script = if document_only {
+        "if ready then return 'review.document_only' end return 'review.compose'"
+    } else {
+        "return 'review.side_by_side'"
+    };
+    std::fs::write(&policy, script).unwrap();
     let routed = Arc::new(Mutex::new(RoutedState {
         overview: true,
         ..RoutedState::default()
@@ -832,13 +846,17 @@ fn review_policy_opens_the_current_threads_document_alongside_chat(cx: &mut Test
         message.text = "Read remuda:///fixture/review.md".into();
         cx.notify();
     });
+    set_draft(&view, cx, "Keep this Review draft");
+    let owner = view.read_with(cx, |gui, _| gui.conversation_owner());
     click(cx, "conversation-review-0");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let opened = view.update_in(cx, |gui, window, cx| {
             gui.tick(window, cx);
             let docs = gui.documents.as_ref().unwrap().read(cx);
-            docs.showing_document() && docs.split_requested() && gui.showing_conversation(window)
+            docs.showing_document()
+                && docs.split_requested() != document_only
+                && gui.showing_conversation(window)
         });
         if opened {
             break;
@@ -847,7 +865,21 @@ fn review_policy_opens_the_current_threads_document_alongside_chat(cx: &mut Test
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
     }
+    if document_only {
+        assert!(cx.debug_bounds("conversation-message-older").is_none());
+        view.update_in(cx, |gui, window, cx| {
+            assert!(gui.navigate_back(window, cx));
+        });
+        cx.run_until_parked();
+    }
     assert!(cx.debug_bounds("conversation-message-older").is_some());
+    view.read_with(cx, |gui, cx| {
+        assert_eq!(gui.conversation_owner(), owner);
+        assert_eq!(
+            state(gui).editor.read(cx).value().as_ref(),
+            "Keep this Review draft"
+        );
+    });
 }
 
 #[gpui::test]

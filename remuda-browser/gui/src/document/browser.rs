@@ -12,6 +12,7 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
 use remuda::terminal::links::{DriveLink, Target};
+use remuda::workspace::presentation_policy::{ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
 use remuda::PtyAgent;
@@ -1124,14 +1125,14 @@ impl Browser {
 
     /// Reports a completed user open from the Drive navigation.
     pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> DriveOpen {
-        self.tick_with_review(window, cx, false)
+        self.tick_with_review(window, cx, None)
     }
 
     pub(crate) fn tick_with_review(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        review_current: bool,
+        review_presentation: Option<&ReviewPresentation>,
     ) -> DriveOpen {
         let mut opened_from_drive = DriveOpen::None;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
@@ -1211,7 +1212,7 @@ impl Browser {
         while let Some(update) = self
             .drive
             .as_mut()
-            .and_then(|drive| drive.poll(review_current))
+            .and_then(|drive| drive.poll(review_presentation.is_some()))
         {
             match update {
                 DriveUpdate::Changed => {}
@@ -1235,8 +1236,12 @@ impl Browser {
                         self.maximized = None;
                         opened_from_drive = DriveOpen::Review;
                     }
+                    let review_document_only = review
+                        && review_presentation.is_some_and(|presentation| {
+                            presentation.ready() == ReviewLayout::DocumentOnly
+                        });
                     self.open_document(document, true, window, cx);
-                    if self.maximized == Some(Content::Terminal) {
+                    if review_document_only || self.maximized == Some(Content::Terminal) {
                         self.toggle_pane(Content::Document, window, cx);
                     }
                     if focus_document {
@@ -3968,7 +3973,7 @@ mod tests {
                 read(|_| Ok(b"# Review".to_vec()), other.into(), None).map(DriveResult::Document)
             };
             loaded.send((review, review_result())).unwrap();
-            assert!(browser.tick_with_review(window, cx, false) == DriveOpen::None);
+            assert!(browser.tick_with_review(window, cx, None) == DriveOpen::None);
             assert!(browser
                 .document_tabs
                 .iter()
@@ -3978,7 +3983,7 @@ mod tests {
             let (refused, _) = commands.try_recv().unwrap();
             loaded.send((refused, Err("Denied".into()))).unwrap();
             assert!(matches!(
-                browser.tick_with_review(window, cx, true),
+                browser.tick_with_review(window, cx, Some(&ReviewPresentation::default())),
                 DriveOpen::ReviewFailed(error) if error == "Denied"
             ));
             assert!(browser

@@ -31,6 +31,7 @@ use gpui_kit::{
     },
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
+use remuda::workspace::presentation_policy::ReviewPresentation;
 use remuda_core::workspace::inbox::InboxOp;
 use std::{
     cell::{Cell, RefCell},
@@ -65,6 +66,11 @@ struct ReviewTarget {
     uri: String,
 }
 
+struct PendingReview {
+    target: ReviewTarget,
+    presentation: ReviewPresentation,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ConversationOwner {
     List(ThreadOrigin),
@@ -83,7 +89,7 @@ pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
     reply_policy: remuda::workspace::presentation_policy::Policy,
     review_policy: remuda::workspace::presentation_policy::Policy,
-    pending_review: Option<ReviewTarget>,
+    pending_review: Option<PendingReview>,
     preference: Option<bool>,
     pub(super) policy_open_chat: bool,
     states: HashMap<ConversationOwner, Conversation>,
@@ -1632,19 +1638,22 @@ impl LocalGui {
         self.conversation.pending_review = None;
     }
 
-    pub(super) fn review_current(&mut self, window: &Window) -> bool {
+    pub(super) fn review_current(&mut self, window: &Window) -> Option<&ReviewPresentation> {
         let current = self
             .conversation
             .pending_review
             .as_ref()
-            .is_some_and(|target| {
+            .is_some_and(|review| {
                 crate::document::browser::Browser::wide(window)
-                    && self.review_target_current(target, window)
+                    && self.review_target_current(&review.target, window)
             });
         if !current {
-            self.conversation.pending_review = None;
+            self.finish_review();
         }
-        current
+        self.conversation
+            .pending_review
+            .as_ref()
+            .map(|review| &review.presentation)
     }
 
     fn review_document(
@@ -1659,14 +1668,15 @@ impl LocalGui {
         let Some(reader) = &self.documents else {
             return;
         };
-        let side_by_side = crate::document::browser::Browser::wide(window)
-            && self
-                .conversation
-                .review_policy
-                .select("wide", true, b"review.side_by_side");
-        if side_by_side {
+        let presentation = crate::document::browser::Browser::wide(window)
+            .then(|| self.conversation.review_policy.begin_review())
+            .flatten();
+        if let Some(presentation) = presentation {
             if reader.update(cx, |reader, _| reader.open_review_link(&target.uri)) {
-                self.conversation.pending_review = Some(target);
+                self.conversation.pending_review = Some(PendingReview {
+                    target,
+                    presentation,
+                });
             } else {
                 self.workspace_notice = Some("Drive is unavailable or busy. Try again.".into());
             }

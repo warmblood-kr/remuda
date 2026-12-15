@@ -46,3 +46,31 @@ Set `REMUDA_BROWSER_REPLY_OPEN_LUA` to a local policy returning `"notification.s
 Set `REMUDA_BROWSER_REVIEW_LUA` to a local policy returning `"review.side_by_side"` to use **Review [filename]** in a thread with a Drive link. On a wide workspace, the thread remains visible next to the document. A compact workspace or a default policy uses the normal link behavior.
 
 Rust checks that the exact message from the same Inbox still contains the link. The existing scoped Drive reader performs the read. If the thread changes, the workspace narrows, a newer request replaces the review, or the read is denied, the review stops before displaying the file. The selected message and its draft stay in the existing thread.
+
+### Compose the Review panels at completion
+
+The same Review policy can return `"review.compose"` at click time to handle a
+second event once the scoped document read succeeds:
+
+```lua
+if ready then
+    return "review.document_only"
+end
+if wide then
+    return "review.compose"
+end
+return "default"
+```
+
+At click time the script receives only `wide`. At completion it receives only
+`ready`. The workspace uses the script captured at click time for that read.
+Edit the file to change the next Review. At completion, `"review.document_only"`
+maximizes the existing document panel. The native Back action returns to the
+same conversation and draft. Other results or script errors keep the conversation
+alongside the document. The existing `"review.side_by_side"` path makes its
+choice at click time.
+
+Rust checks the active thread, message, link and request before calling the
+completion policy. Denied, superseded or no-longer-current reads do not call it.
+The cluster TUI owns its own Conversation and Drive preview dispatch. The
+shared session-open intent is wired to Browser and local TUI Browse Enter.
