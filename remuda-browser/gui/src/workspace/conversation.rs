@@ -72,6 +72,7 @@ impl ConversationOwner {
 
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
+    reply_policy: remuda::workspace::presentation_policy::Policy,
     preference: Option<bool>,
     pub(super) policy_open_chat: bool,
     states: HashMap<ConversationOwner, Conversation>,
@@ -294,6 +295,9 @@ impl WorkspaceConversation {
     pub(super) fn unavailable() -> Self {
         Self {
             inbox: None,
+            reply_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_REPLY_OPEN_LUA",
+            ),
             preference: None,
             policy_open_chat: false,
             states: HashMap::new(),
@@ -1624,8 +1628,34 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_threads(window, cx);
-        self.open_thread_from_overview(thread_id.clone(), Some(source.clone()), window, cx);
+        let existing_session_thread = self.selection.as_ref().is_some_and(|selection| {
+            self.selection_current(selection)
+                && self.conversation.supports(Some(selection))
+                && self
+                    .conversation
+                    .open_threads
+                    .get(&ThreadOrigin::Session(selection.clone()))
+                    .is_some_and(|key| {
+                        key.id == thread_id && key.mailbox.as_deref() == Some(source.destination())
+                    })
+        });
+        if existing_session_thread
+            && self.conversation.reply_policy.select(
+                "compact",
+                self.platform.defaults_to_conversation(window),
+                b"notification.session_chat",
+            )
+        {
+            self.select_sessions_surface();
+            self.conversation.policy_open_chat = true;
+            self.node_details_requested = false;
+            self.close_sidebar_overlay(window, cx);
+            self.stop_terminal_for_conversation();
+            self.open_session_composer(window, cx);
+        } else {
+            self.select_threads(window, cx);
+            self.open_thread_from_overview(thread_id.clone(), Some(source.clone()), window, cx);
+        }
         let Some(state) = self.conversation_state_mut().filter(|state| {
             state.timeline.thread_id.as_deref() == Some(thread_id.as_str())
                 && state

@@ -36,3 +36,7 @@ The same session policy applies when you click a running row in Node Details. Th
 ## TUI Browse
 
 Set `REMUDA_TUI_SESSION_OPEN_LUA` to the absolute path of a local policy returning `"session.open_chat"` or `"default"` before launching the TUI. An unmodified Enter from the session list can open the selected session's Conversation if its instance is current and an inbox is available. The TUI sets `compact` to false. Explicit key bindings, visual selection, permission overlays, terminal focus, and Compose retain their native dispatch.
+
+## Reply notifications
+
+Set `REMUDA_BROWSER_REPLY_OPEN_LUA` to a local policy returning `"notification.session_chat"` to reveal a reply in the selected session's Conversation when that exact source and thread are already open there. Other replies open the existing Threads view. The normal notification path still requests the exact message from its original Inbox.
