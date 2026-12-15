@@ -24,6 +24,7 @@ mod pairing;
 pub(crate) use pairing::import_paired_profile;
 mod schedule;
 pub(crate) mod session;
+mod session_open_policy;
 mod session_tree;
 mod sidebar;
 #[cfg(any(test, not(target_os = "android")))]
@@ -154,6 +155,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
+    session_open_policy: session_open_policy::Policy,
     threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
     sidebar_menu_focus: Option<gpui::FocusHandle>,
@@ -259,6 +261,7 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
+            session_open_policy: session_open_policy::Policy::from_environment(),
             threads_view: Default::default(),
             sidebar: sidebar::SidebarNavigation::default(),
             sidebar_menu_focus: None,
@@ -339,6 +342,7 @@ impl LocalGui {
         self.preview_refresh.invalidate();
     }
     fn clear_preview(&mut self) {
+        self.conversation.policy_open_chat = false;
         self.cancel_preview_request();
         self.terminal.clear_preview_retry();
         self.detach();
@@ -475,6 +479,23 @@ impl LocalGui {
                         | cluster_status::Reachability::Connecting
                 )
             })
+    }
+
+    fn activate_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_sidebar_overlay(window, cx);
+        self.conversation.policy_open_chat = false;
+        let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
+            self.selection_current(selection) && self.conversation.supports(Some(selection))
+        });
+        if can_open_chat
+            && self
+                .session_open_policy
+                .open_chat(self.platform.defaults_to_conversation(window))
+        {
+            self.stop_terminal_for_conversation();
+            self.conversation.policy_open_chat = true;
+        }
+        self.open_session_composer(window, cx);
     }
 
     fn open_session_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

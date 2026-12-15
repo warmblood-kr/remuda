@@ -122,6 +122,57 @@ fn open_test_document(view: &Entity<LocalGui>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let policy = directory.path().join("open.lua");
+    std::fs::write(&policy, "return 'session.open_chat'").unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "agent".into(),
+                instance_id: Some("test-instance".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(Fixture {
+            requests: Default::default(),
+            message: json!({}),
+        });
+        gui.session_open_policy = super::super::session_open_policy::Policy(Some(policy.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(620.)));
+
+    click(cx, "session-0");
+    assert!(cx.debug_bounds("conversation-pane").is_some());
+    assert!(cx.debug_bounds("line-composer").is_none());
+
+    std::fs::write(&policy, "return 'default'").unwrap();
+    view.update_in(cx, |gui, window, cx| {
+        gui.tree_focus.as_ref().unwrap().focus(window, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("conversation-pane").is_none());
+    assert!(cx.debug_bounds("line-composer").is_some());
+
+    std::fs::write(&policy, "return 'session.open_chat'").unwrap();
+    view.update(cx, |gui, cx| {
+        gui.conversation = WorkspaceConversation::unavailable();
+        cx.notify();
+    });
+    click(cx, "session-0");
+    assert!(cx.debug_bounds("conversation-pane").is_none());
+    assert!(cx.debug_bounds("line-composer").is_some());
+}
+
+#[gpui::test]
 fn send_stays_available_during_a_background_history_refresh(cx: &mut TestAppContext) {
     struct SlowInbox {
         history_started: Sender<()>,

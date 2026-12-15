@@ -597,8 +597,7 @@ impl LocalGui {
                             if peer.as_deref() == self.catalog_state.tree_peer(selection) && name == &selection.name
                                 && instance == &selection.instance)
                 {
-                    self.close_sidebar_overlay(window, cx);
-                    self.open_session_composer(window, cx);
+                    self.activate_session(window, cx);
                 }
             }
             ("k", _) if self.search.is_none() && !self.showing_node_details() => {
@@ -1115,8 +1114,7 @@ impl LocalGui {
                                     if peer.as_deref() == this.catalog_state.tree_peer(selected)
                                         && name == &selected.name && instance == &selected.instance)
                             {
-                                this.close_sidebar_overlay(window, cx);
-                                this.open_session_composer(window, cx);
+                                this.activate_session(window, cx);
                             }
                             cx.notify();
                         }));
