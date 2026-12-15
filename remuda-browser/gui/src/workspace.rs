@@ -24,7 +24,7 @@ mod pairing;
 pub(crate) use pairing::import_paired_profile;
 mod schedule;
 pub(crate) mod session;
-mod session_open_policy;
+pub(crate) mod session_open_policy;
 mod session_tree;
 mod sidebar;
 #[cfg(any(test, not(target_os = "android")))]
@@ -920,15 +920,18 @@ impl LocalGui {
             let before = documents.read(cx);
             let was_document = before.showing_document();
             let was_unseen = before.unseen_document();
-            let opened_from_drive = documents.update(cx, |docs, cx| docs.tick(window, cx));
+            let drive_open = documents.update(cx, |docs, cx| docs.tick(window, cx));
             let after = documents.read(cx);
             let showing_document = after.showing_document();
             let became_document = !was_document && showing_document;
-            changed |= opened_from_drive
+            changed |= drive_open.opened()
                 || was_document != showing_document
                 || was_unseen != after.unseen_document();
-            if opened_from_drive {
+            if drive_open.opened() {
                 self.close_sidebar_overlay(window, cx);
+                if drive_open == browser::DriveOpen::FocusDocument {
+                    self.sidebar.restore_after_exit = None;
+                }
             }
             if became_document
                 && browser::Browser::wide(window)

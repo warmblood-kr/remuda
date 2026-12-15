@@ -6,22 +6,30 @@ const MAX_SOURCE_BYTES: u64 = 16 * 1024;
 const MAX_LUA_BYTES: usize = 256 * 1024;
 const MAX_INSTRUCTIONS: u32 = 10_000;
 
-pub(super) struct Policy(pub(super) Option<PathBuf>);
+pub(crate) struct Policy(pub(crate) Option<PathBuf>);
 
 impl Policy {
     pub(super) fn from_environment() -> Self {
+        Self::from_variable("REMUDA_BROWSER_SESSION_OPEN_LUA")
+    }
+
+    pub(crate) fn from_variable(name: &str) -> Self {
         Self(
-            std::env::var_os("REMUDA_BROWSER_SESSION_OPEN_LUA")
+            std::env::var_os(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute()),
         )
     }
 
     pub(super) fn open_chat(&self, compact: bool) -> bool {
-        self.evaluate(compact).unwrap_or(false)
+        self.select("compact", compact, b"session.open_chat")
     }
 
-    fn evaluate(&self, compact: bool) -> Option<bool> {
+    pub(crate) fn select(&self, key: &str, value: bool, action: &[u8]) -> bool {
+        self.evaluate(key, value, action).unwrap_or(false)
+    }
+
+    fn evaluate(&self, key: &str, value: bool, action: &[u8]) -> Option<bool> {
         let path = self.0.as_ref()?;
         if !path.metadata().ok()?.is_file() {
             return None;
@@ -48,14 +56,14 @@ impl Policy {
         )
         .ok()?;
         let env = lua.create_table().ok()?;
-        env.set("compact", compact).ok()?;
+        env.set(key, value).ok()?;
         let result: Value = lua
             .load(&source)
             .set_mode(ChunkMode::Text)
             .set_environment(env)
             .eval()
             .ok()?;
-        Some(matches!(result, Value::String(value) if value.as_bytes() == b"session.open_chat"))
+        Some(matches!(result, Value::String(value) if value.as_bytes() == action))
     }
 }
 

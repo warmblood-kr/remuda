@@ -200,6 +200,7 @@ enum DriveAction {
         uri: String,
         fragment: Option<String>,
         from_sidebar: bool,
+        focus_document: bool,
     },
     OpenFile(url::Url, FileLinkOrigin),
     Refresh(Vec<RefreshDirectory>),
@@ -302,6 +303,7 @@ enum DriveUpdate {
         document: Document,
         foreground: bool,
         from_sidebar: bool,
+        focus_document: bool,
     },
     OpenFailed(String),
 }
@@ -436,21 +438,23 @@ impl Drive {
                     self.refresh();
                 }
                 (action, Ok(DriveResult::Document(mut document))) => {
-                    let from_sidebar = if let DriveAction::Open {
+                    let (from_sidebar, focus_document) = if let DriveAction::Open {
                         fragment,
                         from_sidebar,
+                        focus_document,
                         ..
                     } = action
                     {
                         document.fragment = fragment;
-                        from_sidebar
+                        (from_sidebar, focus_document)
                     } else {
-                        false
+                        (false, false)
                     };
                     return Some(DriveUpdate::Document {
                         document,
                         foreground,
                         from_sidebar,
+                        focus_document,
                     });
                 }
                 (action, Err(error)) if action.opens_document() => {
@@ -698,7 +702,21 @@ impl Render for DocumentTabTooltip {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriveOpen {
+    None,
+    Sidebar,
+    FocusDocument,
+}
+
+impl DriveOpen {
+    pub(crate) fn opened(self) -> bool {
+        self != Self::None
+    }
+}
+
 pub(crate) struct Browser {
+    drive_open_policy: crate::workspace::session_open_policy::Policy,
     _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
     platform: crate::platform::WorkspacePlatform,
@@ -865,6 +883,9 @@ impl Browser {
             panel_bounds: Default::default(),
             viewport: Default::default(),
             focus,
+            drive_open_policy: crate::workspace::session_open_policy::Policy::from_variable(
+                "REMUDA_BROWSER_DRIVE_OPEN_LUA",
+            ),
             document_focus: cx.focus_handle(),
             workspace_document_origin: None,
             drive_focus: cx.focus_handle(),
@@ -940,6 +961,7 @@ impl Browser {
             uri: uri.clone(),
             fragment: None,
             from_sidebar: true,
+            focus_document: false,
         }));
         let (ticket, _) = commands.try_recv().unwrap();
         let document = read(|_| Ok(b"# Opened from Drive".to_vec()), uri, None).unwrap();
@@ -1073,8 +1095,8 @@ impl Browser {
     }
 
     /// Reports a completed user open from the Drive navigation.
-    pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut opened_from_drive = false;
+    pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> DriveOpen {
+        let mut opened_from_drive = DriveOpen::None;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if let Some(intent) = self
             .document_tab()
@@ -1156,14 +1178,24 @@ impl Browser {
                     document,
                     foreground: true,
                     from_sidebar,
+                    focus_document,
                 } => {
-                    opened_from_drive |= from_sidebar;
                     let drive_had_focus = self.drive_focus.is_focused(window);
+                    let focus_document = focus_document && drive_had_focus;
+                    if from_sidebar {
+                        opened_from_drive = if focus_document {
+                            DriveOpen::FocusDocument
+                        } else {
+                            DriveOpen::Sidebar
+                        };
+                    }
                     self.open_document(document, true, window, cx);
                     if self.maximized == Some(Content::Terminal) {
                         self.toggle_pane(Content::Document, window, cx);
                     }
-                    if drive_had_focus {
+                    if focus_document {
+                        self.document_focus.focus(window, cx);
+                    } else if drive_had_focus {
                         self.drive_focus.focus(window, cx);
                     }
                 }
@@ -1470,6 +1502,10 @@ impl Browser {
                 uri: uri.clone(),
                 fragment,
                 from_sidebar,
+                focus_document: from_sidebar
+                    && self
+                        .drive_open_policy
+                        .select("from_sidebar", true, b"document.focus"),
             }) {
                 drive.selected = Some(uri);
             } else if !from_sidebar {
@@ -3799,6 +3835,60 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn drive_open_policy_pins_focus_to_the_foreground_request(cx: &mut gpui::TestAppContext) {
+        let path = tempfile::tempdir().unwrap();
+        let policy = path.path().join("drive.lua");
+        let (actions, commands) = mpsc::sync_channel(3);
+        let (loaded, results) = mpsc::channel();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            let mut browser = Browser::local(None, focus, cx);
+            browser.drive_open_policy =
+                crate::workspace::session_open_policy::Policy(Some(policy.clone()));
+            browser.drive = Some(Drive::with_workers(
+                actions.clone(),
+                std::array::from_fn(|_| actions.clone()),
+                results,
+            ));
+            browser
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(650.)));
+        let uri = "remuda:///fixture/document.md";
+        let result =
+            || read(|_| Ok(b"# Document".to_vec()), uri.into(), None).map(DriveResult::Document);
+
+        view.update_in(cx, |browser, window, cx| {
+            browser.drive_focus.focus(window, cx);
+            std::fs::write(&policy, "return 'document.focus'").unwrap();
+            browser.visit_document(uri.into(), None, true);
+            let (focused, _) = commands.try_recv().unwrap();
+
+            std::fs::write(&policy, "return 'default'").unwrap();
+            loaded.send((focused, result())).unwrap();
+            assert!(browser.tick(window, cx) == DriveOpen::FocusDocument);
+            assert!(browser.document_focus.is_focused(window));
+            assert!(browser.split_requested());
+
+            browser.drive_focus.focus(window, cx);
+            browser.visit_document(uri.into(), None, true);
+            let (native, _) = commands.try_recv().unwrap();
+            loaded.send((native, result())).unwrap();
+            assert!(browser.tick(window, cx) == DriveOpen::Sidebar);
+            assert!(browser.drive_focus.is_focused(window));
+
+            std::fs::write(&policy, "return 'document.focus'").unwrap();
+            browser.visit_document(uri.into(), None, true);
+            let (stale, _) = commands.try_recv().unwrap();
+            browser.visit_document(uri.into(), None, false);
+            let (newer, _) = commands.try_recv().unwrap();
+            loaded.send((newer, Err("Read refused".into()))).unwrap();
+            loaded.send((stale, result())).unwrap();
+            assert!(!browser.tick(window, cx).opened());
+            assert!(browser.drive_focus.is_focused(window));
+        });
+    }
+
     #[test]
     fn blocked_file_reader_leaves_the_other_reader_available() {
         let (started, slow_started) = mpsc::sync_channel(1);
@@ -3819,6 +3909,7 @@ mod tests {
             uri: format!("remuda:///pilot/{name}.md"),
             fragment: None,
             from_sidebar: true,
+            focus_document: false,
         };
         assert!(drive.send(open("slow")));
         slow_started.recv_timeout(timeout).unwrap();
@@ -4072,6 +4163,7 @@ mod tests {
                 panel_bounds: Default::default(),
                 viewport: Default::default(),
                 focus,
+                drive_open_policy: crate::workspace::session_open_policy::Policy(None),
                 document_focus: cx.focus_handle(),
                 workspace_document_origin: None,
                 drive_focus: cx.focus_handle(),
@@ -4131,7 +4223,7 @@ mod tests {
             .unwrap();
         view.update_in(cx, |browser, window, cx| {
             browser.last_input = Some(Instant::now());
-            assert!(!browser.tick(window, cx));
+            assert!(!browser.tick(window, cx).opened());
             assert!(browser.active == Content::Terminal);
             let tab = browser.document_tab().unwrap();
             assert_eq!(tab.pending_presentations, std::slice::from_ref(&request));
@@ -4145,7 +4237,7 @@ mod tests {
             browser.document_tab_mut().unwrap().pending_presentations[0] = request.clone();
             for request in [second_request.clone(), second_request.clone()] {
                 send_document.send(document(Some(request))).unwrap();
-                assert!(!browser.tick(window, cx));
+                assert!(!browser.tick(window, cx).opened());
                 assert_eq!(browser.document_tabs.len(), 1);
             }
         });
@@ -4170,13 +4262,13 @@ mod tests {
         view.update_in(cx, |browser, window, cx| {
             let (id, action) = drive_commands.try_recv().unwrap();
             assert!(matches!(action,
-                DriveAction::Open { ref uri, ref fragment, from_sidebar: false }
+                DriveAction::Open { ref uri, ref fragment, from_sidebar: false, .. }
                     if uri == &request.uri && fragment.as_deref() == Some("details")));
             send_drive_result
                 .send((id, Ok(DriveResult::Document(document(None)))))
                 .ok()
                 .unwrap();
-            assert!(!browser.tick(window, cx));
+            assert!(!browser.tick(window, cx).opened());
             assert!(browser.active == Content::Document);
             let tab = browser.document_tab().unwrap();
             assert_eq!(tab.document.uri, request.uri);
@@ -4526,7 +4618,7 @@ mod tests {
             send_drive_result
                 .send((slow_id, Ok(DriveResult::Document(slow_document))))
                 .unwrap();
-            assert!(!browser.tick(window, cx));
+            assert!(!browser.tick(window, cx).opened());
             assert_eq!(browser.document_tab().unwrap().document.uri, fast);
             assert!(browser
                 .document_tabs

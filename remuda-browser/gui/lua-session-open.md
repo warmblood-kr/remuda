@@ -26,3 +26,7 @@ Rust resolves the current session instance and checks that its inbox supports Co
 | Explicit Review action | A predefined sequence, such as thread then related document | Per-step identity and authorization checks, cancellation and error recovery |
 
 Try Drive as the second distinct action. It can reuse the Browser's existing document focus operations after access succeeds and test whether the small policy interface generalizes to a second transition. A TUI adapter can then be evaluated against its own input modes. Notification choices and multi-step actions need their own acceptance scenarios.
+
+## Drive reader focus
+
+Set `REMUDA_BROWSER_DRIVE_OPEN_LUA` to the absolute path of a local policy returning `"document.focus"` or `"default"`. Click a Drive file or open it from the Drive list with the keyboard. The policy can move keyboard focus to the reader once the latest requested document opens successfully. It applies while Drive still holds focus and preserves the native split layout. The decision is made when the file is requested, so edits take effect at the next open. Document links and background results use the native behavior.
