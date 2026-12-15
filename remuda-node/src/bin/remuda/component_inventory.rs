@@ -276,10 +276,15 @@ fn version_status(installed: Option<&str>, latest: &Latest) -> &'static str {
 }
 
 fn mod_source(entry: &packages::inventory::Entry) -> String {
-    match (entry.source.as_deref(), entry.reference.as_deref()) {
-        (Some(source), Some(reference)) => format!("{source}@{reference}"),
-        (Some(source), None) => source.into(),
-        (None, _) => "-".into(),
+    match (
+        entry.source.as_deref(),
+        entry.reference.as_deref(),
+        entry.channel,
+    ) {
+        (Some(source), Some(reference), _) => format!("{source}@{reference}"),
+        (Some(source), None, Some(channel)) => format!("{source} ({channel})"),
+        (Some(source), None, None) => source.into(),
+        (None, _, _) => "-".into(),
     }
 }
 
