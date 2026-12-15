@@ -11,5 +11,17 @@
       "build": "0.1.0-nightly.20261215015623.1fcb445+gha.25.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
       "sha256": "b361f224e8613523ed4e0d5042380fda4550bfdffc604e25fa0693f90587e1b9"
     }
+  },
+  "stable": {
+    "aarch64-apple-darwin": {
+      "version": "0.2.0",
+      "build": "0.2.0+gha.26.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
+      "sha256": "57ef8afcf1594d58079ffae2a1e81c2ce45e905f66907eb74cbc8179adf0be75"
+    },
+    "x86_64-pc-windows-msvc": {
+      "version": "0.2.0",
+      "build": "0.2.0+gha.26.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
+      "sha256": "0c30ed3355aed591f38963a3a7bc23da2198ffd818da16f0c7582a98c4683376"
+    }
   }
 }
