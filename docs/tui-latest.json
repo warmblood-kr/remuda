@@ -3,24 +3,24 @@
   "stable": {},
   "nightly": {
     "aarch64-apple-darwin": {
-      "version": "0.1.0-nightly.20261214100651.07f28e4",
-      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
-      "sha256": "4fcb074f46b4448ea8a32ee878e56a54f56b2632e83834ce84e328b5f1ef5cc0"
+      "version": "0.1.0-nightly.20261215015623.1fcb445",
+      "build": "0.1.0-nightly.20261215015623.1fcb445+gha.15.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
+      "sha256": "d44b2db9748cc8f06e8cecf8a2f3efb7cf3772d6d68a7ba11d8033f7bda49be2"
     },
     "x86_64-pc-windows-msvc": {
-      "version": "0.1.0-nightly.20261214100651.07f28e4",
-      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
-      "sha256": "039966def2cbee61f8c6aaacc22f210e3987500160fca8f8d392fb296a308321"
+      "version": "0.1.0-nightly.20261215015623.1fcb445",
+      "build": "0.1.0-nightly.20261215015623.1fcb445+gha.15.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
+      "sha256": "d31c69803f56643c87fd5a82e99e991e49e823ea5ec5ab25619354b0d20899a2"
     },
     "x86_64-unknown-linux-gnu": {
-      "version": "0.1.0-nightly.20261214100651.07f28e4",
-      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
-      "sha256": "beb87b6bc42b4e9be02a30695c955511d3ee03a78fa92b7c58241737749225ae"
+      "version": "0.1.0-nightly.20261215015623.1fcb445",
+      "build": "0.1.0-nightly.20261215015623.1fcb445+gha.15.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
+      "sha256": "7acb7240189006b58e866eaff174fcfc7a094b8127ff34eb4526bbc398961993"
     },
     "aarch64-linux-android": {
-      "version": "0.1.0-nightly.20261214100651.07f28e4",
-      "build": "0.1.0-nightly.20261214100651.07f28e4+gha.14.1.07f28e4180dc5845453d4413c07a673b3cf985ea",
-      "sha256": "fd77f61a1bd6c940000d362cd8b419a06d59b7b48dfbcbf53b6cc1142e15feaf"
+      "version": "0.1.0-nightly.20261215015623.1fcb445",
+      "build": "0.1.0-nightly.20261215015623.1fcb445+gha.15.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
+      "sha256": "e475f23fa8b639e92c377729f298309fccf8b1d7c8e94f82d755bd80c56f6721"
     }
   }
 }
