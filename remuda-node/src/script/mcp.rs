@@ -16,6 +16,8 @@
 //! protocol, so qualifying it by node later changes the resolver and not the
 //! shape of any message.
 
+pub mod butler;
+
 use crate::connection::local as client;
 use remuda_core::protocol::{Request, Response};
 use serde_json::{json, Value};
@@ -81,6 +83,20 @@ pub fn handle_with_capability(
     line: &str,
     capability: Option<&str>,
 ) -> Option<String> {
+    handle_protocol(
+        line,
+        "remuda",
+        || descriptors(socket),
+        |id, params| call(socket, id, params, capability),
+    )
+}
+
+fn handle_protocol(
+    line: &str,
+    service_name: &str,
+    describe: impl FnOnce() -> Vec<Value>,
+    invoke: impl FnOnce(Value, &Value) -> String,
+) -> Option<String> {
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         // -32700 is JSON-RPC's parse error. There is no id to answer with,
@@ -105,14 +121,11 @@ pub fn handle_with_capability(
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "remuda", "version": crate::distribution::BUILD_VERSION},
+                "serverInfo": {"name": service_name, "version": crate::distribution::BUILD_VERSION},
             }),
         ),
-        "tools/list" => ok_reply(id, json!({"tools": descriptors(socket)})),
-        "tools/call" => {
-            let params = request.get("params").cloned().unwrap_or(Value::Null);
-            call(socket, id, &params, capability)
-        }
+        "tools/list" => ok_reply(id, json!({"tools": describe()})),
+        "tools/call" => invoke(id, &request["params"]),
         "ping" => ok_reply(id, json!({})),
         other => error_reply(id, -32601, &format!("method not found: {other}")),
     };
