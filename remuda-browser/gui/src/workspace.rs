@@ -490,14 +490,16 @@ impl LocalGui {
     }
 
     fn apply_session_open_policy(&mut self, window: &Window) -> bool {
+        use remuda::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
+
         self.conversation.policy_open_chat = false;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection) && self.conversation.supports(Some(selection))
         });
         if can_open_chat
-            && self
-                .session_open_policy
-                .open_chat(self.platform.defaults_to_conversation(window))
+            && self.session_open_policy.session_open(SessionOpen {
+                compact: self.platform.defaults_to_conversation(window),
+            }) == SessionOpenIntent::Conversation
         {
             self.stop_terminal_for_conversation();
             self.conversation.policy_open_chat = true;
@@ -923,18 +925,18 @@ impl LocalGui {
             changed |= self.notifications.updates_available != updates_available;
             self.notifications.updates_available = updates_available;
         }
-        let review_current = self.review_current(window);
-        if let Some(documents) = &self.documents {
+        let documents = self.documents.clone();
+        let review = self.review_current(window);
+        if let Some(documents) = documents {
             let before = documents.read(cx);
             let was_document = before.showing_document();
             let was_unseen = before.unseen_document();
-            let drive_open = documents.update(cx, |docs, cx| {
-                docs.tick_with_review(window, cx, review_current)
-            });
+            let drive_open =
+                documents.update(cx, |docs, cx| docs.tick_with_review(window, cx, review));
             let after = documents.read(cx);
             let showing_document = after.showing_document();
             let became_document = !was_document && showing_document;
-            let review_finished = review_current && !after.review_pending();
+            let review_finished = review.is_some() && !after.review_pending();
             changed |= drive_open.opened()
                 || was_document != showing_document
                 || was_unseen != after.unseen_document();

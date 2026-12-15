@@ -3219,9 +3219,15 @@ impl Ui {
     }
 
     fn open_browse_session(&mut self) -> Action {
+        use crate::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
+
         if self.inbox_available {
             if let Some(selection) = self.conversation_target() {
-                if self.session_open_policy.open_chat(false) {
+                if self
+                    .session_open_policy
+                    .session_open(SessionOpen { compact: false })
+                    == SessionOpenIntent::Conversation
+                {
                     return Action::Conversation(selection);
                 }
             }
