@@ -889,6 +889,12 @@ impl LocalGui {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let updates_available = crate::platform::tray::updates_available();
+            changed |= self.notifications.updates_available != updates_available;
+            self.notifications.updates_available = updates_available;
+        }
         if let Some(documents) = &self.documents {
             let before = documents.read(cx);
             let was_document = before.showing_document();
@@ -959,7 +965,8 @@ impl LocalGui {
         ]
         .into_iter()
         .flatten()
-        .any(|focus| focus.contains_focused(window, cx));
+        .any(|focus| focus.contains_focused(window, cx))
+            || self.notification_panel_has_focus(window, cx);
         if self.platform.composer.detach_when_unfocused()
             && self.live.is_some()
             && !reading_document
@@ -1637,6 +1644,8 @@ fn open_workspace(
     bounds: Bounds<gpui::Pixels>,
     entry: WorkspaceEntry,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<LocalGui>>> {
+    #[cfg(any(target_os = "macos", windows))]
+    crate::platform::tray::watch_updates();
     #[cfg(any(target_os = "macos", windows))]
     let browser = !matches!(&entry, WorkspaceEntry::Local);
     cx.open_window(

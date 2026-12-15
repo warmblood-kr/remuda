@@ -1,3 +1,4 @@
+use super::events::Placement as NotificationPlacement;
 use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
 use crate::theme::{sidebar_theme, Theme};
@@ -152,7 +153,7 @@ impl LocalGui {
             window.dismiss_virtual_keyboard();
             return true;
         }
-        if self.notifications.open {
+        if self.notification_panel_handles_back(window, cx) {
             if !self.dismiss_notification_reply(window, cx) {
                 self.close_notifications(window, cx);
             }
@@ -1328,15 +1329,6 @@ impl Render for LocalGui {
             })
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
-        #[cfg(any(target_os = "macos", windows))]
-        let tree = tree.child(
-            div()
-                .id("desktop-updates")
-                .text_sm()
-                .cursor_pointer()
-                .child("Updates…")
-                .on_click(|_, _, _| crate::platform::tray::open_updates()),
-        );
         let docs = self.documents.clone();
         let drive_status = docs
             .as_ref()
@@ -1385,6 +1377,16 @@ impl Render for LocalGui {
         } else {
             width
         };
+        let notification_placement = NotificationPlacement::for_space(width, pane_width);
+        self.notifications.placement = notification_placement;
+        let notification_dock_width = if self.notifications.open {
+            notification_placement.dock_width()
+        } else {
+            0.
+        };
+        let notifications_docked = notification_dock_width > 0.;
+        let notifications_overlay = self.notifications.open && !notifications_docked;
+        let pane_width = pane_width - notification_dock_width;
         let (terminal_width, document_width) = if split {
             self.document_split.widths(pane_width)
         } else {
@@ -1400,7 +1402,7 @@ impl Render for LocalGui {
                 docs.update(cx, |docs, cx| {
                     docs.document_panel(
                         document_width,
-                        self.document_split.dragging() || overlay || self.notifications.open,
+                        self.document_split.dragging() || overlay || notifications_overlay,
                         layout_controls,
                         cx,
                     )
@@ -1591,7 +1593,7 @@ impl Render for LocalGui {
                         cx.notify();
                         return;
                     }
-                    if (this.notifications_can_go_back() || this.schedules.active()) && this.navigate_back(window, cx) {
+                    if (this.notifications_can_go_back(window, cx) || this.schedules.active()) && this.navigate_back(window, cx) {
                         cx.stop_propagation();
                         return;
                     }
@@ -2236,6 +2238,7 @@ impl Render for LocalGui {
                             .when_some(document, |d, doc| d.child(doc)),
                     )),
             )
+            .when(notifications_docked, |root| root.children(self.notification_center(cx)))
             .when(edge_swipe, |root| {
                 root.child(gpui::deferred(
                     div()
@@ -2283,8 +2286,20 @@ impl Render for LocalGui {
                     .bg(rgb(theme().surface)).text_sm().child(notice.clone()))
             })
             .when_some(drive_status, |root, status| root.child(status))
-            .when_some(self.notification_center(width, cx), |root, center| {
-                root.child(gpui::deferred(center))
+            .when(notifications_overlay, |root| {
+                root.child(gpui::deferred(
+                    div()
+                        .id("workspace-notification-overlay")
+                        .debug_selector(|| "workspace-notification-overlay".into())
+                        .absolute()
+                        .inset_0()
+                        .when(self.platform.inset_workspace, |drawer| {
+                            drawer.top(top).bottom(bottom).left(left).right(right)
+                        })
+                        .flex()
+                        .justify_end()
+                        .children(self.notification_center(cx)),
+                ))
             })
     }
 }

@@ -3,6 +3,8 @@
 mod panel;
 mod reply;
 
+pub(super) use panel::Placement;
+
 use super::{catalog::CatalogState, session_tree, LocalGui};
 use gpui::{Context, Window};
 use remuda_client_core::inbox::{ConversationSources, Inbox, InboxSource};
@@ -18,6 +20,7 @@ use std::{
     sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 const RETAINED: usize = 128;
 const MIN_INTERVAL: Duration = Duration::from_secs(3);
@@ -127,6 +130,10 @@ struct ReplyEvent {
     created_at: String,
     #[serde(default)]
     subject: String,
+    #[serde(default)]
+    sender: Option<String>,
+    #[serde(default)]
+    preview: Option<String>,
 }
 
 impl From<ReplyEvent> for Event {
@@ -137,10 +144,28 @@ impl From<ReplyEvent> for Event {
                 .map_or(0, |time| time.timestamp().max(0) as u64),
             kind: Kind::ChatReply {
                 thread_id: reply.thread_id,
-                subject: reply.subject,
+                subject: preview_text(&reply.subject, 120),
+                sender: preview_text(reply.sender.as_deref().unwrap_or_default(), 80),
+                preview: preview_text(reply.preview.as_deref().unwrap_or_default(), 160),
             },
         }
     }
+}
+
+fn preview_text(text: &str, limit: usize) -> String {
+    let text: String = text
+        .chars()
+        .filter(|ch| {
+            (!ch.is_control() || ch.is_whitespace())
+                && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = text.grapheme_indices(true).nth(limit) {
+        text.truncate(end);
+        text.push('…');
+    }
+    text
 }
 
 struct ReturnToWorkspace {
@@ -156,6 +181,11 @@ struct ReturnToWorkspace {
 #[derive(Default)]
 pub(super) struct Notifications {
     pub(super) open: bool,
+    pub(super) placement: Placement,
+    pub(super) button_focus: Option<gpui::FocusHandle>,
+    pub(super) panel_focus: Option<gpui::FocusHandle>,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) updates_available: bool,
     settings_open: bool,
     #[cfg(target_os = "macos")]
     macos_status: Option<crate::platform::notifications::macos::Status>,
@@ -417,14 +447,43 @@ impl Notifications {
 }
 
 impl LocalGui {
-    pub(super) fn notifications_can_go_back(&self) -> bool {
-        self.notifications.open || self.notifications.previous.is_some()
+    pub(super) fn notification_panel_has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        [&self.notifications.panel_focus, &self.notifications.button_focus]
+            .into_iter()
+            .flatten()
+            .any(|focus| focus.contains_focused(window, cx))
+    }
+
+    pub(super) fn notification_panel_handles_back(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.notifications.open
+            && (self.notifications.placement != Placement::Docked
+                || self.notification_panel_has_focus(window, cx))
+    }
+
+    pub(super) fn notifications_can_go_back(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.notification_panel_handles_back(window, cx) || self.notifications.previous.is_some()
     }
 
     pub(super) fn close_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel_focused = self.notifications.panel_focus.as_ref().is_some_and(|panel| {
+            panel.contains_focused(window, cx)
+        });
         self.dismiss_notification_reply(window, cx);
         self.notifications.open = false;
+        if panel_focused {
+            if let Some(focus) = &self.notifications.button_focus {
+                focus.focus(window, cx);
+            }
+        }
         cx.notify();
+    }
+
+    fn leave_notification_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notifications.placement == Placement::Docked {
+            self.dismiss_notification_reply(window, cx);
+        } else {
+            self.close_notifications(window, cx);
+        }
     }
 
     pub(super) fn route_system_notification(
@@ -585,7 +644,7 @@ impl LocalGui {
             }
             (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
                 self.remember_workspace(window, cx);
-                self.close_notifications(window, cx);
+                self.leave_notification_for_workspace(window, cx);
                 self.drive_selected = false;
                 self.open_notified_reply(thread_id, id.into(), source, window, cx);
             }
@@ -595,7 +654,7 @@ impl LocalGui {
     }
 }
 
-pub(crate) fn title(kind: &Kind) -> &'static str {
+pub(crate) fn title(kind: &Kind) -> String {
     match kind {
         Kind::SessionAttention {
             reason: AttentionReason::Permission,
@@ -606,8 +665,12 @@ pub(crate) fn title(kind: &Kind) -> &'static str {
             ..
         } => "Response needed",
         Kind::AutoReviewDenied { .. } => "Automatic approval denied",
+        Kind::ChatReply { sender, .. } if !sender.is_empty() => {
+            return format!("New chat reply · {sender}");
+        }
         Kind::ChatReply { .. } => "New chat reply",
     }
+    .into()
 }
 
 impl LocalGui {
@@ -670,7 +733,7 @@ impl LocalGui {
         };
         self.remember_workspace(window, cx);
         self.workspace_notice = None;
-        self.close_notifications(window, cx);
+        self.leave_notification_for_workspace(window, cx);
         self.drive_selected = false;
         self.select_session(peer.cloned(), item);
         self.select_conversation(false, window, cx);
@@ -681,6 +744,31 @@ impl LocalGui {
         cx.notify();
         true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reply_events_accept_legacy_pages_and_bound_plain_text() {
+    let legacy = serde_json::json!({
+        "message_id": "legacy",
+        "thread_id": "thread",
+        "created_at": "2026-12-14T01:00:00Z",
+        "subject": "Re: topic",
+    });
+    let mut enriched = legacy.clone();
+    enriched["sender"] = serde_json::json!(" builder ");
+    enriched["preview"] = serde_json::json!(" 준비됐습니다.\n\t<check> & results\0 ");
+    let to_event = |json| Event::from(serde_json::from_value::<ReplyEvent>(json).unwrap());
+    let event = to_event(enriched);
+    assert_eq!(title(&event.kind), "New chat reply · builder");
+    assert!(
+        matches!(&event.kind, Kind::ChatReply { thread_id, preview, .. }
+        if thread_id == "thread" && preview == "준비됐습니다. <check> & results")
+    );
+    let old = to_event(legacy);
+    assert_eq!(title(&old.kind), "New chat reply");
+    assert!(matches!(&old.kind, Kind::ChatReply { preview, .. } if preview.is_empty()));
+    assert_eq!(preview_text("한👩‍💻글", 2), "한👩‍💻…");
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -736,6 +824,7 @@ mod tests {
             cx.notify();
             workspace
         });
+        cx.simulate_resize(gpui::size(gpui::px(920.), gpui::px(660.)));
         assert!(cx.debug_bounds("workspace-notification-count").is_some());
         let item = cx.debug_bounds("workspace-event-review-notice").unwrap();
         cx.simulate_click(item.center(), gpui::Modifiers::none());
@@ -792,6 +881,7 @@ mod tests {
             workspace.notifications.open = true;
             workspace
         });
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(720.)));
         assert_eq!(
             view.read_with(cx, |gui, _| gui.notifications.history.len()),
             1
@@ -799,7 +889,7 @@ mod tests {
         assert!(cx.debug_bounds("workspace-notification-center").is_some());
         let item = cx.debug_bounds("workspace-event-fixture").unwrap();
         cx.simulate_click(item.center(), gpui::Modifiers::none());
-        assert!(cx.debug_bounds("workspace-notification-center").is_none());
+        assert!(cx.debug_bounds("workspace-notification-center").is_some());
         assert_eq!(
             view.read_with(cx, |gui, _| gui
                 .selection

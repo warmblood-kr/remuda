@@ -8,21 +8,82 @@ use crate::{
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context};
 use gpui_kit::assets::IconName;
 
+const DOCK_WIDTH: f32 = 336.;
+const MIN_WORKSPACE_WIDTH: f32 = 580.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::workspace) enum Placement {
+    Full,
+    #[default]
+    Overlay,
+    Docked,
+}
+
+impl Placement {
+    pub(in crate::workspace) fn for_space(width: f32, workspace_width: f32) -> Self {
+        if workspace_width >= MIN_WORKSPACE_WIDTH + DOCK_WIDTH {
+            Self::Docked
+        } else if super::super::sidebar::SidebarPlacement::for_width(width)
+            == super::super::sidebar::SidebarPlacement::Full
+        {
+            Self::Full
+        } else {
+            Self::Overlay
+        }
+    }
+
+    pub(in crate::workspace) fn dock_width(self) -> f32 {
+        if self == Self::Docked {
+            DOCK_WIDTH
+        } else {
+            0.
+        }
+    }
+}
+
 impl LocalGui {
     pub(in crate::workspace) fn notification_button(
-        &self,
+        &mut self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.notifications.connection.as_ref()?;
+        #[cfg(any(target_os = "macos", windows))]
+        let updates_available = self.notifications.updates_available;
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let updates_available = false;
+        if !self.notifications.connected() && !cfg!(any(target_os = "macos", windows)) {
+            return None;
+        }
+        let focus = self
+            .notifications
+            .button_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let count = self.notifications.badge_count();
-        let label = if count == 0 {
+        let mut label: String = if count == 0 {
             "Notifications".into()
         } else {
             format!("Notifications, {count} pending or unread")
         };
+        if updates_available {
+            label.push_str(", updates available");
+        }
         Some(
             browser::icon_button("workspace-notifications", IconName::Bell, "Notifications")
+                .track_focus(&focus)
                 .accessibility_label(label)
+                .when(self.notifications.open, |button| {
+                    button.bg(rgb(theme().selected))
+                })
+                .when(updates_available, |button| {
+                    button.child(
+                        div()
+                            .id("workspace-update-available")
+                            .debug_selector(|| "workspace-update-available".into())
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(rgb(theme().info)),
+                    )
+                })
                 .when(count > 0, |button| {
                     button.child(
                         div()
@@ -51,17 +112,18 @@ impl LocalGui {
     }
 
     pub(in crate::workspace) fn notification_center(
-        &self,
-        width: f32,
+        &mut self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.notifications.open {
             return None;
         }
-        let narrow = matches!(
-            super::super::sidebar::SidebarPlacement::for_width(width),
-            super::super::sidebar::SidebarPlacement::Full
-        );
+        let focus = self
+            .notifications
+            .panel_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let placement = self.notifications.placement;
         let mut groups = [Vec::new(), Vec::new(), Vec::new()];
         let mut events: Vec<_> = self.notifications.history.iter().collect();
         events.sort_by_key(|(_, event)| std::cmp::Reverse(event.unix_seconds));
@@ -97,16 +159,15 @@ impl LocalGui {
             div()
                 .id("workspace-notification-center")
                 .debug_selector(|| "workspace-notification-center".into())
-                .absolute()
-                .when(narrow, |panel| panel.inset_0())
-                .when(!narrow, |panel| {
+                .track_focus(&focus)
+                .flex_none()
+                .min_h_0()
+                .h_full()
+                .when(placement == Placement::Full, |panel| panel.w_full())
+                .when(placement != Placement::Full, |panel| {
                     panel
-                        .top(px(44.))
-                        .right_2()
-                        .w(px(360.))
-                        .max_h(px(460.))
-                        .rounded_md()
-                        .border_1()
+                        .w(px(DOCK_WIDTH))
+                        .border_l_1()
                         .border_color(rgb(theme().border))
                 })
                 .flex()
@@ -121,26 +182,10 @@ impl LocalGui {
                         .justify_between()
                         .items_center()
                         .px_2()
+                        .flex_none()
                         .child(
                             div()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .when(narrow, |head| {
-                                    head.child(
-                                        div()
-                                            .id("workspace-notifications-back")
-                                            .h(px(44.))
-                                            .px_2()
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .child("‹ Workspace")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.close_notifications(window, cx)
-                                            })),
-                                    )
-                                })
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child("Notifications"),
                         )
                         .child(
@@ -167,28 +212,29 @@ impl LocalGui {
                                         },
                                     )),
                                 )
-                                .when(!narrow, |head| {
-                                    head.child(
-                                        browser::icon_button(
-                                            "workspace-notifications-close",
-                                            IconName::Close,
-                                            "Close notifications",
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.close_notifications(window, cx)
-                                            }),
-                                        ),
+                                .child(
+                                    browser::icon_button(
+                                        "workspace-notifications-close",
+                                        IconName::Close,
+                                        "Close notifications",
                                     )
-                                }),
+                                    .when(self.platform.mobile, |button| {
+                                        button.min_w(px(44.)).min_h(px(44.))
+                                    })
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.close_notifications(window, cx),
+                                    )),
+                                ),
                         ),
                 )
+                .children(self.notification_updates())
                 .when(self.notifications.settings_open, |panel| {
                     panel.child(self.notification_settings(cx))
                 })
                 .child(
                     div()
                         .id("workspace-notification-list")
+                        .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
                         .when(self.notifications.history.is_empty(), |list| {
@@ -205,6 +251,35 @@ impl LocalGui {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn notification_updates(&self) -> Option<AnyElement> {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let available = self.notifications.updates_available;
+            let label = if available {
+                "Updates available"
+            } else {
+                "View updates"
+            };
+            return Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(theme().divider))
+                    .child(
+                        session_tree::action_button("desktop-updates", label, false)
+                            .when(available, |button| button.text_color(rgb(theme().info)))
+                            .on_click(|_, _, _| crate::platform::tray::open_updates()),
+                    )
+                    .into_any_element(),
+            );
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        None
     }
 
     fn notification_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -358,26 +433,33 @@ impl LocalGui {
         pending: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let detail = match (source, &event.kind) {
+        let (detail, preview) = match (source, &event.kind) {
             (
                 Destination::Session(node),
                 Kind::SessionAttention { session, .. } | Kind::AutoReviewDenied { session, .. },
-            ) => {
+            ) => (
                 format!(
                     "{} / {}",
                     self.notification_node(node.as_deref()),
                     session_tree::display_label(session)
-                )
-            }
-            (Destination::Chat(source), Kind::ChatReply { subject, .. }) => {
+                ),
+                None,
+            ),
+            (
+                Destination::Chat(source),
+                Kind::ChatReply {
+                    subject, preview, ..
+                },
+            ) => {
                 let node = self.notification_node(Some(source.destination()));
-                if subject.is_empty() {
+                let detail = if subject.is_empty() {
                     node
                 } else {
-                    format!("{node} / {}", session_tree::display_label(subject))
-                }
+                    format!("{node} / {subject}")
+                };
+                (detail, (!preview.is_empty()).then_some(preview))
             }
-            _ => String::new(),
+            _ => (String::new(), None),
         };
         let event_id = event.id.clone();
         let unread = self.notifications.unread_notices.contains(&event_id);
@@ -398,11 +480,25 @@ impl LocalGui {
             })
             .min_w_0()
             .flex_1()
-            .child(div().text_sm().child(match (&event.kind, pending) {
-                (Kind::SessionAttention { .. }, false) => "Response request closed",
-                _ => title(&event.kind),
-            }))
-            .child(div().text_xs().text_color(rgb(theme().muted)).child(detail))
+            .child(
+                div()
+                    .text_sm()
+                    .truncate()
+                    .child(match (&event.kind, pending) {
+                        (Kind::SessionAttention { .. }, false) => "Response request closed".into(),
+                        _ => title(&event.kind),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(rgb(theme().muted))
+                    .child(detail),
+            )
+            .when_some(preview, |row, preview| {
+                row.child(div().mt_1().text_sm().line_clamp(3).child(preview.clone()))
+            })
             .when(can_open, |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(rgb(theme().selected)))
@@ -546,6 +642,74 @@ impl LocalGui {
                 .into_any_element(),
         )
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn notification_sidebar_docks_next_to_an_open_document_and_adapts_to_width(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = LocalGui::new();
+        gui.notifications.connect(super::Connection::Local);
+        let focus = cx.focus_handle();
+        gui.documents = Some(cx.new(|cx| {
+            let mut docs = browser::Browser::local(None, focus, cx);
+            docs.seed_test_document(window, cx);
+            docs
+        }));
+        gui
+    });
+    let click = |cx: &mut gpui::VisualTestContext, id| {
+        let bounds = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    };
+
+    cx.simulate_resize(gpui::size(px(1440.), px(720.)));
+    let document = cx.debug_bounds("browser-document-body").unwrap();
+    assert!(cx.debug_bounds("workspace-notification-center").is_none());
+    assert!(cx.debug_bounds("desktop-updates").is_none());
+    click(cx, "workspace-notifications");
+
+    let dock = cx.debug_bounds("workspace-notification-center").unwrap();
+    assert_eq!(dock.right(), px(1440.));
+    assert_eq!(dock.size.height, px(720.));
+    let resized = cx.debug_bounds("browser-document-body").unwrap();
+    assert_eq!(resized.right(), dock.left());
+    assert_eq!(document.size.width - resized.size.width, dock.size.width);
+    assert!(cx.debug_bounds("workspace-notification-overlay").is_none());
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        assert!(dock.contains(&cx.debug_bounds("desktop-updates").unwrap().center()));
+        view.update_in(cx, |gui, _, cx| {
+            gui.notifications.updates_available = true;
+            cx.notify();
+        });
+        assert!(cx.debug_bounds("workspace-update-available").is_some());
+        assert!(cx.debug_bounds("workspace-notification-count").is_none());
+    }
+    click(cx, "workspace-notifications");
+    assert_eq!(cx.debug_bounds("browser-document-body").unwrap(), document);
+    assert!(cx.debug_bounds("workspace-notification-center").is_none());
+    #[cfg(any(target_os = "macos", windows))]
+    assert!(cx.debug_bounds("workspace-update-available").is_some());
+
+    click(cx, "workspace-notifications");
+    cx.simulate_resize(gpui::size(px(920.), px(660.)));
+    assert!(cx.debug_bounds("workspace-notification-overlay").is_some());
+    let panel = cx.debug_bounds("workspace-notification-center").unwrap();
+    assert_eq!(panel.right(), px(920.));
+    assert!(panel.left() > px(0.));
+    cx.simulate_resize(gpui::size(px(414.), px(680.)));
+    let panel = cx.debug_bounds("workspace-notification-center").unwrap();
+    assert_eq!(panel.size.width, px(414.));
+    assert_eq!(panel.size.height, px(680.));
+    view.update_in(cx, |gui, window, cx| {
+        assert!(gui.navigate_back(window, cx));
+        assert!(!gui.notifications.open);
+        assert!(gui.documents.as_ref().unwrap().read(cx).showing_document());
+    });
+    assert!(cx.debug_bounds("workspace-notification-center").is_none());
 }
 
 #[cfg(all(test, target_os = "macos"))]

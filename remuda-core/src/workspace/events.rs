@@ -28,6 +28,10 @@ pub enum Kind {
     ChatReply {
         thread_id: String,
         subject: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        sender: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        preview: String,
     },
     SessionAttention {
         session: String,

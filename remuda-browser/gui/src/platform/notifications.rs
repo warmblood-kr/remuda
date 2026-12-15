@@ -7,7 +7,7 @@ pub(crate) mod macos;
 pub struct NotificationHooks {
     #[cfg(not(target_os = "macos"))]
     pub enable: fn(),
-    pub show: fn(&str, &str, bool),
+    pub show: fn(&str, &str, &str, bool),
 }
 
 impl Default for NotificationHooks {
@@ -26,7 +26,7 @@ impl Default for NotificationHooks {
         #[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "windows")))]
         Self {
             enable: || {},
-            show: |_, _, _| {},
+            show: |_, _, _, _| {},
         }
     }
 }
@@ -41,6 +41,7 @@ use std::{
 };
 
 const TEST_EVENT_ID: &str = "remuda-notification-test";
+const OPEN_REMUDA: &str = "Open Remuda to view.";
 type Activations = VecDeque<(String, Instant)>;
 static ACTIVATIONS: Mutex<Activations> = Mutex::new(VecDeque::new());
 static REPLY_SOUND: AtomicBool = AtomicBool::new(false);
@@ -97,11 +98,10 @@ pub(super) fn initialize() {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn test_notification(hooks: NotificationHooks) {
-    (hooks.show)(TEST_EVENT_ID, "Remuda test notification", true);
+    (hooks.show)(TEST_EVENT_ID, "Remuda test notification", OPEN_REMUDA, true);
 }
 
 pub(super) fn present(hooks: NotificationHooks, event: &remuda_core::workspace::events::Event) {
-    use remuda_core::workspace::events::Kind;
     #[cfg(target_os = "macos")]
     if !apple::available() {
         return;
@@ -120,18 +120,50 @@ pub(super) fn present(hooks: NotificationHooks, event: &remuda_core::workspace::
     if !claim_desktop_event(&event.id) {
         return;
     }
-    let title = crate::workspace::events::title(&event.kind);
-    match &event.kind {
+    let (title, body, sound) = content(&event.kind);
+    (hooks.show)(&event.id, &title, body, sound);
+}
+
+fn content(kind: &remuda_core::workspace::events::Kind) -> (String, &str, bool) {
+    use remuda_core::workspace::events::Kind;
+    let title = crate::workspace::events::title(kind);
+    match kind {
         Kind::SessionAttention { session, .. } | Kind::AutoReviewDenied { session, .. } => {
             let session: String = session
                 .chars()
                 .filter(|ch| !ch.is_control())
                 .take(80)
                 .collect();
-            (hooks.show)(&event.id, &format!("{title} · {session}"), true);
+            (format!("{title} · {session}"), OPEN_REMUDA, true)
         }
-        Kind::ChatReply { .. } => (hooks.show)(&event.id, title, reply_sound()),
+        Kind::ChatReply {
+            subject, preview, ..
+        } => {
+            let body = [preview.as_str(), subject.as_str()]
+                .into_iter()
+                .find(|value| !value.is_empty())
+                .unwrap_or(OPEN_REMUDA);
+            (title, body, reply_sound())
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_chat_alert_uses_preview_then_subject() {
+    use remuda_core::workspace::events::Kind;
+
+    let reply = |preview: &str| Kind::ChatReply {
+        thread_id: "thread".into(),
+        sender: "builder".into(),
+        subject: "Re: build".into(),
+        preview: preview.into(),
+    };
+    let alert = reply("Tests passed.");
+    let (title, body, _) = content(&alert);
+    assert_eq!(title, "New chat reply · builder");
+    assert_eq!(body, "Tests passed.");
+    assert_eq!(content(&reply("")).1, "Re: build");
 }
 
 // The tray may open the same workspace in multiple processes. Claim only
@@ -210,7 +242,12 @@ mod apple {
         fn remuda_notifications_initialize();
         #[cfg(target_os = "ios")]
         fn remuda_notifications_enable();
-        fn remuda_notifications_show(id: *const c_char, title: *const c_char, sound: bool);
+        fn remuda_notifications_show(
+            id: *const c_char,
+            title: *const c_char,
+            body: *const c_char,
+            sound: bool,
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -237,9 +274,11 @@ mod apple {
         }
     }
 
-    pub(super) fn show(id: &str, title: &str, sound: bool) {
-        if let (Ok(id), Ok(title)) = (CString::new(id), CString::new(title)) {
-            unsafe { remuda_notifications_show(id.as_ptr(), title.as_ptr(), sound) };
+    pub(super) fn show(id: &str, title: &str, body: &str, sound: bool) {
+        if let (Ok(id), Ok(title), Ok(body)) =
+            (CString::new(id), CString::new(title), CString::new(body))
+        {
+            unsafe { remuda_notifications_show(id.as_ptr(), title.as_ptr(), body.as_ptr(), sound) };
         }
     }
 }
