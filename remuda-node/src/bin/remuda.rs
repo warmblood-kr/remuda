@@ -8081,10 +8081,8 @@ fn reload_mod_in_daemon(server: &str, path: &Path, name: &str) -> Result<(), Str
     }
 }
 
-fn mod_cli_spec() -> remuda::cli_parse::Spec {
-    use remuda::cli_parse::{ArgSpec, OptionSpec, Spec, VerbSpec};
-
-    let option = |long: &str, value: Option<&str>, help: &str| OptionSpec {
+fn mod_cli_option(long: &str, value: Option<&str>, help: &str) -> remuda::cli_parse::OptionSpec {
+    remuda::cli_parse::OptionSpec {
         long: long.into(),
         short: None,
         value: value.map(str::to_owned),
@@ -8092,7 +8090,12 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
         global: false,
         required: false,
         repeat_policy: Default::default(),
-    };
+    }
+}
+
+fn mod_cli_spec() -> remuda::cli_parse::Spec {
+    use remuda::cli_parse::{ArgSpec, Spec, VerbSpec};
+
     let arg = |name: &str, help: &str, required| ArgSpec {
         name: name.into(),
         help: help.into(),
@@ -8117,18 +8120,18 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "remuda mod list",
                 vec![arg("OWNER/REPO", "GitHub repository", true)],
                 vec![
-                    option(
+                    mod_cli_option(
                         "ref",
                         Some("REF"),
                         "Install this Git ref instead of a release",
                     ),
-                    option(
+                    mod_cli_option(
                         "channel",
                         Some("CHANNEL"),
                         "Official Butler release: stable (default) or nightly",
                     ),
-                    option("force", None, "Replace an installed mod"),
-                    option("reload", None, "Reload the mod in the running daemon"),
+                    mod_cli_option("force", None, "Replace an installed mod"),
+                    mod_cli_option("reload", None, "Reload the mod in the running daemon"),
                 ],
             ),
             verb(
@@ -8136,7 +8139,7 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "List installed mods",
                 "remuda mod info NAME",
                 vec![],
-                vec![option(
+                vec![mod_cli_option(
                     "format",
                     Some("FORMAT"),
                     "Output format: rst, markdown, or json",
@@ -8147,7 +8150,7 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "Show a mod manifest",
                 "remuda mod list",
                 vec![arg("NAME", "Installed mod name", true)],
-                vec![option(
+                vec![mod_cli_option(
                     "format",
                     Some("FORMAT"),
                     "Output format: rst, markdown, or json",
@@ -8166,13 +8169,13 @@ fn mod_cli_spec() -> remuda::cli_parse::Spec {
                 "remuda mod list",
                 vec![arg("NAME", "Installed mod name", false)],
                 vec![
-                    option("all", None, "Upgrade all installed mods"),
-                    option(
+                    mod_cli_option("all", None, "Upgrade all installed mods"),
+                    mod_cli_option(
                         "channel",
                         Some("CHANNEL"),
                         "Switch Butler to stable or nightly",
                     ),
-                    option(
+                    mod_cli_option(
                         "reload",
                         None,
                         "Reload the upgraded mod in the running daemon",
