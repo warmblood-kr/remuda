@@ -2,14 +2,14 @@
   "schema": 1,
   "nightly": {
     "aarch64-apple-darwin": {
-      "version": "0.1.0-nightly.20261215015623.1fcb445",
-      "build": "0.1.0-nightly.20261215015623.1fcb445+gha.25.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
-      "sha256": "57b192811d794c5f29808bea9dae923285e72d7725ae55dfd5b4b2d2015dfa20"
+      "version": "0.1.0-nightly.20261215053208.5bea2d5",
+      "build": "0.1.0-nightly.20261215053208.5bea2d5+gha.27.1.5bea2d580ca485a3048e53fc3f3ebb5464597b1d",
+      "sha256": "03daa2ad5123d9a6d79ec8e7f51988068e8190491fbc5507be089b5bbb57737b"
     },
     "x86_64-pc-windows-msvc": {
-      "version": "0.1.0-nightly.20261215015623.1fcb445",
-      "build": "0.1.0-nightly.20261215015623.1fcb445+gha.25.1.1fcb4456a03a7e59567f253f4dfc0dea2959ae72",
-      "sha256": "b361f224e8613523ed4e0d5042380fda4550bfdffc604e25fa0693f90587e1b9"
+      "version": "0.1.0-nightly.20261215053208.5bea2d5",
+      "build": "0.1.0-nightly.20261215053208.5bea2d5+gha.27.1.5bea2d580ca485a3048e53fc3f3ebb5464597b1d",
+      "sha256": "91df4c19ca5f313ac77b51484f43235e6f57c782a4db143a9f11bc9f3df73490"
     }
   },
   "stable": {
