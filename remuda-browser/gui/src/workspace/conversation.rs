@@ -73,6 +73,7 @@ impl ConversationOwner {
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
     preference: Option<bool>,
+    pub(super) policy_open_chat: bool,
     states: HashMap<ConversationOwner, Conversation>,
     open_threads: HashMap<ThreadOrigin, ThreadKey>,
     new_topic: Option<ThreadKey>,
@@ -91,6 +92,7 @@ pub(super) struct WorkspaceConversation {
 
 pub(super) struct AttentionReturn {
     preference: Option<bool>,
+    policy_open_chat: bool,
     archive: bool,
     threads: bool,
     composing_chat: bool,
@@ -265,6 +267,7 @@ impl WorkspaceConversation {
     pub(super) fn attention_return(&self) -> AttentionReturn {
         AttentionReturn {
             preference: self.preference,
+            policy_open_chat: self.policy_open_chat,
             archive: self.archive_visible,
             threads: self.threads_visible,
             composing_chat: self.composing_chat,
@@ -274,6 +277,7 @@ impl WorkspaceConversation {
 
     pub(super) fn restore_after_attention(&mut self, previous: AttentionReturn) {
         self.preference = previous.preference;
+        self.policy_open_chat = previous.policy_open_chat;
         self.archive_visible = previous.archive;
         self.threads_visible = previous.threads;
         self.composing_chat = previous.composing_chat;
@@ -291,6 +295,7 @@ impl WorkspaceConversation {
         Self {
             inbox: None,
             preference: None,
+            policy_open_chat: false,
             states: HashMap::new(),
             open_threads: HashMap::new(),
             new_topic: None,
@@ -333,7 +338,8 @@ impl WorkspaceConversation {
     fn is_visible(&self, selection: Option<&Selection>, compact: bool) -> bool {
         self.threads_visible
             || self.archive_visible
-            || self.preference.unwrap_or(compact) && self.supports(selection)
+            || (self.policy_open_chat || self.preference.unwrap_or(compact))
+                && self.supports(selection)
     }
 
     pub(super) fn threads_visible(&self) -> bool {
@@ -1715,6 +1721,7 @@ impl LocalGui {
         if enabled {
             self.stop_terminal_for_conversation();
         }
+        self.conversation.policy_open_chat = false;
         self.conversation.preference = Some(enabled);
         self.node_details_requested = false;
         if let Some(documents) = &self.documents {
