@@ -716,7 +716,7 @@ impl DriveOpen {
 }
 
 pub(crate) struct Browser {
-    drive_open_policy: crate::workspace::session_open_policy::Policy,
+    drive_open_policy: remuda::workspace::presentation_policy::Policy,
     _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
     platform: crate::platform::WorkspacePlatform,
@@ -883,7 +883,7 @@ impl Browser {
             panel_bounds: Default::default(),
             viewport: Default::default(),
             focus,
-            drive_open_policy: crate::workspace::session_open_policy::Policy::from_variable(
+            drive_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_DRIVE_OPEN_LUA",
             ),
             document_focus: cx.focus_handle(),
@@ -3845,7 +3845,7 @@ mod tests {
             let focus = cx.focus_handle();
             let mut browser = Browser::local(None, focus, cx);
             browser.drive_open_policy =
-                crate::workspace::session_open_policy::Policy(Some(policy.clone()));
+                remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
             browser.drive = Some(Drive::with_workers(
                 actions.clone(),
                 std::array::from_fn(|_| actions.clone()),
@@ -4163,7 +4163,7 @@ mod tests {
                 panel_bounds: Default::default(),
                 viewport: Default::default(),
                 focus,
-                drive_open_policy: crate::workspace::session_open_policy::Policy(None),
+                drive_open_policy: remuda::workspace::presentation_policy::Policy::new(None),
                 document_focus: cx.focus_handle(),
                 workspace_document_origin: None,
                 drive_focus: cx.focus_handle(),

@@ -32,3 +32,7 @@ Try Drive as the second distinct action. It can reuse the Browser's existing doc
 Set `REMUDA_BROWSER_DRIVE_OPEN_LUA` to the absolute path of a local policy returning `"document.focus"` or `"default"`. Click a Drive file or open it from the Drive list with the keyboard. The policy can move keyboard focus to the reader once the latest requested document opens successfully. It applies while Drive still holds focus and preserves the native split layout. The decision is made when the file is requested, so edits take effect at the next open. Document links and background results use the native behavior.
 
 The same session policy applies when you click a running row in Node Details. The native behavior there selects the session without attaching the terminal composer.
+
+## TUI Browse
+
+Set `REMUDA_TUI_SESSION_OPEN_LUA` to the absolute path of a local policy returning `"session.open_chat"` or `"default"` before launching the TUI. An unmodified Enter from the session list can open the selected session's Conversation if its instance is current and an inbox is available. The TUI sets `compact` to false. Explicit key bindings, visual selection, permission overlays, terminal focus, and Compose retain their native dispatch.

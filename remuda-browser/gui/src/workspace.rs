@@ -24,7 +24,6 @@ mod pairing;
 pub(crate) use pairing::import_paired_profile;
 mod schedule;
 pub(crate) mod session;
-pub(crate) mod session_open_policy;
 mod session_tree;
 mod sidebar;
 #[cfg(any(test, not(target_os = "android")))]
@@ -155,7 +154,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
-    session_open_policy: session_open_policy::Policy,
+    session_open_policy: remuda::workspace::presentation_policy::Policy,
     threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
     sidebar_menu_focus: Option<gpui::FocusHandle>,
@@ -261,7 +260,9 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
-            session_open_policy: session_open_policy::Policy::from_environment(),
+            session_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_SESSION_OPEN_LUA",
+            ),
             threads_view: Default::default(),
             sidebar: sidebar::SidebarNavigation::default(),
             sidebar_menu_focus: None,

@@ -145,7 +145,8 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
             requests: Default::default(),
             message: json!({}),
         });
-        gui.session_open_policy = super::super::session_open_policy::Policy(Some(policy.clone()));
+        gui.session_open_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
         gui
     });
     cx.simulate_resize(gpui::size(px(1100.), px(620.)));
