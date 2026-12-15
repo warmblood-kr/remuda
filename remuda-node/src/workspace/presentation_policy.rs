@@ -6,6 +6,17 @@ const MAX_SOURCE_BYTES: u64 = 16 * 1024;
 const MAX_LUA_BYTES: usize = 256 * 1024;
 const MAX_INSTRUCTIONS: u32 = 10_000;
 
+/// The native caller has resolved a session eligible for Conversation.
+pub struct SessionOpen {
+    pub compact: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionOpenIntent {
+    Native,
+    Conversation,
+}
+
 /// A process-local Lua choice for an explicit workspace presentation action.
 pub struct Policy(Option<PathBuf>);
 
@@ -22,8 +33,12 @@ impl Policy {
         self.0.is_some()
     }
 
-    pub fn open_chat(&self, compact: bool) -> bool {
-        self.select("compact", compact, b"session.open_chat")
+    pub fn session_open(&self, event: SessionOpen) -> SessionOpenIntent {
+        if self.select("compact", event.compact, b"session.open_chat") {
+            SessionOpenIntent::Conversation
+        } else {
+            SessionOpenIntent::Native
+        }
     }
 
     pub fn select(&self, key: &str, value: bool, action: &[u8]) -> bool {
@@ -95,14 +110,23 @@ mod tests {
         let fixture = TestPolicyFile::new("policy");
         let file = &fixture.0;
         let policy = Policy::new(Some(file.clone()));
-        assert!(!policy.open_chat(true));
+        assert_eq!(
+            policy.session_open(SessionOpen { compact: true }),
+            SessionOpenIntent::Native
+        );
         std::fs::write(
             file,
             "if compact then return 'session.open_chat' end return 'default'",
         )
         .unwrap();
-        assert!(policy.open_chat(true));
-        assert!(!policy.open_chat(false));
+        assert_eq!(
+            policy.session_open(SessionOpen { compact: true }),
+            SessionOpenIntent::Conversation
+        );
+        assert_eq!(
+            policy.session_open(SessionOpen { compact: false }),
+            SessionOpenIntent::Native
+        );
 
         for source in [
             "return true",
@@ -113,9 +137,16 @@ mod tests {
             "syntax!",
         ] {
             std::fs::write(file, source).unwrap();
-            assert!(!policy.open_chat(true), "{source}");
+            assert_eq!(
+                policy.session_open(SessionOpen { compact: true }),
+                SessionOpenIntent::Native,
+                "{source}"
+            );
         }
         std::fs::write(file, vec![b' '; MAX_SOURCE_BYTES as usize + 1]).unwrap();
-        assert!(!policy.open_chat(true));
+        assert_eq!(
+            policy.session_open(SessionOpen { compact: true }),
+            SessionOpenIntent::Native
+        );
     }
 }

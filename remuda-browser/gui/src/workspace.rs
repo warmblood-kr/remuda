@@ -490,14 +490,16 @@ impl LocalGui {
     }
 
     fn apply_session_open_policy(&mut self, window: &Window) -> bool {
+        use remuda::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
+
         self.conversation.policy_open_chat = false;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection) && self.conversation.supports(Some(selection))
         });
         if can_open_chat
-            && self
-                .session_open_policy
-                .open_chat(self.platform.defaults_to_conversation(window))
+            && self.session_open_policy.session_open(SessionOpen {
+                compact: self.platform.defaults_to_conversation(window),
+            }) == SessionOpenIntent::Conversation
         {
             self.stop_terminal_for_conversation();
             self.conversation.policy_open_chat = true;
