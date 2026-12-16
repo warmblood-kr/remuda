@@ -70,6 +70,7 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
     module!("schedules", "script/runtime/schedules.lua");
     module!("hooks", "script/events/hooks.lua");
     module!("advice", "script/events/advice.lua");
+    module!("registry", "script/tools/registry.lua");
     lua.load(include_str!("tools.lua"))
         .set_name("@remuda/tools.lua")
         .call::<()>(bundle)
