@@ -217,6 +217,44 @@ impl Drop for TuiPty {
 
 #[cfg(unix)]
 #[test]
+fn conversation_switches_inside_the_live_cluster_workspace() {
+    use std::io::Write;
+
+    let mut daemon = PrivateDaemon::start();
+    daemon.wait_ready();
+    let response = remuda::connection::local::request(
+        &daemon.path(),
+        &Request::New {
+            name: Some("workspace-agent".into()),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf WORKSPACE_PTY; sleep 30".into(),
+            ],
+            size: Size::new(80, 24),
+            cwd: None,
+            env: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(response, Response::Value(name) if name == "workspace-agent"));
+    let mut tui = TuiPty::start(&daemon.runtime);
+    tui.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
+    tui.writer.write_all(b"\x1b[18~").unwrap(); // F7
+    let screen = tui.wait_for("Conversation · workspace-agent", Duration::from_secs(5));
+    assert!(screen.contains('│'), "{screen}");
+    assert!(!screen.contains("WORKSPACE_PTY"), "{screen}");
+
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    let screen = tui.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
+    assert!(
+        !screen.contains("Conversation · workspace-agent"),
+        "{screen}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn stale_local_catalog_keeps_the_draft_until_the_daemon_recovers() {
     use std::io::Write;
 

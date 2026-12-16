@@ -22,6 +22,16 @@ const REFRESH: Duration = Duration::from_secs(4);
 pub(super) struct Conversations {
     inbox: Option<Arc<dyn Inbox>>,
     panels: HashMap<Selection, Conversation>,
+    active: Option<(Selection, Instant)>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct DocumentLink {
+    pub target: Selection,
+    message: String,
+    thread: String,
+    mailbox: Option<String>,
+    pub uri: String,
 }
 
 impl Conversations {
@@ -29,11 +39,74 @@ impl Conversations {
         Self {
             inbox,
             panels: HashMap::new(),
+            active: None,
         }
     }
 
     pub(super) fn is_available(&self) -> bool {
         self.inbox.is_some()
+    }
+
+    pub(super) fn supports(&self, target: &Selection) -> bool {
+        self.inbox
+            .as_ref()
+            .is_some_and(|inbox| inbox.supports(target))
+    }
+
+    pub(super) fn activate(&mut self, target: Selection) {
+        self.panels.entry(target.clone()).or_default();
+        self.active = Some((target, Instant::now()));
+    }
+
+    pub(super) fn active(&self) -> Option<&Selection> {
+        self.active.as_ref().map(|(target, _)| target)
+    }
+
+    pub(super) fn deactivate(&mut self) {
+        self.active = None;
+    }
+
+    pub(super) fn frame(&mut self, width: u16, height: u16) -> Option<String> {
+        let (target, refresh_at) = self.active.as_mut()?;
+        let inbox = self.inbox.as_ref()?;
+        let panel = self.panels.get_mut(target)?;
+        panel.tick(target, inbox, refresh_at);
+        Some(panel.render(target, width, height, true))
+    }
+
+    pub(super) fn event(&mut self, event: Event, keymap: &Snapshot) -> Option<Exit> {
+        let (target, refresh_at) = self.active.as_mut()?;
+        let inbox = self.inbox.as_ref()?;
+        self.panels
+            .get_mut(target)?
+            .event(event, target, inbox, keymap, refresh_at)
+    }
+
+    pub(super) fn document_link(&self) -> Option<DocumentLink> {
+        let target = self.active()?;
+        let panel = self.panels.get(target)?;
+        let message = panel
+            .opened
+            .as_ref()
+            .filter(|_| panel.mode == Mode::Reading)?;
+        let uri = crate::document::links::in_message(&message.text)
+            .into_iter()
+            .nth(panel.link_index)?;
+        Some(DocumentLink {
+            target: target.clone(),
+            message: message.message_id.clone(),
+            thread: message.thread_id.clone(),
+            mailbox: message.storage_node().map(str::to_owned),
+            uri,
+        })
+    }
+
+    pub(super) fn notice(&mut self, message: String) {
+        if let Some((target, _)) = &self.active {
+            if let Some(panel) = self.panels.get_mut(target) {
+                panel.notice = message;
+            }
+        }
     }
 
     pub(super) fn open(&mut self, target: Selection, keymap: &Snapshot) -> io::Result<Exit> {
@@ -68,6 +141,7 @@ struct Conversation {
     selected: usize,
     opened: Option<Message>,
     scroll: usize,
+    link_index: usize,
     draft: LineComposer,
     reply_to: Option<String>,
     pending: Option<Pending>,
@@ -93,19 +167,11 @@ impl Conversation {
         let mut refresh_at = Instant::now();
         let mut stdout = io::stdout();
         loop {
-            self.finish_request();
-            if self.mode == Mode::Messages && Instant::now() >= refresh_at && self.pending.is_none()
-            {
-                self.start(
-                    inbox,
-                    target,
-                    Request::Page(self.cursor(), PageMove::Current),
-                );
-                refresh_at = Instant::now() + REFRESH;
-            }
+            self.tick(target, inbox, &mut refresh_at);
             let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-            let frame = self.render(target, width, height);
+            let frame = self.render(target, width, height, false);
             if frame != previous {
+                stdout.write_all(b"\x1b[H\x1b[2J")?;
                 stdout.write_all(frame.as_bytes())?;
                 stdout.flush()?;
                 previous = frame;
@@ -113,17 +179,41 @@ impl Conversation {
             if !event::poll(POLL)? {
                 continue;
             }
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if let Some(exit) = self.key(key, keymap, inbox, target, &mut refresh_at) {
-                        return Ok(exit);
-                    }
-                }
-                Event::Paste(text) if self.mode == Mode::Composing && self.pending.is_none() => {
-                    self.draft.insert_text(&text);
-                }
-                _ => {}
+            if let Some(exit) = self.event(event::read()?, target, inbox, keymap, &mut refresh_at) {
+                return Ok(exit);
             }
+        }
+    }
+
+    fn tick(&mut self, target: &Selection, inbox: &Arc<dyn Inbox>, refresh_at: &mut Instant) {
+        self.finish_request();
+        if self.mode == Mode::Messages && Instant::now() >= *refresh_at && self.pending.is_none() {
+            self.start(
+                inbox,
+                target,
+                Request::Page(self.cursor(), PageMove::Current),
+            );
+            *refresh_at = Instant::now() + REFRESH;
+        }
+    }
+
+    fn event(
+        &mut self,
+        event: Event,
+        target: &Selection,
+        inbox: &Arc<dyn Inbox>,
+        keymap: &Snapshot,
+        refresh_at: &mut Instant,
+    ) -> Option<Exit> {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                self.key(key, keymap, inbox, target, refresh_at)
+            }
+            Event::Paste(text) if self.mode == Mode::Composing && self.pending.is_none() => {
+                self.draft.insert_text(&text);
+                None
+            }
+            _ => None,
         }
     }
 
@@ -177,6 +267,7 @@ impl Conversation {
                 }
                 self.opened = Some(*message);
                 self.scroll = 0;
+                self.link_index = 0;
                 self.mode = Mode::Reading;
             }
             Ok(Reply::Sent { queued, .. }) => {
@@ -310,6 +401,15 @@ impl Conversation {
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
+            KeyCode::Char('[') if key.modifiers.is_empty() => {
+                self.link_index = self.link_index.saturating_sub(1);
+            }
+            KeyCode::Char(']') if key.modifiers.is_empty() => {
+                let count = self.opened.as_ref().map_or(0, |message| {
+                    crate::document::links::in_message(&message.text).len()
+                });
+                self.link_index = (self.link_index + 1).min(count.saturating_sub(1));
+            }
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
             KeyCode::Char('r')
                 if let Some(message) = self.opened.as_ref().filter(|m| m.can_reply()) =>
@@ -358,7 +458,7 @@ impl Conversation {
         }
     }
 
-    fn render(&mut self, target: &Selection, width: u16, height: u16) -> String {
+    fn render(&mut self, target: &Selection, width: u16, height: u16, workspace: bool) -> String {
         let width = usize::from(width.max(1));
         let body = usize::from(height.saturating_sub(3));
         let mut title = format!("Conversation · {}", target.name);
@@ -394,15 +494,34 @@ impl Conversation {
             });
         }
         lines.resize(body + 1, String::new());
+        let document_help = (workspace && self.mode == Mode::Reading)
+            .then(|| {
+                let links = crate::document::links::in_message(&self.opened.as_ref()?.text);
+                let uri = links.get(self.link_index)?;
+                Some(format!(
+                    "d open document {}/{} · [ ] select · {}",
+                    self.link_index + 1,
+                    links.len(),
+                    crate::workspace::tui::documents::filename(uri),
+                ))
+            })
+            .flatten();
         let status = if self.pending.is_some() {
             "Working…"
+        } else if self.notice.is_empty() {
+            document_help.as_deref().unwrap_or("")
         } else {
             &self.notice
         };
         lines.push(plain_row(status, width));
-        lines.push(plain_row(help, width));
+        let help = if workspace {
+            format!("{help} · F6 tree")
+        } else {
+            help.to_owned()
+        };
+        lines.push(plain_row(&help, width));
         lines.truncate(usize::from(height));
-        format!("\x1b[H\x1b[2J{}", lines.join("\r\n"))
+        lines.join("\r\n")
     }
 
     fn render_messages(&self, width: usize, height: usize) -> Vec<String> {
