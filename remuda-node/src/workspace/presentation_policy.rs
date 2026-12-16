@@ -231,6 +231,48 @@ fn split_plan(plan: &mlua::Table) -> Option<ReviewLayout> {
 pub struct NotificationRoute {
     pub session_chat: bool,
     pub review: Option<ReviewScript>,
+    flow: Option<Flow>,
+    confirm: bool,
+}
+
+impl NotificationRoute {
+    pub fn needs_confirmation(&self) -> bool {
+        self.confirm
+    }
+
+    pub fn confirm(&mut self) -> bool {
+        std::mem::take(&mut self.confirm)
+            && self.flow.as_ref().is_some_and(|flow| {
+                flow.step(
+                    "notification.confirmed",
+                    "confirmed",
+                    true,
+                    &["open_thread"],
+                )
+                .is_some()
+            })
+    }
+
+    pub fn thread_ready(&self) -> bool {
+        !self.confirm
+            && self.flow.as_ref().is_none_or(|flow| {
+                flow.step("thread.ready", "ready", true, &["load_message"])
+                    .is_some()
+            })
+    }
+
+    pub fn focus_draft(&self, eligible: bool) -> bool {
+        self.flow.as_ref().is_some_and(|flow| {
+            flow.step(
+                "message.loaded",
+                "can_reply",
+                eligible,
+                &["wait", "focus_draft"],
+            )
+            .as_deref()
+                == Some("focus_draft")
+        }) && eligible
+    }
 }
 
 pub struct ReviewScript(Flow);
@@ -361,6 +403,33 @@ impl Policy {
         let Some(source) = self.source() else {
             return NotificationRoute::default();
         };
+        let flow = Flow::new(source.clone());
+        if flow.controlled() {
+            let command = flow.step(
+                "notification.open",
+                "compact",
+                compact,
+                &["open_thread", "confirm_thread", "open_overview"],
+            );
+            let Some(command) = command else {
+                if source != include_bytes!("workspace-v1.lua") {
+                    let bundled = Self(PolicySource::Bundled);
+                    return bundled
+                        .notification(compact, if self == review { &bundled } else { review });
+                }
+                return NotificationRoute::default();
+            };
+            return NotificationRoute {
+                session_chat: command != "open_overview",
+                review: if self == review {
+                    Some(ReviewScript::new(source))
+                } else {
+                    review.source().map(ReviewScript::new)
+                },
+                flow: Some(flow),
+                confirm: command == "confirm_thread",
+            };
+        }
         evaluate(&source, "notification.open", "compact", compact, |action| {
             NotificationRoute {
                 session_chat: matches!(
@@ -376,6 +445,7 @@ impl Policy {
                         }
                     })
                     .flatten(),
+                ..NotificationRoute::default()
             }
         })
         .unwrap_or_default()

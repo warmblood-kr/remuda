@@ -6435,6 +6435,7 @@ mod tests {
             assert!(Instant::now() < deadline, "Inbox list did not complete");
             std::thread::yield_now();
         }
+        conversations.check_deferred_open(&ui.keymap);
         conversations.event(Event::Key(enter), &ui.keymap);
         let link = loop {
             conversations.frame(70, 24);
