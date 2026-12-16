@@ -926,7 +926,7 @@ impl LocalGui {
             self.notifications.updates_available = updates_available;
         }
         let documents = self.documents.clone();
-        let review = self.review_current(window);
+        let review = self.review_current(window, cx);
         if let Some(documents) = documents {
             let before = documents.read(cx);
             let was_document = before.showing_document();
@@ -941,6 +941,7 @@ impl LocalGui {
                 || was_document != showing_document
                 || was_unseen != after.unseen_document();
             match &drive_open {
+                browser::DriveOpen::ReviewChat => self.focus_review_draft(window, cx),
                 browser::DriveOpen::ReviewFailed(error) => {
                     self.workspace_notice = Some(format!("Could not review the document: {error}"));
                     changed = true;
@@ -957,7 +958,10 @@ impl LocalGui {
                 }
             }
             if became_document
-                && drive_open != browser::DriveOpen::Review
+                && !matches!(
+                    drive_open,
+                    browser::DriveOpen::Review | browser::DriveOpen::ReviewChat
+                )
                 && browser::Browser::wide(window)
                 && self.showing_conversation(window)
             {

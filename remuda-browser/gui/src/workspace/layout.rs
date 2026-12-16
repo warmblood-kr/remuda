@@ -5,6 +5,7 @@ const MIN_PANE_WIDTH: f32 = 180.;
 
 pub(crate) struct DocumentSplit {
     terminal_fraction: f32,
+    user_sized: bool,
     drag: Option<(f32, f32)>,
     touch: bool,
     touch_drag: bool,
@@ -20,6 +21,7 @@ impl DocumentSplit {
     pub(crate) fn new(touch: bool) -> Self {
         Self {
             terminal_fraction: 0.5,
+            user_sized: false,
             drag: None,
             touch,
             touch_drag: false,
@@ -35,14 +37,25 @@ impl DocumentSplit {
     }
 
     pub(crate) fn widths(&self, available: f32) -> (f32, f32) {
+        self.suggested_widths(available, None)
+    }
+
+    pub(crate) fn suggested_widths(&self, available: f32, percent: Option<u8>) -> (f32, f32) {
+        let fraction = percent
+            .filter(|_| !self.user_sized)
+            .map_or(self.terminal_fraction, |p| f32::from(p) / 100.);
         let content = (available - self.divider_width()).max(0.);
         let min = MIN_PANE_WIDTH.min(content / 2.);
-        let terminal = (content * self.terminal_fraction).clamp(min, content - min);
+        let terminal = (content * fraction).clamp(min, content - min);
         (terminal, content - terminal)
     }
 
     pub(crate) fn start(&mut self, x: f32, available: f32) {
-        self.drag = Some((x, self.widths(available).0));
+        self.start_at(x, self.widths(available).0);
+    }
+
+    pub(crate) fn start_at(&mut self, x: f32, terminal: f32) {
+        self.drag = Some((x, terminal));
     }
 
     pub(crate) fn mouse_move(&mut self, event: &MouseMoveEvent, available: f32) -> bool {
@@ -63,6 +76,7 @@ impl DocumentSplit {
         let min = (MIN_PANE_WIDTH / content).min(0.5);
         let fraction = (terminal / content).clamp(min, 1. - min);
         let changed = fraction != self.terminal_fraction;
+        self.user_sized = true;
         self.terminal_fraction = fraction;
         changed
     }

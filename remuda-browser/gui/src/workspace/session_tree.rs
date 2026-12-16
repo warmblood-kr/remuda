@@ -1390,7 +1390,19 @@ impl Render for LocalGui {
         let notifications_docked = notification_dock_width > 0.;
         let notifications_overlay = self.notifications.open && !notifications_docked;
         let pane_width = pane_width - notification_dock_width;
-        let (terminal_width, document_width) = if split {
+        let composition = docs
+            .as_ref()
+            .and_then(|docs| docs.read(cx).review_split)
+            .filter(|_| split && self.showing_conversation(window));
+        let stacked = composition.is_some_and(|(vertical, _)| vertical)
+            && window.viewport_size().height >= px(480.);
+        let (terminal_width, document_width) = if stacked {
+            self.document_split.stop();
+            (pane_width, pane_width)
+        } else if let Some((false, percent)) = composition {
+            self.document_split
+                .suggested_widths(pane_width, Some(percent))
+        } else if split {
             self.document_split.widths(pane_width)
         } else {
             self.document_split.stop();
@@ -1980,12 +1992,14 @@ impl Render for LocalGui {
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
+                            .when(stacked, |d| d.flex_col())
                             .when(showing_session_pane, |d| {
                                 d.child(
                                     div()
                                         .id("session-pane")
                                         .debug_selector(|| "session-pane".into())
-                                        .when(split, |pane| pane.w(px(terminal_width)).flex_none())
+                                        .when(stacked, |pane| pane.h(gpui::relative(f32::from(composition.unwrap().1)/100.)).flex_none())
+                                        .when(split && !stacked, |pane| pane.w(px(terminal_width)).flex_none())
                                         .when(!split, |pane| pane.flex_1())
                                         .min_w_0()
                                         .min_h_0()
@@ -2216,7 +2230,7 @@ impl Render for LocalGui {
                                         }),
                                 )
                             })
-                            .when(split, |d| {
+                            .when(split && !stacked, |d| {
                                 let divider = self.document_split.divider().when(touch_dividers, |divider| {
                                     let view = cx.weak_entity();
                                     divider.child(crate::workspace::layout::touch_handle(move |bounds, event, cx| {
@@ -2230,7 +2244,7 @@ impl Render for LocalGui {
                                 d.child(divider.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                        this.document_split.start(f32::from(event.position.x), pane_width);
+                                        this.document_split.start_at(f32::from(event.position.x), terminal_width);
                                         if let Some(docs) = &this.documents {
                                             docs.update(cx, |docs, cx| docs.hide_native_document(cx));
                                         }

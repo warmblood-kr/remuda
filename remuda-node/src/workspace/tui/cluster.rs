@@ -5329,6 +5329,7 @@ fn render_conversation(
 }
 
 struct ConversationDocument {
+    split: Option<(bool, u8)>,
     target: Selection,
     link: Option<conversation::DocumentLink>,
     preview: DocumentPreview,
@@ -5349,8 +5350,27 @@ impl ConversationDocument {
             None => return Ok(()),
         }
         if let Some(presentation) = self.presentation.take() {
-            if Self::split_width(cols) && presentation.ready() == ReviewLayout::DocumentOnly {
-                self.preview.maximized = Some(PreviewPane::Document);
+            if Self::split_width(cols) {
+                match presentation.ready() {
+                    ReviewLayout::DocumentOnly => {
+                        self.preview.maximized = Some(PreviewPane::Document)
+                    }
+                    ReviewLayout::FocusConversation => self.preview.focus = PreviewPane::Terminal,
+                    ReviewLayout::FocusDocument => self.preview.focus = PreviewPane::Document,
+                    ReviewLayout::Split {
+                        vertical,
+                        chat_percent,
+                        focus_chat,
+                    } => {
+                        self.split = Some((vertical, chat_percent));
+                        self.preview.focus = if focus_chat {
+                            PreviewPane::Terminal
+                        } else {
+                            PreviewPane::Document
+                        };
+                    }
+                    ReviewLayout::AlongsideConversation => {}
+                }
             }
         }
         Ok(())
@@ -5369,14 +5389,31 @@ impl ConversationDocument {
             document.push("Esc back to conversation".into());
             return document.join("\n");
         }
-        let document_cols = (cols / 3).max(28);
-        let chat_cols = cols - document_cols - 1;
-        let chat = match ui {
-            Some(ui) => render_conversation(ui, conversations, chat_cols, rows, now),
+        let mut chat_frame = |width, height| match ui {
+            Some(ui) => render_conversation(ui, conversations, width, height, now),
             None => conversations
-                .panel_frame(chat_cols, rows, false)
+                .panel_frame(width, height, false)
                 .unwrap_or_default(),
         };
+        if let Some((true, percent)) = self.split.filter(|_| rows >= 14) {
+            let top = ((u32::from(rows) * u32::from(percent) / 100) as u16).clamp(6, rows - 6);
+            let mut lines = chat_frame(cols, top)
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            lines.resize(usize::from(top), String::new());
+            lines.extend(self.preview.document_lines(cols, rows - top - 1));
+            lines.push("Tab focus · Esc back".into());
+            return lines.join("\n");
+        }
+        let document_cols = match self.split {
+            Some((false, percent)) => ((u32::from(cols) * u32::from(100 - percent) / 100) as u16)
+                .max(28)
+                .min(cols - 30),
+            _ => (cols / 3).max(28),
+        };
+        let chat_cols = cols - document_cols - 1;
+        let chat = chat_frame(chat_cols, rows);
         let mut document = self
             .preview
             .document_lines(document_cols, rows.saturating_sub(1));
@@ -5396,6 +5433,7 @@ impl ConversationDocument {
             return (focused, false);
         }
         if key.code == KeyCode::Tab && self.preview.maximized.is_none() && Self::split_width(cols) {
+            self.presentation = None;
             self.preview.focus = if focused {
                 PreviewPane::Terminal
             } else {
@@ -5521,6 +5559,7 @@ impl ReviewPane {
                         .flatten()
                         .unwrap_or_default();
                     self.document = Some(ConversationDocument {
+                        split: None,
                         target: link.target.clone(),
                         link: Some(link),
                         preview,
@@ -5594,6 +5633,9 @@ impl ClusterChat {
         if matches!(event, Event::Key(key)
                 if key.kind == KeyEventKind::Press && key.code == KeyCode::F(6) && key.modifiers.is_empty())
         {
+            if let Some(document) = &mut self.review.document {
+                document.presentation = None;
+            }
             self.chat_focused = !self.chat_focused;
             return WorkspaceEvent::Handled;
         }
@@ -5629,6 +5671,7 @@ impl ClusterChat {
                     file_loading.clone(),
                 ) {
                     self.review.document = Some(ConversationDocument {
+                        split: None,
                         target,
                         link: None,
                         preview,
@@ -6309,6 +6352,7 @@ mod tests {
         };
         assert_eq!(link.uri, "remuda:///proof/notes.md");
         let mut review = super::ConversationDocument {
+            split: None,
             target: link.target.clone(),
             link: Some(link),
             preview: super::DocumentPreview::load(
@@ -6330,6 +6374,7 @@ mod tests {
             frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
             "{frame}"
         );
+        assert_review_composition(&mut review, conversations);
         let mut pane = super::ReviewPane::new();
         pane.document = Some(review);
         let local = pane.local_frame(conversations, 132, 24).unwrap();
@@ -6358,6 +6403,39 @@ mod tests {
             .frame(70, 24)
             .unwrap()
             .contains("Review request"));
+    }
+
+    fn assert_review_composition(
+        review: &mut super::ConversationDocument,
+        conversations: &mut super::conversation::Conversations,
+    ) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let focus = crate::workspace::presentation_policy::TestPolicyFile::new("chat-focus");
+        std::fs::write(
+            &focus.0,
+            "if ready then return 'review.focus_chat' end return 'review.compose'",
+        )
+        .unwrap();
+        let policy = crate::workspace::presentation_policy::Policy::new(Some(focus.0.clone()));
+        review.presentation = policy.begin_review();
+        review.poll(132).unwrap();
+        assert!(review.preview.focus == super::PreviewPane::Terminal);
+        review.event(
+            &Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+            132,
+            24,
+        );
+        assert!(review.preview.focus == super::PreviewPane::Document);
+        review.split = Some((true, 50));
+        let stacked = review.render(None, conversations, 132, 24, Duration::ZERO);
+        assert!(stacked
+            .lines()
+            .take(12)
+            .any(|line| line.contains("Review request")));
+        assert!(stacked
+            .lines()
+            .skip(12)
+            .any(|line| line.contains("VERIFIED_DOCUMENT")));
     }
 
     #[test]

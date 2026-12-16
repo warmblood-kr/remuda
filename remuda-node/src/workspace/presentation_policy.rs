@@ -21,6 +21,13 @@ pub enum SessionOpenIntent {
 pub enum ReviewLayout {
     AlongsideConversation,
     DocumentOnly,
+    FocusDocument,
+    FocusConversation,
+    Split {
+        vertical: bool,
+        chat_percent: u8,
+        focus_chat: bool,
+    },
 }
 
 /// Valid for one scoped Review read. A composing script is captured at click time.
@@ -29,16 +36,70 @@ pub struct ReviewPresentation(Option<Vec<u8>>);
 
 impl ReviewPresentation {
     pub fn ready(&self) -> ReviewLayout {
-        if self.0.as_ref().is_some_and(|source| {
-            evaluate(source, "review.ready", "ready", true, |result| {
-                result == b"review.document_only"
-            }) == Some(true)
-        }) {
-            ReviewLayout::DocumentOnly
-        } else {
-            ReviewLayout::AlongsideConversation
-        }
+        let Some(source) = self.0.as_ref() else {
+            return ReviewLayout::AlongsideConversation;
+        };
+        execute(
+            source,
+            "review.ready",
+            "ready",
+            true,
+            |result| match result {
+                Value::Table(plan) => {
+                    split_plan(&plan).unwrap_or(ReviewLayout::AlongsideConversation)
+                }
+                Value::String(action) => match action.as_bytes().as_ref() {
+                    b"review.document_only" => ReviewLayout::DocumentOnly,
+                    b"review.focus_document" => ReviewLayout::FocusDocument,
+                    b"review.focus_chat" => ReviewLayout::FocusConversation,
+                    _ => ReviewLayout::AlongsideConversation,
+                },
+                _ => ReviewLayout::AlongsideConversation,
+            },
+        )
+        .unwrap_or(ReviewLayout::AlongsideConversation)
     }
+}
+
+// A bounded two-leaf grammar. No traversal of user-provided graphs.
+fn split_plan(plan: &mlua::Table) -> Option<ReviewLayout> {
+    let field = |table: &mlua::Table, key: &str| match table.raw_get::<Value>(key).ok()? {
+        Value::String(s) => Some(s.to_str().ok()?.to_string()),
+        _ => None,
+    };
+    if !matches!(plan.raw_get::<Value>("version").ok()?, Value::Integer(1))
+        || field(plan, "back")? != "restore_origin"
+    {
+        return None;
+    }
+    let focus_chat = match field(plan, "focus")?.as_str() {
+        "chat" => true,
+        "document" => false,
+        _ => return None,
+    };
+    let layout = plan.raw_get::<mlua::Table>("layout").ok()?;
+    let vertical = match field(&layout, "split")?.as_str() {
+        "vertical" => true,
+        "horizontal" => false,
+        _ => return None,
+    };
+    let children = layout.raw_get::<mlua::Table>("children").ok()?;
+    if children.raw_len() != 2
+        || children.raw_get::<String>(1).ok()? != "chat"
+        || children.raw_get::<String>(2).ok()? != "document"
+    {
+        return None;
+    }
+    let chat_percent = match layout.raw_get::<Value>("chat_percent").ok()? {
+        Value::Nil => 50,
+        Value::Integer(n @ 30..=70) => u8::try_from(n).ok()?,
+        _ => return None,
+    };
+    Some(ReviewLayout::Split {
+        vertical,
+        chat_percent,
+        focus_chat,
+    })
 }
 
 /// A process-local Lua choice for an explicit workspace presentation action.
@@ -123,6 +184,20 @@ fn evaluate<T>(
     value: bool,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Option<T> {
+    execute(source, kind, key, value, |result| match result {
+        Value::String(value) => Some(decode(value.as_bytes().as_ref())),
+        _ => None,
+    })
+    .flatten()
+}
+
+fn execute<T>(
+    source: &[u8],
+    kind: &str,
+    key: &str,
+    value: bool,
+    decode: impl FnOnce(Value) -> T,
+) -> Option<T> {
     let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).ok()?;
     lua.set_memory_limit(MAX_LUA_BYTES).ok()?;
     lua.set_hook(
@@ -139,6 +214,15 @@ fn evaluate<T>(
     event.set("kind", kind).ok()?;
     event.set(key, value).ok()?;
     env.set("event", event).ok()?;
+    if kind == "review.ready" {
+        let panes = lua.create_table().ok()?;
+        panes.set("chat", "chat").ok()?;
+        panes.set("document", "document").ok()?;
+        env.set("panes", panes).ok()?;
+        let caps = lua.create_table().ok()?;
+        caps.set("split", true).ok()?;
+        env.set("caps", caps).ok()?;
+    }
     env.set(key, value).ok()?;
     let result: Value = lua
         .load(source)
@@ -146,10 +230,7 @@ fn evaluate<T>(
         .set_environment(env)
         .eval()
         .ok()?;
-    match result {
-        Value::String(value) => Some(decode(value.as_bytes().as_ref())),
-        _ => None,
-    }
+    Some(decode(result))
 }
 
 #[cfg(test)]
@@ -197,6 +278,35 @@ mod tests {
         );
         let disabled = Policy::resolve(Some("relative".into()), || panic!("override ignored"));
         assert!(!disabled.configured());
+    }
+
+    #[test]
+    fn review_split_accepts_only_the_registered_pair_and_bounded_size() {
+        let script = "return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=40},focus=panes.chat,back='restore_origin'}";
+        let run = |s: &str| ReviewPresentation(Some(s.as_bytes().to_vec())).ready();
+        assert_eq!(
+            run(script),
+            ReviewLayout::Split {
+                vertical: true,
+                chat_percent: 40,
+                focus_chat: true
+            }
+        );
+        for invalid in [
+            "version=2",
+            "chat_percent=99",
+            "panes.chat,panes.chat",
+            "focus='removed'",
+        ] {
+            let key = invalid.split('=').next().unwrap();
+            let replaced = match key {
+                "version" => script.replace("version=1", invalid),
+                "chat_percent" => script.replace("chat_percent=40", invalid),
+                "focus" => script.replace("focus=panes.chat", invalid),
+                _ => script.replace("panes.chat,panes.document", invalid),
+            };
+            assert_eq!(run(&replaced), ReviewLayout::AlongsideConversation);
+        }
     }
 
     #[test]
