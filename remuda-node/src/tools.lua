@@ -38,73 +38,60 @@ local function positive_integer(value, limit)
   return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= limit
 end
 
--- Owner by dynamic extent (hook-design §3): while a lifecycle mod's own code
--- runs (initialize, start, and its declared hooks, tools and schedules), what
--- it registers imperatively is tagged with its name, so reload and rollback
--- can replace it like the declared registrations.
-local current_owner = nil
+-- One row per word, Rust's own bindings included (`script.rs`'s `WORDS`
+-- populates this table before this file loads) — `remuda doc` reads it.
+local function register(name, about, signature)
+  remuda._registry[name] = { name = name, about = about, signature = signature }
+end
+
+local function registry_keys(registry, only)
+  if only ~= nil then
+    if registry[only] ~= nil then return {only} end
+    return {}
+  end
+  local keys = {}
+  for key in pairs(registry) do keys[#keys + 1] = key end
+  return keys
+end
+
+local function sorted_keys(registry, only)
+  local keys = registry_keys(registry, only)
+  -- Lua's hash order differs between runs, and `tools/list` is something a
+  -- person diffs. Sorted, so the same registry always renders the same list.
+  table.sort(keys)
+  return keys
+end
+
+local arg_list, quoted = bundle.registry_formats(remuda, register, sorted_keys)
+
+local function owned_values(name, owners, values)
+  local saved = {}
+  for key, owner in pairs(owners) do
+    if owner == name then saved[key] = values[key] end
+  end
+  return saved
+end
+
+local scope = bundle.owner(remuda, register, owned_values)
+local with_owner = scope.call
+local cancel_owner_timers = bundle.timers(remuda, register, scope)
 local keymaps = nil
 if remuda._keymap_factory then
   local api
-  api, keymaps = remuda._keymap_factory(function() return current_owner end,
-    remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help)
+  api, keymaps = remuda._keymap_factory(scope.current,
+    remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help, register)
   for name, fn in pairs(api) do remuda[name] = fn end
   remuda._keymap_factory, remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help = nil, nil, nil, nil
 end
 local module_tool_owners = {}
 
--- remuda.db (#778): a mod opens only databases in its own namespace. The
--- native word takes the owner explicitly; only this wrapper may supply it.
-local native_db_open = remuda._db_open
-remuda._db_open = nil
-remuda.db = {}
-function remuda.db.open(name, opts)
-  local owner = current_owner
-  if owner == nil then
-    return nil, "no_mod: remuda.db.open works only in a mod's own code (initialize, commands, start, or its hooks, tools and schedules)"
-  end
-  return native_db_open(owner, name, opts)
-end
-function remuda.db.capabilities()
-  return { must_exist = true }
-end
-
-local function with_owner(owner, fn, ...)
-  local outer = current_owner
-  current_owner = owner
-  local result = table.pack(pcall(fn, ...))
-  current_owner = outer
-  if not result[1] then error(result[2], 0) end
-  return table.unpack(result, 2, result.n)
-end
-local function timer_callback(owner, fn)
-  if owner == nil then return fn end
-  return function(...) return with_owner(owner, fn, ...) end
-end
-local native_timer_after = remuda._timer_after
-local native_timer_every = remuda._timer_every
-local native_timer_cancel_owner = remuda._timer_cancel_owner
-remuda._timer_after = nil
-remuda._timer_every = nil
-remuda._timer_cancel_owner = nil
-local function cancel_owner_timers(owner)
-  if native_timer_cancel_owner then native_timer_cancel_owner(owner) end
-end
-function remuda.after(seconds, fn)
-  local owner = current_owner
-  return native_timer_after(seconds, timer_callback(owner, fn), owner)
-end
-function remuda.every(seconds, fn)
-  local owner = current_owner
-  return native_timer_every(seconds, timer_callback(owner, fn), owner)
-end
 local extension_command_owners = {}
 
 function remuda.extension_command(name, handler)
   if not nonempty(name) then error("a mod command needs a name", 2) end
   if type(handler) ~= "function" then error("a mod command needs a handler", 2) end
   remuda._extension_commands[name] = handler
-  extension_command_owners[name] = current_owner
+  extension_command_owners[name] = scope.current()
 end
 -- The handler's `caller.env` holds forwarded CLI environment values and must
 -- not be used for authorization. Capture the native word before user Lua can
@@ -133,21 +120,6 @@ function remuda._dispatch_extension_command(name, args, caller)
   return handler(args or {}, caller_data)
 end
 
--- One row per word, Rust's own bindings included (`script.rs`'s `WORDS`
--- populates this table before this file loads) — `remuda doc` reads it.
-local function register(name, about, signature)
-  remuda._registry[name] = { name = name, about = about, signature = signature }
-end
-if keymaps then
-  register("define_key", "Declare a contextual UI key, native action and generated help.", "define_key(spec) -> nil")
-  register("rebind", "Atomically replace an action's key in its context.", "rebind(context, action, key) -> nil")
-  register("unbind", "Remove an effective contextual UI binding.", "unbind(context, key) -> nil")
-  register("keymap_snapshot", "Effective UI bindings and startup readiness; refresh by reopening the UI.", "keymap_snapshot() -> table")
-end
-register("db.capabilities", "Report optional remuda.db.open features. A core without this function predates the capability query, so do not assume must_exist is honored.", "db.capabilities() -> table")
-register("db.open", "Open (creating if needed, unless opts.must_exist is true) database NAME in the running mod's namespace: <state>/remuda/db/MOD/NAME.db. NAME is a plain identifier. opts may set max_bytes (default 64 MiB, at most 1 GiB), timeout_ms per statement (default 1000, at most 10000) and max_rows per query (default 10000, at most 100000). opts.migrations = true applies the mod's migrations/NAME/NNNN_x.up.sql steps (or pass an array of {name, up, down}); opts.must_exist = true refuses a missing database instead of creating it; see docs/lua.md. The handle has query(sql, params) -> rows, exec(sql, params) -> changes, batch(sql) -> true, limits() and close(); params is an array of nil, boolean, number or string. Failures return nil and a reason starting with no_mod, io, sql, too_large, timeout, too_many_rows, denied (ATTACH, DETACH and most PRAGMAs), migration, too_new, drift, foreign_key or closed. Outside a mod's own code it returns nil, 'no_mod: ...'.", "db.open(name [, opts]) -> db | nil, reason")
-register("after", "Run a callback once after a delay without blocking the Lua image; cancel with handle:cancel().", "after(seconds, fn) -> handle")
-register("every", "Run a callback periodically without blocking the Lua image; cancel with handle:cancel(). If a callback finishes late, the next tick comes one interval after it ends, so the phase shifts and ticks do not burst to catch up.", "every(seconds, fn) -> handle")
 register("tools", "The `remuda.tool` registry table, keyed by tool name.", "table")
 register("_extension_commands", "Handlers registered for installed mod commands.", "table")
 register("extension_command", "Register a handler for an installed mod command. Its caller table includes advisory daemon-derived kind, session and instance_id fields, plus forwarded env/stdin values; kind outside does not establish operator identity.", "extension_command(name, handler(args, caller)) -> nil")
@@ -273,25 +245,6 @@ local function deliver_pending_events()
 end
 _G.__remuda_pending_tick = deliver_pending_events
 
--- Required names first (a caller's own order, via `needs`), then everything
--- else marked optional — the same order a hand-written signature would use.
-local function arg_list(args, needs)
-  local seen, parts = {}, {}
-  for _, key in ipairs(needs) do
-    parts[#parts + 1] = key
-    seen[key] = true
-  end
-  local rest = {}
-  for key in pairs(args) do
-    if not seen[key] then rest[#rest + 1] = key end
-  end
-  table.sort(rest)
-  for _, key in ipairs(rest) do
-    parts[#parts + 1] = key .. "?"
-  end
-  return table.concat(parts, ", ")
-end
-
 -- Every word answers a call, so a tool defined today is a primitive tomorrow.
 local speech = {
   __call = function(word, arguments, caller) return word.run(arguments or {}, caller) end,
@@ -362,7 +315,7 @@ end
 
 function remuda.tool(spec)
   local word = make_tool(spec)
-  local owner = current_owner
+  local owner = scope.current()
   if owner then
     local run = word.run
     word.run = function(arguments, caller) return with_owner(owner, run, arguments, caller) end
@@ -424,7 +377,7 @@ end
 function remuda.schedule(spec)
   local problem = schedule_problem(spec)
   if problem then error(problem, 2) end
-  local owner = current_owner
+  local owner = scope.current()
   local handle = setmetatable({ name = spec.name }, Schedule)
   -- With no `after`, last_run=0 preserves the daemon-uptime-dependent first
   -- firing. An explicit delay instead anchors the first deadline at creation.
@@ -450,24 +403,6 @@ end
 register("cancel", "Cancel a schedule by the handle `schedule()` returned.", "cancel(handle) -> nil")
 
 local expect = bundle.expect(remuda, register, nonempty)
-
-local function registry_keys(registry, only)
-  if only ~= nil then
-    if registry[only] ~= nil then return {only} end
-    return {}
-  end
-  local keys = {}
-  for key in pairs(registry) do keys[#keys + 1] = key end
-  return keys
-end
-
-local function sorted_keys(registry, only)
-  local keys = registry_keys(registry, only)
-  -- Lua's hash order differs between runs, and `tools/list` is something a
-  -- person diffs. Sorted, so the same registry always renders the same list.
-  table.sort(keys)
-  return keys
-end
 
 local function due_schedules(schedule_now)
   -- Snapshot the handles, as `emit` does: a run() that schedules must not add
@@ -498,7 +433,6 @@ function remuda._take_due_schedules(now)
   return due_schedules(schedule_now)
 end
 
-
 function remuda._run_due_schedules(now)
   for _, due in ipairs(remuda._take_due_schedules(now)) do
     local schedule = remuda.schedules[due.handle]
@@ -528,7 +462,7 @@ register(
   "_take_due_schedules(now) -> table"
 )
 register("_run_schedule", "Run one schedule by handle (native tick only).", "_run_schedule(handle) -> boolean")
-register("_render_sessions_snapshot", "Render the bounded session-list rows used by the local client pane; display only.", "_render_sessions_snapshot(sessions, width, selected_name, selected_id) -> rows")
+
 -- A shallow copy, the same discipline `emit`'s own hook snapshot already
 -- keeps — a caller mutating what it was handed must never reach back into
 -- this table.
@@ -597,7 +531,7 @@ function remuda.on(event, fn, opts)
     error("a hook depth must be a number", 2)
   end
   add_hook(event, { fn = fn, group = opts.group, id = opts.id, depth = opts.depth or 0,
-    src = source_of(fn), errors = 0, owner = current_owner })
+    src = source_of(fn), errors = 0, owner = scope.current() })
 end
 register("on", "Register a callback to run when an event fires. `opts`: `group`, `id` (same group+id replaces), `depth` (-100..100, lower first).", "on(event, fn, opts?) -> nil")
 
@@ -787,7 +721,7 @@ function remuda.advise(path, how, fn, opts)
     advised[path] = entry
   end
   remove_advice_id(entry.list, opts.id)
-  local advice = { id = opts.id, how = how, fn = fn, depth = opts.depth or 0, owner = current_owner }
+  local advice = { id = opts.id, how = how, fn = fn, depth = opts.depth or 0, owner = scope.current() }
   insert_by_depth(entry.list, advice)
   entry.trampoline = nil -- the chain changed: always compose afresh
   reattach(path, entry)
@@ -928,9 +862,9 @@ end
 function remuda.contribute(point, id, entry)
   local problem = contribution_problem(point, id, entry)
   if problem then error(problem, 2) end
-  check_contribution_owner(point, id, current_owner, 3)
+  check_contribution_owner(point, id, scope.current(), 3)
   contributions[point] = contributions[point] or {}
-  contributions[point][id] = { owner = current_owner, entry = shallow_copy(entry) }
+  contributions[point][id] = { owner = scope.current(), entry = shallow_copy(entry) }
 end
 register("contribute", "Fill an extension point: the same owner can replace its entry; another mod cannot. `entry.order` sorts (default 0).", "contribute(point, id, entry) -> nil")
 
@@ -954,8 +888,6 @@ register("contributions", "A point's entries as {id, owner, entry} rows, entry a
 local modules = {}
 remuda._module_resume_supported = true
 register("_module_resume_supported", "Whether rollback supports a cached resume callback without clearing restored registrations.", "_module_resume_supported: boolean")
-local field_owners = {}
-
 local function registration_set(items)
   local set = {}
   for _, item in ipairs(items or {}) do set[item] = true end
@@ -965,12 +897,6 @@ end
 local function remove_commands(name)
   for command, owner in pairs(extension_command_owners) do
     if owner == name then remuda._extension_commands[command], extension_command_owners[command] = nil, nil end
-  end
-end
-
-local function remove_fields(name)
-  for key, owner in pairs(field_owners) do
-    if owner == name then remuda[key], field_owners[key] = nil, nil end
   end
 end
 
@@ -1019,7 +945,7 @@ local function clear_imperative_module_registrations(name, activation)
   remove_advice(name, registration_set(activation.advice))
   remove_contributions(name, registration_set(activation.contributions))
   remove_commands(name)
-  remove_fields(name)
+  scope.remove(name)
 end
 
 local function stop_module_activation(name, module)
@@ -1031,40 +957,6 @@ local function stop_module_activation(name, module)
     io.stderr:write("remuda module stop error for " .. name .. ": " .. tostring(err) .. "\n")
   end
 end
-
--- #145: a lifecycle mod sees `remuda` through a proxy, so its assignments
--- come here. It may create new top-level fields, which it then owns; core's
--- (named in `core_fields` once this file has loaded) and another mod's are
--- refused. A field left by a legacy exec, unowned, is adopted only in the
--- mod's own namespace.
-local core_fields = {}
-local function in_module_namespace(name, key)
-  return key:sub(1, #name + 2) == "_" .. name .. "_" or key:sub(1, #name + 1) == name .. "_"
-end
-
-local function check_module_field(name, key)
-  if core_fields[key] then
-    error("mod " .. name .. " cannot replace remuda." .. key .. ", which core owns", 3)
-  end
-  local owner = field_owners[key]
-  if owner and owner ~= name then
-    error("mod " .. name .. " cannot replace remuda." .. key .. ", which mod " .. owner .. " owns", 3)
-  end
-  -- An unowned field that already exists (left by a legacy exec) is adopted
-  -- only in the mod's own namespace, remuda._NAME_* or remuda.NAME_*.
-  if not owner and remuda[key] ~= nil and not in_module_namespace(name, key) then
-    error("mod " .. name .. " cannot take over remuda." .. key .. ": it may adopt existing fields"
-      .. " only under remuda._" .. name .. "_* or remuda." .. name .. "_*", 3)
-  end
-end
-
-local function set_module_field(name, key, value)
-  if type(key) ~= "string" then error("mod " .. name .. " may only set string-named remuda fields", 2) end
-  check_module_field(name, key)
-  field_owners[key] = value ~= nil and name or nil
-  remuda[key] = value
-end
-remuda._module_set_field = set_module_field
 
 local scalar = {["nil"] = true, boolean = true, number = true, string = true}
 local function clone_module_state(value, seen)
@@ -1324,19 +1216,11 @@ local function snapshot_contributions()
   return saved_contributions
 end
 
-local function owned_values(name, owners, values)
-  local saved = {}
-  for key, owner in pairs(owners) do
-    if owner == name then saved[key] = values[key] end
-  end
-  return saved
-end
-
 local function snapshot_registrations(name, tool_names, previous)
   local saved_hooks = {}
   local saved_keys = keymaps and keymaps.save(name)
   local saved_advice = snapshot_advice()
-  local saved_fields = owned_values(name, field_owners, remuda)
+  local saved_fields = scope.save(name)
   for event, registered in pairs(remuda.hooks) do
     saved_hooks[event] = { table.unpack(registered) }
   end
@@ -1359,9 +1243,7 @@ local function replace_advice(name, saved, declared_advice, advice_count, state)
   if keymaps then keymaps.drop(name) end
   -- The mod's fields go too; `start` recreates the ones it still defines,
   -- and advice on those re-attaches (a field not recreated takes its advice).
-  for key in pairs(saved.fields) do
-    remuda[key], field_owners[key] = nil, nil
-  end
+  scope.remove(name)
   for index = 1, advice_count do
     local advice = declared_advice[index]
     with_owner(name, remuda.advise, advice.path, advice.how, function(...)
@@ -1530,10 +1412,7 @@ local function restore_bindings(name, saved)
   for command, handler in pairs(saved.commands) do
     remuda._extension_commands[command], extension_command_owners[command] = handler, name
   end
-  remove_fields(name)
-  for key, value in pairs(saved.fields) do
-    remuda[key], field_owners[key] = value, name
-  end
+  scope.restore(name, saved.fields)
   if keymaps then keymaps.restore(name, saved.keys) end
   restore_advice(saved.advice)
 end
@@ -1553,7 +1432,7 @@ local function discard_failed_restart(name, previous, owned)
   unregister_tools(name, previous)
   for _, handle in ipairs(previous.schedules) do remuda.cancel(handle) end
   remove_commands(name)
-  remove_fields(name)
+  scope.remove(name)
   if keymaps then keymaps.drop(name) end
   drop_owned_advice(name)
   remove_contributions(name, {})
@@ -1735,32 +1614,13 @@ end
 
 register("_module_readiness", "Internal readiness poll for remuda exec.", "_module_readiness(name) -> {status, timeout_ms?, message?}")
 
-local escapes = {
-  ['"'] = '\\"',
-  ["\\"] = "\\\\",
-  ["\n"] = "\\n",
-  ["\r"] = "\\r",
-  ["\t"] = "\\t",
-}
-
--- One JSON string. Non-ASCII bytes travel as they are: a Lua string is bytes,
--- the transport is UTF-8, and re-encoding them would only invent a second bug.
-local function quoted(text)
-  local escaped = tostring(text):gsub('[%c"\\]', function(c)
-    return escapes[c] or string.format("\\u%04X", c:byte())
-  end)
-  return '"' .. escaped .. '"'
-end
-
-
 bundle.handles(remuda, register, nonempty, sorted_keys)
 bundle.mcp(remuda, register, sorted_keys, quoted, caller_context)
 bundle.input(remuda, register, nonempty, optional_type, positive_integer)
 bundle.session_list(remuda, register, nonempty, positive_integer)
-bundle.registry_formats(remuda, register, sorted_keys, quoted)
 bundle.requirements(remuda, register, positive_integer)
 bundle.builtins(remuda, expect.matches_screen, new_pending_handle)
 bundle.process(remuda, register, optional_name, optional_type, positive_integer)
 
 -- Everything defined so far is core's; a mod may not replace it (#145).
-for key in pairs(remuda) do core_fields[key] = true end
+scope.seal()

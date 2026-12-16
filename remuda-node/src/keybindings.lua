@@ -1,6 +1,6 @@
 -- One declaration authority; native clients consume immutable effective rows.
 -- The factory's dependencies are captured before user code can replace them.
-return function(owner, validate, config_status, validate_help)
+return function(owner, validate, config_status, validate_help, register)
   local entries, generation = {}, 0
   local api = {}
   local initializing = true
@@ -179,5 +179,11 @@ return function(owner, validate, config_status, validate_help)
   api.define_key{context="cluster.help", key="<home>", action="cluster.help.home", help="top"}
   api.define_key{context="cluster.help", key="<end>", action="cluster.help.end", help="bottom"}
   initializing = false
+  if register then
+    register("define_key", "Declare a contextual UI key, native action and generated help.", "define_key(spec) -> nil")
+    register("rebind", "Atomically replace an action's key in its context.", "rebind(context, action, key) -> nil")
+    register("unbind", "Remove an effective contextual UI binding.", "unbind(context, key) -> nil")
+    register("keymap_snapshot", "Effective UI bindings and startup readiness; refresh by reopening the UI.", "keymap_snapshot() -> table")
+  end
   return api, {check_drop=check_drop, drop=drop, save=save, restore=restore}
 end
