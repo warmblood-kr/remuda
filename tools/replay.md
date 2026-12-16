@@ -25,3 +25,17 @@ The test records accepted decisions and resulting states. An unexpected fallback
 to a different source fails even if it returns the expected command. A malformed
 case, missing source, zero matches or an unexpected decision exits nonzero.
 Replay does not start a daemon or render a window.
+
+## Document review
+
+Run `tools/replay run review-return` for a successful document read or
+`tools/replay run review-cancel` to deliver a completion after cancellation.
+These are v1 scenarios. Each exit checks both the child decision and the
+parent's response to `review.returned`. The separate `focus_draft` field checks
+the Rust route's result. A late completion must produce no accepted command.
+Use `review.failed` in place of `review.cancelled` to inject a read failure.
+
+The native adapter tests use the same two files for expected read counts,
+cancellation and document focus. They exercise real focus changes in GPUI's
+test window and Escape in the TUI with fixture data. These tests require a
+normal Rust test build. The external command only checks the policy route.

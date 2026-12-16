@@ -950,6 +950,14 @@ fn review_policy_composes_document_only_and_returns_to_the_same_draft(cx: &mut T
     exercise_review(cx, ReviewCase::DocumentOnly);
 }
 
+#[path = "../../../../../remuda-node/src/workspace/controllers/scenarios/review.rs"]
+mod review_cases;
+
+#[gpui::test]
+fn review_cancel_prevents_a_late_read_from_moving_focus(cx: &mut TestAppContext) {
+    exercise_review(cx, ReviewCase::CancelPending);
+}
+
 #[gpui::test]
 fn review_policy_focuses_document_and_returns_to_the_draft(cx: &mut TestAppContext) {
     exercise_review(cx, ReviewCase::FocusDocument);
@@ -977,6 +985,7 @@ fn review_returns_to_the_bound_draft_then_the_terminal(cx: &mut TestAppContext) 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReviewCase {
+    CancelPending,
     Resume,
     Confirm,
     SideBySide,
@@ -1004,15 +1013,16 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     } else {
         "return 'review.side_by_side'"
     };
+    let bundled = matches!(case, ReviewCase::FocusDocument | ReviewCase::CancelPending);
     let review_policy = || {
         use remuda::workspace::presentation_policy::Policy;
-        if case == ReviewCase::FocusDocument {
+        if bundled {
             Policy::bundled()
         } else {
             Policy::new(Some(policy.clone()))
         }
     };
-    if case != ReviewCase::FocusDocument {
+    if !bundled {
         std::fs::write(&policy, script).unwrap();
     }
     let routed = Arc::new(Mutex::new(RoutedState {
@@ -1085,6 +1095,10 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         cx.notify();
     });
     set_draft(&view, cx, "Keep this Review draft");
+    if case == ReviewCase::CancelPending {
+        check_cancelled_review(&view, cx);
+        return;
+    }
     if case == ReviewCase::SwitchSession {
         assert_review_cannot_follow_session_change(&view, cx);
         return;
@@ -1137,6 +1151,17 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         assert!(Instant::now() < deadline, "review document did not open");
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
+    }
+    if case == ReviewCase::FocusDocument {
+        let expected = review_cases::cases().find(|c| !c.cancelled).unwrap();
+        view.update_in(cx, |gui, window, cx| {
+            let docs = gui.documents.as_ref().unwrap().read(cx);
+            assert_eq!(docs.drive_request_count(), expected.reads);
+            assert_eq!(
+                docs.owns_document_focus(window, cx),
+                expected.document_focus
+            );
+        });
     }
     if case == ReviewCase::Confirm {
         view.read_with(cx, |gui, cx| {
@@ -1249,6 +1274,54 @@ fn assert_review_return(
             b"terminal draft\r"
         );
     });
+}
+
+fn check_cancelled_review(view: &Entity<LocalGui>, cx: &mut VisualTestContext) {
+    let expected = review_cases::cases().find(|c| c.cancelled).unwrap();
+    let owner = view.update_in(cx, |gui, window, cx| {
+        let message = state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.message_id == "older")
+            .unwrap();
+        let target = gui.review_targets(message).pop().unwrap();
+        gui.review_document(target, window, cx);
+        let docs = gui.documents.as_ref().unwrap().read(cx);
+        assert!(docs.review_pending());
+        assert_eq!(docs.drive_request_count(), expected.reads);
+        // Moving focus revokes the pending review before the next worker poll.
+        state(gui)
+            .editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+        gui.conversation_owner()
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pending = view.update_in(cx, |gui, window, cx| {
+            gui.tick(window, cx);
+            let docs = gui.documents.as_ref().unwrap().read(cx);
+            assert!(!docs.showing_document());
+            assert_eq!(
+                docs.owns_document_focus(window, cx),
+                expected.document_focus
+            );
+            assert_eq!(gui.conversation_owner(), owner);
+            assert_eq!(
+                state(gui).editor.read(cx).value().as_ref(),
+                "Keep this Review draft"
+            );
+            docs.review_pending()
+        });
+        if !pending {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        cx.run_until_parked();
+    }
 }
 
 fn assert_review_cannot_follow_session_change(view: &Entity<LocalGui>, cx: &mut VisualTestContext) {

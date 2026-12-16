@@ -260,3 +260,34 @@ fn narrow_review_and_reply_eligibility_are_native_constraints() {
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0].command, "focus_draft");
 }
+
+#[test]
+#[should_panic(expected = "notification-back step 1: unexpected fallback")]
+fn fallback_cannot_pass_for_the_edited_controller() {
+    let broken = format!("{BUNDLED}\ninvalid lua");
+    replay(broken.as_bytes(), &serde_json::from_str(CASE).unwrap());
+}
+
+#[test]
+fn duplicate_close_cannot_return_to_the_parent_twice() {
+    let policy = Policy::bundled();
+    let mut route = policy.notification(false, &policy);
+    assert!(route.thread_ready());
+    assert!(!route.focus_draft(true));
+    let ReviewStart::Read(plan) = route.review_for_link().unwrap().start(true) else {
+        panic!("missing read")
+    };
+    let duplicate = plan.clone();
+    assert_eq!(plan.ready(), ReviewLayout::FocusDocument);
+    TRACE.set(Some(Vec::new()));
+    assert!(!plan.resume_draft(ReviewExit::Closed));
+    assert!(!duplicate.resume_draft(ReviewExit::Closed));
+    let decisions = TRACE.take().unwrap();
+    assert_eq!(
+        decisions
+            .iter()
+            .map(|d| d.event.as_str())
+            .collect::<Vec<_>>(),
+        ["review.closed", "review.returned"]
+    );
+}

@@ -6308,6 +6308,10 @@ fn select_target_with_remote_wait(
 }
 
 #[cfg(test)]
+#[path = "../controllers/scenarios/review.rs"]
+mod review_cases;
+
+#[cfg(test)]
 mod tests {
     use super::queue::{InputTarget, QueueEvent, QueueState, SendOutcome, MAX_IO_RETRIES};
     use super::{
@@ -6582,6 +6586,7 @@ mod tests {
             std::thread::yield_now();
         };
         assert_eq!(link.uri, "remuda:///proof/notes.md");
+        check_replayed_reviews(conversations);
         check_review_confirmation(conversations);
         let mut review = super::ConversationDocument {
             exit: Default::default(),
@@ -6636,6 +6641,60 @@ mod tests {
             .frame(70, 24)
             .unwrap()
             .contains("Review request"));
+    }
+
+    fn check_replayed_reviews(conversations: &mut super::conversation::Conversations) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let origin = conversations.document_link().unwrap();
+        for case in super::review_cases::cases() {
+            let mut pane = super::ReviewPane::new();
+            pane.review_policy = crate::workspace::presentation_policy::Policy::bundled();
+            let loading = Arc::new(AtomicBool::new(false));
+            let (send, receive) = std::sync::mpsc::channel();
+            let mut reads = 0;
+            assert!(
+                pane.open_with(conversations, &key(KeyCode::Char('d')), 132, |_| {
+                    reads += 1;
+                    super::DocumentPreview::load(
+                        "notes.md".into(),
+                        None,
+                        loading.clone(),
+                        move || {
+                            receive
+                                .recv_timeout(Duration::from_secs(3))
+                                .map_err(|e| e.to_string())?;
+                            Ok(b"REPLAY_RESULT".to_vec())
+                        },
+                    )
+                })
+            );
+            assert_eq!(reads, case.reads);
+            if case.cancelled {
+                assert!(pane.handle(conversations, &key(KeyCode::Esc), 132, 24));
+                assert!(pane.document.is_none());
+            }
+            send.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while loading.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let frame = pane.local_frame(conversations, 132, 24).unwrap();
+            assert_eq!(frame.contains("REPLAY_RESULT"), !case.cancelled);
+            assert_eq!(
+                pane.document
+                    .as_ref()
+                    .is_some_and(|doc| doc.preview.focus == super::PreviewPane::Document),
+                case.document_focus
+            );
+            if !case.cancelled {
+                assert!(pane.handle(conversations, &key(KeyCode::Esc), 132, 24));
+            }
+            assert!(pane.document.is_none());
+            assert!(conversations.document_link().as_ref() == Some(&origin));
+        }
     }
 
     fn check_review_confirmation(conversations: &mut super::conversation::Conversations) {
