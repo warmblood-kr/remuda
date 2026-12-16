@@ -24,3 +24,4 @@ files["remuda-node/tests/fixtures/presentation_policy"] = {
 files["remuda-node/tests/fixtures/schedule/each_due_schedule_gets_a_fresh_instruction_budget.lua"] = { globals = {"total"} }
 -- Keep the historical compatibility script byte-for-byte intact.
 files["remuda-node/tests/api/v5.lua"] = { ignore = {"411/bad_timeout", "411/file_error"} }
+files["remuda-node/tests/fixtures/mod_lifecycle/weak_start.lua"] = { globals = {"captures"}, read_globals = {"generation"} }

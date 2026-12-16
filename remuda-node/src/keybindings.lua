@@ -97,11 +97,20 @@ return function(owner, validate, config_status, validate_help)
     for _, row in ipairs(rows) do row.owner = nil end
     return {generation=generation, ready=ready, diagnostic=diagnostic, rows=rows}
   end
-  local function drop(who)
+  local function without_owner(who)
     local kept = {}
     for _, row in ipairs(entries) do if row.owner ~= who then kept[#kept + 1] = row end end
-    effective(kept)
-    entries, generation = kept, generation + 1
+    return kept
+  end
+  local function check_drop(who)
+    effective(without_owner(who))
+  end
+  local function replace(candidate)
+    effective(candidate)
+    entries, generation = candidate, generation + 1
+  end
+  local function drop(who)
+    replace(without_owner(who))
   end
   local function save(who)
     local saved = {}
@@ -111,10 +120,11 @@ return function(owner, validate, config_status, validate_help)
     return saved
   end
   local function restore(who, saved)
-    drop(who)
-    for _, entry in ipairs(saved) do table.insert(entries, math.min(entry.index, #entries + 1), entry.row) end
-    effective(entries)
-    generation = generation + 1
+    local candidate = without_owner(who)
+    for _, entry in ipairs(saved) do
+      table.insert(candidate, math.min(entry.index, #candidate + 1), entry.row)
+    end
+    replace(candidate)
   end
   -- Defaults appear nowhere in Rust or footer code.
   api.define_key{context='session.list.browse', key='l', action='session.toggle_list', help='list'}
@@ -169,5 +179,5 @@ return function(owner, validate, config_status, validate_help)
   api.define_key{context="cluster.help", key="<home>", action="cluster.help.home", help="top"}
   api.define_key{context="cluster.help", key="<end>", action="cluster.help.end", help="bottom"}
   initializing = false
-  return api, {drop=drop, save=save, restore=restore}
+  return api, {check_drop=check_drop, drop=drop, save=save, restore=restore}
 end
