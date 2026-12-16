@@ -105,55 +105,21 @@ remuda.on("session_output", expect.on_output,
 
 local advice_registry = bundle.advice(remuda, register, scope, nonempty, optional_type, sorted_keys, insert_by_depth)
 
--- An owned, ordered registry (VS Code `contributes`): a host defines a point,
--- extensions fill it. A mod's declared entries are replaced on reload.
-local contributions = {}
-
--- Shallow: nested tables stay shared, but no caller can rewrite a field or
--- `order` of a stored entry, including another mod's owned one.
-local function shallow_copy(entry)
-  local copy = {}
-  for key, value in pairs(entry) do copy[key] = value end
-  return copy
-end
-
-local function contribution_problem(point, id, entry)
-  if not nonempty(point) then return "a contribution needs a point name" end
-  if not nonempty(id) then return "a contribution needs an id" end
-  if type(entry) ~= "table" then return "a contribution entry must be a table" end
-  if not optional_type(entry.order, "number") then return "a contribution order must be a number" end
-end
-
-local function check_contribution_owner(point, id, owner, level)
-  local existing = contributions[point] and contributions[point][id]
-  if existing and existing.owner ~= nil and existing.owner ~= owner then
-    error("contribution " .. point .. "/" .. id .. " is owned by mod " .. existing.owner
-      .. "; mod " .. tostring(owner or "<outside lifecycle>") .. " cannot replace it", level)
+local function array_length(value, label)
+  if type(value) ~= "table" then
+    error(label .. " must be an array", 0)
   end
-end
-
-function remuda.contribute(point, id, entry)
-  local problem = contribution_problem(point, id, entry)
-  if problem then error(problem, 2) end
-  check_contribution_owner(point, id, scope.current(), 3)
-  contributions[point] = contributions[point] or {}
-  contributions[point][id] = { owner = scope.current(), entry = shallow_copy(entry) }
-end
-register("contribute", "Fill an extension point: the same owner can replace its entry; another mod cannot. `entry.order` sorts (default 0).", "contribute(point, id, entry) -> nil")
-
-function remuda.contributions(point)
-  local rows = {}
-  for id, item in pairs(contributions[point] or {}) do
-    rows[#rows + 1] = { id = id, owner = item.owner, entry = shallow_copy(item.entry) }
+  local length = #value
+  for key in pairs(value) do
+    if not positive_integer(key, length) then
+      error(label .. " must be a dense array", 0)
+    end
   end
-  table.sort(rows, function(a, b)
-    local left, right = a.entry.order or 0, b.entry.order or 0
-    if left ~= right then return left < right end
-    return a.id < b.id
-  end)
-  return rows
+  return length
 end
-register("contributions", "A point's entries as {id, owner, entry} rows, entry a shallow copy, by entry.order then id.", "contributions(point) -> {{id, owner, entry}...}")
+
+local points = bundle.contributions(remuda, register, scope.current, nonempty, optional_type, array_length)
+local mod_state = bundle.state(with_owner, positive_integer)
 
 -- Opt-in lifecycle-managed mods keep their initialized state in the image and
 -- declare registrations as data. Reload stages the declaration and migrations
@@ -161,14 +127,6 @@ register("contributions", "A point's entries as {id, owner, entry} rows, entry a
 local modules = {}
 remuda._module_resume_supported = true
 register("_module_resume_supported", "Whether rollback supports a cached resume callback without clearing restored registrations.", "_module_resume_supported: boolean")
-local function remove_contributions(name, keep)
-  for _, items in pairs(contributions) do
-    for id, item in pairs(items) do
-      if item.owner == name and not keep[item] then items[id] = nil end
-    end
-  end
-end
-
 -- Rollback restores the old activation's declared registrations from the
 -- snapshot. Its start() must rebuild only the imperative registrations it
 -- created, so discard those owner-tagged effects before running it again.
@@ -179,7 +137,7 @@ local function clear_imperative_module_registrations(name, activation)
   scheduler.remove(name, registration_set(activation.schedules))
   tool_registry.remove(name, registration_set(activation.tools))
   advice_registry.remove(name, registration_set(activation.advice))
-  remove_contributions(name, registration_set(activation.contributions))
+  points.remove(name, registration_set(activation.contributions))
   extensions.remove(name)
   scope.remove(name)
 end
@@ -192,38 +150,6 @@ local function stop_module_activation(name, module)
   if not ok then
     io.stderr:write("remuda module stop error for " .. name .. ": " .. tostring(err) .. "\n")
   end
-end
-
-local scalar = {["nil"] = true, boolean = true, number = true, string = true}
-local function clone_module_state(value, seen)
-  local kind = type(value)
-  if scalar[kind] then return value end
-  if kind ~= "table" then
-    error("module state migrations only support plain tables and scalar values", 0)
-  end
-  if getmetatable(value) ~= nil then
-    error("module state migrations cannot clone tables with metatables", 0)
-  end
-  if seen[value] then return seen[value] end
-  local copy = {}
-  seen[value] = copy
-  for key, item in pairs(value) do
-    copy[clone_module_state(key, seen)] = clone_module_state(item, seen)
-  end
-  return copy
-end
-
-local function array_length(value, label)
-  if type(value) ~= "table" then
-    error(label .. " must be an array", 0)
-  end
-  local length = #value
-  for key in pairs(value) do
-    if not positive_integer(key, length) then
-      error(label .. " must be a dense array", 0)
-    end
-  end
-  return length
 end
 
 -- Source refresh must ask the active version before replacing any registrations.
@@ -321,80 +247,7 @@ local function prepare_advice(candidate)
   return declared_advice, advice_count
 end
 
-local function validate_entries(name, point, entries)
-  local seen = {}
-  for index = 1, array_length(entries, "module contributes for " .. tostring(point)) do
-    local entry = entries[index]
-    local problem = contribution_problem(point, type(entry) == "table" and entry.id or nil, entry)
-    if problem then error("module " .. problem, 0) end
-    if seen[entry.id] then error("module declares duplicate contribution " .. point .. "/" .. entry.id, 0) end
-    seen[entry.id] = true
-    check_contribution_owner(point, entry.id, name, 0)
-  end
-end
-
-local function prepare_contributions(name, candidate)
-  local contributes = candidate.contributes or {}
-  if type(contributes) ~= "table" then
-    error("module contributes must be a table keyed by point", 0)
-  end
-  for point, entries in pairs(contributes) do
-    validate_entries(name, point, entries)
-  end
-  return contributes
-end
-
-local function module_migrations(candidate, version)
-  local migrations = candidate.migrations or {}
-  if type(migrations) ~= "table" then
-    error("module migrations must be a table keyed by prior state version", 0)
-  end
-  for from, migrate in pairs(migrations) do
-    if not positive_integer(from, version - 1)
-      or type(migrate) ~= "function" then
-      error("module migrations must map prior versions to functions", 0)
-    end
-  end
-  return migrations
-end
-
-local function module_state_for(name, candidate, previous, migrations, version)
-  local state
-  if previous == nil then
-    state = with_owner(name, candidate.initialize)
-    if type(state) ~= "table" then
-      error("module initialize must return a state table", 0)
-    end
-  else
-    if version < previous.version then
-      error("module state_version cannot move backwards", 0)
-    end
-    state = previous.state
-    for from = previous.version, version - 1 do
-      local migrate = migrations[from]
-      if type(migrate) ~= "function" then
-        error("module is missing migration from state version " .. from, 0)
-      end
-      local migrated = migrate(clone_module_state(state, {}))
-      if type(migrated) ~= "table" then
-        error("module migration must return a state table", 0)
-      end
-      state = migrated
-    end
-  end
-  return state
-end
-
 local empty_activation = {tools = {}, schedules = {}}
-local function snapshot_contributions()
-  local saved_contributions = {}
-  for point, items in pairs(contributions) do
-    saved_contributions[point] = {}
-    for id, item in pairs(items) do saved_contributions[point][id] = item end
-  end
-  return saved_contributions
-end
-
 local function snapshot_registrations(name, tool_names, previous)
   local saved_keys = keymaps and keymaps.save(name)
   local saved_advice = advice_registry.save()
@@ -402,7 +255,7 @@ local function snapshot_registrations(name, tool_names, previous)
   local saved_hooks = hook_registry.save()
   local saved_tools = tool_registry.save(name, tool_names, previous)
   local schedules = scheduler.save(name, previous)
-  local saved_contributions = snapshot_contributions()
+  local saved_contributions = points.save()
   local saved_commands = extensions.save(name)
   return {
     hooks = saved_hooks, commands = saved_commands, fields = saved_fields,
@@ -424,23 +277,6 @@ local function replace_bindings(name, declared_advice, advice_count, state)
       return with_owner(name, advice.run, state, ...)
     end, { id = advice.id, depth = advice.depth })
   end
-end
-
-local function install_contributions(name, contributes, state)
-  local declared_contributions = {}
-  for point, entries in pairs(contributes) do
-    contributions[point] = contributions[point] or {}
-    for _, entry in ipairs(entries) do
-      local bound = {}
-      for key, field in pairs(entry) do
-        bound[key] = type(field) == "function" and function(...) return field(state, ...) end or field
-      end
-      local contribution = { owner = name, entry = bound }
-      contributions[point][entry.id] = contribution
-      declared_contributions[#declared_contributions + 1] = contribution
-    end
-  end
-  return declared_contributions
 end
 
 local function new_activation(name, candidate, state, version, timeout_ms, tool_names, schedule_handles, declared_contributions)
@@ -486,16 +322,6 @@ local function restore_bindings(name, saved)
   advice_registry.restore(saved.advice)
 end
 
-local function restore_contributions(name, saved_contributions)
-  for point, items in pairs(contributions) do
-    local restored = saved_contributions[point] or {}
-    for id, item in pairs(items) do
-      if item.owner ~= name and restored[id] == nil then restored[id] = item end
-    end
-    contributions[point] = restored
-  end
-end
-
 local function discard_failed_restart(name, previous, owned)
   hook_registry.remove(owned)
   tool_registry.unregister(name, previous)
@@ -504,7 +330,7 @@ local function discard_failed_restart(name, previous, owned)
   scope.remove(name)
   if keymaps then keymaps.drop(name) end
   advice_registry.remove(name, {})
-  remove_contributions(name, {})
+  points.remove(name, {})
   modules[name] = nil
 end
 
@@ -535,7 +361,7 @@ local function rollback_activation(name, activation, previous, saved, owned)
   tool_registry.restore(saved.tools)
   scheduler.restore(name, activation.schedules, saved.schedules)
   restore_bindings(name, saved)
-  restore_contributions(name, saved.contributions)
+  points.restore(name, saved.contributions)
   modules[name] = previous
   restart_module(name, previous, owned)
 end
@@ -557,11 +383,11 @@ local function activate_candidate(name, candidate, commands_only)
   local tools, prepared_tools, tool_names = prepare_tools(name, candidate)
   local schedules, schedule_count = prepare_schedules(candidate)
   local declared_advice, advice_count = prepare_advice(candidate)
-  local contributes = prepare_contributions(name, candidate)
-  local migrations = module_migrations(candidate, version)
+  local contributes = points.prepare(name, candidate)
+  local migrations = mod_state.migrations(candidate, version)
   validate_callbacks(candidate, {"source_refresh_ready", "daemon_reload_ready"})
   local previous = modules[name]
-  local state = module_state_for(name, candidate, previous, migrations, version)
+  local state = mod_state.prepare(name, candidate, previous, migrations, version)
 
   -- A user may now own a key that removing this mod would expose.
   if previous and keymaps then keymaps.check_drop(name) end
@@ -588,8 +414,8 @@ local function activate_candidate(name, candidate, commands_only)
   for _, handle in ipairs((previous or empty_activation).schedules) do
     remuda.cancel(handle)
   end
-  remove_contributions(name, {})
-  local declared_contributions = install_contributions(name, contributes, state)
+  points.remove(name, {})
+  local declared_contributions = points.install(name, contributes, state)
   local schedule_handles = scheduler.install(name, schedules, schedule_count, state)
   local activation = new_activation(name, candidate, state, version, timeout_ms,
     tool_names, schedule_handles, declared_contributions)
