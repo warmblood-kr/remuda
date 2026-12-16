@@ -749,6 +749,16 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
         include_str!("../../../../../remuda-node/tests/fixtures/deferred.lua"),
     )
     .unwrap();
+    // An earlier prompt cannot navigate after a later activation supersedes it.
+    view.update_in(cx, |gui, window, cx| {
+        gui.conversation.reply_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(file.clone()));
+        gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
+        gui.conversation.activation += 1;
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Open");
+    cx.run_until_parked();
     for answer in ["Cancel", "Open"] {
         view.update_in(cx, |gui, window, cx| {
             gui.conversation.reply_policy =
@@ -923,7 +933,7 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     } else if case == ReviewCase::Stacked {
         "if event.kind=='notification.open' then return 'notification.review' end if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
     } else if case == ReviewCase::FocusDocument {
-        "if ready then return 'review.focus_document' end return 'review.compose'"
+        include_str!("../../../../../remuda-node/src/workspace/workspace-v1.lua")
     } else if case == ReviewCase::DocumentOnly {
         "if ready then return 'review.document_only' end return 'review.compose'"
     } else {

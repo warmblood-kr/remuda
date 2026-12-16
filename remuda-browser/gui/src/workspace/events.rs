@@ -478,7 +478,11 @@ impl LocalGui {
         cx.notify();
     }
 
-    pub(super) fn leave_notification_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_notification_for_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.notifications.placement == Placement::Docked {
             self.dismiss_notification_reply(window, cx);
         } else {
@@ -563,7 +567,15 @@ impl LocalGui {
                 docs.update(cx, |docs, cx| docs.select_document(window, cx));
             }
         }
-        if let Some(focus) = previous.focus {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| !self.selection_current(s))
+        {
+            self.suspend_input();
+            self.workspace_notice =
+                Some("The original session is unavailable. Its draft has been retained.".into());
+        } else if let Some(focus) = previous.focus {
             focus.focus(window, cx);
         }
         self.tick_conversation(window, cx);

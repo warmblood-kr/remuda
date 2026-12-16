@@ -23,6 +23,57 @@ return "default"
 Only eligible native actions dispatch these events. Each accepts only its own
 results. A pending Review keeps its original script until completion.
 
+## Stateful workflows
+
+Copy the bundled file to the absolute path selected by `REMUDA_WORKSPACE_LUA`.
+Keep the first two lines exactly as shown.
+
+```lua
+-- remuda-workspace:1
+-- controller:1
+```
+
+Each event starts a fresh restricted Lua environment. The host supplies
+`state` (initially `"idle"`), `event.kind` and the relevant boolean. Return
+`{state = "reading", command = "wait"}` or another entry from the table.
+State names use 1–48 ASCII letters, digits or underscores. The host reserves
+`stopped` for faults. Files without the controller marker keep the v1
+single-action interface above.
+
+| Event | Available fact | Allowed commands |
+| --- | --- | --- |
+| notification.open | compact | open_thread, open_overview, confirm_thread |
+| notification.confirmed | confirmed | open_thread |
+| thread.ready | ready | load_message, wait |
+| message.loaded | can_reply | wait, focus_draft |
+| review.begin | wide | review.read, review.confirm, review.cancel, native |
+| review.confirmed | confirmed | review.read |
+| review.ready | ready | review.focus_chat, review.focus_document, review.document_only, review.side_by_side |
+| review.closed, review.failed, review.cancelled | finished | review.restore_origin, review.resume_draft |
+| review.returned | resume | wait, focus_draft |
+| message.back | back | restore_origin, show_list |
+
+For a concrete experiment, change the bundled `notification.open` decision to
+`move("pending", "confirm_thread")` and the `message.loaded` decision to
+`move("reading", can_reply and "focus_draft" or "wait")`. On the next
+notification the GUI prompts before navigation. In a TUI, select an Inbox
+row and press Enter a second time to confirm. Esc cancels. The TUI already
+has the conversation selected, so the two thread routes share that context.
+At thread readiness, `wait` skips the explicit message request. It does not
+disable background history refresh.
+
+The first linked Review starts at idle with a separate phase. If both actions
+use the same controller, its exit passes the requested draft focus to the
+parent as `resume`. The parent chooses whether to focus or keep reading.
+Back normally restores the saved workspace. `show_list` first returns to the
+thread list. The list is already the TUI origin. Explicit per-action policies
+retain independent exit behavior.
+
+Only the native host can read the bound target or focus an eligible draft.
+Commands cannot send, change the address, or supply a path. A bad initial
+decision falls back to the bundled workflow. A malformed continuation stops
+the workflow without replay. Native Back remains available.
+
 ## Compose existing panes
 
 Use the following file to stack the conversation above the document after a

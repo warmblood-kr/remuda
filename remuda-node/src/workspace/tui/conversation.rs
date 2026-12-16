@@ -106,7 +106,11 @@ impl Conversations {
         &mut self,
     ) -> Option<crate::workspace::presentation_policy::ReviewScript> {
         let target = self.active()?.clone();
-        self.panels.get_mut(&target)?.route.as_mut()?.review.take()
+        self.panels
+            .get_mut(&target)?
+            .route
+            .as_mut()?
+            .review_for_link()
     }
 
     pub(super) fn document_link(&self) -> Option<DocumentLink> {
@@ -412,7 +416,10 @@ impl Conversation {
         self.mode = match self.mode {
             Mode::Messages => return Some(Exit::Terminal),
             Mode::Reading => {
-                self.route = None;
+                if let Some(route) = self.route.take() {
+                    // The list is already the origin of TUI message selection.
+                    route.back_to_list();
+                }
                 Mode::Messages
             }
             Mode::Composing if self.reply_to.is_some() => Mode::Reading,
