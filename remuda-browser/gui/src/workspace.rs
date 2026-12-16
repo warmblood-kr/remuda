@@ -949,7 +949,12 @@ impl LocalGui {
                 _ => {}
             }
             if review_finished {
-                self.finish_review();
+                self.complete_review(
+                    &drive_open,
+                    documents.read(cx).current_generation(),
+                    window,
+                    cx,
+                );
             }
             if drive_open.opened() {
                 self.close_sidebar_overlay(window, cx);

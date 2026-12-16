@@ -3813,7 +3813,7 @@ fn conversation_input(
     painted: &mut String,
 ) -> bool {
     let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-    if review.handle(&event, width, height) {
+    if review.handle(conversations, &event, width, height) {
         return false;
     }
     if let NodeEndpoint::Daemon(root) = endpoint {

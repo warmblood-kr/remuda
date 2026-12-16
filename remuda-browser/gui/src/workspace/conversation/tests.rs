@@ -820,8 +820,14 @@ fn review_policy_discards_a_completion_after_switching_session(cx: &mut TestAppC
     exercise_review(cx, ReviewCase::SwitchSession);
 }
 
+#[gpui::test]
+fn review_policy_waits_for_confirmation_and_cancels_without_reading(cx: &mut TestAppContext) {
+    exercise_review(cx, ReviewCase::Confirm);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReviewCase {
+    Confirm,
     SideBySide,
     DocumentOnly,
     FocusDocument,
@@ -832,7 +838,9 @@ enum ReviewCase {
 fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("review.lua");
-    let script = if case == ReviewCase::Stacked {
+    let script = if case == ReviewCase::Confirm {
+        "if event.kind=='review.begin' then return 'review.confirm' elseif confirmed then return 'review.read' elseif ready then return 'review.focus_document' else return 'review.resume_draft' end"
+    } else if case == ReviewCase::Stacked {
         "if event.kind=='notification.open' then return 'notification.review' end if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
     } else if case == ReviewCase::FocusDocument {
         "if ready then return 'review.focus_document' end return 'review.compose'"
@@ -916,6 +924,33 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         std::fs::write(&policy, "return 'review.side_by_side'").unwrap();
     }
     click(cx, "conversation-review-0");
+    if case == ReviewCase::Confirm {
+        for answer in ["Cancel", "Open"] {
+            assert!(cx.has_pending_prompt());
+            view.read_with(cx, |gui, cx| {
+                assert_eq!(
+                    gui.documents
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .drive_request_count(),
+                    0
+                )
+            });
+            view.read_with(cx, |gui, cx| {
+                assert!(!gui.documents.as_ref().unwrap().read(cx).review_pending())
+            });
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            if answer == "Cancel" {
+                view.read_with(cx, |gui, cx| {
+                    assert!(!gui.documents.as_ref().unwrap().read(cx).review_pending())
+                });
+                click(cx, "conversation-review-0");
+                std::fs::write(&policy, "return 'review.cancel'").unwrap();
+            }
+        }
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let opened = view.update_in(cx, |gui, window, cx| {
@@ -931,6 +966,18 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         assert!(Instant::now() < deadline, "review document did not open");
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
+    }
+    if case == ReviewCase::Confirm {
+        view.read_with(cx, |gui, cx| {
+            assert_eq!(
+                gui.documents
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .drive_request_count(),
+                1
+            )
+        });
     }
     assert_review_return(&view, cx, owner, case);
 }
@@ -948,7 +995,7 @@ fn assert_review_return(
         assert!(document.origin.y >= chat.origin.y + chat.size.height - px(1.));
         assert!(document.size.height > px(100.));
     }
-    if case == ReviewCase::FocusDocument {
+    if matches!(case, ReviewCase::FocusDocument | ReviewCase::Confirm) {
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .documents

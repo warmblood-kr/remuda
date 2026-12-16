@@ -110,6 +110,30 @@ Set `REMUDA_BROWSER_REVIEW_LUA` to a local policy returning `"review.side_by_sid
 
 Rust checks that the exact message from the same Inbox still contains the link. The existing scoped Drive reader performs the read. If the thread changes, the workspace narrows, a newer request replaces the review, or the read is denied, the review stops before displaying the file. The selected message and its draft stay in the existing thread.
 
+### Let Lua decide when to read
+
+In the Browser and both TUIs, put the following in a local file selected by
+`REMUDA_BROWSER_REVIEW_LUA`. Replace the first return value with `"review.read"`
+for immediate opening, or `"review.cancel"` to decline without reading.
+
+```lua
+if event.kind == "review.begin" then return "review.confirm" end
+if event.kind == "review.confirmed" then return "review.read" end
+if event.kind == "review.ready" then return "review.focus_document" end
+if event.kind == "review.closed" or event.kind == "review.failed" then
+    return "review.resume_draft"
+end
+return "review.restore_origin"
+```
+
+Choose Open or Cancel in the Browser. In the TUI press d to request a document,
+then d again to confirm or Esc to cancel. The pending choice retains its original
+script and message. Only `review.read` on confirmation can start the read.
+Cancellation before reading can return `review.resume_draft` on `review.cancelled`.
+Returning to a reply respects the original message and never sends text.
+An unavailable or invalid initial policy uses native link behavior, so this is
+a workflow preference. Drive permissions always apply independently.
+
 ### Compose the Review panels at completion
 
 The same Review policy can return `"review.compose"` at click time to handle a

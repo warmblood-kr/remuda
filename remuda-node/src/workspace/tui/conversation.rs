@@ -116,6 +116,16 @@ impl Conversations {
         })
     }
 
+    pub(super) fn resume_review_draft(&mut self) {
+        if let Some((target, _)) = &self.active {
+            if let Some(panel) = self.panels.get_mut(target) {
+                if panel.mode == Mode::Reading {
+                    panel.start_reply();
+                }
+            }
+        }
+    }
+
     pub(super) fn notice(&mut self, message: String) {
         if let Some((target, _)) = &self.active {
             if let Some(panel) = self.panels.get_mut(target) {
@@ -407,19 +417,21 @@ impl Conversation {
                 self.link_index = (self.link_index + 1).min(count.saturating_sub(1));
             }
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
-            KeyCode::Char('r')
-                if let Some(message) = self.opened.as_ref().filter(|m| m.can_reply()) =>
-            {
-                let parent = &message.message_id;
-                if self.draft.text().is_empty() || self.reply_to.as_ref() == Some(parent) {
-                    self.reply_to = Some(parent.clone());
-                    self.mode = Mode::Composing;
-                    self.notice.clear();
-                } else {
-                    self.notice = "Finish or clear the current draft before replying here.".into();
-                }
-            }
+            KeyCode::Char('r') => self.start_reply(),
             _ => {}
+        }
+    }
+
+    fn start_reply(&mut self) {
+        if let Some(message) = self.opened.as_ref().filter(|m| m.can_reply()) {
+            let parent = &message.message_id;
+            if self.draft.text().is_empty() || self.reply_to.as_ref() == Some(parent) {
+                self.reply_to = Some(parent.clone());
+                self.mode = Mode::Composing;
+                self.notice.clear();
+            } else {
+                self.notice = "Finish or clear the current draft before replying here.".into();
+            }
         }
     }
 
