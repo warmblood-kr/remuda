@@ -12,7 +12,7 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
 use remuda::terminal::links::{DriveLink, Target};
-use remuda::workspace::presentation_policy::{ReviewLayout, ReviewPresentation};
+use remuda::workspace::presentation_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
 use remuda::PtyAgent;
@@ -201,7 +201,7 @@ enum DriveAction {
         uri: String,
         fragment: Option<String>,
         from_sidebar: bool,
-        focus_document: bool,
+        drive_intent: DriveIntent,
         review: bool,
     },
     OpenFile(url::Url, FileLinkOrigin),
@@ -305,7 +305,7 @@ enum DriveUpdate {
         document: Document,
         foreground: bool,
         from_sidebar: bool,
-        focus_document: bool,
+        drive_intent: DriveIntent,
         review: bool,
     },
     OpenFailed(String),
@@ -450,24 +450,24 @@ impl Drive {
                     self.refresh();
                 }
                 (action, Ok(DriveResult::Document(mut document))) => {
-                    let (from_sidebar, focus_document, review) = if let DriveAction::Open {
+                    let (from_sidebar, drive_intent, review) = if let DriveAction::Open {
                         fragment,
                         from_sidebar,
-                        focus_document,
+                        drive_intent,
                         review,
                         ..
                     } = action
                     {
                         document.fragment = fragment;
-                        (from_sidebar, focus_document, review)
+                        (from_sidebar, drive_intent, review)
                     } else {
-                        (false, false, false)
+                        (false, DriveIntent::Native, false)
                     };
                     return Some(DriveUpdate::Document {
                         document,
                         foreground,
                         from_sidebar,
-                        focus_document,
+                        drive_intent,
                         review,
                     });
                 }
@@ -997,7 +997,7 @@ impl Browser {
             uri: uri.clone(),
             fragment: None,
             from_sidebar: true,
-            focus_document: false,
+            drive_intent: DriveIntent::Native,
             review: false,
         }));
         let (ticket, _) = commands.try_recv().unwrap();
@@ -1233,11 +1233,11 @@ impl Browser {
                     document,
                     foreground: true,
                     from_sidebar,
-                    focus_document,
+                    drive_intent,
                     review,
                 } => {
                     let drive_had_focus = self.drive_focus.is_focused(window);
-                    let focus_document = focus_document && drive_had_focus;
+                    let focus_document = drive_intent != DriveIntent::Native && drive_had_focus;
                     if from_sidebar {
                         opened_from_drive = if focus_document {
                             DriveOpen::FocusDocument
@@ -1272,7 +1272,10 @@ impl Browser {
                     }
                     self.open_document(document, true, window, cx);
                     self.review_split = split;
-                    if layout == Some(ReviewLayout::DocumentOnly)
+                    if (focus_document
+                        && drive_intent == DriveIntent::DocumentOnly
+                        && self.maximized != Some(Content::Document))
+                        || layout == Some(ReviewLayout::DocumentOnly)
                         || self.maximized == Some(Content::Terminal)
                     {
                         self.toggle_pane(Content::Document, window, cx);
@@ -1556,7 +1559,7 @@ impl Browser {
             uri: link.uri(),
             fragment: link.fragment,
             from_sidebar: false,
-            focus_document: false,
+            drive_intent: DriveIntent::Native,
             review: true,
         })
     }
@@ -1615,10 +1618,11 @@ impl Browser {
                 uri: uri.clone(),
                 fragment,
                 from_sidebar,
-                focus_document: from_sidebar
-                    && self
-                        .drive_open_policy
-                        .select("from_sidebar", true, b"document.focus"),
+                drive_intent: if from_sidebar {
+                    self.drive_open_policy.drive_open()
+                } else {
+                    DriveIntent::Native
+                },
                 review: false,
             }) {
                 drive.selected = Some(uri);
@@ -4001,6 +4005,18 @@ mod tests {
             assert!(!browser.tick(window, cx).opened());
             assert!(browser.drive_focus.is_focused(window));
 
+            std::fs::write(
+                &policy,
+                "if event.from_sidebar then return 'document.only' end",
+            )
+            .unwrap();
+            browser.visit_document(uri.into(), None, true);
+            let (only, _) = commands.try_recv().unwrap();
+            loaded.send((only, result())).unwrap();
+            assert!(browser.tick(window, cx) == DriveOpen::FocusDocument);
+            assert!(browser.maximized == Some(Content::Document));
+            browser.toggle_pane(Content::Document, window, cx);
+            browser.drive_focus.focus(window, cx);
             let other = "remuda:///fixture/review.md";
             assert!(browser.open_review_link(other));
             let (review, _) = commands.try_recv().unwrap();
@@ -4048,7 +4064,7 @@ mod tests {
             uri: format!("remuda:///pilot/{name}.md"),
             fragment: None,
             from_sidebar: true,
-            focus_document: false,
+            drive_intent: DriveIntent::Native,
             review: false,
         };
         assert!(drive.send(open("slow")));
