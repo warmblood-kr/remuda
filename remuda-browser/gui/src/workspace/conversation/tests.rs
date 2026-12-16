@@ -167,6 +167,11 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
             "{source}"
         );
     }
+    std::fs::write(
+        &policy,
+        "if event.was_chat then return 'session.restore_mode' end",
+    )
+    .unwrap();
     click(cx, "session-0");
     assert!(cx.debug_bounds("conversation-pane").is_some());
     assert!(cx.debug_bounds("line-composer").is_none());
@@ -188,6 +193,21 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
     click(cx, "node-detail-session-0");
     assert!(cx.debug_bounds("conversation-pane").is_some());
 
+    std::fs::write(
+        &policy,
+        "if event.kind=='alert.open' and not event.remote then return 'alert.chat' end",
+    )
+    .unwrap();
+    view.update_in(cx, |gui, window, cx| {
+        gui.alert_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+        gui.select_conversation(false, window, cx);
+        assert!(gui.open_session_alert(None, "agent", "test-instance", window, cx));
+        assert!(gui.showing_conversation(window));
+        assert!(gui.restore_notification_workspace(window, cx));
+        assert!(!gui.showing_conversation(window));
+    });
+    std::fs::write(&policy, "return 'session.open_chat'").unwrap();
     view.update(cx, |gui, cx| {
         gui.conversation = WorkspaceConversation::unavailable();
         cx.notify();

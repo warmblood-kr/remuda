@@ -6,6 +6,26 @@ const MAX_SOURCE_BYTES: u64 = 16 * 1024;
 const MAX_LUA_BYTES: usize = 256 * 1024;
 const MAX_INSTRUCTIONS: u32 = 10_000;
 
+use remuda_core::workspace::catalog::Selection;
+
+/// Workspace-local, bounded by count and keyed by the complete live identity.
+#[derive(Default, Clone, Debug)]
+pub struct ModeHistory(Vec<(Selection, bool)>);
+impl ModeHistory {
+    pub fn remember(&mut self, target: &Selection, chat: bool) {
+        self.0
+            .retain(|(key, _)| key.peer != target.peer || key.name != target.name);
+        self.0.insert(0, (target.clone(), chat));
+        self.0.truncate(64);
+    }
+    pub fn previous(&self, target: &Selection) -> Option<bool> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == target)
+            .map(|(_, chat)| *chat)
+    }
+}
+
 /// The native caller has resolved a session eligible for Conversation.
 pub struct SessionOpen {
     pub compact: bool,
@@ -14,6 +34,7 @@ pub struct SessionOpen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionOpenIntent {
     Native,
+    Terminal,
     Conversation,
 }
 
@@ -165,26 +186,34 @@ impl Flow {
         if *state == "stopped" {
             return None;
         }
-        let decision = run(&self.source, kind, key, value, facts, &state, |result| {
-            let Value::Table(table) = result else {
-                return None;
-            };
-            let Value::String(next) = table.raw_get::<Value>("state").ok()? else {
-                return None;
-            };
-            let Value::String(command) = table.raw_get::<Value>("command").ok()? else {
-                return None;
-            };
-            let next = next.to_str().ok()?;
-            let command = command.to_str().ok()?;
-            if !(1..=48).contains(&next.len())
-                || !next.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                || !allowed.contains(&command.as_ref())
-            {
-                return None;
-            }
-            Some((next.to_string(), command.to_string()))
-        })
+        let decision = run(
+            &self.source,
+            kind,
+            key,
+            value,
+            facts.map(Facts::Draft),
+            &state,
+            |result| {
+                let Value::Table(table) = result else {
+                    return None;
+                };
+                let Value::String(next) = table.raw_get::<Value>("state").ok()? else {
+                    return None;
+                };
+                let Value::String(command) = table.raw_get::<Value>("command").ok()? else {
+                    return None;
+                };
+                let next = next.to_str().ok()?;
+                let command = command.to_str().ok()?;
+                if !(1..=48).contains(&next.len())
+                    || !next.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    || !allowed.contains(&command.as_ref())
+                {
+                    return None;
+                }
+                Some((next.to_string(), command.to_string()))
+            },
+        )
         .flatten();
         let Some((next, command)) = decision else {
             *state = "stopped".into();
@@ -632,11 +661,68 @@ impl Policy {
     }
 
     pub fn session_open(&self, event: SessionOpen) -> SessionOpenIntent {
-        if self.select("compact", event.compact, b"session.open_chat") {
-            SessionOpenIntent::Conversation
-        } else {
-            SessionOpenIntent::Native
-        }
+        self.reopen(event, None)
+    }
+
+    pub fn reopen(&self, event: SessionOpen, previous: Option<bool>) -> SessionOpenIntent {
+        self.choice(
+            "session.open",
+            ("compact", event.compact),
+            &[
+                ("has_previous_mode", previous.is_some()),
+                ("was_chat", previous == Some(true)),
+            ],
+            &[
+                ("session.open_chat", SessionOpenIntent::Conversation),
+                (
+                    "session.restore_mode",
+                    match previous {
+                        Some(true) => SessionOpenIntent::Conversation,
+                        Some(false) => SessionOpenIntent::Terminal,
+                        None => SessionOpenIntent::Native,
+                    },
+                ),
+            ],
+        )
+        .unwrap_or(SessionOpenIntent::Native)
+    }
+
+    pub fn alert_chat(&self, compact: bool, available: bool, remote: bool) -> bool {
+        available
+            && self
+                .choice(
+                    "alert.open",
+                    ("compact", compact),
+                    &[("chat_available", available), ("remote", remote)],
+                    &[("alert.chat", true), ("alert.terminal", false)],
+                )
+                .unwrap_or(false)
+    }
+
+    fn choice<T: Copy>(
+        &self,
+        kind: &str,
+        first: (&str, bool),
+        flags: &[(&'static str, bool)],
+        allowed: &[(&str, T)],
+    ) -> Option<T> {
+        run(
+            &self.source()?,
+            kind,
+            first.0,
+            first.1,
+            Some(Facts::Flags(flags)),
+            "",
+            |value| {
+                let Value::String(value) = value else {
+                    return None;
+                };
+                allowed
+                    .iter()
+                    .find(|(key, _)| key.as_bytes() == value.as_bytes().as_ref())
+                    .map(|(_, v)| *v)
+            },
+        )?
     }
 
     pub fn select(&self, key: &str, value: bool, action: &[u8]) -> bool {
@@ -761,12 +847,17 @@ fn execute<T>(
     run(source, kind, key, value, None, "", decode)
 }
 
+enum Facts<'a> {
+    Draft(DraftFacts),
+    Flags(&'a [(&'static str, bool)]),
+}
+
 fn run<T>(
     source: &[u8],
     kind: &str,
     key: &str,
     value: bool,
-    facts: Option<DraftFacts>,
+    facts: Option<Facts<'_>>,
     state: &str,
     decode: impl FnOnce(Value) -> T,
 ) -> Option<T> {
@@ -785,8 +876,14 @@ fn run<T>(
     let event = lua.create_table().ok()?;
     event.set("kind", kind).ok()?;
     event.set(key, value).ok()?;
-    if let Some(facts) = facts {
-        facts.expose(&event).ok()?;
+    match facts {
+        Some(Facts::Draft(facts)) => facts.expose(&event).ok()?,
+        Some(Facts::Flags(flags)) => {
+            for &(name, flag) in flags {
+                event.set(name, flag).ok()?;
+            }
+        }
+        None => {}
     }
     if !state.is_empty() {
         env.set("state", state).ok()?;
@@ -832,6 +929,34 @@ impl Drop for TestPolicyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_requires_the_exact_session_and_a_known_mode() {
+        let mut modes = ModeHistory::default();
+        let mut target = Selection {
+            peer: None,
+            name: "agent".into(),
+            instance: "a".into(),
+        };
+        let file = TestPolicyFile::new("restore");
+        std::fs::write(&file.0, "return 'session.restore_mode'").unwrap();
+        let policy = Policy::new(Some(file.0.clone()));
+        let decide = |m: &ModeHistory, key: &Selection| {
+            policy.reopen(SessionOpen { compact: true }, m.previous(key))
+        };
+        assert_eq!(decide(&modes, &target), SessionOpenIntent::Native);
+        modes.remember(&target, true);
+        assert_eq!(decide(&modes, &target), SessionOpenIntent::Conversation);
+        target.peer = Some("peer".into());
+        assert_eq!(decide(&modes, &target), SessionOpenIntent::Native);
+        target.peer = None;
+        target.instance = "b".into();
+        assert_eq!(decide(&modes, &target), SessionOpenIntent::Native);
+        modes.remember(&target, false);
+        assert_eq!(decide(&modes, &target), SessionOpenIntent::Terminal);
+        target.instance = "a".into();
+        assert_eq!(decide(&modes, &target), SessionOpenIntent::Native);
+    }
 
     #[test]
     fn shared_controller_dispatches_only_the_current_event_and_respects_overrides() {
