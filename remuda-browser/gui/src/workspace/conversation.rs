@@ -89,6 +89,7 @@ impl ConversationOwner {
 
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
+    activation: u64,
     reply_policy: remuda::workspace::presentation_policy::Policy,
     review_policy: remuda::workspace::presentation_policy::Policy,
     pending_review: Option<PendingReview>,
@@ -278,7 +279,8 @@ struct Timeline {
     latest_pull: Option<Pixels>,
     reveal_sent: Option<SentMessage>,
     notification_message: Option<String>,
-    notification_review: Option<remuda::workspace::presentation_policy::ReviewScript>,
+    notification_route: Option<remuda::workspace::presentation_policy::NotificationRoute>,
+    activated_at: Option<Instant>,
     notification_request: Option<ScopedRequest>,
     notification_scroll: Rc<Cell<bool>>,
     next_refresh: Instant,
@@ -316,6 +318,7 @@ impl WorkspaceConversation {
     pub(super) fn unavailable() -> Self {
         Self {
             inbox: None,
+            activation: 0,
             reply_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_REPLY_OPEN_LUA",
             ),
@@ -780,6 +783,48 @@ impl WorkspaceConversation {
             }
             if let Some(conversation) = self.states.get_mut(&response.owner) {
                 let selected = active.as_ref() == Some(&response.owner);
+                if let ConversationReply::Mail(
+                    Request::Open(id),
+                    _,
+                    Ok(inbox::Reply::Opened(message)),
+                ) = &response.result
+                {
+                    let timeline = &mut conversation.timeline;
+                    if timeline.notification_message.as_ref() == Some(id)
+                        && id == &message.message_id
+                        && timeline.thread_id.as_ref() == Some(&message.thread_id)
+                        && timeline.source.as_ref().map(InboxSource::destination)
+                            == message.storage_node()
+                        && timeline
+                            .activated_at
+                            .is_some_and(|at| at <= response.started_at)
+                    {
+                        timeline.activated_at = None;
+                        let safe = selected
+                            && message.can_reply()
+                            && !conversation.unconfirmed
+                            && conversation.pending_write.is_none()
+                            && conversation.preparing_send.is_none()
+                            && conversation.group.is_none()
+                            && conversation.attachments.is_empty()
+                            && !conversation.attachment_pending
+                            && conversation.reply_to.is_none()
+                            && conversation.editor.read(cx).value().is_empty();
+                        if timeline
+                            .notification_route
+                            .as_ref()
+                            .is_some_and(|route| route.focus_draft(safe))
+                        {
+                            conversation.reply_to = Some(ReplyTo {
+                                parent: *message.clone(),
+                                selected_recipient: None,
+                            });
+                            conversation
+                                .editor
+                                .update(cx, |editor, cx| editor.focus(window, cx));
+                        }
+                    }
+                }
                 let affects_badge =
                     response.owner == ConversationOwner::List(ThreadOrigin::Overview);
                 changed |=
@@ -1183,7 +1228,8 @@ impl Timeline {
             latest_pull: None,
             reveal_sent: None,
             notification_message: None,
-            notification_review: None,
+            notification_route: None,
+            activated_at: None,
             notification_request: None,
             notification_scroll: Rc::new(Cell::new(false)),
             next_refresh: Instant::now(),
@@ -1700,7 +1746,7 @@ impl LocalGui {
                     .as_ref()
                     .is_some_and(|source| source.destination() == target.mailbox)
             {
-                timeline.notification_review.take()
+                timeline.notification_route.as_mut()?.review.take()
             } else {
                 None
             }
@@ -1870,6 +1916,68 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut route = self.conversation.reply_policy.notification(
+            self.platform.defaults_to_conversation(window),
+            &self.conversation.review_policy,
+        );
+        self.conversation.activation += 1;
+        let activation = self.conversation.activation;
+        let origin = self.conversation_owner();
+        let selection = self.selection.clone();
+        let revision = self.conversation.mailbox_revision;
+        let confirm = route.needs_confirmation();
+        let open = move |gui: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if gui.conversation.activation != activation
+                || gui.conversation_owner() != origin
+                || gui.selection != selection
+                || gui.conversation.mailbox_revision != revision
+            {
+                return;
+            }
+            if route.needs_confirmation() && !route.confirm() {
+                return;
+            }
+            gui.enter_notified_thread(thread_id, message_id, source, route, window, cx);
+        };
+        if confirm {
+            let answer = window.prompt(
+                gpui::PromptLevel::Info,
+                "Open this conversation?",
+                None,
+                &[
+                    gpui::PromptButton::cancel("Cancel"),
+                    gpui::PromptButton::ok("Open"),
+                ],
+                cx,
+            );
+            cx.spawn_in(window, async move |view, cx| {
+                if answer.await.ok() == Some(1) {
+                    let _ = view.update_in(cx, open);
+                }
+            })
+            .detach();
+        } else {
+            open(self, window, cx);
+        }
+    }
+
+    fn enter_notified_thread(
+        &mut self,
+        thread_id: String,
+        message_id: String,
+        source: InboxSource,
+        route: remuda::workspace::presentation_policy::NotificationRoute,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember_workspace(window, cx);
+        self.leave_notification_for_workspace(window, cx);
+        self.drive_selected = false;
+        for state in self.conversation.states.values_mut() {
+            state.timeline.notification_route = None;
+            state.timeline.notification_request = None;
+            state.timeline.activated_at = None;
+        }
         let existing_session_thread = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection)
                 && self.conversation.supports(Some(selection))
@@ -1881,10 +1989,6 @@ impl LocalGui {
                         key.id == thread_id && key.mailbox.as_deref() == Some(source.destination())
                     })
         });
-        let route = self.conversation.reply_policy.notification(
-            self.platform.defaults_to_conversation(window),
-            &self.conversation.review_policy,
-        );
         if existing_session_thread && route.session_chat {
             self.select_sessions_surface();
             self.conversation.policy_open_chat = true;
@@ -1907,7 +2011,11 @@ impl LocalGui {
             return;
         };
         if let Ok(request) = Request::Open(message_id.clone()).scoped(source, None) {
-            state.timeline.notification_review = route.review;
+            if !route.thread_ready() {
+                return;
+            }
+            state.timeline.activated_at = Some(Instant::now());
+            state.timeline.notification_route = Some(route);
             state.timeline.notification_message = Some(message_id);
             state.timeline.notification_request = Some(request);
             self.tick_conversation(window, cx);

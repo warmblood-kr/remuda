@@ -724,6 +724,86 @@ fn notification_reveals_the_exact_reply_outside_the_first_history_page(cx: &mut 
 }
 
 #[gpui::test]
+fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestAppContext) {
+    let routed = Arc::new(Mutex::new(RoutedState {
+        overview: true,
+        ..RoutedState::default()
+    }));
+    let inbox = RoutedFixture(Arc::clone(&routed));
+    let source = ConversationSources::discover_mailboxes(&inbox, &[])
+        .unwrap()
+        .unwrap()
+        .all
+        .into_iter()
+        .find(|source| source.destination() == "m2")
+        .unwrap();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.conversation = WorkspaceConversation::with_inbox(inbox);
+        gui
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("route.lua");
+    std::fs::write(
+        &file,
+        include_str!("../../../../../remuda-node/tests/fixtures/deferred.lua"),
+    )
+    .unwrap();
+    for answer in ["Cancel", "Open"] {
+        view.update_in(cx, |gui, window, cx| {
+            gui.conversation.reply_policy =
+                remuda::workspace::presentation_policy::Policy::new(Some(file.clone()));
+            gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!routed
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(_, call, _)| matches!(call, InboxOp::Open { .. })));
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    }
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .reply_to
+            .as_ref()
+            .is_some_and(|r| r.parent.message_id == "older")
+    });
+    assert_eq!(
+        routed
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(_, call, _)| matches!(call, InboxOp::Open { .. }))
+            .count(),
+        1
+    );
+    set_draft(&view, cx, "unfinished");
+    view.update_in(cx, |gui, window, cx| {
+        gui.open_notified_reply("inquiry".into(), "inquiry".into(), source, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Open");
+    wait_for(&view, cx, |gui| {
+        state(gui)
+            .timeline
+            .opened
+            .as_ref()
+            .is_some_and(|m| m.message_id == "inquiry")
+    });
+    view.read_with(cx, |gui, cx| {
+        assert_eq!(
+            state(gui).reply_to.as_ref().unwrap().parent.message_id,
+            "older"
+        );
+        assert_eq!(state(gui).editor.read(cx).value().as_ref(), "unfinished");
+    });
+}
+
+#[gpui::test]
 fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("reply.lua");

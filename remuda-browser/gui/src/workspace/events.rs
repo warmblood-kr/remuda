@@ -478,7 +478,7 @@ impl LocalGui {
         cx.notify();
     }
 
-    fn leave_notification_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_notification_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.notifications.placement == Placement::Docked {
             self.dismiss_notification_reply(window, cx);
         } else {
@@ -523,7 +523,7 @@ impl LocalGui {
         }
     }
 
-    fn remember_workspace(&mut self, window: &Window, cx: &Context<Self>) {
+    pub(super) fn remember_workspace(&mut self, window: &Window, cx: &Context<Self>) {
         if self.notifications.previous.is_some() {
             return;
         }
@@ -666,9 +666,6 @@ impl LocalGui {
                 return opened;
             }
             (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
-                self.remember_workspace(window, cx);
-                self.leave_notification_for_workspace(window, cx);
-                self.drive_selected = false;
                 self.open_notified_reply(thread_id, id.into(), source, window, cx);
             }
             _ => {}

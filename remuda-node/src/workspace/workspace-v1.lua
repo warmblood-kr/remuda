@@ -8,6 +8,8 @@ local e = event.kind
 if state then
     if state == "idle" and e == "notification.open" then
         return move("opening", "open_thread")
+    elseif state == "pending" and e == "notification.confirmed" then
+        return move("opening", "open_thread")
     elseif state == "opening" and e == "thread.ready" then
         return move("loading", "load_message")
     elseif state == "loading" and e == "message.loaded" then

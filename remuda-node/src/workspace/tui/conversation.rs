@@ -67,7 +67,19 @@ impl Conversations {
     }
 
     pub(super) fn deactivate(&mut self) {
-        self.active = None;
+        if let Some((target, _)) = self.active.take() {
+            if let Some(panel) = self.panels.get_mut(&target) {
+                panel.confirming = None;
+                if panel
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.request, Request::Open(_)))
+                {
+                    panel.pending = None;
+                    panel.route = None;
+                }
+            }
+        }
     }
 
     pub(super) fn frame(&mut self, width: u16, height: u16) -> Option<String> {
@@ -94,7 +106,7 @@ impl Conversations {
         &mut self,
     ) -> Option<crate::workspace::presentation_policy::ReviewScript> {
         let target = self.active()?.clone();
-        self.panels.get_mut(&target)?.review_script.take()
+        self.panels.get_mut(&target)?.route.as_mut()?.review.take()
     }
 
     pub(super) fn document_link(&self) -> Option<DocumentLink> {
@@ -162,7 +174,13 @@ struct Conversation {
     pending: Option<Pending>,
     notice: String,
     unconfirmed: bool,
-    review_script: Option<crate::workspace::presentation_policy::ReviewScript>,
+    #[cfg(test)]
+    test_policy: Option<crate::workspace::presentation_policy::Policy>,
+    route: Option<crate::workspace::presentation_policy::NotificationRoute>,
+    confirming: Option<(
+        Message,
+        crate::workspace::presentation_policy::NotificationRoute,
+    )>,
 }
 
 pub(super) enum Exit {
@@ -218,11 +236,38 @@ impl Conversation {
         if !matches!(request, Request::Page(_, _)) {
             self.notice.clear();
         }
-        if matches!(request, Request::Open(_)) {
+        if let Request::Open(id) = &request {
             use crate::workspace::presentation_policy::Policy;
-            self.review_script = Policy::from_variable("REMUDA_BROWSER_REPLY_OPEN_LUA")
-                .notification(false, &Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA"))
-                .review;
+            let Some(message) = self.message().filter(|m| &m.message_id == id).cloned() else {
+                return;
+            };
+            let route = if let Some((original, mut route)) = self.confirming.take() {
+                if !original.same_message(&message)
+                    || original.thread_id != message.thread_id
+                    || !route.confirm()
+                {
+                    self.notice = "Message changed. Select it again.".into();
+                    return;
+                }
+                route
+            } else {
+                let policy = Policy::from_variable("REMUDA_BROWSER_REPLY_OPEN_LUA");
+                #[cfg(test)]
+                let policy = self.test_policy.as_ref().unwrap_or(&policy);
+                let route =
+                    policy.notification(false, &Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA"));
+                if route.needs_confirmation() {
+                    self.confirming = Some((message, route));
+                    self.notice = "Open this message? Enter confirms · Esc cancels".into();
+                    return;
+                }
+                route
+            };
+            if !route.thread_ready() {
+                self.notice = "Message open stopped by workspace controller.".into();
+                return;
+            }
+            self.route = Some(route);
         }
         let (reply, result) = mpsc::channel();
         let job = request.clone();
@@ -250,14 +295,16 @@ impl Conversation {
         match result {
             Ok(Reply::Page(page)) => self.set_page(request, page),
             Ok(Reply::Opened(message)) => {
-                if !self.page.as_ref().is_some_and(|page| {
-                    page.messages.iter().any(|row| {
-                        row.message_id == message.message_id
-                            && row.thread_id == message.thread_id
-                            && row.storage_node() == message.storage_node()
+                if !matches!(&request, Request::Open(id) if id == &message.message_id)
+                    || !self.page.as_ref().is_some_and(|page| {
+                        page.messages.iter().any(|row| {
+                            row.message_id == message.message_id
+                                && row.thread_id == message.thread_id
+                                && row.storage_node() == message.storage_node()
+                        })
                     })
-                }) {
-                    self.review_script = None;
+                {
+                    self.route = None;
                     self.notice = "Inbox changed. Refresh and select the message again.".into();
                     return;
                 }
@@ -272,6 +319,15 @@ impl Conversation {
                 self.scroll = 0;
                 self.link_index = 0;
                 self.mode = Mode::Reading;
+                let eligible = !self.unconfirmed
+                    && self.opened.as_ref().is_some_and(|m| {
+                        m.can_reply()
+                            && (self.draft.text().is_empty()
+                                || self.reply_to.as_ref() == Some(&m.message_id))
+                    });
+                if self.route.as_ref().is_some_and(|r| r.focus_draft(eligible)) {
+                    self.start_reply();
+                }
             }
             Ok(Reply::Sent { queued, .. }) => {
                 if matches!(request, Request::Send { text, .. } if self.draft.text() == text) {
@@ -325,6 +381,12 @@ impl Conversation {
         target: &Selection,
         refresh_at: &mut Instant,
     ) -> Option<Exit> {
+        if key.code != KeyCode::Enter && self.confirming.take().is_some() {
+            self.notice.clear();
+            if key.code == KeyCode::Esc {
+                return None;
+            }
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('c' | 'C') if ctrl => return Some(Exit::Quit),
@@ -350,7 +412,7 @@ impl Conversation {
         self.mode = match self.mode {
             Mode::Messages => return Some(Exit::Terminal),
             Mode::Reading => {
-                self.review_script = None;
+                self.route = None;
                 Mode::Messages
             }
             Mode::Composing if self.reply_to.is_some() => Mode::Reading,
@@ -606,4 +668,39 @@ fn plain_lines(text: &str, width: usize) -> Vec<String> {
         used += cells;
     }
     result
+}
+
+#[cfg(test)]
+impl Conversations {
+    pub(super) fn check_deferred_open(&mut self, keymap: &Snapshot) {
+        use crate::workspace::presentation_policy::{Policy, TestPolicyFile};
+        let target = self.active().unwrap().clone();
+        let file = TestPolicyFile::new("deferred-message");
+        std::fs::write(
+            &file.0,
+            include_str!("../../../tests/fixtures/deferred.lua"),
+        )
+        .unwrap();
+        self.panels.get_mut(&target).unwrap().test_policy = Some(Policy::new(Some(file.0.clone())));
+        let press = |this: &mut Self, key| {
+            this.event(Event::Key(KeyEvent::new(key, KeyModifiers::NONE)), keymap);
+        };
+        press(self, KeyCode::Enter);
+        assert!(self.panels[&target].pending.is_none());
+        press(self, KeyCode::Esc);
+        assert!(self.panels[&target].confirming.is_none());
+        press(self, KeyCode::Enter);
+        std::fs::write(&file.0, "return 'default'").unwrap();
+        press(self, KeyCode::Enter);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.panels[&target].mode != Mode::Composing {
+            self.frame(70, 24);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(self.panels[&target].reply_to.as_deref(), Some("review-msg"));
+        press(self, KeyCode::Esc);
+        press(self, KeyCode::Esc);
+        self.panels.get_mut(&target).unwrap().test_policy = None;
+    }
 }
