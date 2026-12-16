@@ -107,6 +107,61 @@ fn help_validator(lua: &mlua::Lua) -> mlua::Result<mlua::Function> {
     lua.create_function(|_, help: String| validate_help(&help).map_err(mlua::Error::runtime))
 }
 
+/// Canonical binding, event, help label and additional spellings.
+/// The core byte encoder remains the authority on accepted key syntax.
+struct BindingKey {
+    code: KeyCode,
+    name: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
+}
+
+const fn binding(
+    code: KeyCode,
+    name: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
+) -> BindingKey {
+    BindingKey {
+        code,
+        name,
+        label,
+        aliases,
+    }
+}
+
+const BINDING_KEYS: &[BindingKey] = &[
+    binding(KeyCode::Null, "NUL", "NUL", &[]),
+    binding(
+        KeyCode::Enter,
+        "RET",
+        "Enter",
+        &["LFD", "linefeed", "return", "enter"],
+    ),
+    binding(KeyCode::Tab, "TAB", "Tab", &["tab"]),
+    binding(KeyCode::Char(' '), "SPC", "Space", &["space"]),
+    binding(KeyCode::Esc, "ESC", "Esc", &["escape"]),
+    binding(KeyCode::Backspace, "DEL", "Backspace", &["backspace"]),
+    binding(KeyCode::Up, "<up>", "↑", &[]),
+    binding(KeyCode::Down, "<down>", "↓", &[]),
+    binding(KeyCode::Left, "<left>", "←", &[]),
+    binding(KeyCode::Right, "<right>", "→", &[]),
+    binding(KeyCode::Home, "<home>", "Home", &[]),
+    binding(KeyCode::End, "<end>", "End", &[]),
+    binding(KeyCode::Insert, "<insert>", "Insert", &[]),
+    binding(KeyCode::Delete, "<delete>", "Delete", &[]),
+    binding(KeyCode::PageUp, "<prior>", "PageUp", &["pageup"]),
+    binding(KeyCode::PageDown, "<next>", "PageDown", &["pagedown"]),
+    binding(KeyCode::BackTab, "<backtab>", "Shift-Tab", &[]),
+];
+
+pub(super) fn named_code(code: KeyCode) -> Option<&'static str> {
+    BINDING_KEYS
+        .iter()
+        .find(|key| key.code == code)
+        .map(|key| key.name)
+}
+
 fn parse_key(spec: &str) -> Result<KeyEvent, String> {
     let mut base = spec;
     let mut modifiers = KeyModifiers::NONE;
@@ -146,37 +201,21 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
     if remuda_core::terminal::keys::key(&normalized).is_none() {
         return Err(format!("unknown key: {spec}"));
     }
-    let code = match base.trim_matches(['<', '>']) {
-        "NUL" => KeyCode::Null,
-        "LFD" | "linefeed" | "RET" | "return" | "enter" => KeyCode::Enter,
-        "TAB" | "tab" => KeyCode::Tab,
-        "SPC" | "space" => KeyCode::Char(' '),
-        "ESC" | "escape" | "esc" => KeyCode::Esc,
-        "DEL" | "backspace" => KeyCode::Backspace,
-        "up" => KeyCode::Up,
-        "down" => KeyCode::Down,
-        "left" => KeyCode::Left,
-        "right" => KeyCode::Right,
-        "home" => KeyCode::Home,
-        "end" => KeyCode::End,
-        "insert" => KeyCode::Insert,
-        "delete" => KeyCode::Delete,
-        "prior" | "pageup" => KeyCode::PageUp,
-        "next" | "pagedown" => KeyCode::PageDown,
-        "backtab" => KeyCode::BackTab,
-        name if name.starts_with('f') && name.len() > 1 => KeyCode::F(
-            name[1..]
-                .parse()
-                .map_err(|_| format!("unknown key: {spec}"))?,
-        ),
-        _ => {
-            let mut chars = base.chars();
-            let c = chars.next().ok_or_else(|| format!("unknown key: {spec}"))?;
-            if chars.next().is_some() {
-                return Err(format!("unsupported key: {spec}"));
-            }
-            KeyCode::Char(c)
+    let name = base.trim_matches(['<', '>']);
+    let code = if let Some(key) = BINDING_KEYS
+        .iter()
+        .find(|key| key.name.trim_matches(['<', '>']) == name || key.aliases.contains(&name))
+    {
+        key.code
+    } else if let Some(number) = name.strip_prefix('f').filter(|number| !number.is_empty()) {
+        KeyCode::F(number.parse().map_err(|_| format!("unknown key: {spec}"))?)
+    } else {
+        let mut chars = base.chars();
+        let c = chars.next().ok_or_else(|| format!("unknown key: {spec}"))?;
+        if chars.next().is_some() {
+            return Err(format!("unsupported key: {spec}"));
         }
+        KeyCode::Char(c)
     };
     Ok(KeyEvent::new(code, modifiers))
 }
@@ -221,26 +260,9 @@ fn canonical_event(event: KeyEvent) -> Option<String> {
     }
     let base = match event.code {
         KeyCode::Char('4' | '\\') if modifiers.contains(KeyModifiers::CONTROL) => "\\".into(),
-        KeyCode::Char(' ') => "SPC".into(),
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::Null => "NUL".into(),
-        KeyCode::Enter => "RET".into(),
-        KeyCode::Tab => "TAB".into(),
-        KeyCode::Backspace => "DEL".into(),
-        KeyCode::Esc => "ESC".into(),
-        KeyCode::Up => "<up>".into(),
-        KeyCode::Down => "<down>".into(),
-        KeyCode::Left => "<left>".into(),
-        KeyCode::Right => "<right>".into(),
-        KeyCode::Home => "<home>".into(),
-        KeyCode::End => "<end>".into(),
-        KeyCode::Insert => "<insert>".into(),
-        KeyCode::Delete => "<delete>".into(),
-        KeyCode::PageUp => "<prior>".into(),
-        KeyCode::PageDown => "<next>".into(),
-        KeyCode::BackTab => "<backtab>".into(),
+        KeyCode::Char(c) if c != ' ' => c.to_string(),
         KeyCode::F(n) => format!("<f{n}>"),
-        _ => return None,
+        code => named_code(code)?.into(),
     };
     Some(format!(
         "{}{}{base}",
@@ -341,25 +363,10 @@ fn key_label(key: &str) -> String {
         });
         base = rest;
     }
-    let label = match base {
-        "RET" => "Enter",
-        "ESC" => "Esc",
-        "DEL" => "Backspace",
-        "SPC" => "Space",
-        "TAB" => "Tab",
-        "<up>" => "↑",
-        "<down>" => "↓",
-        "<left>" => "←",
-        "<right>" => "→",
-        "<home>" => "Home",
-        "<end>" => "End",
-        "<delete>" => "Delete",
-        "<insert>" => "Insert",
-        "<prior>" => "PageUp",
-        "<next>" => "PageDown",
-        "<backtab>" => "Shift-Tab",
-        other => other,
-    };
+    let label = BINDING_KEYS
+        .iter()
+        .find(|key| key.name == base)
+        .map_or(base, |key| key.label);
     if key.starts_with("C-") && base.len() == 1 {
         format!("{prefix}{}", label.to_ascii_uppercase())
     } else {
@@ -720,6 +727,27 @@ mod native_tests {
             ))
             .is_err());
         }
+    }
+
+    #[test]
+    fn keybindings_catalog_round_trips_through_help_and_input() {
+        let mut names = std::collections::HashSet::new();
+        for key in BINDING_KEYS {
+            let event = KeyEvent::new(key.code, KeyModifiers::NONE);
+            assert_eq!(canonical_event(event).as_deref(), Some(key.name));
+            assert_eq!(key_label(key.name), key.label);
+            for spelling in std::iter::once(key.name).chain(key.aliases.iter().copied()) {
+                assert!(names.insert(spelling));
+                assert_eq!(parse_key(spelling).unwrap(), event);
+            }
+            let expected = (key.code != KeyCode::Null)
+                .then(|| remuda_core::terminal::keys::key(key.name).unwrap());
+            assert_eq!(crate::terminal::input::to_bytes(event), expected);
+        }
+        assert_eq!(canonical_key("f").unwrap(), "f");
+        assert_eq!(canonical_key("<f12>").unwrap(), "<f12>");
+        assert_eq!(canonical_key("LFD").unwrap(), "RET");
+        assert!(canonical_key("esc").is_err());
     }
 
     #[test]

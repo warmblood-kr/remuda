@@ -14,23 +14,9 @@ pub mod sender;
 pub(crate) fn to_bytes(key: KeyEvent) -> Option<Vec<u8>> {
     let base = match key.code {
         KeyCode::Char(c) => c.to_string(),
-        KeyCode::Enter => "RET".into(),
-        KeyCode::Tab => "TAB".into(),
-        KeyCode::BackTab => "<backtab>".into(),
-        KeyCode::Backspace => "DEL".into(),
-        KeyCode::Esc => "ESC".into(),
-        KeyCode::Up => "<up>".into(),
-        KeyCode::Down => "<down>".into(),
-        KeyCode::Right => "<right>".into(),
-        KeyCode::Left => "<left>".into(),
-        KeyCode::Home => "<home>".into(),
-        KeyCode::End => "<end>".into(),
-        KeyCode::Insert => "<insert>".into(),
-        KeyCode::Delete => "<delete>".into(),
-        KeyCode::PageUp => "<prior>".into(),
-        KeyCode::PageDown => "<next>".into(),
         KeyCode::F(n) => format!("<f{n}>"),
-        _ => return None,
+        KeyCode::Null => return None,
+        code => super::keybindings::named_code(code)?.into(),
     };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);

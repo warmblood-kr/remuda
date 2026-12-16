@@ -170,30 +170,48 @@ pub(crate) fn key_bytes(key: &Keystroke) -> Option<Vec<u8>> {
             _ => None,
         };
     }
-    let bytes: &[u8] = match key.key.as_str() {
-        "enter" => b"\r",
-        "space" => b" ",
-        "escape" => b"\x1b",
-        "tab" if modifiers.shift => b"\x1b[Z",
-        "tab" => b"\t",
-        "backspace" => b"\x7f",
-        "up" => b"\x1b[A",
-        "down" => b"\x1b[B",
-        "right" => b"\x1b[C",
-        "left" => b"\x1b[D",
-        "home" => b"\x1b[H",
-        "end" => b"\x1b[F",
-        "delete" => b"\x1b[3~",
-        "pageup" => b"\x1b[5~",
-        "pagedown" => b"\x1b[6~",
-        _ => key.key_char.as_deref()?.as_bytes(),
+    // Only translate names GPUI already delivers as terminal controls.
+    let name = match key.key.as_str() {
+        "tab" if modifiers.shift => "backtab",
+        name @ ("enter" | "space" | "escape" | "tab" | "backspace" | "up" | "down" | "right"
+        | "left" | "home" | "end" | "delete" | "pageup" | "pagedown") => name,
+        _ => {
+            return key
+                .key_char
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.as_bytes().to_vec())
+        }
     };
-    (!bytes.is_empty()).then(|| bytes.to_vec())
+    remuda_core::terminal::keys::key(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_keys_share_the_encoder_without_expanding_shortcuts() {
+        for (name, expected) in [
+            ("up", b"\x1b[A".as_slice()),
+            ("pageup", b"\x1b[5~"),
+            ("delete", b"\x1b[3~"),
+        ] {
+            let key = Keystroke {
+                key: name.into(),
+                ..Default::default()
+            };
+            assert_eq!(key_bytes(&key).as_deref(), Some(expected));
+        }
+        let mut key = Keystroke {
+            key: "tab".into(),
+            ..Default::default()
+        };
+        key.modifiers.shift = true;
+        assert_eq!(key_bytes(&key).as_deref(), Some(b"\x1b[Z".as_slice()));
+        key.key = "f1".into();
+        assert_eq!(key_bytes(&key), None);
+    }
 
     #[test]
     fn terminal_keys_and_literal_text_preserve_order_and_platform_shortcuts() {
