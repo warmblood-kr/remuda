@@ -21,6 +21,8 @@ pub enum SessionOpenIntent {
 pub enum ReviewLayout {
     AlongsideConversation,
     DocumentOnly,
+    FocusDocument,
+    FocusConversation,
 }
 
 /// Valid for one scoped Review read. A composing script is captured at click time.
@@ -29,15 +31,23 @@ pub struct ReviewPresentation(Option<Vec<u8>>);
 
 impl ReviewPresentation {
     pub fn ready(&self) -> ReviewLayout {
-        if self.0.as_ref().is_some_and(|source| {
-            evaluate(source, "review.ready", "ready", true, |result| {
-                result == b"review.document_only"
-            }) == Some(true)
-        }) {
-            ReviewLayout::DocumentOnly
-        } else {
-            ReviewLayout::AlongsideConversation
-        }
+        self.0
+            .as_ref()
+            .and_then(|source| {
+                evaluate(
+                    source,
+                    "review.ready",
+                    "ready",
+                    true,
+                    |result| match result {
+                        b"review.document_only" => ReviewLayout::DocumentOnly,
+                        b"review.focus_document" => ReviewLayout::FocusDocument,
+                        b"review.focus_chat" => ReviewLayout::FocusConversation,
+                        _ => ReviewLayout::AlongsideConversation,
+                    },
+                )
+            })
+            .unwrap_or(ReviewLayout::AlongsideConversation)
     }
 }
 

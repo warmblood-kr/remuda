@@ -722,6 +722,7 @@ pub(crate) enum DriveOpen {
     Sidebar,
     FocusDocument,
     Review,
+    ReviewChat,
     ReviewFailed(String),
 }
 
@@ -1236,15 +1237,19 @@ impl Browser {
                         self.maximized = None;
                         opened_from_drive = DriveOpen::Review;
                     }
-                    let review_document_only = review
-                        && review_presentation.is_some_and(|presentation| {
-                            presentation.ready() == ReviewLayout::DocumentOnly
-                        });
+                    let layout = review_presentation
+                        .filter(|_| review)
+                        .map(ReviewPresentation::ready);
+                    if layout == Some(ReviewLayout::FocusConversation) {
+                        opened_from_drive = DriveOpen::ReviewChat;
+                    }
                     self.open_document(document, true, window, cx);
-                    if review_document_only || self.maximized == Some(Content::Terminal) {
+                    if layout == Some(ReviewLayout::DocumentOnly)
+                        || self.maximized == Some(Content::Terminal)
+                    {
                         self.toggle_pane(Content::Document, window, cx);
                     }
-                    if focus_document {
+                    if focus_document || layout == Some(ReviewLayout::FocusDocument) {
                         self.document_focus.focus(window, cx);
                     } else if drive_had_focus {
                         self.drive_focus.focus(window, cx);

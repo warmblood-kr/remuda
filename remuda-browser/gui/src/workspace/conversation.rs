@@ -67,6 +67,7 @@ struct ReviewTarget {
 }
 
 struct PendingReview {
+    origin_focus: Option<FocusHandle>,
     target: ReviewTarget,
     presentation: ReviewPresentation,
 }
@@ -1634,17 +1635,33 @@ impl LocalGui {
             })
     }
 
+    pub(super) fn focus_review_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.conversation_state().filter(|state| !state.unconfirmed) {
+            state
+                .editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+
     pub(super) fn finish_review(&mut self) {
         self.conversation.pending_review = None;
     }
 
-    pub(super) fn review_current(&mut self, window: &Window) -> Option<&ReviewPresentation> {
+    pub(super) fn review_current(
+        &mut self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<&ReviewPresentation> {
         let current = self
             .conversation
             .pending_review
             .as_ref()
             .is_some_and(|review| {
                 crate::document::browser::Browser::wide(window)
+                    && review.origin_focus.as_ref().map_or_else(
+                        || window.focused(cx).is_none(),
+                        |focus| focus.is_focused(window),
+                    )
                     && self.review_target_current(&review.target, window)
             });
         if !current {
@@ -1674,6 +1691,7 @@ impl LocalGui {
         if let Some(presentation) = presentation {
             if reader.update(cx, |reader, _| reader.open_review_link(&target.uri)) {
                 self.conversation.pending_review = Some(PendingReview {
+                    origin_focus: window.focused(cx),
                     target,
                     presentation,
                 });

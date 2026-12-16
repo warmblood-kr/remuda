@@ -5349,8 +5349,15 @@ impl ConversationDocument {
             None => return Ok(()),
         }
         if let Some(presentation) = self.presentation.take() {
-            if Self::split_width(cols) && presentation.ready() == ReviewLayout::DocumentOnly {
-                self.preview.maximized = Some(PreviewPane::Document);
+            if Self::split_width(cols) {
+                match presentation.ready() {
+                    ReviewLayout::DocumentOnly => {
+                        self.preview.maximized = Some(PreviewPane::Document)
+                    }
+                    ReviewLayout::FocusConversation => self.preview.focus = PreviewPane::Terminal,
+                    ReviewLayout::FocusDocument => self.preview.focus = PreviewPane::Document,
+                    ReviewLayout::AlongsideConversation => {}
+                }
             }
         }
         Ok(())
@@ -5396,6 +5403,7 @@ impl ConversationDocument {
             return (focused, false);
         }
         if key.code == KeyCode::Tab && self.preview.maximized.is_none() && Self::split_width(cols) {
+            self.presentation = None;
             self.preview.focus = if focused {
                 PreviewPane::Terminal
             } else {
@@ -5594,6 +5602,9 @@ impl ClusterChat {
         if matches!(event, Event::Key(key)
                 if key.kind == KeyEventKind::Press && key.code == KeyCode::F(6) && key.modifiers.is_empty())
         {
+            if let Some(document) = &mut self.review.document {
+                document.presentation = None;
+            }
             self.chat_focused = !self.chat_focused;
             return WorkspaceEvent::Handled;
         }
@@ -6330,6 +6341,22 @@ mod tests {
             frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
             "{frame}"
         );
+        let focus = crate::workspace::presentation_policy::TestPolicyFile::new("chat-focus");
+        std::fs::write(
+            &focus.0,
+            "if ready then return 'review.focus_chat' end return 'review.compose'",
+        )
+        .unwrap();
+        let policy = crate::workspace::presentation_policy::Policy::new(Some(focus.0.clone()));
+        review.presentation = policy.begin_review();
+        review.poll(132).unwrap();
+        assert!(review.preview.focus == super::PreviewPane::Terminal);
+        review.event(
+            &Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+            132,
+            24,
+        );
+        assert!(review.preview.focus == super::PreviewPane::Document);
         let mut pane = super::ReviewPane::new();
         pane.document = Some(review);
         let local = pane.local_frame(conversations, 132, 24).unwrap();
