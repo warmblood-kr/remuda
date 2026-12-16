@@ -1,6 +1,6 @@
 # Replay workspace decisions
 
-From the repository root with Python 3.8+, Git and the project Rust toolchain:
+From the repository root with Bash, jq, Git and the project Rust toolchain:
 
 ```sh
 tools/replay prepare
@@ -11,7 +11,7 @@ Edit the controllers under `remuda-node/src/workspace/controllers` or the JSON i
 its `scenarios` directory and repeat only the second command. You can supply a
 JSON path instead of a name, or pass `--source path/to/controller-copy` with all
 seven Lua files. Paths are relative to the repository root. On Windows use
-`python tools/replay` with the same arguments.
+`bash tools/replay` with the same arguments.
 
 The development command calls the prepared Rust test executable directly.
 It checks its hash and Rust source/manifests before running. Prepare again after
