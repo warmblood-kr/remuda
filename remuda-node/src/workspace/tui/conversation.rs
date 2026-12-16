@@ -6,7 +6,9 @@ use crate::terminal::{
     text::strip_terminal_controls,
 };
 use crate::workspace::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
-use crate::workspace::presentation_policy::{DraftFacts, DraftTarget};
+use crate::workspace::presentation_policy::{
+    DraftController, DraftFacts, DraftSnapshot, DraftTarget,
+};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{
     collections::HashMap,
@@ -324,19 +326,23 @@ impl Conversation {
                 self.scroll = 0;
                 self.link_index = 0;
                 self.mode = Mode::Reading;
-                let eligible = !self.unconfirmed
-                    && self.opened.as_ref().is_some_and(|m| {
-                        m.can_reply()
-                            && (self.draft.text().is_empty()
-                                || self.reply_to.as_ref().map(|p| &p.message)
-                                    == Some(&m.message_id))
-                    });
-                if self
-                    .route
-                    .as_ref()
-                    .is_some_and(|r| r.loaded(eligible, self.draft_facts()))
-                {
-                    self.start_reply();
+                if let Some(controller) = self.route.as_ref().and_then(|r| r.draft_controller()) {
+                    self.resume_with(controller);
+                } else {
+                    let eligible = !self.unconfirmed
+                        && self.opened.as_ref().is_some_and(|m| {
+                            m.can_reply()
+                                && (self.draft.text().is_empty()
+                                    || self.reply_to.as_ref().map(|p| &p.message)
+                                        == Some(&m.message_id))
+                        });
+                    if self
+                        .route
+                        .as_ref()
+                        .is_some_and(|r| r.loaded(eligible, self.draft_facts()))
+                    {
+                        self.start_reply();
+                    }
                 }
             }
             Ok(Reply::Sent { queued, .. }) => {
@@ -495,6 +501,31 @@ impl Conversation {
             KeyCode::Char('r') => self.start_reply(),
             _ => {}
         }
+    }
+
+    fn resume_with(&mut self, controller: DraftController) {
+        let Some(message) = self.opened.as_ref() else {
+            return;
+        };
+        let Some(facts) = self.draft_facts() else {
+            return;
+        };
+        let Some(resume) = controller.loaded(DraftSnapshot {
+            target: DraftTarget::new(message),
+            facts,
+            text: self.draft.text(),
+        }) else {
+            return;
+        };
+        let current = self
+            .draft_facts()
+            .filter(|_| self.mode == Mode::Reading)
+            .map(|facts| DraftSnapshot {
+                target: DraftTarget::new(message),
+                facts,
+                text: self.draft.text(),
+            });
+        resume.apply(current, || self.mode = Mode::Composing);
     }
 
     fn draft_facts(&self) -> Option<DraftFacts> {
@@ -736,6 +767,36 @@ impl Conversations {
         );
         press(self, KeyCode::Esc);
         press(self, KeyCode::Esc);
+        self.panels
+            .get_mut(&target)
+            .unwrap()
+            .draft
+            .insert_text("unfinished");
+        let script = include_str!("../../../../remuda-browser/gui/resume-reply.lua");
+        for resume in [false, true] {
+            std::fs::write(
+                &file.0,
+                if resume {
+                    script.to_owned()
+                } else {
+                    script.replace("return reply()", "return move('reading','wait')")
+                },
+            )
+            .unwrap();
+            press(self, KeyCode::Enter);
+            while self.panels[&target].pending.is_some() {
+                self.frame(70, 24);
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(self.panels[&target].mode == Mode::Composing, resume);
+            assert_eq!(self.panels[&target].draft.text(), "unfinished");
+            if resume {
+                press(self, KeyCode::Esc);
+            }
+            press(self, KeyCode::Esc);
+        }
+        self.panels.get_mut(&target).unwrap().draft.clear();
         self.panels.get_mut(&target).unwrap().test_policy = None;
     }
 }

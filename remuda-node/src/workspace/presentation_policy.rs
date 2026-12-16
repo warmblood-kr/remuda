@@ -138,10 +138,14 @@ impl Flow {
     }
 
     fn controlled(&self) -> bool {
+        matches!(self.header(), Some(b"-- controller:1" | b"-- controller:2"))
+    }
+
+    fn header(&self) -> Option<&[u8]> {
         self.source
             .split(|b| *b == b'\n')
             .nth(1)
-            .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"-- controller:1")
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
     }
 
     // No autonomous loop. One native event admits at most one command.
@@ -188,6 +192,70 @@ impl Flow {
         };
         *state = next;
         Some(command)
+    }
+}
+
+/// A synchronous view of one editor. Only facts reach Lua. The borrowed text
+/// lets us compare revisions without copying draft contents into a continuation.
+pub struct DraftSnapshot<'a> {
+    pub target: DraftTarget,
+    pub facts: DraftFacts,
+    pub text: &'a str,
+}
+
+pub struct DraftController(Flow);
+#[must_use]
+pub struct Resume<'a>(Flow, DraftSnapshot<'a>);
+
+impl DraftController {
+    pub fn loaded<'a>(&self, snapshot: DraftSnapshot<'a>) -> Option<Resume<'a>> {
+        self.request("message.loaded", "loaded", snapshot)
+    }
+
+    fn request<'a>(
+        &self,
+        kind: &str,
+        key: &str,
+        snapshot: DraftSnapshot<'a>,
+    ) -> Option<Resume<'a>> {
+        let command = self.0.transition(
+            kind,
+            key,
+            true,
+            Some(snapshot.facts),
+            &["resume_draft", "wait"],
+        )?;
+        (command == "resume_draft").then(|| Resume(self.0.clone(), snapshot))
+    }
+}
+
+impl Resume<'_> {
+    /// Called in the same UI turn. Focus never creates or readdresses a reply.
+    /// The outcome can advance Lua state but cannot request another effect.
+    pub fn apply(self, current: Option<DraftSnapshot<'_>>, focus: impl FnOnce()) {
+        let result = match current {
+            Some(now)
+                if now.target == self.1.target
+                    && now.text == self.1.text
+                    && now.facts.binding == self.1.facts.binding =>
+            {
+                let f = now.facts;
+                if f.binding != Binding::Same
+                    || !f.reply_capable
+                    || f.unconfirmed
+                    || f.pending
+                    || f.attachment_pending
+                {
+                    "draft.denied"
+                } else {
+                    focus();
+                    "draft.applied"
+                }
+            }
+            _ => "draft.stale",
+        };
+        self.0
+            .step(result, "applied", result == "draft.applied", &["wait"]);
     }
 }
 
@@ -344,6 +412,11 @@ pub struct NotificationRoute {
 }
 
 impl NotificationRoute {
+    pub fn draft_controller(&self) -> Option<DraftController> {
+        let flow = self.flow.as_ref()?;
+        (flow.header() == Some(b"-- controller:2")).then(|| DraftController(flow.clone()))
+    }
+
     /// Consume the pinned script for the first explicit link. The child has a fresh
     /// phase and only its parent can decide what happens on return.
     pub fn review_for_link(&mut self) -> Option<ReviewScript> {
@@ -1063,4 +1136,65 @@ fn draft_scope_and_delivery_are_facts_not_legacy_permission() {
     };
     assert!(!route.loaded(false, Some(facts)));
     assert_eq!(&*flow.state.lock().unwrap(), "ok");
+}
+
+#[test]
+fn resume_is_bound_to_the_editor_and_reports_exactly_one_result() {
+    for (change, expected) in [
+        ("same", "applied"),
+        ("edited", "stale"),
+        ("switched", "stale"),
+        ("closed", "stale"),
+        ("revoked", "denied"),
+        ("pending", "denied"),
+        ("other", "denied"),
+        ("uncertain", "denied"),
+    ] {
+        let flow = Flow::new(
+            br#"if event.kind=="message.loaded" then
+          return {state="requested",command="resume_draft"}
+        elseif state=="requested" then
+          if event.kind=="draft.applied" then return {state="applied",command="wait"} end
+          if event.kind=="draft.denied" then return {state="denied",command="wait"} end
+          if event.kind=="draft.stale" then return {state="stale",command="wait"} end
+        end"#
+                .to_vec(),
+        );
+        let snapshot = || DraftSnapshot {
+            target: DraftTarget {
+                message: "m".into(),
+                thread: "t".into(),
+                mailbox: Some("one".into()),
+            },
+            facts: DraftFacts {
+                binding: if change == "other" {
+                    Binding::Other
+                } else {
+                    Binding::Same
+                },
+                has_text: true,
+                reply_capable: true,
+                unconfirmed: false,
+                pending: false,
+                group: false,
+                attachments: false,
+                attachment_pending: false,
+            },
+            text: "existing",
+        };
+        let request = DraftController(flow.clone()).loaded(snapshot()).unwrap();
+        let mut now = snapshot();
+        match change {
+            "edited" => now.text = "changed",
+            "switched" => now.target.mailbox = Some("two".into()),
+            "revoked" => now.facts.reply_capable = false,
+            "pending" => now.facts.pending = true,
+            "uncertain" => now.facts.unconfirmed = true,
+            _ => {}
+        }
+        let mut focused = false;
+        request.apply((change != "closed").then_some(now), || focused = true);
+        assert_eq!(focused, change == "same");
+        assert_eq!(&*flow.state.lock().unwrap(), expected);
+    }
 }
