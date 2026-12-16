@@ -31,10 +31,41 @@ pub enum ReviewLayout {
 }
 
 /// Valid for one scoped Review read. A composing script is captured at click time.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ReviewPresentation(Option<Vec<u8>>);
 
+/// Only a native, still-current target can satisfy a read command.
+pub enum ReviewStart {
+    Native,
+    Read(ReviewPresentation),
+    Confirm(ReviewScript),
+    Cancel,
+}
+
+#[derive(Clone, Copy)]
+pub enum ReviewExit {
+    Failed,
+    Closed,
+    Cancelled,
+}
+
 impl ReviewPresentation {
+    pub fn resume_draft(&self, exit: ReviewExit) -> bool {
+        let kind = match exit {
+            ReviewExit::Failed => "review.failed",
+            ReviewExit::Closed => "review.closed",
+            ReviewExit::Cancelled => "review.cancelled",
+        };
+        self.0
+            .as_ref()
+            .and_then(|source| {
+                evaluate(source, kind, "finished", true, |a| {
+                    a == b"review.resume_draft"
+                })
+            })
+            .unwrap_or(false)
+    }
+
     pub fn ready(&self) -> ReviewLayout {
         let Some(source) = self.0.as_ref() else {
             return ReviewLayout::AlongsideConversation;
@@ -112,8 +143,37 @@ pub struct NotificationRoute {
 pub struct ReviewScript(Vec<u8>);
 
 impl ReviewScript {
+    pub fn start(self, wide: bool) -> ReviewStart {
+        let action = evaluate(&self.0, "review.begin", "wide", wide, |a| match a {
+            b"review.confirm" => ReviewStart::Confirm(Self(self.0.clone())),
+            b"review.cancel" => ReviewStart::Cancel,
+            b"review.read" => ReviewStart::Read(ReviewPresentation(Some(self.0.clone()))),
+            b"review.compose" if wide => {
+                ReviewStart::Read(ReviewPresentation(Some(self.0.clone())))
+            }
+            b"review.side_by_side" if wide => ReviewStart::Read(ReviewPresentation::default()),
+            _ => ReviewStart::Native,
+        });
+        action.unwrap_or(ReviewStart::Native)
+    }
+
+    // Consume the pinned decision. An invalid continuation cannot start I/O.
+    pub fn confirmed(self) -> Option<ReviewPresentation> {
+        evaluate(&self.0, "review.confirmed", "confirmed", true, |a| {
+            a == b"review.read"
+        })?
+        .then_some(ReviewPresentation(Some(self.0)))
+    }
+
+    pub fn cancelled(self) -> bool {
+        ReviewPresentation(Some(self.0)).resume_draft(ReviewExit::Cancelled)
+    }
+
     pub fn begin(&self) -> Option<ReviewPresentation> {
-        Policy::review_source(self.0.clone())
+        match Self(self.0.clone()).start(true) {
+            ReviewStart::Read(plan) => Some(plan),
+            _ => None,
+        }
     }
 }
 
@@ -198,24 +258,14 @@ impl Policy {
         .unwrap_or_default()
     }
 
-    /// The caller has validated the current target and wide-screen capability.
-    pub fn begin_review(&self) -> Option<ReviewPresentation> {
-        Self::review_source(self.source()?)
+    pub fn start_review(&self, pinned: Option<ReviewScript>, wide: bool) -> ReviewStart {
+        pinned
+            .or_else(|| self.source().map(ReviewScript))
+            .map_or(ReviewStart::Native, |script| script.start(wide))
     }
 
-    fn review_source(source: Vec<u8>) -> Option<ReviewPresentation> {
-        let compose = evaluate(
-            &source,
-            "review.begin",
-            "wide",
-            true,
-            |result| match result {
-                b"review.compose" => Some(true),
-                b"review.side_by_side" => Some(false),
-                _ => None,
-            },
-        )??;
-        Some(ReviewPresentation(compose.then_some(source)))
+    pub fn begin_review(&self) -> Option<ReviewPresentation> {
+        ReviewScript(self.source()?).begin()
     }
 
     fn source(&self) -> Option<Vec<u8>> {
@@ -507,4 +557,27 @@ mod tests {
             SessionOpenIntent::Native
         );
     }
+}
+
+#[test]
+fn review_sequence_is_pinned_and_rejects_invalid_continuations() {
+    let file = TestPolicyFile::new("flow");
+    let policy = Policy::new(Some(file.0.clone()));
+    std::fs::write(&file.0, "if event.kind=='review.begin' then return 'review.confirm' elseif confirmed then return 'review.read' elseif event.kind=='review.failed' then return 'review.resume_draft' end").unwrap();
+    let ReviewStart::Confirm(wait) = policy.start_review(None, false) else {
+        panic!()
+    };
+    std::fs::write(&file.0, "return 'review.confirm'").unwrap();
+    let plan = wait.confirmed().unwrap();
+    assert!(plan.resume_draft(ReviewExit::Failed));
+    assert!(!plan.resume_draft(ReviewExit::Closed));
+    let ReviewStart::Confirm(wait) = policy.start_review(None, true) else {
+        panic!()
+    };
+    assert!(wait.confirmed().is_none());
+    std::fs::write(&file.0, "return 'review.cancel'").unwrap();
+    assert!(matches!(
+        policy.start_review(None, true),
+        ReviewStart::Cancel
+    ));
 }
