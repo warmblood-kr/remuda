@@ -703,25 +703,20 @@ impl Inline<'_> {
                 return Ok(());
             }
             let ch = chars[index];
-            if ch == '\\'
-                && chars
-                    .get(index + 1)
-                    .is_some_and(|c| c.is_ascii_punctuation())
-            {
-                out.push(chars[index + 1]);
-                index += 2;
-            } else if ch == '`' {
-                index = self.code_span(&chars, index, out);
-            } else if ch == '!' && chars.get(index + 1) == Some(&'[') {
-                index = self.image(&chars, index, out);
-            } else if ch == '[' {
-                index = self.link(&chars, index, out, depth)?;
-            } else if ch == '*' || ch == '_' {
-                index = self.emphasis(&chars, index, out, depth)?;
-            } else {
-                out.push(ch);
-                index += 1;
-            }
+            index = match ch {
+                '\\' if chars.get(index + 1).is_some_and(char::is_ascii_punctuation) => {
+                    out.push(chars[index + 1]);
+                    index + 2
+                }
+                '`' => self.code_span(&chars, index, out),
+                '!' if chars.get(index + 1) == Some(&'[') => self.image(&chars, index, out),
+                '[' => self.link(&chars, index, out, depth)?,
+                '*' | '_' => self.emphasis(&chars, index, out, depth)?,
+                _ => {
+                    out.push(ch);
+                    index + 1
+                }
+            };
         }
         Ok(())
     }
