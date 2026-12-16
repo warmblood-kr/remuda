@@ -311,7 +311,7 @@ impl Notifications {
         for event in events {
             if let Some((origin, _)) = self.history.iter_mut().find(|(origin, seen)| {
                 seen.id == event.id
-                    && match (&*origin, &source) {
+                    && match (origin, &source) {
                         (Destination::Chat(a), Destination::Chat(b)) => {
                             a.destination() == b.destination()
                         }

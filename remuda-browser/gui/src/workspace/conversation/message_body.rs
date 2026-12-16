@@ -155,9 +155,11 @@ impl RenderOnce for MessageBody {
         });
         let preview = preview.read(cx);
         let has_reader = self.reader.is_some();
-        let drive_links = has_reader
-            .then(|| remuda::document::links::in_message(&self.text))
-            .unwrap_or_default();
+        let drive_links = if has_reader {
+            remuda::document::links::in_message(&self.text)
+        } else {
+            Default::default()
+        };
         let content = div()
             .id(key.clone())
             .flex()

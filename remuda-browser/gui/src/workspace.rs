@@ -1566,7 +1566,7 @@ fn open_app() {
                 .spawn(async move { SshWorkspace::connect(&probe_host) });
             cx.spawn(async move |cx| {
                 let probed = probe.await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let entry = match probed {
                         Ok(connection) => WorkspaceEntry::Connected(connection, browser.flatten()),
                         Err(BootstrapFailure::LegacyHelperMissing) => {

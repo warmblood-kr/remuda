@@ -216,7 +216,6 @@ pub(crate) const LIGHT: Theme = Theme {
     doc_code: 0xe8edf1,
     doc_quote: 0xf1f4f7,
     doc_link: 0x235495,
-    ..DARK
 };
 
 /// Which palette the user asked for; `System` follows the OS appearance.

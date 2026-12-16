@@ -827,7 +827,7 @@ impl LocalGui {
             let fp = peer.clone();
             div()
                 .id(SharedString::from(format!("node-detail-session-{index}")))
-                .debug_selector(move || format!("node-detail-session-{index}").into())
+                .debug_selector(move || format!("node-detail-session-{index}"))
                 .flex()
                 .justify_between()
                 .gap_2()
