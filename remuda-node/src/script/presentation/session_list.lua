@@ -212,3 +212,4 @@ function remuda._refresh_sessions_buffer(width, selected, selected_name)
   remuda.buffer.new("*sessions*"):set(table.concat(lines, "\n"))
 end
 register("_refresh_sessions_buffer", "Rebuild the *sessions* buffer's content.", "_refresh_sessions_buffer(width, selected) -> nil")
+register("_render_sessions_snapshot", "Render the bounded session-list rows used by the local client pane; display only.", "_render_sessions_snapshot(sessions, width, selected_name, selected_id) -> rows")

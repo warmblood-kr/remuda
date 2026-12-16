@@ -43,11 +43,38 @@ end
 -- it registers imperatively is tagged with its name, so reload and rollback
 -- can replace it like the declared registrations.
 local current_owner = nil
+
+-- One row per word, Rust's own bindings included (`script.rs`'s `WORDS`
+-- populates this table before this file loads) — `remuda doc` reads it.
+local function register(name, about, signature)
+  remuda._registry[name] = { name = name, about = about, signature = signature }
+end
+
+local function registry_keys(registry, only)
+  if only ~= nil then
+    if registry[only] ~= nil then return {only} end
+    return {}
+  end
+  local keys = {}
+  for key in pairs(registry) do keys[#keys + 1] = key end
+  return keys
+end
+
+local function sorted_keys(registry, only)
+  local keys = registry_keys(registry, only)
+  -- Lua's hash order differs between runs, and `tools/list` is something a
+  -- person diffs. Sorted, so the same registry always renders the same list.
+  table.sort(keys)
+  return keys
+end
+
+local arg_list, quoted = bundle.registry_formats(remuda, register, sorted_keys)
+
 local keymaps = nil
 if remuda._keymap_factory then
   local api
   api, keymaps = remuda._keymap_factory(function() return current_owner end,
-    remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help)
+    remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help, register)
   for name, fn in pairs(api) do remuda[name] = fn end
   remuda._keymap_factory, remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help = nil, nil, nil, nil
 end
@@ -133,17 +160,6 @@ function remuda._dispatch_extension_command(name, args, caller)
   return handler(args or {}, caller_data)
 end
 
--- One row per word, Rust's own bindings included (`script.rs`'s `WORDS`
--- populates this table before this file loads) — `remuda doc` reads it.
-local function register(name, about, signature)
-  remuda._registry[name] = { name = name, about = about, signature = signature }
-end
-if keymaps then
-  register("define_key", "Declare a contextual UI key, native action and generated help.", "define_key(spec) -> nil")
-  register("rebind", "Atomically replace an action's key in its context.", "rebind(context, action, key) -> nil")
-  register("unbind", "Remove an effective contextual UI binding.", "unbind(context, key) -> nil")
-  register("keymap_snapshot", "Effective UI bindings and startup readiness; refresh by reopening the UI.", "keymap_snapshot() -> table")
-end
 register("db.capabilities", "Report optional remuda.db.open features. A core without this function predates the capability query, so do not assume must_exist is honored.", "db.capabilities() -> table")
 register("db.open", "Open (creating if needed, unless opts.must_exist is true) database NAME in the running mod's namespace: <state>/remuda/db/MOD/NAME.db. NAME is a plain identifier. opts may set max_bytes (default 64 MiB, at most 1 GiB), timeout_ms per statement (default 1000, at most 10000) and max_rows per query (default 10000, at most 100000). opts.migrations = true applies the mod's migrations/NAME/NNNN_x.up.sql steps (or pass an array of {name, up, down}); opts.must_exist = true refuses a missing database instead of creating it; see docs/lua.md. The handle has query(sql, params) -> rows, exec(sql, params) -> changes, batch(sql) -> true, limits() and close(); params is an array of nil, boolean, number or string. Failures return nil and a reason starting with no_mod, io, sql, too_large, timeout, too_many_rows, denied (ATTACH, DETACH and most PRAGMAs), migration, too_new, drift, foreign_key or closed. Outside a mod's own code it returns nil, 'no_mod: ...'.", "db.open(name [, opts]) -> db | nil, reason")
 register("after", "Run a callback once after a delay without blocking the Lua image; cancel with handle:cancel().", "after(seconds, fn) -> handle")
@@ -272,25 +288,6 @@ local function deliver_pending_events()
   deliver_prompts(pending_line_handlers, remuda._pending_line_events(), "line")
 end
 _G.__remuda_pending_tick = deliver_pending_events
-
--- Required names first (a caller's own order, via `needs`), then everything
--- else marked optional — the same order a hand-written signature would use.
-local function arg_list(args, needs)
-  local seen, parts = {}, {}
-  for _, key in ipairs(needs) do
-    parts[#parts + 1] = key
-    seen[key] = true
-  end
-  local rest = {}
-  for key in pairs(args) do
-    if not seen[key] then rest[#rest + 1] = key end
-  end
-  table.sort(rest)
-  for _, key in ipairs(rest) do
-    parts[#parts + 1] = key .. "?"
-  end
-  return table.concat(parts, ", ")
-end
 
 -- Every word answers a call, so a tool defined today is a primitive tomorrow.
 local speech = {
@@ -451,24 +448,6 @@ register("cancel", "Cancel a schedule by the handle `schedule()` returned.", "ca
 
 local expect = bundle.expect(remuda, register, nonempty)
 
-local function registry_keys(registry, only)
-  if only ~= nil then
-    if registry[only] ~= nil then return {only} end
-    return {}
-  end
-  local keys = {}
-  for key in pairs(registry) do keys[#keys + 1] = key end
-  return keys
-end
-
-local function sorted_keys(registry, only)
-  local keys = registry_keys(registry, only)
-  -- Lua's hash order differs between runs, and `tools/list` is something a
-  -- person diffs. Sorted, so the same registry always renders the same list.
-  table.sort(keys)
-  return keys
-end
-
 local function due_schedules(schedule_now)
   -- Snapshot the handles, as `emit` does: a run() that schedules must not add
   -- keys mid-`pairs` (undefined in Lua). A cancel mid-tick still takes effect.
@@ -497,7 +476,6 @@ function remuda._take_due_schedules(now)
   expect.tick(now)
   return due_schedules(schedule_now)
 end
-
 
 function remuda._run_due_schedules(now)
   for _, due in ipairs(remuda._take_due_schedules(now)) do
@@ -528,7 +506,7 @@ register(
   "_take_due_schedules(now) -> table"
 )
 register("_run_schedule", "Run one schedule by handle (native tick only).", "_run_schedule(handle) -> boolean")
-register("_render_sessions_snapshot", "Render the bounded session-list rows used by the local client pane; display only.", "_render_sessions_snapshot(sessions, width, selected_name, selected_id) -> rows")
+
 -- A shallow copy, the same discipline `emit`'s own hook snapshot already
 -- keeps — a caller mutating what it was handed must never reach back into
 -- this table.
@@ -1735,29 +1713,10 @@ end
 
 register("_module_readiness", "Internal readiness poll for remuda exec.", "_module_readiness(name) -> {status, timeout_ms?, message?}")
 
-local escapes = {
-  ['"'] = '\\"',
-  ["\\"] = "\\\\",
-  ["\n"] = "\\n",
-  ["\r"] = "\\r",
-  ["\t"] = "\\t",
-}
-
--- One JSON string. Non-ASCII bytes travel as they are: a Lua string is bytes,
--- the transport is UTF-8, and re-encoding them would only invent a second bug.
-local function quoted(text)
-  local escaped = tostring(text):gsub('[%c"\\]', function(c)
-    return escapes[c] or string.format("\\u%04X", c:byte())
-  end)
-  return '"' .. escaped .. '"'
-end
-
-
 bundle.handles(remuda, register, nonempty, sorted_keys)
 bundle.mcp(remuda, register, sorted_keys, quoted, caller_context)
 bundle.input(remuda, register, nonempty, optional_type, positive_integer)
 bundle.session_list(remuda, register, nonempty, positive_integer)
-bundle.registry_formats(remuda, register, sorted_keys, quoted)
 bundle.requirements(remuda, register, positive_integer)
 bundle.builtins(remuda, expect.matches_screen, new_pending_handle)
 bundle.process(remuda, register, optional_name, optional_type, positive_integer)
