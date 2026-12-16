@@ -1,6 +1,6 @@
 # One workspace controller
 
-The bundled [version 1 controller](../../remuda-node/src/workspace/workspace-v1.lua)
+The bundled [version 1 controller](../../remuda-node/src/workspace/controllers/workspace.lua)
 keeps native session and Drive sidebar preferences. On an explicit Review, it
 opens the reader with document focus. Opening a reply or a TUI Inbox item
 captures the controller for the first Review of that message. No document is
@@ -315,7 +315,7 @@ or confirms installation on behalf of the user.
 
 ### Navigation defaults
 
-The bundled workspace-v1.lua contains the ordinary navigation rules. Override
+The [domain controllers](../../remuda-node/src/workspace/controllers/) define ordinary navigation rules. Override
 them with REMUDA_BROWSER_NAVIGATION_LUA or use the shared file. Each event
 accepts only its two commands. Invalid choices keep native behavior.
 

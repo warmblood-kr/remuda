@@ -11,7 +11,7 @@ files["remuda-node/src/script/execution_guards.lua"] = {
   globals = {"pcall", "xpcall", "coroutine.create", "coroutine.resume", "coroutine.wrap"},
   read_globals = {"__remuda_budget_expired", "__remuda_install_coroutine_hook", "__remuda_charge_coroutine"},
 }
-files["remuda-node/src/workspace/workspace-v1.lua"] = { read_globals = {"event", "state", "resume", "wide"} }
+files["remuda-node/src/workspace/controllers"] = { read_globals = {"event", "state", "resume", "wide"} }
 files["remuda-browser/gui/resume-reply.lua"] = { read_globals = {"event", "state"} }
 files["remuda-node/tests"] = { globals = {"remuda"} }
 files["remuda-node/tests/fixtures/deferred.lua"] = { read_globals = {"event", "state"} }
