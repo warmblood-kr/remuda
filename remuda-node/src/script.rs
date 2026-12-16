@@ -63,6 +63,8 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
     module!("requirements", "script/cli/requirements.lua");
     module!("builtins", "script/tools/builtins.lua");
     module!("process", "script/runtime/process.lua");
+    module!("owner", "script/mods/owner.lua");
+    module!("timers", "script/runtime/timers.lua");
     lua.load(include_str!("tools.lua"))
         .set_name("@remuda/tools.lua")
         .call::<()>(bundle)
