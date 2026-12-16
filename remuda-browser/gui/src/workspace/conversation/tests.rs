@@ -1062,6 +1062,7 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
             .unwrap();
         message.text = "Read remuda:///fixture/review.md".into();
         if case == ReviewCase::Resume {
+            message.text.push_str(" and remuda:///fixture/second.md");
             let parent = message.clone();
             gui.conversation_state_mut().unwrap().reply_to = Some(ReplyTo {
                 parent,
@@ -1135,6 +1136,37 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
                 1
             )
         });
+    }
+    if case == ReviewCase::Resume {
+        view.update_in(cx, |gui, window, cx| {
+            assert!(gui.navigate_back(window, cx));
+            assert!(state(gui)
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window));
+        });
+        cx.run_until_parked();
+        std::fs::write(&policy, "return 'review.cancel'").unwrap();
+        click(cx, "conversation-review-1");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if view.update_in(cx, |gui, window, cx| {
+                gui.tick(window, cx);
+                gui.conversation
+                    .displayed_review
+                    .as_ref()
+                    .is_some_and(|(_, r)| r.target.uri.ends_with("/second.md"))
+            }) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "second review did not retain the controller"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
     }
     assert_review_return(&view, cx, owner, case);
 }

@@ -738,11 +738,7 @@ fn plain_lines(text: &str, width: usize) -> Vec<String> {
 
 #[cfg(test)]
 impl Conversations {
-    pub(super) fn check_deferred_open(
-        &mut self,
-        keymap: &Snapshot,
-        review: impl FnOnce(&mut Self),
-    ) {
+    pub(super) fn check_deferred_open(&mut self, keymap: &Snapshot, review: impl Fn(&mut Self)) {
         use crate::workspace::presentation_policy::{Policy, TestPolicyFile};
         let target = self.active().unwrap().clone();
         let file = TestPolicyFile::new("deferred-message");
@@ -783,7 +779,7 @@ impl Conversations {
             .draft
             .insert_text("unfinished");
         let script = include_str!("../../../../remuda-browser/gui/resume-reply.lua");
-        let mut review = Some(review);
+
         for resume in [false, true] {
             std::fs::write(
                 &file.0,
@@ -803,10 +799,16 @@ impl Conversations {
             assert_eq!(self.panels[&target].mode == Mode::Composing, resume);
             assert_eq!(self.panels[&target].draft.text(), "unfinished");
             if resume {
-                press(self, KeyCode::Esc);
-                review.take().unwrap()(self);
-                assert!(self.panels[&target].mode == Mode::Composing);
-                assert_eq!(self.panels[&target].draft.text(), "unfinished");
+                for link in ["notes.md", "second.md"] {
+                    press(self, KeyCode::Esc);
+                    if link == "second.md" {
+                        press(self, KeyCode::Char(']'));
+                    }
+                    assert!(self.document_link().unwrap().uri.ends_with(link));
+                    review(self);
+                    assert!(self.panels[&target].mode == Mode::Composing);
+                    assert_eq!(self.panels[&target].draft.text(), "unfinished");
+                }
                 press(self, KeyCode::Esc);
             }
             press(self, KeyCode::Esc);

@@ -6449,7 +6449,7 @@ mod tests {
                     "from": {"alias": "agent"},
                     "subject": "Review request",
                     "created_at": "2026-12-15",
-                    "text": "Review remuda:///proof/notes.md",
+                    "text": "Review remuda:///proof/notes.md and remuda:///proof/second.md",
                     "is_read": false
                 });
                 let result = match operation {
