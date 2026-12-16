@@ -259,7 +259,7 @@ impl Conversation {
             facts: self.draft_facts(message, cx),
             text: text.as_ref(),
         };
-        if let Some(resume) = controller.loaded(snapshot) {
+        if let Some(resume) = controller.decide(snapshot) {
             let value = self.editor.read(cx).value();
             let current = selected.then(|| DraftSnapshot {
                 target: DraftTarget::new(message),
@@ -1749,6 +1749,35 @@ impl LocalGui {
             })
     }
 
+    fn review_exit(
+        &self,
+        target: &ReviewTarget,
+        presentation: &ReviewPresentation,
+        exit: ReviewExit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.review_target_current(target, window) {
+            return;
+        }
+        if let Some(controller) = presentation.return_controller(exit) {
+            let Some(state) = self.conversation_state() else {
+                return;
+            };
+            if let Some(message) = state.timeline.page.as_ref().and_then(|page| {
+                page.messages.iter().find(|m| {
+                    m.message_id == target.message
+                        && m.storage_node() == Some(&target.mailbox)
+                        && m.thread_id == target.thread.id
+                })
+            }) {
+                state.resume_with(controller, message, true, window, cx);
+            }
+        } else if presentation.resume_draft(exit) {
+            self.focus_review_draft(window, cx);
+        }
+    }
+
     pub(super) fn focus_review_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.conversation_state().filter(|state| !state.unconfirmed) {
             state
@@ -1845,8 +1874,14 @@ impl LocalGui {
                             if let Some(plan) = wait.confirmed() {
                                 gui.read_review(target, plan, window, cx);
                             }
-                        } else if wait.cancelled() {
-                            gui.focus_review_draft(window, cx);
+                        } else {
+                            gui.review_exit(
+                                &target,
+                                &wait.cancel(),
+                                ReviewExit::Cancelled,
+                                window,
+                                cx,
+                            );
                         }
                     });
                 })
@@ -1873,9 +1908,7 @@ impl LocalGui {
                 presentation,
             });
         } else {
-            if presentation.resume_draft(ReviewExit::Failed) {
-                self.focus_review_draft(window, cx);
-            }
+            self.review_exit(&target, &presentation, ReviewExit::Failed, window, cx);
             self.workspace_notice = Some("Drive is unavailable or busy. Try again.".into());
         }
         cx.notify();
@@ -1896,9 +1929,13 @@ impl LocalGui {
             DriveOpen::Review | DriveOpen::ReviewChat => {
                 self.conversation.displayed_review = generation.map(|id| (id, review))
             }
-            DriveOpen::ReviewFailed(_) if review.presentation.resume_draft(ReviewExit::Failed) => {
-                self.focus_review_draft(window, cx)
-            }
+            DriveOpen::ReviewFailed(_) => self.review_exit(
+                &review.target,
+                &review.presentation,
+                ReviewExit::Failed,
+                window,
+                cx,
+            ),
             _ => {}
         }
     }
@@ -1910,11 +1947,14 @@ impl LocalGui {
         cx: &mut Context<Self>,
     ) {
         if let Some((id, review)) = self.conversation.displayed_review.take() {
-            if Some(id) == generation
-                && self.review_target_current(&review.target, window)
-                && review.presentation.resume_draft(ReviewExit::Closed)
-            {
-                self.focus_review_draft(window, cx);
+            if Some(id) == generation {
+                self.review_exit(
+                    &review.target,
+                    &review.presentation,
+                    ReviewExit::Closed,
+                    window,
+                    cx,
+                );
             }
         }
     }

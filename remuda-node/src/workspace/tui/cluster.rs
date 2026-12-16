@@ -5521,9 +5521,7 @@ impl ReviewPane {
             {
                 self.document = None;
             } else if let Err(error) = document.poll(cols) {
-                if document.exit.resume_draft(ReviewExit::Failed) {
-                    conversations.resume_review_draft();
-                }
+                conversations.review_exit(&document.exit, ReviewExit::Failed);
                 conversations.notice(format!("Could not review the document: {error}"));
                 self.document = None;
             }
@@ -5545,9 +5543,8 @@ impl ReviewPane {
                 if let Some((link, wait)) = self.waiting.take() {
                     conversations.notice(String::new());
                     if key.code == KeyCode::Esc {
-                        if conversations.document_link().as_ref() == Some(&link) && wait.cancelled()
-                        {
-                            conversations.resume_review_draft();
+                        if conversations.document_link().as_ref() == Some(&link) {
+                            conversations.review_exit(&wait.cancel(), ReviewExit::Cancelled);
                         }
                         return true;
                     }
@@ -5557,17 +5554,15 @@ impl ReviewPane {
         if let Some(document) = &mut self.document {
             let (handled, close) = document.event(event, cols, rows);
             if close {
-                if document.link.is_some()
-                    && conversations.document_link() == document.link
-                    && document
-                        .exit
-                        .resume_draft(if document.preview.content.is_some() {
+                if document.link.is_some() && conversations.document_link() == document.link {
+                    conversations.review_exit(
+                        &document.exit,
+                        if document.preview.content.is_some() {
                             ReviewExit::Closed
                         } else {
                             ReviewExit::Cancelled
-                        })
-                {
-                    conversations.resume_review_draft();
+                        },
+                    );
                 }
                 self.document = None;
             }
@@ -5653,9 +5648,7 @@ impl ReviewPane {
                         presentation: Some(presentation),
                     });
                 } else {
-                    if presentation.resume_draft(ReviewExit::Failed) {
-                        conversations.resume_review_draft();
-                    }
+                    conversations.review_exit(&presentation, ReviewExit::Failed);
                     conversations.notice("Drive is unavailable or busy. Try again.".into());
                 }
                 return true;
@@ -6435,7 +6428,30 @@ mod tests {
             assert!(Instant::now() < deadline, "Inbox list did not complete");
             std::thread::yield_now();
         }
-        conversations.check_deferred_open(&ui.keymap);
+        conversations.check_deferred_open(&ui.keymap, |conversations| {
+            let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+            let mut pane = super::ReviewPane::new();
+            assert!(
+                pane.open_with(conversations, &key(KeyCode::Char('d')), 132, |_| {
+                    super::DocumentPreview::load(
+                        "notes.md".into(),
+                        None,
+                        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        || Ok(b"CONTROLLER_DOCUMENT".to_vec()),
+                    )
+                })
+            );
+            while !pane
+                .local_frame(conversations, 132, 24)
+                .unwrap()
+                .contains("CONTROLLER_DOCUMENT")
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(pane.handle(conversations, &key(KeyCode::Esc), 132, 24));
+            assert!(pane.document.is_none());
+        });
         conversations.event(Event::Key(enter), &ui.keymap);
         let link = loop {
             conversations.frame(70, 24);

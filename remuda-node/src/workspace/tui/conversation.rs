@@ -7,7 +7,7 @@ use crate::terminal::{
 };
 use crate::workspace::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
 use crate::workspace::presentation_policy::{
-    DraftController, DraftFacts, DraftSnapshot, DraftTarget,
+    DraftController, DraftFacts, DraftSnapshot, DraftTarget, ReviewExit, ReviewPresentation,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{
@@ -135,11 +135,15 @@ impl Conversations {
         })
     }
 
-    pub(super) fn resume_review_draft(&mut self) {
+    pub(super) fn review_exit(&mut self, presentation: &ReviewPresentation, exit: ReviewExit) {
         if let Some((target, _)) = &self.active {
             if let Some(panel) = self.panels.get_mut(target) {
                 if panel.mode == Mode::Reading {
-                    panel.start_reply();
+                    if let Some(controller) = presentation.return_controller(exit) {
+                        panel.resume_with(controller);
+                    } else if presentation.resume_draft(exit) {
+                        panel.start_reply();
+                    }
                 }
             }
         }
@@ -261,8 +265,10 @@ impl Conversation {
                 let policy = Policy::from_variable("REMUDA_BROWSER_REPLY_OPEN_LUA");
                 #[cfg(test)]
                 let policy = self.test_policy.as_ref().unwrap_or(&policy);
-                let route =
-                    policy.notification(false, &Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA"));
+                let review = Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA");
+                #[cfg(test)]
+                let review = self.test_policy.as_ref().unwrap_or(&review);
+                let route = policy.notification(false, &review);
                 if route.needs_confirmation() {
                     self.confirming = Some((message, route));
                     self.notice = "Open this message? Enter confirms · Esc cancels".into();
@@ -510,7 +516,7 @@ impl Conversation {
         let Some(facts) = self.draft_facts() else {
             return;
         };
-        let Some(resume) = controller.loaded(DraftSnapshot {
+        let Some(resume) = controller.decide(DraftSnapshot {
             target: DraftTarget::new(message),
             facts,
             text: self.draft.text(),
@@ -732,7 +738,11 @@ fn plain_lines(text: &str, width: usize) -> Vec<String> {
 
 #[cfg(test)]
 impl Conversations {
-    pub(super) fn check_deferred_open(&mut self, keymap: &Snapshot) {
+    pub(super) fn check_deferred_open(
+        &mut self,
+        keymap: &Snapshot,
+        review: impl FnOnce(&mut Self),
+    ) {
         use crate::workspace::presentation_policy::{Policy, TestPolicyFile};
         let target = self.active().unwrap().clone();
         let file = TestPolicyFile::new("deferred-message");
@@ -773,6 +783,7 @@ impl Conversations {
             .draft
             .insert_text("unfinished");
         let script = include_str!("../../../../remuda-browser/gui/resume-reply.lua");
+        let mut review = Some(review);
         for resume in [false, true] {
             std::fs::write(
                 &file.0,
@@ -792,6 +803,10 @@ impl Conversations {
             assert_eq!(self.panels[&target].mode == Mode::Composing, resume);
             assert_eq!(self.panels[&target].draft.text(), "unfinished");
             if resume {
+                press(self, KeyCode::Esc);
+                review.take().unwrap()(self);
+                assert!(self.panels[&target].mode == Mode::Composing);
+                assert_eq!(self.panels[&target].draft.text(), "unfinished");
                 press(self, KeyCode::Esc);
             }
             press(self, KeyCode::Esc);
