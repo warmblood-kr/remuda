@@ -143,6 +143,38 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 }
 
 impl LocalGui {
+    fn snapshot_label(&self, live: bool, current: bool, drawer_visible: bool) -> String {
+        if let Some(error) = self.preview_failure {
+            return self.preview_received.map_or_else(
+                || error.message().to_owned(),
+                |at| {
+                    format!(
+                        "{} · Last known screen {} ago",
+                        error.message(),
+                        compact_age(at.elapsed())
+                    )
+                },
+            );
+        }
+        if let Some(at) = self.preview_received {
+            let label = if live {
+                "Screen"
+            } else if self.preview_failed || !current {
+                "Last known screen"
+            } else {
+                "Read-only snapshot"
+            };
+            return format!("{label} · {} ago", compact_age(at.elapsed()));
+        }
+        match &self.selection {
+            _ if self.preview_failed => "Screen unavailable",
+            Some(_) => "Loading screen…",
+            None if drawer_visible => "Select a session in the tree",
+            None => "Open Sessions & Drive to select a session",
+        }
+        .into()
+    }
+
     pub(super) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ime = window.insets().ime;
         if self.platform.mobile
@@ -1288,34 +1320,7 @@ impl Render for LocalGui {
             .as_ref()
             .is_some_and(|s| self.selection_current(s));
         let current = current && !self.selected_peer_offline();
-        let snapshot = if let Some(error) = self.preview_failure {
-            self.preview_received.map_or_else(
-                || error.message().to_owned(),
-                |at| {
-                    format!(
-                        "{} · Last known screen {} ago",
-                        error.message(),
-                        compact_age(at.elapsed())
-                    )
-                },
-            )
-        } else if let Some(at) = self.preview_received {
-            if live {
-                format!("Screen · {} ago", compact_age(at.elapsed()))
-            } else if self.preview_failed || !current {
-                format!("Last known screen · {} ago", compact_age(at.elapsed()))
-            } else {
-                format!("Read-only snapshot · {} ago", compact_age(at.elapsed()))
-            }
-        } else if self.selection.is_some() && !self.preview_failed {
-            "Loading screen…".into()
-        } else if self.preview_failed {
-            "Screen unavailable".into()
-        } else if drawer_visible {
-            "Select a session in the tree".into()
-        } else {
-            "Open Sessions & Drive to select a session".into()
-        };
+        let snapshot = self.snapshot_label(live, current, drawer_visible);
         let connected =
             usize::from(self.catalog_state.sessions.is_current() && !self.catalog_state.loading)
                 + self
@@ -2451,6 +2456,28 @@ mod tests {
     use super::*;
     use crate::workspace::session::session_rows;
     use remuda_core::session::registry::TeamLeader;
+
+    #[test]
+    fn snapshot_label_prioritizes_cached_screens_over_empty_states() {
+        let mut gui = LocalGui::new();
+        assert_eq!(
+            gui.snapshot_label(false, false, true),
+            "Select a session in the tree"
+        );
+        gui.preview_failed = true;
+        assert_eq!(gui.snapshot_label(false, false, true), "Screen unavailable");
+        gui.preview_received = Some(std::time::Instant::now());
+        assert!(gui
+            .snapshot_label(false, true, true)
+            .starts_with("Last known screen · "));
+        gui.preview_failed = false;
+        assert!(gui
+            .snapshot_label(false, true, false)
+            .starts_with("Read-only snapshot · "));
+        assert!(gui
+            .snapshot_label(true, false, false)
+            .starts_with("Screen · "));
+    }
 
     struct MeterLayout;
 

@@ -2747,66 +2747,68 @@ impl ClusterUi {
     fn handle_close_key(&mut self, now: Duration) {
         if self.ended.is_some() {
             self.clear_ended();
-        } else if let Some(RemoteSelection::Session {
+            return;
+        }
+        let Some(selection) = self.remote_selected.as_ref() else {
+            if !self.local_node_selected {
+                self.prepare_local_close(now);
+            }
+            return;
+        };
+        let RemoteSelection::Session {
             node,
             name,
-            wire_name,
             instance_id,
-        }) = self.remote_selected.clone()
-        {
-            let selected = self.remote_session(&RemoteSelection::Session {
-                node: node.clone(),
-                name: name.clone(),
-                wire_name: wire_name.clone(),
-                instance_id: instance_id.clone(),
-            });
-            if let Some((node_snapshot, session)) = selected {
-                if !session.alive {
-                    self.notice = Some((
-                        format!("{}/{} has already ended", node_snapshot.name, name),
-                        now,
-                    ));
-                } else if let Some(refusal) = self.stale_action_refusal(&node) {
-                    self.notice = Some((format!("close not requested: {refusal}"), now));
-                } else {
-                    let label = node_snapshot.name.clone();
-                    let fingerprint = node.strip_prefix("SHA256:").unwrap_or(&node);
-                    let short_fingerprint = fingerprint.chars().take(6).collect::<String>();
-                    let wire_name = session.wire_name.clone();
-                    self.remote_close_confirmation = Some(RemoteCloseTarget {
-                        registry_key: node,
-                        label: label.clone(),
-                        wire_name,
-                    });
-                    self.confirmation
-                        .begin(format!("{label}({short_fingerprint})/{name}"), instance_id);
-                }
-            } else {
-                self.notice = Some(("remote session is no longer listed".into(), now));
-            }
-        } else if self.remote_selected.is_some() {
+            ..
+        } = selection
+        else {
             self.remote_close_confirmation = None;
             self.notice = Some(("select a remote session to close".into(), now));
-        } else if !self.local_node_selected {
-            if let Some(session) = self.sessions.get(self.selected) {
-                if session.alive {
-                    if let Some(refusal) = self.catalog_action_refusal(None) {
-                        self.notice = Some((format!("close not requested: {refusal}"), now));
-                        return;
-                    }
-                    if let Some(instance_id) = session.instance_id.clone() {
-                        self.active = self.selected;
-                        self.remote_close_confirmation = None;
-                        self.confirmation.begin(session.name.clone(), instance_id);
-                    } else {
-                        self.notice =
-                            Some(("cannot close: session identity is missing".into(), now));
-                    }
-                } else {
-                    self.notice = Some((format!("{} has already ended.", session.name), now));
-                }
-            }
+            return;
+        };
+        let Some((snapshot, session)) = self.remote_session(selection) else {
+            self.notice = Some(("remote session is no longer listed".into(), now));
+            return;
+        };
+        if !session.alive {
+            self.notice = Some((format!("{}/{} has already ended", snapshot.name, name), now));
+            return;
         }
+        if let Some(refusal) = self.stale_action_refusal(node) {
+            self.notice = Some((format!("close not requested: {refusal}"), now));
+            return;
+        }
+        let label = &snapshot.name;
+        let fingerprint = node.strip_prefix("SHA256:").unwrap_or(node);
+        let short_fingerprint = fingerprint.chars().take(6).collect::<String>();
+        let prompt = format!("{label}({short_fingerprint})/{name}");
+        self.remote_close_confirmation = Some(RemoteCloseTarget {
+            registry_key: node.clone(),
+            label: label.clone(),
+            wire_name: session.wire_name.clone(),
+        });
+        self.confirmation.begin(prompt, instance_id.clone());
+    }
+
+    fn prepare_local_close(&mut self, now: Duration) {
+        let Some(session) = self.sessions.get(self.selected) else {
+            return;
+        };
+        if !session.alive {
+            self.notice = Some((format!("{} has already ended.", session.name), now));
+            return;
+        }
+        if let Some(refusal) = self.catalog_action_refusal(None) {
+            self.notice = Some((format!("close not requested: {refusal}"), now));
+            return;
+        }
+        let Some(instance_id) = session.instance_id.clone() else {
+            self.notice = Some(("cannot close: session identity is missing".into(), now));
+            return;
+        };
+        self.active = self.selected;
+        self.remote_close_confirmation = None;
+        self.confirmation.begin(session.name.clone(), instance_id);
     }
 
     fn enter_selected(&mut self, now: Duration) {
