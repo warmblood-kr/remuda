@@ -20,7 +20,11 @@ impl Default for DocumentSplit {
 impl DocumentSplit {
     pub(crate) fn new(touch: bool) -> Self {
         Self {
-            terminal_fraction: 0.5,
+            terminal_fraction: f32::from(
+                remuda::workspace::presentation_policy::Policy::layout()
+                    .terminal_percent(touch)
+                    .unwrap_or(50),
+            ) / 100.,
             user_sized: false,
             drag: None,
             touch,

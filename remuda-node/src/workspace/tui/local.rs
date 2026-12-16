@@ -3979,7 +3979,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
         let line_outcome = ui.composer.apply_receipts(&mut line_queue);
         if let Some(event) = due {
             ui.notice = line_outcome
-                .and_then(|outcome| outcome.failure_notice())
+                .and_then(|outcome| {
+                    crate::workspace::presentation_policy::Policy::recovery().line_notice(outcome)
+                })
                 .map(str::to_owned)
                 .or_else(|| line_notice(event))
                 .or(ui.notice.take());

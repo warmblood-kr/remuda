@@ -1102,7 +1102,9 @@ impl LocalGui {
             }
         };
         let acknowledged = self.line_submission.settle(outcome);
-        if let Some(notice) = outcome.failure_notice() {
+        if let Some(notice) =
+            remuda::workspace::presentation_policy::Policy::recovery().line_notice(outcome)
+        {
             self.suspend_input();
             self.live_notice = Some(notice);
         } else {
