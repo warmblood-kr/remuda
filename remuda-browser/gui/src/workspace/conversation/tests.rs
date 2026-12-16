@@ -1,7 +1,7 @@
 use super::*;
 use crate::terminal::line_input::LineInput;
 use crate::workspace::Session;
-use gpui::{px, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{px, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use remuda_core::{
     protocol::{Request as DaemonRequest, Response},
     workspace::inbox::InboxOp,
@@ -792,6 +792,38 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
         1
     );
     set_draft(&view, cx, "unfinished");
+    let script = include_str!("../../../resume-reply.lua");
+    for resume in [false, true] {
+        std::fs::write(
+            &file,
+            if resume {
+                script.to_owned()
+            } else {
+                script.replace("return reply()", "return move('reading','wait')")
+            },
+        )
+        .unwrap();
+        view.update_in(cx, |gui, window, cx| {
+            let policy = &gui.conversation.reply_policy;
+            let route = policy.notification(false, policy);
+            assert!(route.thread_ready());
+            let state = state(gui);
+            let parent = &state.reply_to.as_ref().unwrap().parent;
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            state.resume_with(route.draft_controller().unwrap(), parent, true, window, cx);
+            assert_eq!(
+                state.editor.read(cx).focus_handle(cx).is_focused(window),
+                resume
+            );
+            assert_eq!(state.editor.read(cx).value().as_ref(), "unfinished");
+        });
+    }
+    std::fs::write(
+        &file,
+        include_str!("../../../../../remuda-node/tests/fixtures/deferred.lua"),
+    )
+    .unwrap();
     view.update_in(cx, |gui, window, cx| {
         gui.open_notified_reply("inquiry".into(), "inquiry".into(), source, window, cx);
     });

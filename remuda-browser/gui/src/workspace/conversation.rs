@@ -32,7 +32,8 @@ use gpui_kit::{
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
 use remuda::workspace::presentation_policy::{
-    DraftFacts, DraftTarget, ReviewExit, ReviewPresentation, ReviewStart,
+    DraftController, DraftFacts, DraftSnapshot, DraftTarget, ReviewExit, ReviewPresentation,
+    ReviewStart,
 };
 use remuda_core::workspace::inbox::InboxOp;
 use std::{
@@ -244,6 +245,34 @@ struct Conversation {
 }
 
 impl Conversation {
+    fn resume_with(
+        &self,
+        controller: DraftController,
+        message: &Message,
+        selected: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text = self.editor.read(cx).value();
+        let snapshot = DraftSnapshot {
+            target: DraftTarget::new(message),
+            facts: self.draft_facts(message, cx),
+            text: text.as_ref(),
+        };
+        if let Some(resume) = controller.loaded(snapshot) {
+            let value = self.editor.read(cx).value();
+            let current = selected.then(|| DraftSnapshot {
+                target: DraftTarget::new(message),
+                facts: self.draft_facts(message, cx),
+                text: value.as_ref(),
+            });
+            resume.apply(current, || {
+                self.editor
+                    .update(cx, |editor, cx| editor.focus(window, cx))
+            });
+        }
+    }
+
     fn draft_facts(&self, m: &Message, cx: &App) -> DraftFacts {
         DraftFacts {
             binding: DraftTarget::new(m).binding(
@@ -822,31 +851,40 @@ impl WorkspaceConversation {
                             .is_some_and(|at| at <= response.started_at)
                     {
                         timeline.activated_at = None;
-                        let safe = selected
-                            && message.can_reply()
-                            && !conversation.unconfirmed
-                            && conversation.pending_write.is_none()
-                            && conversation.preparing_send.is_none()
-                            && conversation.group.is_none()
-                            && conversation.attachments.is_empty()
-                            && !conversation.attachment_pending
-                            && conversation.reply_to.is_none()
-                            && conversation.editor.read(cx).value().is_empty();
-                        if conversation
+                        if let Some(controller) = conversation
                             .timeline
                             .notification_route
                             .as_ref()
-                            .is_some_and(|route| {
-                                route.loaded(safe, Some(conversation.draft_facts(message, cx)))
-                            })
+                            .and_then(|r| r.draft_controller())
                         {
-                            conversation.reply_to = Some(ReplyTo {
-                                parent: *message.clone(),
-                                selected_recipient: None,
-                            });
-                            conversation
-                                .editor
-                                .update(cx, |editor, cx| editor.focus(window, cx));
+                            conversation.resume_with(controller, message, selected, window, cx);
+                        } else {
+                            let safe = selected
+                                && message.can_reply()
+                                && !conversation.unconfirmed
+                                && conversation.pending_write.is_none()
+                                && conversation.preparing_send.is_none()
+                                && conversation.group.is_none()
+                                && conversation.attachments.is_empty()
+                                && !conversation.attachment_pending
+                                && conversation.reply_to.is_none()
+                                && conversation.editor.read(cx).value().is_empty();
+                            if conversation
+                                .timeline
+                                .notification_route
+                                .as_ref()
+                                .is_some_and(|route| {
+                                    route.loaded(safe, Some(conversation.draft_facts(message, cx)))
+                                })
+                            {
+                                conversation.reply_to = Some(ReplyTo {
+                                    parent: *message.clone(),
+                                    selected_recipient: None,
+                                });
+                                conversation
+                                    .editor
+                                    .update(cx, |editor, cx| editor.focus(window, cx));
+                            }
                         }
                     }
                 }

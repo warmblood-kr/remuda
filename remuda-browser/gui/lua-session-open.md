@@ -228,3 +228,21 @@ wide terminals as well.
 
 The TUI uses the bounded UTF-8 Drive reader. Formats that need graphical
 rendering are available through the Browser document viewer.
+
+### Resume an existing reply (opt-in)
+
+Set `REMUDA_BROWSER_REPLY_OPEN_LUA` to the absolute local path of
+[resume-reply.lua](resume-reply.lua) before starting either client. The bundled
+controller still opens messages for reading. For a comparison, change the
+sample's `return reply()` to `return move("reading", "wait")` and open the
+message again. A running interaction keeps its original script.
+
+The second line `-- controller:2` opts into a scoped reply operation.
+On `message.loaded`, Lua receives `event.binding` (none, same, other, unknown),
+`delivery` (settled, pending, uncertain), `has_text`, `reply_capable`, `group`,
+`attachments` and `attachment_pending`. The controller may wait or request
+`resume_draft`. It cannot create a new draft, choose a recipient or send.
+The editor checks the current target, text, binding and write state. Lua gets
+one of `draft.applied`, `draft.stale` or `draft.denied` and can update its state
+with `wait`. No automatic retries. A v1 controller retains its original
+`focus_draft` behavior.
