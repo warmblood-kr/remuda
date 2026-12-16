@@ -5654,6 +5654,14 @@ fn run_loop(
                 }
             }
             if showing_chat
+                && ui
+                    .drive
+                    .as_mut()
+                    .is_some_and(|drive| drive.upload_event(&event, &ui.keymap))
+            {
+                continue;
+            }
+            if showing_chat
                 && matches!(&event, Event::Key(key)
                 if key.kind == KeyEventKind::Press && key.code == KeyCode::F(6) && key.modifiers.is_empty())
             {
@@ -5813,6 +5821,11 @@ fn run_loop(
             }
             if ui.handle_event(event, clock.now()) {
                 return Ok(());
+            }
+            // A tree action can open a native modal or transfer input to the PTY.
+            if showing_chat && !DocumentPreview::terminal_navigation(&ui) {
+                conversations.deactivate();
+                previous = None;
             }
             ui.send_close_pending_via(endpoint, port(&mut remote_calls), clock.now());
         }
