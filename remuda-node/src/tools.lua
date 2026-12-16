@@ -17,11 +17,6 @@
 local bundle = ...
 remuda.tools = {}
 
--- Installed mods may claim a manifest-declared shell command. The core
--- forwards its remaining words here after the mod has been explicitly
--- loaded; it never imports an extension's command parser.
-remuda._extension_commands = {}
-
 local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
@@ -85,14 +80,6 @@ if remuda._keymap_factory then
 end
 local module_tool_owners = {}
 
-local extension_command_owners = {}
-
-function remuda.extension_command(name, handler)
-  if not nonempty(name) then error("a mod command needs a name", 2) end
-  if type(handler) ~= "function" then error("a mod command needs a handler", 2) end
-  remuda._extension_commands[name] = handler
-  extension_command_owners[name] = scope.current()
-end
 -- The handler's `caller.env` holds forwarded CLI environment values and must
 -- not be used for authorization. Capture the native word before user Lua can
 -- replace remuda.caller; its result is merged into the handler's caller data.
@@ -106,145 +93,11 @@ local function caller_context()
   return context
 end
 
-function remuda._dispatch_extension_command(name, args, caller)
-  local handler = remuda._extension_commands[name]
-  if not handler then
-    error("mod command " .. tostring(name) .. " is not loaded; run `remuda " .. tostring(name) .. "` first", 2)
-  end
-  local context = caller_context()
-  local caller_data = caller
-  if type(caller_data) ~= "table" then caller_data = {} end
-  caller_data.kind = context.kind
-  caller_data.session = context.session
-  caller_data.instance_id = context.instance_id
-  return handler(args or {}, caller_data)
-end
-
-register("tools", "The `remuda.tool` registry table, keyed by tool name.", "table")
-register("_extension_commands", "Handlers registered for installed mod commands.", "table")
-register("extension_command", "Register a handler for an installed mod command. Its caller table includes advisory daemon-derived kind, session and instance_id fields, plus forwarded env/stdin values; kind outside does not establish operator identity.", "extension_command(name, handler(args, caller)) -> nil")
-register("_dispatch_extension_command", "Dispatch arguments and caller context to a loaded mod command handler.", "_dispatch_extension_command(name, args, caller) -> value")
-register("_exec_commands", "Load a mod and run its optional commands hook without starting it; legacy mods keep their existing start behavior.", "_exec_commands(name) -> nil")
-
--- #394: a mod subcommand loads its mod on first use, so the first command
--- after an install works. OWNER names an installed mod (`exec` resolves
--- nothing else, never a path). A failed load leaves no handler behind.
--- ponytail: no wait for a declared `ready` callback; if a handler ever needs
--- readiness, load from the CLI instead (probe, `remuda exec`, dispatch).
-function remuda._load_extension_command(name, owner, refresh)
-  local registered = remuda._extension_commands[name] ~= nil
-  if registered and not refresh then return false end
-  local loaded, err = pcall(remuda._exec_commands, owner, refresh)
-  if loaded and remuda._extension_commands[name] then return not registered end
-  if not registered then
-    remuda._extension_commands[name], extension_command_owners[name] = nil, nil
-  end
-  local reason
-  if loaded then
-    reason = "it did not register the command " .. tostring(name)
-  else
-    reason = tostring(err):match("^[^\n]*")
-  end
-  remuda.fail("remuda: mod " .. tostring(owner) .. " could not be loaded: " .. reason
-    .. "\nNext: remuda mod info " .. tostring(owner))
-end
-register("_load_extension_command", "Load the installed mod that owns a mod command unless its handler is already registered. Fails with one line and a Next: line when the mod cannot be loaded.", "_load_extension_command(name, owner) -> boolean")
-register("pending", "Return a bounded handle for an extension command's deferred result, including secret and visible line prompts.", "pending({timeout?, on_cancel?}) -> handle")
-register("_pending_create", "Create a private pending reply handle.", "_pending_create(timeout?) -> id, handle")
-register("_pending_events", "Drain pending completion and cancellation notifications.", "_pending_events() -> {{id, reason?}...}")
-
-local pending_cancel_handlers = {}
-local pending_secret_handlers = {}
-local pending_line_handlers = {}
-local function new_pending_handle(timeout, on_cancel)
-  local id, native_handle = remuda._pending_create(timeout)
-  if on_cancel then pending_cancel_handlers[id] = on_cancel end
-  local handle = {}
-  handle.__remuda_pending_handle = native_handle
-  function handle:resolve(...) return native_handle:resolve(...) end
-  function handle:reject(...) return native_handle:reject(...) end
-  local function check_prompt(prompt, method)
-    if type(prompt) ~= "table" or type(prompt.label) ~= "string" or type(prompt.callback) ~= "function" then
-      error(method .. " needs a label and callback", 3)
-    end
-  end
-  local function remember(handlers, prompt_id, callback)
-    handlers[id] = handlers[id] or {}
-    handlers[id][prompt_id] = callback
-    return prompt_id
-  end
-  function handle:prompt_secret(prompt)
-    check_prompt(prompt, "prompt_secret")
-    local prompt_id = native_handle:prompt_secret(prompt.label)
-    return remember(pending_secret_handlers, prompt_id, prompt.callback)
-  end
-  function handle:prompt_line(prompt)
-    check_prompt(prompt, "prompt_line")
-    for _, key in ipairs({"default", "preface"}) do
-      if not optional_type(prompt[key], "string") then
-        error("prompt_line " .. key .. " must be a string", 2)
-      end
-    end
-    local prompt_id = native_handle:prompt_line(prompt.label, prompt.default, prompt.preface)
-    return remember(pending_line_handlers, prompt_id, prompt.callback)
-  end
-  return handle
-end
-function remuda.pending(options)
-  if type(options) ~= "table" then
-    error("pending needs an options table", 2)
-  end
-  local timeout = options.timeout
-  if timeout ~= nil and (type(timeout) ~= "number" or timeout <= 0 or timeout > 300) then
-    error("pending timeout must be a positive number no greater than 300 seconds", 2)
-  end
-  local on_cancel = options.on_cancel
-  if not optional_type(on_cancel, "function") then
-    error("pending on_cancel must be a function", 2)
-  end
-  return new_pending_handle(timeout, on_cancel)
-end
-
--- Remove the callback before running user code, which can open a new prompt.
-local function take_prompt(handlers, event)
-  local callbacks = handlers[event.id]
-  if not callbacks then return end
-  local callback = callbacks[event.prompt_id]
-  callbacks[event.prompt_id] = nil
-  if next(callbacks) == nil then handlers[event.id] = nil end
-  return callback
-end
-
-local function deliver_prompts(handlers, events, field)
-  for _, event in ipairs(events) do
-    local callback = take_prompt(handlers, event)
-    if callback then
-      local ok = pcall(callback, event[field], event.error)
-      if not ok then
-        io.stderr:write("remuda.pending prompt callback failed\n")
-      end
-    end
-  end
-end
-
-local function deliver_pending_events()
-  for _, event in ipairs(remuda._pending_events()) do
-    local callback = pending_cancel_handlers[event.id]
-    pending_cancel_handlers[event.id] = nil
-    pending_secret_handlers[event.id] = nil
-    pending_line_handlers[event.id] = nil
-    if event.reason and callback then
-      local ok, err = pcall(callback, event.reason)
-      if not ok then
-        io.stderr:write("remuda.pending on_cancel failed: " .. tostring(err) .. "\n")
-      end
-    end
-  end
-  deliver_prompts(pending_secret_handlers, remuda._pending_secret_events(), "secret")
-  deliver_prompts(pending_line_handlers, remuda._pending_line_events(), "line")
-end
+local extensions = bundle.extension_commands(remuda, register, scope.current, nonempty, caller_context, owned_values)
+local new_pending_handle, deliver_pending_events = bundle.pending(remuda, register, optional_type)
 _G.__remuda_pending_tick = deliver_pending_events
 
+register("tools", "The `remuda.tool` registry table, keyed by tool name.", "table")
 -- Every word answers a call, so a tool defined today is a primitive tomorrow.
 local speech = {
   __call = function(word, arguments, caller) return word.run(arguments or {}, caller) end,
@@ -894,12 +747,6 @@ local function registration_set(items)
   return set
 end
 
-local function remove_commands(name)
-  for command, owner in pairs(extension_command_owners) do
-    if owner == name then remuda._extension_commands[command], extension_command_owners[command] = nil, nil end
-  end
-end
-
 local function remove_contributions(name, keep)
   for _, items in pairs(contributions) do
     for id, item in pairs(items) do
@@ -944,7 +791,7 @@ local function clear_imperative_module_registrations(name, activation)
   remove_tools(name, registration_set(activation.tools))
   remove_advice(name, registration_set(activation.advice))
   remove_contributions(name, registration_set(activation.contributions))
-  remove_commands(name)
+  extensions.remove(name)
   scope.remove(name)
 end
 
@@ -1227,7 +1074,7 @@ local function snapshot_registrations(name, tool_names, previous)
   local saved_tools = snapshot_tools(name, tool_names, previous)
   local schedules, owned_schedules = snapshot_schedules(name, previous)
   local saved_contributions = snapshot_contributions()
-  local saved_commands = owned_values(name, extension_command_owners, remuda._extension_commands)
+  local saved_commands = extensions.save(name)
   return {
     hooks = saved_hooks, commands = saved_commands, fields = saved_fields,
     keys = saved_keys, advice = saved_advice, tools = saved_tools,
@@ -1235,10 +1082,8 @@ local function snapshot_registrations(name, tool_names, previous)
   }
 end
 
-local function replace_advice(name, saved, declared_advice, advice_count, state)
-  for command in pairs(saved.commands) do
-    remuda._extension_commands[command], extension_command_owners[command] = nil, nil
-  end
+local function replace_advice(name, declared_advice, advice_count, state)
+  extensions.remove(name)
   drop_owned_advice(name)
   if keymaps then keymaps.drop(name) end
   -- The mod's fields go too; `start` recreates the ones it still defines,
@@ -1408,10 +1253,7 @@ local function restore_schedules(name, schedule_handles, saved)
 end
 
 local function restore_bindings(name, saved)
-  remove_commands(name)
-  for command, handler in pairs(saved.commands) do
-    remuda._extension_commands[command], extension_command_owners[command] = handler, name
-  end
+  extensions.restore(name, saved.commands)
   scope.restore(name, saved.fields)
   if keymaps then keymaps.restore(name, saved.keys) end
   restore_advice(saved.advice)
@@ -1431,7 +1273,7 @@ local function discard_failed_restart(name, previous, owned)
   remove_hooks(owned)
   unregister_tools(name, previous)
   for _, handle in ipairs(previous.schedules) do remuda.cancel(handle) end
-  remove_commands(name)
+  extensions.remove(name)
   scope.remove(name)
   if keymaps then keymaps.drop(name) end
   drop_owned_advice(name)
@@ -1511,7 +1353,7 @@ local function activate_candidate(name, candidate, commands_only)
   -- whatever it registered imperatively in its own extent.
   local group = "remuda-module:" .. name
   local function owned(hook) return hook.group == group or hook.owner == name end
-  replace_advice(name, saved, declared_advice, advice_count, state)
+  replace_advice(name, declared_advice, advice_count, state)
   remove_hooks(owned)
   unregister_tools(name, previous)
   install_hooks(name, group, hooks, hook_count, state)
