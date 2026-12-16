@@ -5974,7 +5974,7 @@ fn schedule_fires_reads_zero_before_any_run_and_n_after_real_ticks() {
 fn mutating_the_returned_event_counts_table_does_not_change_internal_state() {
     // Both accessors must hand back a snapshot, the same guarantee
     // `remuda.emit`'s own hook snapshot already keeps for `remuda.hooks`
-    // (see tools.lua) — a caller mutating what it was handed must never
+    // (see script/events/hooks.lua) — a caller mutating what it was handed must never
     // reach back into the daemon's own counters.
     let path = scratch("counters-are-copies");
     let _daemon = daemon_at(&path);

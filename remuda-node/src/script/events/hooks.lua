@@ -1,4 +1,6 @@
-local remuda, register, scope, nonempty, optional_type, sorted_keys, insert_by_depth, registration_set = ...
+local remuda, register, deps, registration_set = ...
+local scope, nonempty, optional_type = deps.scope, deps.nonempty, deps.optional_type
+local sorted_keys, insert_by_depth = deps.sorted_keys, deps.insert_by_depth
 local with_owner = scope.call
 
 -- hooks: Emacs's augroup model. `on` files a callback under an event name;

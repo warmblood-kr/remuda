@@ -2,7 +2,7 @@
 //!
 //! **A frame, not a fixed set.** 정수님, 2026-09-10: *"MCP server는 제공을 하고,
 //! 필요에 따라서 tool을 추가해나갈 수 있도록."* `TOOLS` is what the frame ships;
-//! `tools/list` is that plus whatever `src/tools.lua` has marked exported, and
+//! `tools/list` is that plus whatever `tools/registry.lua` has marked exported, and
 //! `tools/call` dispatches into the image for anything `TOOLS` does not name. A
 //! new tool is a Lua function, not a rebuild. `docs/steps/013` records the ruling.
 //!
