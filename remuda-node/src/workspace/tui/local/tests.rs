@@ -2123,6 +2123,13 @@ fn typed_session_decorator_is_bounded_and_layout_override_is_whitelisted() {
         !lines[1].contains("execute"),
         "activity accepts only the documented enum"
     );
+
+    eval(
+        &path,
+        r#"remuda.session_list_decorate = function() return { description = string.rep("한", 54) } end"#,
+    );
+    let (_, lines, _) = sessions_buffer_lines(&path, 400, 0, None).expect("UTF-8 description");
+    assert_eq!(lines[1], format!("\x1b[2m{}\x1b[0m", "한".repeat(53)));
 }
 
 #[test]

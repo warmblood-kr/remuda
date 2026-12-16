@@ -4,19 +4,24 @@ local function move(next_state, command)
     return function() return {state = next_state, command = command} end
 end
 
+local function choose(condition, yes, no)
+    if condition then return yes end
+    return no
+end
+
 local e = event.kind
 local function transition()
     local restore = move("done", "review.restore_origin")
     local transitions = {
         idle = {
             ["notification.open"] = move("opening", "open_thread"),
-            ["review.begin"] = wide and move("fetching", "review.read") or move("done", "native"),
+            ["review.begin"] = choose(wide, move("fetching", "review.read"), move("done", "native")),
         },
         pending = {["notification.confirmed"] = move("opening", "open_thread")},
         opening = {["thread.ready"] = move("loading", "load_message")},
         loading = {["message.loaded"] = move("reading", "wait")},
         reading = {
-            ["review.returned"] = move("reading", resume and "focus_draft" or "wait"),
+            ["review.returned"] = move("reading", choose(resume, "focus_draft", "wait")),
             ["message.back"] = move("done", "restore_origin"),
         },
         confirming = {
@@ -42,9 +47,9 @@ if state then return transition() end
 local actions = {
     ["workspace.open"] = {available_first=false, unread_first=false,
         participants_only=false, compact_sidebar=false, confirm_web=false},
-    ["threads.open"] = event.unread_only and "threads.unread" or "threads.all",
-    ["schedule.saved"] = event.all and "schedule.all" or "schedule.session",
-    ["document.closed"] = event.has_next and "document.next" or "document.previous",
+    ["threads.open"] = choose(event.unread_only, "threads.unread", "threads.all"),
+    ["schedule.saved"] = choose(event.all, "schedule.all", "schedule.session"),
+    ["document.closed"] = choose(event.has_next, "document.next", "document.previous"),
     ["drive.uploaded"] = "drive.expand",
     ["cluster.failed"] = "cluster.list",
     ["attachment.failed"] = "attachment.error",
