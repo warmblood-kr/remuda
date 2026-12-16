@@ -265,10 +265,10 @@ impl Conversation {
                 let policy = Policy::from_variable("REMUDA_BROWSER_REPLY_OPEN_LUA");
                 #[cfg(test)]
                 let policy = self.test_policy.as_ref().unwrap_or(&policy);
-                let review = Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA");
+                let review = &Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA");
                 #[cfg(test)]
-                let review = self.test_policy.as_ref().unwrap_or(&review);
-                let route = policy.notification(false, &review);
+                let review = self.test_policy.as_ref().unwrap_or(review);
+                let route = policy.notification(false, review);
                 if route.needs_confirmation() {
                     self.confirming = Some((message, route));
                     self.notice = "Open this message? Enter confirms · Esc cancels".into();
