@@ -390,27 +390,9 @@ fn local_tree_lists_and_captures_a_session_from_a_private_daemon() {
 
 #[test]
 fn local_tree_frame_uses_daemon_registered_decorations_and_depth() {
-    let mut daemon = PrivateDaemon::start_with_init(Some(
-        r#"
-        remuda.session_order = function(rows)
-            local order = {}
-            for _, row in ipairs(rows) do
-                if row.name == "tree-parent" then
-                    order[#order + 1] = { name = row.name, depth = 0 }
-                end
-            end
-            for _, row in ipairs(rows) do
-                if row.name ~= "tree-parent" then
-                    order[#order + 1] = { name = row.name, depth = 1 }
-                end
-            end
-            return order
-        end
-        remuda.session_list_decorate = function()
-            return { agent_kind = "codex", description = "gpt-6.1-terra", layout = "compact" }
-        end
-        "#,
-    ));
+    let mut daemon = PrivateDaemon::start_with_init(Some(include_str!(
+        "fixtures/cluster_tui/local_tree_frame_uses_daemon_registered_decorations_and_depth.lua"
+    )));
     daemon.wait_ready();
     for name in ["tree-parent", "tree-child"] {
         let response = remuda::connection::local::request(

@@ -1,0 +1,11 @@
+local storage = remuda.storage
+local secret = storage.get("d3-secrets"):secret()
+assert(storage.path("secret", "token") == nil)
+assert(secret:exists("token") == false)
+assert(secret:put("token", "secret-bytes") == true)
+assert(secret:exists("token") == true)
+local value, reason = secret:get("token")
+assert(value == "secret-bytes" and reason == nil)
+assert(secret:delete("token") == true)
+assert(secret:exists("token") == false)
+assert(not pcall(function() secret:list() end))

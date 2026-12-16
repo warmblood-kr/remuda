@@ -992,9 +992,13 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     let script = if case == ReviewCase::Resume {
         include_str!("../../../resume-reply.lua")
     } else if case == ReviewCase::Confirm {
-        "if event.kind=='review.begin' then return 'review.confirm' elseif confirmed then return 'review.read' elseif ready then return 'review.focus_document' else return 'review.resume_draft' end"
+        include_str!(
+            "../../../../../remuda-node/tests/fixtures/presentation_policy/review_confirm.lua"
+        )
     } else if case == ReviewCase::Stacked {
-        "if event.kind=='notification.open' then return 'notification.review' end if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
+        include_str!(
+            "../../../../../remuda-node/tests/fixtures/presentation_policy/review_stacked.lua"
+        )
     } else if case == ReviewCase::FocusDocument {
         include_str!("../../../../../remuda-node/src/workspace/workspace-v1.lua")
     } else if case == ReviewCase::DocumentOnly {

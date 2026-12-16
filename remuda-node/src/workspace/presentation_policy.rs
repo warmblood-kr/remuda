@@ -1324,13 +1324,7 @@ mod tests {
     #[test]
     fn shared_controller_dispatches_only_the_current_event_and_respects_overrides() {
         let file = TestPolicyFile::new("shared");
-        std::fs::write(&file.0, r#"
-            if event.kind == "session.open" and not event.compact then return "session.open_chat" end
-            if event.kind == "drive.open" then return "document.focus" end
-            if event.kind == "notification.open" then return "notification.session_chat" end
-            if event.kind == "review.begin" then return "review.compose" end
-            if event.kind == "review.ready" then return "review.document_only" end
-        "#).unwrap();
+        std::fs::write(&file.0, include_str!("../../tests/fixtures/presentation_policy/shared_controller_dispatches_only_the_current_event_and_respects_overrides.lua")).unwrap();
         let policy = Policy::resolve(None, || Some(file.0.clone()));
         assert_eq!(
             policy.session_open(SessionOpen { compact: false }),
@@ -1425,7 +1419,11 @@ mod tests {
     fn notification_review_keeps_one_script_until_the_next_activation() {
         let file = TestPolicyFile::new("notification-review");
         let policy = Policy::new(Some(file.0.clone()));
-        std::fs::write(&file.0, "if event.kind=='notification.open' then return 'notification.review' end if ready then return 'review.document_only' end return 'review.compose'").unwrap();
+        std::fs::write(
+            &file.0,
+            include_str!("../../tests/fixtures/presentation_policy/review_document_only.lua"),
+        )
+        .unwrap();
         let route = policy.notification(false, &policy);
         std::fs::write(&file.0, "return 'default'").unwrap();
         assert_eq!(
@@ -1514,7 +1512,11 @@ mod tests {
 fn review_sequence_is_pinned_and_rejects_invalid_continuations() {
     let file = TestPolicyFile::new("flow");
     let policy = Policy::new(Some(file.0.clone()));
-    std::fs::write(&file.0, "if event.kind=='review.begin' then return 'review.confirm' elseif confirmed then return 'review.read' elseif event.kind=='review.failed' then return 'review.resume_draft' end").unwrap();
+    std::fs::write(
+        &file.0,
+        include_str!("../../tests/fixtures/presentation_policy/review_failed.lua"),
+    )
+    .unwrap();
     let ReviewStart::Confirm(wait) = policy.start_review(None, false) else {
         panic!()
     };
@@ -1608,13 +1610,7 @@ fn replay_workspace_without_effects() {
 #[test]
 fn controller_shares_review_state_with_back_and_never_replays_a_read() {
     let script = with_rules(
-        r#"
-        transitions.idle["review.begin"] = move("confirming", "review.confirm")
-        local resume = move("done", "review.resume_draft")
-        transitions.confirming["review.cancelled"] = resume
-        transitions.fetching["review.failed"] = resume
-        transitions.viewing["review.closed"] = resume
-    "#,
+        include_str!("../../tests/fixtures/presentation_policy/controller_shares_review_state_with_back_and_never_replays_a_read.lua"),
     );
     let start = || ReviewScript::new(script.as_bytes().to_vec()).start(true);
     let ReviewStart::Confirm(wait) = start() else {
@@ -1712,13 +1708,7 @@ fn resume_is_bound_to_the_editor_and_reports_exactly_one_result() {
         ("uncertain", "denied"),
     ] {
         let flow = Flow::new(
-            br#"if event.kind=="message.loaded" then
-          return {state="requested",command="resume_draft"}
-        elseif state=="requested" then
-          if event.kind=="draft.applied" then return {state="applied",command="wait"} end
-          if event.kind=="draft.denied" then return {state="denied",command="wait"} end
-          if event.kind=="draft.stale" then return {state="stale",command="wait"} end
-        end"#
+            include_bytes!("../../tests/fixtures/presentation_policy/resume_is_bound_to_the_editor_and_reports_exactly_one_result.lua")
                 .to_vec(),
         );
         let snapshot = || DraftSnapshot {

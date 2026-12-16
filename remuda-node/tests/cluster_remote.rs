@@ -3501,25 +3501,7 @@ fn real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault() 
         .command()
         .args([
             "-e",
-            r#"
-            remuda.session_order = function(rows)
-                local out = {}
-                for _, row in ipairs(rows) do
-                    if row.name == "tree-parent" then
-                        out[#out + 1] = { name = row.name, depth = 0 }
-                    end
-                end
-                for _, row in ipairs(rows) do
-                    if row.name ~= "tree-parent" then
-                        out[#out + 1] = { name = row.name, depth = 1 }
-                    end
-                end
-                return out
-            end
-            remuda.session_list_decorate = function()
-                return { layout = "compact", agent_kind = "codex", description = "R1DETAIL" }
-            end
-            "#,
+            include_str!("fixtures/cluster_remote/real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault.lua"),
         ])
         .output()
         .unwrap();
@@ -4770,17 +4752,7 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
         .command()
         .args([
             "-e",
-            r#"
-        remuda._butler_paired_inbox = function(request, mailbox_id)
-            assert(remuda.caller().kind == "paired_inbox")
-            assert(request.kind == "list" and request.session == "butler")
-            assert(request.instance_id == "exact-instance")
-            assert(mailbox_id == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-            if request.after_seq == 8 then return { body = string.rep("x", 70 * 1024) } end
-            assert(request.after_seq == 7)
-            return { thread_id = "authorized-home-only" }
-        end
-    "#,
+            include_str!("fixtures/cluster_remote/paired_inbox_list_keeps_the_authorized_home_after_gateway_loss.lua"),
         ])
         .output()
         .unwrap();
@@ -5056,21 +5028,7 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
     ));
     eval_node(
         &home,
-        r#"
-        local hook = remuda._butler_paired_inbox
-        local notify = remuda._butler_notify
-        remuda._test_paired_send_ids = {}
-        remuda._test_paired_notice_ids = {}
-        remuda._butler_paired_inbox = function(request, mailbox)
-            local result = hook(request, mailbox)
-            if request.kind == 'send' then table.insert(remuda._test_paired_send_ids, result.message_id) end
-            return result
-        end
-        remuda._butler_notify = function(alias, text, id, ...)
-            table.insert(remuda._test_paired_notice_ids, id)
-            return notify(alias, text, id, ...)
-        end
-    "#,
+        include_str!("fixtures/cluster_remote/paired_inbox_write_replays_the_committed_message_after_a_lost_response.lua"),
     );
     let fixture = PairedInboxFixture::start(home);
     fixture.allow_routes();
@@ -5653,33 +5611,9 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
     // Keep routing and SQLite real. Only the native conversation input is simulated.
     eval_node(
         receiver,
-        r#"
-        local config = assert(remuda._butler_inline_mail_config)
-        local agent = assert(config.bus.agents.butler)
-        local presentations, notices = {}, {}
-        config.receiver = {
-          offer = function(alias, target, id, render, reserve)
-            if alias ~= agent.alias or target ~= agent then return 'definitely_not_written' end
-            local text, mode = render(2048)
-            assert(reserve(text, mode), 'inline presentation requires a durable reservation')
-            local row = assert(config.mail.operator_message(agent.id,id))
-            local history = presentations[id] or remuda.json.array({})
-            history[#history+1] = {text=text, unread=row.is_read==0, instance=agent.instance_id}
-            presentations[id] = history
-            return 'presented', mode
-          end,
-        }
-        local notify = remuda._butler_notify
-        remuda._butler_notify = function(alias, text, id, ...)
-          if alias == agent.alias and id then notices[id] = (notices[id] or 0) + 1 end
-          return notify(alias, text, id, ...)
-        end
-        remuda._test_inline_snapshot = function(id)
-          local row = config.mail.operator_message(agent.id,id)
-          return remuda.json.encode({shown=presentations[id], notices=notices[id] or 0,
-            read=row and row.is_read==1 or false})
-        end
-        "#,
+        include_str!(
+            "fixtures/cluster_remote/paired_inbox_presents_remote_send_reply_and_forward.lua"
+        ),
     );
     let receiver_socket = remuda::daemon::socket_path_in(&receiver.runtime, &receiver.name);
     let instance = local_rows(&receiver_socket)

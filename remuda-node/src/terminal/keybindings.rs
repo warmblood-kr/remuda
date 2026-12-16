@@ -509,70 +509,19 @@ mod tests {
 
     #[test]
     fn keybindings_help_controls_are_rejected_before_committing() {
-        lua().load(r#"
-            remuda.unbind('session.list.browse', 'l')
-            remuda.unbind('session.list.browse', 'm')
-            remuda.unbind('session.list.browse', 'a')
-            local before = remuda.keymap_snapshot().generation
-            for _, help in ipairs({'bad\0help', 'bad\27help', 'bad\194\128help', 'bad\194\159help'}) do
-                local ok = pcall(remuda.define_key, {context='session.list.browse', key='z', action='session.toggle_list', help=help})
-                assert(not ok, 'control character help must be refused')
-                assert(remuda.keymap_snapshot().generation == before, 'failed declaration must not commit')
-                assert(#remuda.keymap_snapshot().rows == 0)
-            end
-            remuda.define_key{context='session.list.browse', key='z', action='session.toggle_list', help='목록 …'}
-            assert(remuda.keymap_snapshot().rows[1].help == '목록 …')
-        "#).exec().unwrap();
+        lua().load(include_str!("../../tests/fixtures/keybindings/keybindings_help_controls_are_rejected_before_committing.lua")).exec().unwrap();
     }
 
     #[test]
     fn keybindings_lifecycle_reload_and_failed_start_restore_owned_bindings() {
-        lua().load(r#"
-            local function declaration(key, fail)
-                return {api='remuda-module-v1', state_version=1,
-                    initialize=function() return {} end,
-                    start=function()
-                        remuda.rebind('session.list.browse', 'session.toggle_list', key)
-                        if fail then error('start failed') end
-                    end}
-            end
-            local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
-            local ok, state, start = remuda._activate_module('guest', declaration('z'))
-            assert(ok); start(state)
-            assert(toggle().key == 'z')
-            local ok2, state2, start2, rollback = remuda._activate_module('guest', declaration('M-l', true))
-            assert(ok2); assert(not pcall(start2, state2)); rollback()
-            assert(toggle().key == 'z')
-            local ok3, _, _, undo = remuda._activate_module('guest', {api='remuda-module-v1', state_version=1, initialize=function() return {} end})
-            assert(ok3); assert(toggle().key == 'l')
-            undo()
-            assert(toggle().key == 'z')
-            local other_ok, other_state, other_start = remuda._activate_module('other', declaration('M-l'))
-            assert(other_ok); assert(not pcall(other_start, other_state))
-            remuda.rebind('session.list.browse', 'session.toggle_list', 'M-l')
-            local ok4, state4, start4 = remuda._activate_module('guest', declaration('z'))
-            assert(ok4); start4(state4)
-            assert(toggle().key == 'M-l', 'user override survives mod reload')
-        "#).exec().unwrap();
+        lua().load(include_str!("../../tests/fixtures/keybindings/keybindings_lifecycle_reload_and_failed_start_restore_owned_bindings.lua")).exec().unwrap();
     }
 
     #[test]
     fn keybindings_rebind_updates_the_effective_help_and_removes_old_key() {
         lua()
             .load(
-                r#"
-            local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
-            local before = remuda.keymap_snapshot()
-            assert(toggle().key == 'l')
-            remuda.rebind('session.list.browse', 'session.toggle_list', 'M-l')
-            local after = remuda.keymap_snapshot()
-            assert(#after.rows == #before.rows)
-            assert(toggle().key == 'M-l' and toggle().help == 'list')
-            assert(after.generation > before.generation)
-            remuda.unbind('session.list.browse', 'M-l')
-            assert(#remuda.keymap_snapshot().rows == #before.rows - 1)
-            assert(toggle() == nil)
-        "#,
+                include_str!("../../tests/fixtures/keybindings/keybindings_rebind_updates_the_effective_help_and_removes_old_key.lua"),
             )
             .exec()
             .unwrap();
@@ -580,20 +529,7 @@ mod tests {
 
     #[test]
     fn keybindings_reject_unknowns_and_conflicts_without_mutating_snapshot() {
-        lua().load(r#"
-            local generation = remuda.keymap_snapshot().generation
-            for _, spec in ipairs({
-                {context='missing', key='x', action='session.toggle_list', help='list'},
-                {context='session.list.browse', key='x', action='missing', help='list'},
-                {context='session.list.browse', key='unknown-key', action='session.toggle_list', help='list'},
-                {context='session.list.browse', key='l', action='session.toggle_list', help='duplicate'},
-                {context='session.list.browse', key='q', action='session.toggle_list', help='list'},
-            }) do assert(not pcall(remuda.define_key, spec)) end
-            assert(not pcall(remuda.rebind, 'session.list.browse', 'session.toggle_list', 'q'))
-            assert(remuda.keymap_snapshot().generation == generation)
-            local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
-            assert(toggle().key == 'l')
-        "#).exec().unwrap();
+        lua().load(include_str!("../../tests/fixtures/keybindings/keybindings_reject_unknowns_and_conflicts_without_mutating_snapshot.lua")).exec().unwrap();
     }
 }
 

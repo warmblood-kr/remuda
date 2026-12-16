@@ -1675,23 +1675,8 @@ mod tests {
         assert!(!case_clashes(&existing, "other"));
     }
 
-    const HANDLE_CONFORMANCE: &str = r#"
-        local s = remuda.storage
-        local a, b = s.get("suite"):data(), s.get("other"):data()
-        local value = string.char(0, 255, 1)
-        assert(a:write("mail/a.bin", value) and a:exists("mail/a.bin"), "write and exists mail/a.bin")
-        local read, err = a:read("mail/a.bin"); assert(read == value and err == nil, "read mail/a.bin")
-        assert(b:read("mail/a.bin") == nil, "namespace isolation")
-        assert(a:write("mail/b.bin", "b"), "write mail/b.bin")
-        local names = a:list("mail/")
-        assert(#names == 2 and names[1] == "mail/a.bin" and names[2] == "mail/b.bin", "list mail/")
-        assert(a:delete("mail/a.bin") and not a:exists("mail/a.bin"), "delete mail/a.bin")
-        local folded = s.get("folded"):data(); folded:write("token", "x")
-        assert(not pcall(function() folded:write("Token", "x") end), "reject case-only name collision")
-        local limited = s.get("limited"):data()
-        for i = 1, 1024 do limited:write("entry" .. i, "x") end
-        assert(not pcall(function() limited:write("overflow", "x") end), "reject 1025th entry")
-    "#;
+    const HANDLE_CONFORMANCE: &str =
+        include_str!("../../tests/fixtures/storage/handle_conformance.lua");
 
     fn select_backend(lua: &Lua, name: &str) {
         lua.load(format!("assert(remuda.storage.set_default('{name}'))"))
@@ -1905,14 +1890,7 @@ mod tests {
             select_backend(&reader, "xdg");
             reader
                 .load(
-                    r#"
-                    local secret = remuda.storage.get("elevated-writer"):secret()
-                    local value, reason = secret:get("token")
-                    assert(value == "elevated secret", "Owner Rights read failed: " .. tostring(reason))
-                    assert(secret:exists("token"), "Owner Rights exists failed")
-                    assert(secret:delete("token"), "Owner Rights delete failed")
-                    assert(not secret:exists("token"), "deleted secret still exists")
-                    "#,
+                    include_str!("../../tests/fixtures/storage/windows_secret_survives_admin_deny_only_impersonation.lua"),
                 )
                 .exec()
                 .unwrap();
@@ -2031,19 +2009,7 @@ mod tests {
         let lua = lua_with_xdg_root(&root.0);
         select_backend(&lua, "xdg");
         lua.load(
-            r#"
-            local storage = remuda.storage
-            local secret = storage.get("d3-secrets"):secret()
-            assert(storage.path("secret", "token") == nil)
-            assert(secret:exists("token") == false)
-            assert(secret:put("token", "secret-bytes") == true)
-            assert(secret:exists("token") == true)
-            local value, reason = secret:get("token")
-            assert(value == "secret-bytes" and reason == nil)
-            assert(secret:delete("token") == true)
-            assert(secret:exists("token") == false)
-            assert(not pcall(function() secret:list() end))
-            "#,
+            include_str!("../../tests/fixtures/storage/windows_file_secrets_support_put_get_exists_and_delete.lua"),
         )
         .exec()
         .unwrap();
@@ -2480,24 +2446,7 @@ mod tests {
         require_symlink(symlink_file(&leaf_target, leaf_namespace.join("item")));
 
         lua.load(
-            r#"
-            local function denied(namespace, name)
-                local files = remuda.storage.get(namespace):data()
-                local ok, value, reason = pcall(function() return files:read(name) end)
-                assert(not ok or (value == nil and reason ~= nil and reason ~= "not_found"), "read " .. namespace .. "/" .. name)
-                ok, value = pcall(function() return files:exists(name) end)
-                assert(not ok or value == false, "exists " .. namespace .. "/" .. name)
-                ok, value = pcall(function() return files:list() end)
-                assert(not ok or #value == 0, "list " .. namespace)
-                ok, value, reason = pcall(function() return files:delete(name) end)
-                assert(not ok or (value ~= true and reason ~= nil and reason ~= "not_found"), "delete " .. namespace .. "/" .. name)
-                ok = pcall(function() files:write(name, "replacement") end)
-                assert(not ok, "write " .. namespace .. "/" .. name)
-            end
-            denied("linked-namespace", "item")
-            denied("real-namespace", "intermediate/item")
-            denied("leaf-namespace", "item")
-            "#,
+            include_str!("../../tests/fixtures/storage/xdg_handle_walk_refuses_reparse_components_for_all_operations.lua"),
         )
         .exec()
         .unwrap();
@@ -2582,14 +2531,7 @@ mod tests {
     fn memory_handles_isolate_namespaces_and_support_blob_operations() {
         let lua = lua_with_storage();
         lua.load(
-            r#"
-            local s = remuda.storage
-            local a, b = s.get("first"):config(), s.get("second"):config(); local state = s.get("first"):state()
-            local bytes = string.char(0, 255, 1); assert(a:write("mail/a.bin", bytes) and a:exists("mail/a.bin")); local value, err = a:read("mail/a.bin"); assert(value == bytes and err == nil)
-            assert(b:read("mail/a.bin") == nil and state:read("mail/a.bin") == nil); local missing, reason = a:read("missing"); assert(missing == nil and reason == "not_found")
-            a:write("mail/b.bin", "b"); local names = a:list("mail/"); assert(#names == 2 and names[1] == "mail/a.bin" and names[2] == "mail/b.bin")
-            assert(a:delete("mail/a.bin") and not a:exists("mail/a.bin"))
-            "#,
+            include_str!("../../tests/fixtures/storage/memory_handles_isolate_namespaces_and_support_blob_operations.lua"),
         )
         .exec()
         .unwrap();
@@ -2599,16 +2541,7 @@ mod tests {
     fn memory_handles_reject_unsafe_names_and_namespace_aliases() {
         let lua = lua_with_storage();
         lua.load(
-            r#"
-            local s = remuda.storage
-            for _, namespace in ipairs({"", ".", "..", "a/b", "a\\b"}) do
-                assert(not pcall(function() s.get(namespace) end))
-            end
-            local files = s.get("safe"):data()
-            for _, name in ipairs({"colon:name", "star*name", "question?name", "less<name", "greater>name", "pipe|name", 'quote"name', "trail.", "trail ", "CON", "prn", "AUX.txt", "nul.txt", "COM1", "com9.log", "LPT1", "lpt9.log"}) do
-                assert(not pcall(function() files:write(name, "x") end), name)
-            end
-            "#,
+            include_str!("../../tests/fixtures/storage/memory_handles_reject_unsafe_names_and_namespace_aliases.lua"),
         )
         .exec()
         .unwrap();
@@ -2618,19 +2551,7 @@ mod tests {
     fn memory_writes_enforce_folded_names_and_size_limits_without_echoing_input() {
         let lua = lua_with_storage();
         lua.load(
-            r#"
-            local files = remuda.storage.get("safe"):data()
-            files:write("token", "x")
-            local ok, err = pcall(function() files:write("Token", "x") end)
-            assert(not ok and not tostring(err):find("Token", 1, true))
-            local payload = string.rep("s", 1024 * 1024 + 1)
-            ok, err = pcall(function() files:write("large", payload) end)
-            assert(not ok and not tostring(err):find(payload, 1, true) and not tostring(err):find("large", 1, true))
-            local limited = remuda.storage.get("limit"):data()
-            for i = 1, 1024 do limited:write("entry" .. i, "x") end
-            ok, err = pcall(function() limited:write("overflow", "secret-bytes") end)
-            assert(not ok and not tostring(err):find("overflow", 1, true) and not tostring(err):find("secret-bytes", 1, true))
-            "#,
+            include_str!("../../tests/fixtures/storage/memory_writes_enforce_folded_names_and_size_limits_without_echoing_input.lua"),
         )
         .exec()
         .unwrap();
@@ -2640,17 +2561,7 @@ mod tests {
     fn memory_secret_handles_validate_names_and_have_no_path() {
         let lua = lua_with_storage();
         lua.load(
-            r#"
-            local storage = remuda.storage; storage.set_default("memory")
-            local secret = storage.default():secret()
-            assert(secret:put("matrix_token", "bytes") == true); local value, err = secret:get("matrix_token"); assert(value == "bytes" and err == nil)
-            local other, reason = storage.get("other"):secret():get("matrix_token"); assert(other == nil and reason == "not_found")
-            assert(secret:delete("matrix_token") == true); assert(storage.backend() == "memory" and storage.path("secret", "matrix_token") == nil)
-            for _, name in ipairs({"../escape", "a/../b", "/absolute", "C:/drive", string.rep("x", 256)}) do
-                assert(not pcall(function() secret:put(name, "x") end), name)
-            end
-            assert(not pcall(function() secret:put("too_large", string.rep("x", 2049)) end))
-            "#,
+            include_str!("../../tests/fixtures/storage/memory_secret_handles_validate_names_and_have_no_path.lua"),
         )
         .exec()
         .unwrap();

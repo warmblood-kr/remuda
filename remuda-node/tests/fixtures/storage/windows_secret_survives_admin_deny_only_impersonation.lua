@@ -1,0 +1,6 @@
+local secret = remuda.storage.get("elevated-writer"):secret()
+local value, reason = secret:get("token")
+assert(value == "elevated secret", "Owner Rights read failed: " .. tostring(reason))
+assert(secret:exists("token"), "Owner Rights exists failed")
+assert(secret:delete("token"), "Owner Rights delete failed")
+assert(not secret:exists("token"), "deleted secret still exists")

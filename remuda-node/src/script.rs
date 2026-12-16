@@ -3339,53 +3339,14 @@ mod binding_tests {
     fn cli_parse_accepts_optional_positionals() {
         let lua = Lua::new();
         install_cli_binding(&lua);
-        lua.load(
-            r#"
-            local spec = {
-                name="remuda",
-                verbs={
-                    go={next="remuda",args={
-                        {name="KIND",help="kind"},
-                        {name="NAME",help="name",required=false},
-                    }},
-                    body={next="remuda",args={
-                        {name="WORDS",help="words",multiple=true,required=false},
-                    }},
-                },
-            }
-            local absent = remuda.cli.parse(spec, {"go", "claude"})
-            assert(absent.ok and absent.values.KIND == "claude" and absent.values.NAME == nil, "optional trailing positional should be absent")
-            local present = remuda.cli.parse(spec, {"go", "claude", "x"})
-            assert(present.ok and present.values.KIND == "claude" and present.values.NAME == "x", "optional trailing positional should be captured")
-            local missing = remuda.cli.parse(spec, {"go"})
-            assert(not missing.ok and missing.kind == "error" and missing.text:find("Usage: remuda go KIND [NAME]", 1, true), "required first positional should still produce a usage error")
-            local empty_body = remuda.cli.parse(spec, {"body"})
-            assert(empty_body.ok and empty_body.values.WORDS == nil, "empty optional multiple positional should parse with no value")
-            "#,
-        )
+        lua.load(include_str!(
+            "../tests/fixtures/cli_parse/cli_parse_accepts_optional_positionals.lua"
+        ))
         .exec()
         .unwrap();
     }
 
-    const DUMP: &str = r#"
-        function dump(v)
-            if type(v) ~= "table" then return type(v) == "string" and '"' .. v:gsub("\n", "\\n") .. '"' or tostring(v) end
-            local keys = {}
-            for k in pairs(v) do keys[#keys + 1] = k end
-            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-            local out = {}
-            for _, k in ipairs(keys) do out[#out + 1] = tostring(k) .. "=" .. dump(v[k]) end
-            return "{" .. table.concat(out, ",") .. "}"
-        end
-        spec = {
-            name="remuda",
-            options={{long="json",help="j",global=true},{long="room",value="R",help="r"}},
-            verbs={
-                send={next="remuda send --help",args={{name="TO",help="to"},{name="BODY",help="b",multiple=true,required=false}},
-                    options={{long="loud",help="l"},{long="tag",value="T",help="t"}}},
-            },
-        }
-    "#;
+    const DUMP: &str = include_str!("../tests/fixtures/cli_parse/dump.lua");
 
     fn dump_of(call: &str) -> String {
         let lua = Lua::new();
@@ -3481,21 +3442,7 @@ mod binding_tests {
     #[test]
     fn cli_declared_required_option_and_custom_usage_work_from_lua() {
         let out = dump_of(
-            r#"(function()
-            local spec = {
-              version = 2, report_version = 2,
-              requires = {"option_required", "custom_usage"},
-              name = "remuda",
-              verbs = {go = {
-                about = "Run the command", usage = "go --token TOKEN",
-                next = "remuda go --token TOKEN",
-                options = {{long = "token", value = "TOKEN", help = "Access token", required = true}}
-              }}
-            }
-            local missing = remuda.cli.parse(spec, {"go"})
-            local help = remuda.cli.parse(spec, {"go", "--help"})
-            return missing.text .. "\\n" .. help.text
-            end)()"#,
+            include_str!("../tests/fixtures/cli_parse/cli_declared_required_option_and_custom_usage_work_from_lua.lua"),
         );
         assert!(out.contains("required"), "{out}");
         assert_eq!(
@@ -3655,18 +3602,8 @@ mod binding_tests {
 
     #[test]
     fn cli_strict_v2_never_runs_metamethods() {
-        let call = r#"(function()
-            local hits = 0
-            local s = {version=2, report_version=2, name="remuda",
-              verbs={go={next="remuda", args={{name="X", help="x", required=false}}}}}
-            setmetatable(s, {__index=function(t, k)
-                hits = hits + 1
-                if k == "options" then t.verbs.go.args[1].name = 5 end
-            end})
-            local r = remuda.cli.parse(s, {"go", "value"})
-            r.hits = hits
-            return r
-        end)()"#;
+        let call =
+            include_str!("../tests/fixtures/cli_parse/cli_strict_v2_never_runs_metamethods.lua");
         let out = dump_of(call);
         assert!(
             out.contains("hits=0") && out.contains(r#"X="value""#),
@@ -3854,17 +3791,7 @@ mod binding_tests {
 
     #[test]
     fn cli_v1_ignores_unknown_keys_and_never_touches_metatables() {
-        let call = r#"(function()
-            local raw = {name=spec.name, options=spec.options, verbs=spec.verbs, typo=1, version=1}
-            local seen = {}
-            setmetatable(raw, {__index=function(_, k)
-                if k == "version" or k == "report_version" or k == "requires" then seen[#seen + 1] = k end
-            end})
-            raw.version = nil
-            local r = remuda.cli.parse(raw, {"send", "a", "x"})
-            r.touched = #seen
-            return r
-        end)()"#;
+        let call = include_str!("../tests/fixtures/cli_parse/cli_v1_ignores_unknown_keys_and_never_touches_metatables.lua");
         let out = dump_of(call);
         assert!(
             out.contains("touched=0") && out.contains(r#"verb="send""#),

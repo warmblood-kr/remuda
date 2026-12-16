@@ -21,25 +21,7 @@ fn after_is_seconds_from_creation_and_every_applies_after_the_first_fire() {
     eval(&image, "remuda._run_due_schedules(100)");
     eval(
         &image,
-        r#"
-        local fires = 0
-        local handle = remuda.schedule({
-          every = 10,
-          after = 5,
-          run = function() fires = fires + 1 end,
-        })
-        remuda._run_due_schedules(100)
-        assert(fires == 0, "after must replace the uptime-based first deadline")
-        remuda._run_due_schedules(104.9)
-        assert(fires == 0, "schedule fired before after seconds elapsed")
-        remuda._run_due_schedules(105)
-        assert(fires == 1, "schedule did not fire at creation time plus after")
-        remuda._run_due_schedules(114.9)
-        assert(fires == 1, "every must wait after the first fire")
-        remuda._run_due_schedules(115)
-        assert(fires == 2, "every must govern subsequent firings")
-        remuda.cancel(handle)
-        "#,
+        include_str!("fixtures/schedule/after_is_seconds_from_creation_and_every_applies_after_the_first_fire.lua"),
     );
 }
 
@@ -80,19 +62,7 @@ fn each_due_schedule_gets_a_fresh_instruction_budget() {
     let image = schedule_image();
     eval(
         &image,
-        r#"
-        total = 0
-        for _ = 1, 4 do
-          remuda.schedule({
-            every = 1,
-            run = function()
-              local sum = 0
-              for i = 1, 100000 do sum = sum + i end
-              total = total + sum
-            end,
-          })
-        end
-        "#,
+        include_str!("fixtures/schedule/each_due_schedule_gets_a_fresh_instruction_budget.lua"),
     );
     image
         .submit_due_schedules(10.0)

@@ -1,0 +1,11 @@
+local files = remuda.storage.get("safe"):data()
+files:write("token", "x")
+local ok, err = pcall(function() files:write("Token", "x") end)
+assert(not ok and not tostring(err):find("Token", 1, true))
+local payload = string.rep("s", 1024 * 1024 + 1)
+ok, err = pcall(function() files:write("large", payload) end)
+assert(not ok and not tostring(err):find(payload, 1, true) and not tostring(err):find("large", 1, true))
+local limited = remuda.storage.get("limit"):data()
+for i = 1, 1024 do limited:write("entry" .. i, "x") end
+ok, err = pcall(function() limited:write("overflow", "secret-bytes") end)
+assert(not ok and not tostring(err):find("overflow", 1, true) and not tostring(err):find("secret-bytes", 1, true))
