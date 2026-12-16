@@ -20,6 +20,15 @@ elseif state == "opening" and e == "thread.ready" then
     return move("loading", "load_message")
 elseif state == "loading" and e == "message.loaded" then
     return reply()
+elseif state == "reading" and e == "review.returned" then
+    if event.closed then return reply() end
+    return move("reading", "wait")
+elseif state == "idle" and e == "review.begin" then
+    return move("fetching", "review.read")
+elseif state == "fetching" and e == "review.ready" then
+    return move("viewing", "review.focus_document")
+elseif e == "review.closed" or e == "review.failed" or e == "review.cancelled" then
+    return move("done", "review.restore_origin")
 elseif state == "resuming" and e == "draft.applied" then
     return move("reading", "wait")
 elseif state == "resuming" and (e == "draft.stale" or e == "draft.denied") then

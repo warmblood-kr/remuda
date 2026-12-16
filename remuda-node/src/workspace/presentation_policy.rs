@@ -190,7 +190,14 @@ impl Flow {
             *state = "stopped".into();
             return None;
         };
-        *state = next;
+        // Cloned presentation handles may observe the same completion.
+        *state = if self.header() == Some(b"-- controller:2")
+            && matches!(kind, "review.closed" | "review.failed" | "review.cancelled")
+        {
+            "stopped".into()
+        } else {
+            next
+        };
         Some(command)
     }
 }
@@ -203,13 +210,16 @@ pub struct DraftSnapshot<'a> {
     pub text: &'a str,
 }
 
-pub struct DraftController(Flow);
+pub struct DraftController(Flow, Option<ReviewExit>);
 #[must_use]
 pub struct Resume<'a>(Flow, DraftSnapshot<'a>);
 
 impl DraftController {
-    pub fn loaded<'a>(&self, snapshot: DraftSnapshot<'a>) -> Option<Resume<'a>> {
-        self.request("message.loaded", "loaded", snapshot)
+    pub fn decide(self, snapshot: DraftSnapshot<'_>) -> Option<Resume<'_>> {
+        match self.1 {
+            None => self.request("message.loaded", "loaded", snapshot),
+            Some(exit) => self.request("review.returned", exit.key(), snapshot),
+        }
     }
 
     fn request<'a>(
@@ -278,15 +288,40 @@ pub enum ReviewExit {
     Cancelled,
 }
 
-impl ReviewPresentation {
-    pub fn resume_draft(&self, exit: ReviewExit) -> bool {
-        let kind = match exit {
+impl ReviewExit {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
             ReviewExit::Failed => "review.failed",
             ReviewExit::Closed => "review.closed",
             ReviewExit::Cancelled => "review.cancelled",
-        };
+        }
+    }
+}
+
+impl ReviewPresentation {
+    pub fn return_controller(&self, exit: ReviewExit) -> Option<DraftController> {
+        let flow = self.0.as_ref()?;
+        if flow.header() != Some(b"-- controller:2") {
+            return None;
+        }
+        let parent = flow.parent.as_deref()?;
+        flow.step(exit.kind(), "finished", true, &["review.restore_origin"])?;
+        Some(DraftController(parent.clone(), Some(exit)))
+    }
+
+    pub fn resume_draft(&self, exit: ReviewExit) -> bool {
+        let kind = exit.kind();
         self.0
             .as_ref()
+            .filter(|source| source.header() != Some(b"-- controller:2"))
             .and_then(|source| {
                 if source.controlled() {
                     let resume = source.step(
@@ -414,7 +449,7 @@ pub struct NotificationRoute {
 impl NotificationRoute {
     pub fn draft_controller(&self) -> Option<DraftController> {
         let flow = self.flow.as_ref()?;
-        (flow.header() == Some(b"-- controller:2")).then(|| DraftController(flow.clone()))
+        (flow.header() == Some(b"-- controller:2")).then(|| DraftController(flow.clone(), None))
     }
 
     /// Consume the pinned script for the first explicit link. The child has a fresh
@@ -543,8 +578,12 @@ impl ReviewScript {
         .then_some(ReviewPresentation(Some(self.0)))
     }
 
+    pub fn cancel(self) -> ReviewPresentation {
+        ReviewPresentation(Some(self.0))
+    }
+
     pub fn cancelled(self) -> bool {
-        ReviewPresentation(Some(self.0)).resume_draft(ReviewExit::Cancelled)
+        self.cancel().resume_draft(ReviewExit::Cancelled)
     }
 
     pub fn begin(&self) -> Option<ReviewPresentation> {
@@ -1182,7 +1221,9 @@ fn resume_is_bound_to_the_editor_and_reports_exactly_one_result() {
             },
             text: "existing",
         };
-        let request = DraftController(flow.clone()).loaded(snapshot()).unwrap();
+        let request = DraftController(flow.clone(), None)
+            .decide(snapshot())
+            .unwrap();
         let mut now = snapshot();
         match change {
             "edited" => now.text = "changed",
@@ -1196,5 +1237,61 @@ fn resume_is_bound_to_the_editor_and_reports_exactly_one_result() {
         request.apply((change != "closed").then_some(now), || focused = true);
         assert_eq!(focused, change == "same");
         assert_eq!(&*flow.state.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn review_returns_once_with_fresh_facts_to_the_pinned_controller() {
+    let file = TestPolicyFile::new("resume-review");
+    let policy = Policy::new(Some(file.0.clone()));
+    let script = include_str!("../../../remuda-browser/gui/resume-reply.lua");
+    for (exit, binding, focus) in [
+        (ReviewExit::Closed, Binding::Same, true),
+        (ReviewExit::Closed, Binding::Other, false),
+        (ReviewExit::Closed, Binding::Unknown, false),
+        (ReviewExit::Failed, Binding::Same, false),
+        (ReviewExit::Cancelled, Binding::Same, false),
+    ] {
+        let snapshot = |binding| DraftSnapshot {
+            target: DraftTarget {
+                message: "m".into(),
+                thread: "t".into(),
+                mailbox: Some("one".into()),
+            },
+            facts: DraftFacts {
+                binding,
+                has_text: true,
+                reply_capable: true,
+                unconfirmed: false,
+                pending: false,
+                group: false,
+                attachments: false,
+                attachment_pending: false,
+            },
+            text: "existing",
+        };
+        std::fs::write(&file.0, script).unwrap();
+        let mut route = policy.notification(false, &policy);
+        assert!(route.thread_ready());
+        assert!(route
+            .draft_controller()
+            .unwrap()
+            .decide(snapshot(Binding::None))
+            .is_none());
+        std::fs::write(&file.0, "return 'default'").unwrap();
+        let ReviewStart::Read(review) = route.review_for_link().unwrap().start(true) else {
+            panic!()
+        };
+        if matches!(exit, ReviewExit::Closed) {
+            assert_eq!(review.ready(), ReviewLayout::FocusDocument);
+        }
+        let controller = review.return_controller(exit).unwrap();
+        assert!(review.clone().return_controller(exit).is_none());
+        let mut focused = false;
+        if let Some(resume) = controller.decide(snapshot(binding)) {
+            resume.apply(Some(snapshot(binding)), || focused = true);
+        }
+        assert_eq!(focused, focus);
+        assert_eq!(&*route.flow.unwrap().state.lock().unwrap(), "reading");
     }
 }

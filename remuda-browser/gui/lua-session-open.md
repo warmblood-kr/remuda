@@ -246,3 +246,12 @@ The editor checks the current target, text, binding and write state. Lua gets
 one of `draft.applied`, `draft.stale` or `draft.denied` and can update its state
 with `wait`. No automatic retries. A v1 controller retains its original
 `focus_draft` behavior.
+
+To use the same rule after document review, point both
+`REMUDA_BROWSER_REPLY_OPEN_LUA` and `REMUDA_BROWSER_REVIEW_LUA` at that file,
+or set `REMUDA_WORKSPACE_LUA` alone. The first linked review retains the
+message controller when both scripts match. On `review.restore_origin` the
+parent receives `review.returned` once with fresh draft facts and one of
+`event.closed`, `event.failed` or `event.cancelled`. The sample resumes only
+after a normal close. A stale view cannot take focus. A different review
+script keeps its own behavior and cannot resume the parent controller.

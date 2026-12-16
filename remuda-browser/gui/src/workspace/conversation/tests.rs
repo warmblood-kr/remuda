@@ -947,8 +947,14 @@ fn review_policy_waits_for_confirmation_and_cancels_without_reading(cx: &mut Tes
     exercise_review(cx, ReviewCase::Confirm);
 }
 
+#[gpui::test]
+fn review_returns_to_the_bound_draft_then_the_terminal(cx: &mut TestAppContext) {
+    exercise_review(cx, ReviewCase::Resume);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReviewCase {
+    Resume,
     Confirm,
     SideBySide,
     DocumentOnly,
@@ -960,7 +966,9 @@ enum ReviewCase {
 fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("review.lua");
-    let script = if case == ReviewCase::Confirm {
+    let script = if case == ReviewCase::Resume {
+        include_str!("../../../resume-reply.lua")
+    } else if case == ReviewCase::Confirm {
         "if event.kind=='review.begin' then return 'review.confirm' elseif confirmed then return 'review.read' elseif ready then return 'review.focus_document' else return 'review.resume_draft' end"
     } else if case == ReviewCase::Stacked {
         "if event.kind=='notification.open' then return 'notification.review' end if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
@@ -1033,6 +1041,13 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
             .find(|message| message.message_id == "older")
             .unwrap();
         message.text = "Read remuda:///fixture/review.md".into();
+        if case == ReviewCase::Resume {
+            let parent = message.clone();
+            gui.conversation_state_mut().unwrap().reply_to = Some(ReplyTo {
+                parent,
+                selected_recipient: None,
+            });
+        }
         cx.notify();
     });
     set_draft(&view, cx, "Keep this Review draft");
@@ -1117,7 +1132,10 @@ fn assert_review_return(
         assert!(document.origin.y >= chat.origin.y + chat.size.height - px(1.));
         assert!(document.size.height > px(100.));
     }
-    if matches!(case, ReviewCase::FocusDocument | ReviewCase::Confirm) {
+    if matches!(
+        case,
+        ReviewCase::FocusDocument | ReviewCase::Confirm | ReviewCase::Resume
+    ) {
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .documents
@@ -1145,6 +1163,17 @@ fn assert_review_return(
         );
     });
     view.update_in(cx, |gui, window, cx| {
+        if case == ReviewCase::Resume {
+            assert!(state(gui)
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window));
+            assert_eq!(
+                state(gui).reply_to.as_ref().unwrap().parent.message_id,
+                "older"
+            );
+        }
         if gui.documents.as_ref().unwrap().read(cx).showing_document() {
             assert!(gui.navigate_back(window, cx));
         }
