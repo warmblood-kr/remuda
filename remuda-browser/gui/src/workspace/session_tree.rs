@@ -593,7 +593,7 @@ impl LocalGui {
                 self.move_tree(&key.key);
                 if matches!(self.focused_row, TreeRow::Node(_)) {
                     self.open_node_details(cx);
-                    if key.key == "enter" {
+                    if key.key == "enter" && !self.keep_node_sidebar() {
                         self.close_sidebar_overlay(window, cx);
                     }
                 } else {
@@ -676,6 +676,13 @@ impl LocalGui {
             }
             _ => {}
         }
+    }
+
+    fn keep_node_sidebar(&self) -> bool {
+        remuda::workspace::presentation_policy::Navigation::Node {
+            remote: matches!(self.focused_row, TreeRow::Node(Some(_))),
+        }
+        .choose()
     }
 
     fn open_node_details(&mut self, cx: &mut Context<Self>) {
@@ -984,7 +991,9 @@ impl LocalGui {
                         }
                         this.focused_row = TreeRow::Node(fp.clone());
                         this.open_node_details(cx);
-                        this.close_sidebar_overlay(window, cx);
+                        if !this.keep_node_sidebar() {
+                            this.close_sidebar_overlay(window, cx);
+                        }
                         if !filtering {
                             this.set_expanded(fp.clone(), !this.is_expanded(fp.as_deref()));
                         }

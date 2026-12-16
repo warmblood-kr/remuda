@@ -8,7 +8,7 @@ use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
 pub(in crate::workspace) struct ThreadsView {
-    unread_only: bool,
+    pub(super) unread_only: bool,
     focus: HashMap<ThreadKey, FocusHandle>,
     opened: Option<(ThreadKey, usize)>,
     restore_focus: bool,
