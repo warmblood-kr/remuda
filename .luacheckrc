@@ -3,8 +3,8 @@ max_line_length = false
 -- Colon methods sometimes close over a native handle instead of using self.
 self = false
 
-files["remuda-node/src"] = { max_cyclomatic_complexity = 10 }
-files["remuda-browser/gui"] = { max_cyclomatic_complexity = 10 }
+files["remuda-node/src"] = { max_cyclomatic_complexity = 7 }
+files["remuda-browser/gui"] = { max_cyclomatic_complexity = 7 }
 
 files["remuda-node/src/tools.lua"] = { globals = {"remuda"} }
 files["remuda-node/src/script/execution_guards.lua"] = {

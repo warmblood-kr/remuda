@@ -20,10 +20,6 @@ remuda.tools = {}
 -- loaded; it never imports an extension's command parser.
 remuda._extension_commands = {}
 
--- Owner by dynamic extent (hook-design §3): while a lifecycle mod's own code
--- runs (initialize, start, and its declared hooks, tools and schedules), what
--- it registers imperatively is tagged with its name, so reload and rollback
--- can replace it like the declared registrations.
 local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
@@ -32,10 +28,18 @@ local function optional_type(value, kind)
   return value == nil or type(value) == kind
 end
 
+local function optional_name(value)
+  return value == nil or nonempty(value)
+end
+
 local function positive_integer(value, limit)
   return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= limit
 end
 
+-- Owner by dynamic extent (hook-design §3): while a lifecycle mod's own code
+-- runs (initialize, start, and its declared hooks, tools and schedules), what
+-- it registers imperatively is tagged with its name, so reload and rollback
+-- can replace it like the declared registrations.
 local current_owner = nil
 local keymaps = nil
 if remuda._keymap_factory then
@@ -227,14 +231,19 @@ function remuda.pending(options)
   return new_pending_handle(timeout, on_cancel)
 end
 
+-- Remove the callback before running user code, which can open a new prompt.
+local function take_prompt(handlers, event)
+  local callbacks = handlers[event.id]
+  if not callbacks then return end
+  local callback = callbacks[event.prompt_id]
+  callbacks[event.prompt_id] = nil
+  if next(callbacks) == nil then handlers[event.id] = nil end
+  return callback
+end
+
 local function deliver_prompts(handlers, events, field)
   for _, event in ipairs(events) do
-    local callbacks = handlers[event.id]
-    local callback = callbacks and callbacks[event.prompt_id]
-    if callbacks then
-      callbacks[event.prompt_id] = nil
-      if next(callbacks) == nil then handlers[event.id] = nil end
-    end
+    local callback = take_prompt(handlers, event)
     if callback then
       local ok = pcall(callback, event[field], event.error)
       if not ok then
@@ -388,7 +397,7 @@ local function invalid_delay(after)
 end
 
 local function schedule_problem(spec)
-  if spec.name ~= nil and not nonempty(spec.name) then
+  if not optional_name(spec.name) then
     return "a schedule's name, when given, must be a non-empty string"
   end
   if type(spec.every) ~= "number" or spec.every <= 0 then
@@ -417,7 +426,8 @@ function remuda.schedule(spec)
   local handle = setmetatable({ name = spec.name }, Schedule)
   -- With no `after`, last_run=0 preserves the daemon-uptime-dependent first
   -- firing. An explicit delay instead anchors the first deadline at creation.
-  local last_run = spec.after == nil and 0 or schedule_clock_now + spec.after - spec.every
+  local last_run = 0
+  if spec.after ~= nil then last_run = schedule_clock_now + spec.after - spec.every end
   remuda.schedules[handle] = {
     name = spec.name,
     every = spec.every,
@@ -471,11 +481,15 @@ local function expect_time(handle, now)
   return now or expect_clock_now or 0
 end
 
+local function next_poll(options, now)
+  return now + (tonumber(options.interval) or 1)
+end
+
 local function expect_due(handle, now, force)
   local state, options = handle.state, handle.options
   if not state.deadline then
     state.deadline = now + handle.timeout
-    state.next_at = now + (tonumber(options.interval) or 1)
+    state.next_at = next_poll(options, now)
     return force
   end
   if not force and now < state.next_at then return false end
@@ -490,7 +504,7 @@ local function expect_action(handle, branch, index, screen, now)
   if branch.continue then
     state.disarmed = state.disarmed or {}
     state.disarmed[index] = true
-    state.next_at = now + (tonumber(options.interval) or 1)
+    state.next_at = next_poll(options, now)
     state.last_result = "continue"
     return "continue", state.branch, screen
   end
@@ -519,7 +533,7 @@ local function expect_unmatched(handle, screen, now, matched_disarmed)
   if now >= state.deadline then
     return finish_expect(handle, "timeout", screen, options.on_timeout)
   end
-  state.next_at = now + (tonumber(options.interval) or 1)
+  state.next_at = next_poll(options, now)
   return "waiting", nil, screen
 end
 
@@ -543,9 +557,7 @@ local function expect_branches(handle, screen, now)
   return expect_unmatched(handle, screen, now, matched_disarmed)
 end
 
--- One step is kept separate from the wake-up source: the current driver is
--- the one-second clock below, and a future PTY output event can call this same
--- function without changing remuda.expect's API.
+-- Timer ticks respect the polling interval. Session output forces a fresh capture.
 local function expect_step(handle, now, force)
   local state, options = handle.state, handle.options
   if state.status ~= "pending" then return state.status, state.branch, state.screen end
@@ -637,8 +649,6 @@ end
 register("expect_option", "Pick a unique numbered menu option by its label.", "expect_option(screen, label_predicate) -> number|nil")
 
 local function tick_expectations(now)
-  -- Expectations are advanced from the same native one-second clock. A
-  -- future PTY output event may call this local directly to reduce latency.
   -- Preserve expectation-specific injected clocks: nil here lets each
   -- expectation's options.now() supply its own time, while schedule_now is
   -- the fallback clock only for periodic schedules.
@@ -1490,16 +1500,13 @@ end
 local empty_activation = {tools = {}, schedules = {}}
 local function snapshot_tools(name, tool_names, previous)
   local saved_tools = {}
-  for _, tool_name in ipairs(tool_names) do
-    saved_tools[tool_name] = { remuda.tools[tool_name], remuda._registry[tool_name], module_tool_owners[tool_name] }
+  local function save(key)
+    saved_tools[key] = { remuda.tools[key], remuda._registry[key], module_tool_owners[key] }
   end
-  for _, tool_name in ipairs((previous or empty_activation).tools) do
-    saved_tools[tool_name] = { remuda.tools[tool_name], remuda._registry[tool_name], module_tool_owners[tool_name] }
-  end
-  for tool_name, owner in pairs(module_tool_owners) do
-    if owner == name then
-      saved_tools[tool_name] = { remuda.tools[tool_name], remuda._registry[tool_name], owner }
-    end
+  for _, key in ipairs(tool_names) do save(key) end
+  for _, key in ipairs((previous or empty_activation).tools) do save(key) end
+  for key, owner in pairs(module_tool_owners) do
+    if owner == name then save(key) end
   end
   return saved_tools
 end
@@ -1524,23 +1531,26 @@ local function snapshot_contributions()
   return saved_contributions
 end
 
+local function owned_values(name, owners, values)
+  local saved = {}
+  for key, owner in pairs(owners) do
+    if owner == name then saved[key] = values[key] end
+  end
+  return saved
+end
+
 local function snapshot_registrations(name, tool_names, previous)
-  local saved_hooks, saved_commands = {}, {}
+  local saved_hooks = {}
   local saved_keys = keymaps and keymaps.save(name)
   local saved_advice = snapshot_advice()
-  local saved_fields = {}
-  for key, owner in pairs(field_owners) do
-    if owner == name then saved_fields[key] = remuda[key] end
-  end
+  local saved_fields = owned_values(name, field_owners, remuda)
   for event, registered in pairs(remuda.hooks) do
     saved_hooks[event] = { table.unpack(registered) }
   end
   local saved_tools = snapshot_tools(name, tool_names, previous)
   local schedules, owned_schedules = snapshot_schedules(name, previous)
   local saved_contributions = snapshot_contributions()
-  for command, owner in pairs(extension_command_owners) do
-    if owner == name then saved_commands[command] = remuda._extension_commands[command] end
-  end
+  local saved_commands = owned_values(name, extension_command_owners, remuda._extension_commands)
   return {
     hooks = saved_hooks, commands = saved_commands, fields = saved_fields,
     keys = saved_keys, advice = saved_advice, tools = saved_tools,
@@ -2249,7 +2259,7 @@ register("_call", "Dispatch one MCP tools/call by name. Always supplies a fresh 
 remuda.input = {}
 
 local input_line_prompt_glyphs = { "❯", ">", "›" }
-local input_line_codex_placeholder = "Ask Codex to do anything"
+local input_placeholders = {codex = "Ask Codex to do anything"}
 
 local function input_line_trim(text)
   local first = text:find("%S")
@@ -2341,7 +2351,7 @@ local function input_line_empty_from_snapshot(kind, screen)
       return nil, "non-blank rows appear above the cursor prompt"
     end
   end
-  local placeholder = (kind or "codex") == "codex" and input_line_codex_placeholder
+  local placeholder = input_placeholders[kind or "codex"]
   return prompt_empty(text, prefix, cursor.col, placeholder)
 end
 
@@ -2533,8 +2543,7 @@ local function session_hint(hook, entry)
 end
 
 local function session_detail(entry, decoration)
-  local fields = {}
-  fields[1] = safe_text(decoration.agent_kind, 32)
+  local fields = {safe_text(decoration.agent_kind, 32)}
   fields[#fields + 1] = safe_text(decoration.description, 160)
   if #fields > 0 then return table.concat(fields, " · ") end
   -- Activity alone suppresses legacy detail, even when it has no icon.
@@ -2556,33 +2565,36 @@ local function selected_session(entry, index, selected_name, selected_id, select
   return entry.name == selected_name and (selected_id == nil or entry.instance_id == selected_id)
 end
 
+local name_styles = {[true] = "\27[1;7;36m", [false] = "\27[1m"}
 local function session_lines(entry, selected, compact)
   local pad = string.rep(" ", 2 * entry.depth)
-  local style = selected and "\27[1;7;36m" or "\27[1m"
+  local style = name_styles[selected]
   local first = pad .. entry.status .. " " .. style .. entry.name .. "\27[0m"
   local second = ""
-  if entry.detail then second = "\27[2m" .. entry.detail .. "\27[0m" end
-  if not compact then return { first, pad .. second, pad } end
-  if entry.detail then first = first .. "  " .. second end
-  return { first }
+  if entry.detail then
+    second = "\27[2m" .. entry.detail .. "\27[0m"
+    if compact then return { first .. "  " .. second } end
+  end
+  if compact then return { first } end
+  return { first, pad .. second, pad }
 end
 
 local function render_session_snapshot(sessions, _, selected_name, selected_id, strict, selected_index)
   local entries, seen, frameable = snapshot_entries(sessions, strict)
   local ordered, has_order = session_order(entries, seen, frameable)
-  local compact = false
+  local height = 3
   for _, entry in ipairs(ordered) do
-    compact = decorate_session(entry) or compact
+    if decorate_session(entry) then height = 1 end
   end
   local rows = {}
   for index, entry in ipairs(ordered) do
     local selected = selected_session(entry, index, selected_name, selected_id, selected_index)
     rows[index] = {
       name = entry.name, instance_id = entry.instance_id,
-      lines = session_lines(entry, selected, compact),
+      lines = session_lines(entry, selected, height == 1),
     }
   end
-  return { height = compact and 1 or 3, entries = rows, has_order = has_order }
+  return { height = height, entries = rows, has_order = has_order }
 end
 
 function remuda._render_sessions_snapshot(sessions, width, selected_name, selected_id)
@@ -2700,7 +2712,7 @@ local version_keys = {"spec_version", "report_version"}
 if remuda.cli then
   local function feature_count(features)
     if type(features) ~= "table" then return nil end
-    -- Fail closed: a dense array of at most 1024 strings, no other keys.
+    -- With distinct positive integer keys, count == maximum proves density.
     local n, last = 0, 0
     for key, value in next, features do
       if not positive_integer(key, 1024) or type(value) ~= "string" then return nil end
@@ -2877,7 +2889,7 @@ end
 local function process_start(spec)
   validate_process(spec, "a process")
   for _, key in ipairs({"on_line", "on_exit"}) do
-    if spec[key] ~= nil and not nonempty(spec[key]) then
+    if not optional_name(spec[key]) then
       error("a process's `" .. key .. "`, when given, must be a non-empty string", 2)
     end
   end
