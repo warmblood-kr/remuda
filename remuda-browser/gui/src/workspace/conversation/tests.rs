@@ -151,6 +151,22 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
     });
     cx.simulate_resize(gpui::size(px(1100.), px(620.)));
 
+    for (source, expected) in
+        include!("../../../../../remuda-node/tests/fixtures/session_open_cases.inc")
+    {
+        std::fs::write(&policy, source).unwrap();
+        click(cx, "session-0");
+        assert_eq!(
+            cx.debug_bounds("conversation-pane").is_some(),
+            expected,
+            "{source}"
+        );
+        assert_eq!(
+            cx.debug_bounds("line-composer").is_none(),
+            expected,
+            "{source}"
+        );
+    }
     click(cx, "session-0");
     assert!(cx.debug_bounds("conversation-pane").is_some());
     assert!(cx.debug_bounds("line-composer").is_none());
