@@ -694,6 +694,97 @@ impl Policy {
         .unwrap_or(SessionOpenIntent::Native)
     }
 
+    pub fn layout() -> Self {
+        Self::from_variable("REMUDA_BROWSER_LAYOUT_LUA")
+    }
+
+    /// Initial proportions only. Native minimums and user resizing always win.
+    pub fn terminal_percent(&self, touch: bool) -> Option<u8> {
+        self.choice(
+            "layout.open",
+            ("touch", touch),
+            &[],
+            &[
+                ("layout.equal", 50),
+                ("layout.read", 40),
+                ("layout.work", 60),
+            ],
+        )
+    }
+
+    pub fn startup_hint(&self, missing: bool, stopped: bool) -> Option<&'static str> {
+        self.choice(
+            "startup.options",
+            ("missing", missing),
+            &[("stopped", stopped)],
+            &[
+                (
+                    "startup.connect",
+                    "Tip: choose 2 to connect without starting a local daemon.",
+                ),
+                (
+                    "startup.versions",
+                    "Tip: choose 3 to inspect installed versions before setup.",
+                ),
+            ],
+        )
+    }
+
+    pub fn recovery() -> Self {
+        Self::from_variable("REMUDA_BROWSER_RECOVERY_LUA")
+    }
+
+    pub fn line_notice(
+        &self,
+        outcome: remuda_core::workspace::line_submission::LineOutcome,
+    ) -> Option<&'static str> {
+        use remuda_core::workspace::line_submission::{LineOutcome, LineRejection};
+        let native = outcome.failure_notice()?;
+        let guided = self
+            .choice(
+                "line.failed",
+                ("uncertain", outcome == LineOutcome::Unconfirmed),
+                &[
+                    ("busy", outcome == LineOutcome::Refused(LineRejection::Busy)),
+                    (
+                        "limited",
+                        outcome == LineOutcome::Refused(LineRejection::RateLimited),
+                    ),
+                ],
+                &[("line.guide", true), ("line.native", false)],
+            )
+            .unwrap_or(false);
+        Some(if guided {
+            match outcome {
+                LineOutcome::Unconfirmed => {
+                    "Input outcome unconfirmed · inspect the terminal before sending again"
+                }
+                LineOutcome::Refused(LineRejection::Busy) => {
+                    "Line was not sent · session input busy · wait for input to finish"
+                }
+                LineOutcome::Refused(LineRejection::RateLimited) => {
+                    "Line was not sent · input rate limited · wait before retrying"
+                }
+                LineOutcome::Written => return None,
+            }
+        } else {
+            native
+        })
+    }
+
+    pub fn select_live_after_exit(&self) -> bool {
+        self.choice(
+            "session.ended",
+            ("has_live", true),
+            &[],
+            &[
+                ("session.select_live", true),
+                ("session.keep_snapshot", false),
+            ],
+        )
+        .unwrap_or(false)
+    }
+
     pub fn drive_open(&self) -> DriveIntent {
         self.choice(
             "drive.open",
@@ -949,6 +1040,40 @@ impl Drop for TestPolicyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_and_setup_accept_only_their_own_choices() {
+        let file = TestPolicyFile::new("layout-options");
+        let policy = Policy::new(Some(file.0.clone()));
+        std::fs::write(&file.0,"if event.kind=='layout.open' and event.touch then return 'layout.read' end if event.missing then return 'startup.connect' end return 'layout.work'").unwrap();
+        assert_eq!(policy.terminal_percent(true), Some(40));
+        assert_eq!(policy.terminal_percent(false), Some(60));
+        assert!(policy
+            .startup_hint(true, false)
+            .unwrap()
+            .contains("choose 2"));
+        assert_eq!(policy.startup_hint(false, true), None);
+        std::fs::write(&file.0, "return 'startup.install'").unwrap();
+        assert_eq!(policy.startup_hint(true, false), None);
+        assert_eq!(policy.terminal_percent(true), None);
+    }
+
+    #[test]
+    fn recovery_can_explain_but_not_replay_or_hide_input() {
+        use remuda_core::workspace::line_submission::{LineOutcome::*, LineRejection::*};
+        let file = TestPolicyFile::new("recovery");
+        let policy = Policy::new(Some(file.0.clone()));
+        std::fs::write(&file.0,"if event.kind=='line.failed' and (event.uncertain or event.limited or event.busy) then return 'line.guide' end").unwrap();
+        assert_eq!(policy.line_notice(Written), None);
+        for outcome in [Refused(Busy), Refused(RateLimited), Unconfirmed] {
+            assert_ne!(policy.line_notice(outcome), outcome.failure_notice());
+        }
+        std::fs::write(&file.0, "return 'line.send'").unwrap();
+        assert_eq!(
+            policy.line_notice(Unconfirmed),
+            Unconfirmed.failure_notice()
+        );
+    }
 
     #[test]
     fn restore_requires_the_exact_session_and_a_known_mode() {

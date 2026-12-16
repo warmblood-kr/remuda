@@ -1120,7 +1120,7 @@ impl ClusterUi {
 
     fn sessions_synced(&mut self, sessions: Vec<SessionSummary>, at: Duration) {
         let previous = self.sessions.get(self.active).cloned();
-        let selected = self
+        let mut selected = self
             .sessions
             .get(self.selected)
             .map(|session| (session.name.clone(), session.instance_id.clone()));
@@ -1171,6 +1171,12 @@ impl ClusterUi {
                     });
                     if let Some(frame) = cached {
                         self.set_ended(frame.clone());
+                        if self.selected != self.active && selected == active {
+                            selected = self
+                                .sessions
+                                .get(self.selected)
+                                .map(|s| (s.name.clone(), s.instance_id.clone()));
+                        }
                     }
                 }
             }
@@ -1296,6 +1302,17 @@ impl ClusterUi {
     }
 
     fn set_ended(&mut self, ended: EndedState) {
+        self.set_ended_with(
+            ended,
+            &crate::workspace::presentation_policy::Policy::recovery(),
+        );
+    }
+
+    fn set_ended_with(
+        &mut self,
+        ended: EndedState,
+        policy: &crate::workspace::presentation_policy::Policy,
+    ) {
         let summary = ended.ended_summary();
         self.sessions.presentation_rows_mut().retain(|session| {
             session.name != summary.name || session.instance_id != summary.instance_id
@@ -1303,6 +1320,15 @@ impl ClusterUi {
         self.sessions.presentation_rows_mut().push(summary);
         self.selected = self.sessions.len() - 1;
         self.active = self.selected;
+        if let Some(index) = self
+            .sessions
+            .iter()
+            .position(|row| row.alive && row.instance_id.is_some())
+        {
+            if policy.select_live_after_exit() {
+                self.selected = index;
+            }
+        }
         self.composer_target = None;
         self.sync_composer_history();
         self.composer_focused = false;
@@ -3246,7 +3272,9 @@ impl ClusterUi {
             }
             Some(QueueEvent::RetryScheduled { .. }) | None => {}
         }
-        if let Some(notice) = line_outcome.and_then(|outcome| outcome.failure_notice()) {
+        if let Some(notice) = line_outcome.and_then(|outcome| {
+            crate::workspace::presentation_policy::Policy::recovery().line_notice(outcome)
+        }) {
             self.set_input_notice(notice.into(), now);
         }
         if has_event && self.notice == self.input_notice {
@@ -4843,6 +4871,7 @@ impl PreviewLayout {
 use crate::workspace::presentation_policy::DriveIntent;
 
 struct DocumentPreview {
+    terminal_percent: Option<u8>,
     sidebar_intent: Option<DriveIntent>,
     result: Option<mpsc::Receiver<Result<String, String>>>,
     presentation: Option<DocumentRequest>,
@@ -4952,6 +4981,8 @@ impl DocumentPreview {
             presentation: None,
             content: None,
             offset: 0,
+            terminal_percent: crate::workspace::presentation_policy::Policy::layout()
+                .terminal_percent(false),
             sidebar_intent: None,
             focus: PreviewPane::Document,
             maximized: None,
@@ -4967,6 +4998,8 @@ impl DocumentPreview {
             presentation: Some(request),
             content: Some(Ok(text)),
             offset: 0,
+            terminal_percent: crate::workspace::presentation_policy::Policy::layout()
+                .terminal_percent(false),
             sidebar_intent: None,
             focus: PreviewPane::Document,
             maximized: None,
@@ -4976,7 +5009,15 @@ impl DocumentPreview {
 
     fn layout(&self, ui: &ClusterUi, cols: u16, now: Duration) -> PreviewLayout {
         const MIN_DOCUMENT_COLS: u16 = 28;
-        let document_cols = (cols / 3).max(MIN_DOCUMENT_COLS);
+        let native = (cols / 3).max(MIN_DOCUMENT_COLS);
+        let document_cols = self.terminal_percent.map_or(native, |percent| {
+            let preferred = (u32::from(cols) * u32::from(100 - percent) / 100) as u16;
+            preferred.clamp(
+                MIN_DOCUMENT_COLS,
+                cols.saturating_sub(SPLIT_MIN_COLS as u16 + 1)
+                    .max(MIN_DOCUMENT_COLS),
+            )
+        });
         let terminal_cols = cols.saturating_sub(document_cols + 1);
         let can_split = usize::from(terminal_cols) >= SPLIT_MIN_COLS;
         match self
@@ -6033,6 +6074,9 @@ fn run_loop(
             &mut file_preview,
             &mut previous,
         );
+        if let Some(preview) = file_preview.as_mut() {
+            preview.poll_content();
+        }
         let layout = file_preview
             .as_ref()
             .map(|preview| preview.layout(&ui, cols, clock.now()));
@@ -6354,6 +6398,19 @@ mod tests {
         use super::{DocumentPreview, DriveIntent, PreviewPane};
         let mut preview =
             DocumentPreview::load("test".into(), None, Default::default(), || Ok(vec![])).unwrap();
+        let ui = make_ui("studio", sessions(), Duration::ZERO);
+        preview.terminal_percent = Some(40);
+        assert!(matches!(
+            preview.layout(&ui, 200, Duration::ZERO),
+            super::PreviewLayout::Split {
+                document_cols: 120,
+                ..
+            }
+        ));
+        assert!(matches!(
+            preview.layout(&ui, 40, Duration::ZERO),
+            super::PreviewLayout::Document { .. }
+        ));
         preview.sidebar_intent = Some(DriveIntent::DocumentOnly);
         preview.content = Some(Err("refused".into()));
         preview.poll_content();
@@ -12641,6 +12698,28 @@ mod tests {
         assert!(!ui
             .render_text(80, 24, "", &clock)
             .contains("kill dev? y confirm · Y confirm · other key cancels"));
+    }
+
+    #[test]
+    fn recovery_moves_only_tree_selection_and_preserves_the_ended_frame() {
+        use crate::workspace::presentation_policy::{Policy, TestPolicyFile};
+        let file = TestPolicyFile::new("after-exit");
+        std::fs::write(
+            &file.0,
+            "if event.has_live then return 'session.select_live' end",
+        )
+        .unwrap();
+        let mut ui = make_ui(
+            "studio",
+            vec![session("dev", true), session("worker", true)],
+            Duration::ZERO,
+        );
+        let frame = EndedState::from_capture(ui.sessions[0].clone(), "last".into(), Duration::ZERO);
+        ui.set_ended_with(frame, &Policy::new(Some(file.0.clone())));
+        assert_eq!(ui.sessions[ui.selected].name, "worker");
+        assert_eq!(ui.sessions[ui.active].name, "dev");
+        assert_eq!(ui.ended.as_ref().unwrap().screen, "last");
+        assert!(!ui.composer_focused);
     }
 
     #[test]

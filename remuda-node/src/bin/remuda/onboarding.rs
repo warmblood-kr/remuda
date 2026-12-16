@@ -17,6 +17,15 @@ pub(super) fn open(server: &str, socket: &Path) -> ExitCode {
     println!("Remuda {} · {server}", remuda::dist::BUILD_VERSION);
     println!("Local daemon: {}", node.description());
     println!("  1. Use this device\n  2. Connect to another device\n  3. Versions and updates");
+    if let Some(hint) =
+        remuda::workspace::presentation_policy::Policy::from_variable("REMUDA_STARTUP_LUA")
+            .startup_hint(
+                matches!(node, LocalNode::Missing),
+                matches!(node, LocalNode::Stopped),
+            )
+    {
+        println!("{hint}");
+    }
     match prompt("Choose an option (Enter to close): ") {
         Ok(choice) if choice == "1" => setup(server, socket, cli.as_deref(), node),
         Ok(choice) if choice == "2" => match prompt("SSH host or alias: ") {

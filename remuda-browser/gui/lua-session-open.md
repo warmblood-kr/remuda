@@ -283,3 +283,24 @@ from_sidebar=true. Return document.only to maximize the successful foreground
 read, or document.focus to use normal document focus (already the TUI default).
 Tab and zoom take precedence over pending layout changes. The local-only TUI
 has no general Drive sidebar. Explicit conversation reviews use review.begin.
+
+### Recovery, layout and startup
+
+Use REMUDA_WORKSPACE_LUA or override just one policy family below. These
+events return strings. The native behavior remains the fallback.
+
+| Override | Event and facts | Choices |
+| --- | --- | --- |
+| REMUDA_BROWSER_RECOVERY_LUA | line.failed (uncertain, busy, limited) | line.guide or line.native |
+| REMUDA_BROWSER_RECOVERY_LUA | session.ended (has_live) | session.select_live or session.keep_snapshot |
+| REMUDA_BROWSER_LAYOUT_LUA | layout.open (touch) | layout.read, layout.equal or layout.work |
+| REMUDA_STARTUP_LUA | startup.options (missing, stopped) | startup.connect or startup.versions |
+
+The GUI and both TUIs keep line delivery receipts authoritative. A hint can
+explain refusal or uncertainty, never resubmit a line. In the cluster TUI a
+live row can be selected while the ended snapshot remains the active view
+with input disabled. Layout suggests 40%, 50% or 60% terminal width at GUI
+split creation or TUI document creation. Minimum sizes, explicit review
+layouts and manual resizing take precedence. The interactive CLI may show
+a connection or version hint in its setup menu. It never chooses an option
+or confirms installation on behalf of the user.
