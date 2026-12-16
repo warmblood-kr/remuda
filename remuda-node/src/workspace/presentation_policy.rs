@@ -2,6 +2,10 @@ use mlua::chunk::ChunkMode;
 use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Value};
 use std::{fs::File, io::Read, path::PathBuf};
 
+#[path = "controllers/bundle.rs"]
+mod bundle;
+use bundle::BUNDLED;
+
 const MAX_SOURCE_BYTES: u64 = 16 * 1024;
 const MAX_LUA_BYTES: usize = 256 * 1024;
 const MAX_INSTRUCTIONS: u32 = 10_000;
@@ -716,8 +720,8 @@ impl ReviewScript {
                 Some("review.confirm") => ReviewStart::Confirm(self),
                 Some("native") => ReviewStart::Native,
                 Some(_) => ReviewStart::Cancel,
-                None if self.0.source.as_ref() != include_bytes!("workspace-v1.lua") => {
-                    Self::new(include_bytes!("workspace-v1.lua").to_vec()).start(wide)
+                None if self.0.source.as_ref() != BUNDLED.as_bytes() => {
+                    Self::new(BUNDLED.as_bytes().to_vec()).start(wide)
                 }
                 None => ReviewStart::Cancel,
             };
@@ -776,6 +780,11 @@ enum PolicySource {
 }
 
 impl Policy {
+    /// Use the built-in controller regardless of process-local overrides.
+    pub fn bundled() -> Self {
+        Self(PolicySource::Bundled)
+    }
+
     pub fn new(path: Option<PathBuf>) -> Self {
         Self(
             path.filter(|path| path.is_absolute())
@@ -793,7 +802,7 @@ impl Policy {
         // Explicit per-action overrides retain their old fallback even when invalid.
         match specific.or_else(shared) {
             Some(path) => Self::new(Some(path)),
-            None => Self(PolicySource::Bundled),
+            None => Self::bundled(),
         }
     }
 
@@ -1021,8 +1030,8 @@ impl Policy {
                 &["open_thread", "confirm_thread", "open_overview"],
             );
             let Some(command) = command else {
-                if source != include_bytes!("workspace-v1.lua") {
-                    let bundled = Self(PolicySource::Bundled);
+                if source != BUNDLED.as_bytes() {
+                    let bundled = Self::bundled();
                     return bundled
                         .notification(compact, if self == review { &bundled } else { review });
                 }
@@ -1075,7 +1084,7 @@ impl Policy {
         let path = match &self.0 {
             PolicySource::File(path) => path,
             PolicySource::Disabled => return None,
-            PolicySource::Bundled => return Some(include_bytes!("workspace-v1.lua").to_vec()),
+            PolicySource::Bundled => return Some(BUNDLED.as_bytes().to_vec()),
         };
         if !path.metadata().ok()?.is_file() {
             return None;
@@ -1408,7 +1417,7 @@ mod tests {
             user.session_open(SessionOpen { compact: false }),
             SessionOpenIntent::Conversation
         );
-        std::fs::write(&file.0, include_bytes!("workspace-v1.lua")).unwrap();
+        std::fs::write(&file.0, BUNDLED.as_bytes()).unwrap();
         assert_eq!(
             user.session_open(SessionOpen { compact: false }),
             SessionOpenIntent::Native
@@ -1548,7 +1557,7 @@ fn bundled_review_exits_are_scoped_to_their_phases() {
             .into_iter()
             .zip(accepted)
         {
-            let flow = Flow::new(include_bytes!("workspace-v1.lua").to_vec());
+            let flow = Flow::new(BUNDLED.as_bytes().to_vec());
             *flow.state.lock().unwrap() = state.into();
             assert_eq!(
                 flow.step(kind, "finished", true, &["review.restore_origin"])
@@ -1561,16 +1570,64 @@ fn bundled_review_exits_are_scoped_to_their_phases() {
 }
 
 #[cfg(test)]
-fn with_rules(rules: &str) -> String {
-    let (head, dispatch) = include_str!("workspace-v1.lua")
-        .split_once("    local phase = transitions[state]")
-        .unwrap();
-    format!("{head}{rules}\n    local phase = transitions[state]{dispatch}")
+use bundle::with_rules;
+
+#[test]
+fn bundled_domains_return_explicit_choices_before_native_fallback() {
+    assert!(BUNDLED.len() as u64 <= MAX_SOURCE_BYTES);
+    for (kind, key, yes, no) in [
+        (
+            "threads.open",
+            "unread_only",
+            "threads.unread",
+            "threads.all",
+        ),
+        ("schedule.saved", "all", "schedule.all", "schedule.session"),
+        (
+            "document.closed",
+            "has_next",
+            "document.next",
+            "document.previous",
+        ),
+        ("drive.uploaded", "expanded", "drive.expand", "drive.expand"),
+        ("cluster.failed", "saved", "cluster.list", "cluster.list"),
+        (
+            "node.open",
+            "remote",
+            "node.dismiss_sidebar",
+            "node.dismiss_sidebar",
+        ),
+        (
+            "attachment.failed",
+            "has_others",
+            "attachment.error",
+            "attachment.error",
+        ),
+        ("reply.selected", "group", "reply.focus", "reply.focus"),
+        ("alert.open", "compact", "alert.terminal", "alert.terminal"),
+        ("line.failed", "busy", "line.native", "line.native"),
+        (
+            "session.ended",
+            "remote",
+            "session.keep_snapshot",
+            "session.keep_snapshot",
+        ),
+        ("unknown", "compact", "default", "default"),
+    ] {
+        for (flag, expected) in [(true, yes), (false, no)] {
+            assert_eq!(
+                evaluate(BUNDLED.as_bytes(), kind, key, flag, |action| action
+                    == expected.as_bytes()),
+                Some(true),
+                "{kind} with {key}={flag}"
+            );
+        }
+    }
 }
 
 #[test]
 fn replay_workspace_without_effects() {
-    let bundled = include_str!("workspace-v1.lua");
+    let bundled = BUNDLED;
     for command in ["wait", "focus_draft"] {
         let script = with_rules(&format!(
             r#"transitions.loading["message.loaded"] = move("reading", "{command}")"#

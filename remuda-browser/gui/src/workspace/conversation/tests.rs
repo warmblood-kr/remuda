@@ -999,14 +999,22 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         include_str!(
             "../../../../../remuda-node/tests/fixtures/presentation_policy/review_stacked.lua"
         )
-    } else if case == ReviewCase::FocusDocument {
-        include_str!("../../../../../remuda-node/src/workspace/workspace-v1.lua")
     } else if case == ReviewCase::DocumentOnly {
         "if ready then return 'review.document_only' end return 'review.compose'"
     } else {
         "return 'review.side_by_side'"
     };
-    std::fs::write(&policy, script).unwrap();
+    let review_policy = || {
+        use remuda::workspace::presentation_policy::Policy;
+        if case == ReviewCase::FocusDocument {
+            Policy::bundled()
+        } else {
+            Policy::new(Some(policy.clone()))
+        }
+    };
+    if case != ReviewCase::FocusDocument {
+        std::fs::write(&policy, script).unwrap();
+    }
     let routed = Arc::new(Mutex::new(RoutedState {
         overview: true,
         ..RoutedState::default()
@@ -1035,10 +1043,8 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
             },
         );
         gui.conversation = WorkspaceConversation::with_inbox(inbox);
-        gui.conversation.reply_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
-        gui.conversation.review_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+        gui.conversation.reply_policy = review_policy();
+        gui.conversation.review_policy = review_policy();
         let focus = cx.focus_handle();
         gui.documents =
             Some(cx.new(|cx| crate::document::browser::Browser::with_review_fixture(focus, cx)));

@@ -30,6 +30,27 @@ through a small `register(name, about, signature)` helper — and `remuda.tool`
 calls that helper itself, so anything registered as an MCP tool documents
 itself for free, with no second place to remember it.
 
+The Browser and TUI share a separate, bounded Lua environment in
+[workspace/controllers](../remuda-node/src/workspace/controllers/).
+Start with the event you want to change.
+
+| Controller | Decisions |
+| --- | --- |
+| `workspace.lua` | Initial view preferences and dispatch by state and event |
+| `session.lua` | Ended session, alert target, failed input and schedule scope |
+| `cluster.lua` | Failed connection and sidebar after opening a node |
+| `drive.lua` | Which tree state to show after an upload |
+| `document_browser.lua` | Which tab to select after closing a document |
+| `conversation.lua` | Notification → thread → message, draft focus on return and Back |
+| `document_review.lua` | Explicit Review → read → focus document → restore origin |
+
+Each Lua module receives private action and transition tables for one evaluation.
+The parent conversation owns `review.returned`. The child review owns the read
+and its exits. Rust bundles these files as one v1 script, pins it for a flow,
+checks commands against the live target and performs I/O and native rendering.
+A bundled edit requires rebuilding. The [single-file override](../remuda-browser/gui/lua-session-open.md)
+still takes effect on the next action. No filesystem loader is exposed to Lua.
+
 Daemon images and keymap snapshots both use `script::install_tools`.
 Rust compiles a private table of named chunks from bundled sources.
 `tools.lua` calls them in dependency order, passing their helpers as local
