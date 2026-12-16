@@ -14,7 +14,7 @@ end
 local function screen(rows, cursor_row)
   cursor_row = cursor_row or 1
   local parts = {}
-  for _, span in ipairs(rows[cursor_row] or {}) do parts[#parts + 1] = span.text or "" end
+  for _, part in ipairs(rows[cursor_row] or {}) do parts[#parts + 1] = part.text or "" end
   local raw = table.concat(parts):gsub("\194\160", " ")
   local col = raw:sub(1, 3) == "│" and 5 or 3
   return { rows = rows, cursor = { row = cursor_row, col = col, visible = true } }

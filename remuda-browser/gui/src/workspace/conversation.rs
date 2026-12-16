@@ -147,7 +147,7 @@ enum ConversationRequest {
 enum ConversationReply {
     Mail(
         Request,
-        Option<ScopedRequest>,
+        Option<Box<ScopedRequest>>,
         Result<inbox::Reply, inbox::Failure>,
     ),
     History(
@@ -591,7 +591,7 @@ impl WorkspaceConversation {
                     match prepared {
                         Ok(scoped) => {
                             let result = scoped.execute(&*inbox);
-                            ConversationReply::Mail(request, Some(scoped), result)
+                            ConversationReply::Mail(request, Some(Box::new(scoped)), result)
                         }
                         Err(error) => ConversationReply::Mail(request, None, Err(error)),
                     }
@@ -600,14 +600,18 @@ impl WorkspaceConversation {
                     match request.clone().prepare_chat(&*inbox) {
                         Ok(scoped) => {
                             let result = scoped.execute(&*inbox);
-                            ConversationReply::Mail(request, Some(scoped), result)
+                            ConversationReply::Mail(request, Some(Box::new(scoped)), result)
                         }
                         Err(error) => ConversationReply::Mail(request, None, Err(error)),
                     }
                 }
                 ConversationRequest::ScopedMail(request) => {
                     let result = request.execute(&*inbox);
-                    ConversationReply::Mail(request.request().clone(), Some(request), result)
+                    ConversationReply::Mail(
+                        request.request().clone(),
+                        Some(Box::new(request)),
+                        result,
+                    )
                 }
                 ConversationRequest::History(request) => {
                     let request = if mailbox_peers.is_some() {
@@ -1073,7 +1077,9 @@ impl Conversation {
     fn complete(&mut self, response: ResultPage, window: &mut Window, cx: &mut App) -> bool {
         let new_topic = response.owner.is_new_conversation();
         let (request, scoped, result) = match response.result {
-            ConversationReply::Mail(request, scoped, result) => (request, scoped, result),
+            ConversationReply::Mail(request, scoped, result) => {
+                (request, scoped.map(|request| *request), result)
+            }
             ConversationReply::History(request, result, route_unavailable, default_mailbox) => {
                 self.timeline.default_mailbox = default_mailbox;
                 let route_changed = self.timeline.route_unavailable != route_unavailable;

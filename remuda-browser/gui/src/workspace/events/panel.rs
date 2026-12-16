@@ -262,7 +262,7 @@ impl LocalGui {
             } else {
                 "View updates"
             };
-            return Some(
+            Some(
                 div()
                     .flex()
                     .flex_none()
@@ -276,7 +276,7 @@ impl LocalGui {
                             .on_click(|_, _, _| crate::platform::tray::open_updates()),
                     )
                     .into_any_element(),
-            );
+            )
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         None
@@ -476,7 +476,7 @@ impl LocalGui {
             )))
             .debug_selector({
                 let id = event.id.clone();
-                move || format!("workspace-event-{id}").into()
+                move || format!("workspace-event-{id}")
             })
             .min_w_0()
             .flex_1()
@@ -534,7 +534,7 @@ impl LocalGui {
                         )
                         .debug_selector({
                             let id = event_id.clone();
-                            move || format!("reply-{id}").into()
+                            move || format!("reply-{id}")
                         })
                         .on_click(cx.listener(
                             move |this, _, window, cx| {

@@ -206,6 +206,23 @@ function remuda.pending(options)
   return new_pending_handle(timeout, on_cancel)
 end
 
+local function deliver_prompts(handlers, events, field)
+  for _, event in ipairs(events) do
+    local callbacks = handlers[event.id]
+    local callback = callbacks and callbacks[event.prompt_id]
+    if callbacks then
+      callbacks[event.prompt_id] = nil
+      if next(callbacks) == nil then handlers[event.id] = nil end
+    end
+    if callback then
+      local ok = pcall(callback, event[field], event.error)
+      if not ok then
+        io.stderr:write("remuda.pending prompt callback failed\n")
+      end
+    end
+  end
+end
+
 local function deliver_pending_events()
   for _, event in ipairs(remuda._pending_events()) do
     local callback = pending_cancel_handlers[event.id]
@@ -219,34 +236,8 @@ local function deliver_pending_events()
       end
     end
   end
-  for _, event in ipairs(remuda._pending_secret_events()) do
-    local callbacks = pending_secret_handlers[event.id]
-    local callback = callbacks and callbacks[event.prompt_id]
-    if callbacks then
-      callbacks[event.prompt_id] = nil
-      if next(callbacks) == nil then pending_secret_handlers[event.id] = nil end
-    end
-    if callback then
-      local ok, err = pcall(callback, event.secret, event.error)
-      if not ok then
-        io.stderr:write("remuda.pending prompt callback failed\n")
-      end
-    end
-  end
-  for _, event in ipairs(remuda._pending_line_events()) do
-    local callbacks = pending_line_handlers[event.id]
-    local callback = callbacks and callbacks[event.prompt_id]
-    if callbacks then
-      callbacks[event.prompt_id] = nil
-      if next(callbacks) == nil then pending_line_handlers[event.id] = nil end
-    end
-    if callback then
-      local ok, err = pcall(callback, event.line, event.error)
-      if not ok then
-        io.stderr:write("remuda.pending prompt callback failed\n")
-      end
-    end
-  end
+  deliver_prompts(pending_secret_handlers, remuda._pending_secret_events(), "secret")
+  deliver_prompts(pending_line_handlers, remuda._pending_line_events(), "line")
 end
 _G.__remuda_pending_tick = deliver_pending_events
 
@@ -1553,11 +1544,11 @@ function remuda._activate_module(name, candidate, reactivate, commands_only)
     stop = stop,
     start = start,
     commands = commands,
-    resume = candidate.resume and function(state) return with_owner(name, candidate.resume, state) end,
+    resume = candidate.resume and function(module_state) return with_owner(name, candidate.resume, module_state) end,
     started = false,
     start_attempted = false,
-    source_refresh_ready = candidate.source_refresh_ready and function(state) return with_owner(name, candidate.source_refresh_ready, state) end,
-    daemon_reload_ready = candidate.daemon_reload_ready and function(state) return with_owner(name, candidate.daemon_reload_ready, state) end,
+    source_refresh_ready = candidate.source_refresh_ready and function(module_state) return with_owner(name, candidate.source_refresh_ready, module_state) end,
+    daemon_reload_ready = candidate.daemon_reload_ready and function(module_state) return with_owner(name, candidate.daemon_reload_ready, module_state) end,
     ready = ready,
     timeout_ms = timeout_ms,
     stopped = false,
@@ -2105,6 +2096,19 @@ local function input_line_row_text(row, ignore_dim)
   return table.concat(parts)
 end
 
+-- Only the adjacent row matters. A blank row or the top of a Claude
+-- frame separates the prompt from earlier output.
+local function has_draft_above(line, framed)
+  local row = line:gsub("^%s+", "")
+  if framed then
+    for _, border in ipairs({ "╭", "┌", "─" }) do
+      if row:sub(1, #border) == border then return false end
+    end
+    if row:sub(1, 3) == "│" then row = row:sub(4):gsub("│%s*$", "") end
+  end
+  return input_line_trim(row) ~= ""
+end
+
 -- true means only that the cursor row matches the empty-prompt shape; callers
 -- must add per-kind checks. Require a visible cursor and no draft rows in its
 -- contiguous composer block. Dim spans are dropped before cursor-column math,
@@ -2145,21 +2149,7 @@ local function input_line_empty_from_snapshot(kind, screen)
     end
   end
 
-  -- Only inspect the contiguous composer block. A blank row ends the block;
-  -- Claude's top frame border ends it without counting as composer content.
-  for index = cursor.row - 1, 1, -1 do
-    local row = lines[index]:gsub("^%s+", "")
-    if has_claude_frame then
-      local is_top_border = false
-      for _, border in ipairs({ "╭", "┌", "─" }) do
-        if row:sub(1, #border) == border then is_top_border = true; break end
-      end
-      if is_top_border then break end
-    end
-    if has_claude_frame and row:sub(1, 3) == "│" then
-      row = row:sub(4):gsub("│%s*$", "")
-    end
-    if input_line_trim(row) == "" then break end
+  if cursor.row > 1 and has_draft_above(lines[cursor.row - 1], has_claude_frame) then
     return nil, "non-blank rows appear above the cursor prompt"
   end
 
@@ -2298,7 +2288,7 @@ local function status_cell(session, decoration)
     or "\27[32m●\27[0m "
 end
 
-local function render_session_snapshot(sessions, width, selected_name, selected_id, strict, selected_index)
+local function render_session_snapshot(sessions, _, selected_name, selected_id, strict, selected_index)
   assert(type(sessions) == "table", "invalid session snapshot")
   if strict then
     local count, length = 0, #sessions

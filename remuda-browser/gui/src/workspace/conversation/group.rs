@@ -24,10 +24,7 @@ pub(super) fn recipient_button(
         .accessibility_label(label.clone())
         .tooltip({
             let label = label.clone();
-            move |_, cx| {
-                cx.new(|_| crate::widgets::FullName(label.clone().into()))
-                    .into()
-            }
+            move |_, cx| cx.new(|_| crate::widgets::FullName(label.clone())).into()
         })
         .child(div().min_w_0().truncate().child(label))
 }

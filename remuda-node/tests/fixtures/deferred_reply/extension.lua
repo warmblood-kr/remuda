@@ -65,7 +65,7 @@ remuda.extension_command("deferred", function(args)
     return reply
   elseif args[1] == "secret_short" then
     local reply = remuda.pending { timeout = 0.5 }
-    reply:prompt_secret { label = "short secret", callback = function(secret, err)
+    reply:prompt_secret { label = "short secret", callback = function(_, err)
       if err then reply:reject(err) else reply:resolve(0, "secret accepted", "") end
     end }
     return reply
@@ -106,7 +106,7 @@ remuda.extension_command("deferred", function(args)
   elseif args[1] == "secret_cross" then
     _G.secret_cross_calls = 0
     local reply = remuda.pending { timeout = 5 }
-    reply:prompt_secret { label = "secret cross", callback = function(secret, err)
+    reply:prompt_secret { label = "secret cross", callback = function(_, err)
       _G.secret_cross_calls = _G.secret_cross_calls + 1
       if err then reply:reject(err) else reply:resolve(0, "accepted", "") end
     end }

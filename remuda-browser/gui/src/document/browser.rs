@@ -221,9 +221,15 @@ struct RefreshDirectory {
 
 enum DriveResult {
     Directory(DriveListing, bool),
-    Document(Document),
+    Document(Box<Document>),
     Refreshed(HashMap<Option<String>, DriveListing>),
     Uploaded,
+}
+
+impl DriveResult {
+    fn document(document: Document) -> Self {
+        Self::Document(Box::new(document))
+    }
 }
 
 const CONCURRENT_DOCUMENT_OPENS: usize = 2;
@@ -251,9 +257,9 @@ impl DriveAction {
                 .upload(&path, directory.as_deref())
                 .map(|_| DriveResult::Uploaded),
             Self::Open { uri, .. } => {
-                read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
+                read(|uri| source.read(uri), uri, None).map(DriveResult::document)
             }
-            Self::OpenFile(url, origin) => read_linked_file(url, origin).map(DriveResult::Document),
+            Self::OpenFile(url, origin) => read_linked_file(url, origin).map(DriveResult::document),
         }
     }
 }
@@ -302,7 +308,7 @@ impl DriveWorker {
 enum DriveUpdate {
     Changed,
     Document {
-        document: Document,
+        document: Box<Document>,
         foreground: bool,
         from_sidebar: bool,
         drive_intent: DriveIntent,
@@ -981,7 +987,7 @@ impl Browser {
         browser.drive = Some(Drive::with_reader(|action| match action {
             DriveAction::Open {
                 uri, review: true, ..
-            } => read(|_| Ok(b"# Review document".to_vec()), uri, None).map(DriveResult::Document),
+            } => read(|_| Ok(b"# Review document".to_vec()), uri, None).map(DriveResult::document),
             _ => Err("Unexpected test action".into()),
         }));
         browser
@@ -1015,7 +1021,7 @@ impl Browser {
         let (ticket, _) = commands.try_recv().unwrap();
         let document = read(|_| Ok(b"# Opened from Drive".to_vec()), uri, None).unwrap();
         loaded
-            .send((ticket, Ok(DriveResult::Document(document))))
+            .send((ticket, Ok(DriveResult::document(document))))
             .unwrap();
         browser.drive = Some(drive);
         browser
@@ -1282,7 +1288,7 @@ impl Browser {
                     if layout == Some(ReviewLayout::FocusConversation) {
                         opened_from_drive = DriveOpen::ReviewChat;
                     }
-                    self.open_document(document, true, window, cx);
+                    self.open_document(*document, true, window, cx);
                     self.review_split = split;
                     if (focus_document
                         && drive_intent == DriveIntent::DocumentOnly
@@ -1299,7 +1305,7 @@ impl Browser {
                     }
                 }
                 DriveUpdate::Document { document, .. } => {
-                    self.store_document(document, false, window, cx);
+                    self.store_document(*document, false, window, cx);
                 }
                 DriveUpdate::OpenFailed(error) => self.show_file_error(error),
                 DriveUpdate::ReviewFailed(error) => {
@@ -3333,7 +3339,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         } => {
             use remuda_core::protocol::{Request, WorkspaceDocumentOp};
             let DeliveryConnection::Peer { via, .. } = connection else {
-                return Err(String::from("Document source is not connected.").into());
+                return Err(String::from("Document source is not connected."));
             };
             let bytes = remuda::cluster::operator::browser::read_session_file_using(
                 &session,
@@ -4037,7 +4043,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1200.), px(650.)));
         let uri = "remuda:///fixture/document.md";
         let result =
-            || read(|_| Ok(b"# Document".to_vec()), uri.into(), None).map(DriveResult::Document);
+            || read(|_| Ok(b"# Document".to_vec()), uri.into(), None).map(DriveResult::document);
 
         view.update_in(cx, |browser, window, cx| {
             browser.drive_focus.focus(window, cx);
@@ -4084,7 +4090,7 @@ mod tests {
             assert!(browser.open_review_link(other));
             let (review, _) = commands.try_recv().unwrap();
             let review_result = || {
-                read(|_| Ok(b"# Review".to_vec()), other.into(), None).map(DriveResult::Document)
+                read(|_| Ok(b"# Review".to_vec()), other.into(), None).map(DriveResult::document)
             };
             loaded.send((review, review_result())).unwrap();
             assert!(browser.tick_with_review(window, cx, None) == DriveOpen::None);
@@ -4121,7 +4127,7 @@ mod tests {
                 started.send(()).unwrap();
                 blocked.lock().unwrap().recv_timeout(timeout).unwrap();
             }
-            read(|_| Ok(b"# Example".to_vec()), uri, None).map(DriveResult::Document)
+            read(|_| Ok(b"# Example".to_vec()), uri, None).map(DriveResult::document)
         });
         let open = |name| DriveAction::Open {
             uri: format!("remuda:///pilot/{name}.md"),
@@ -4486,7 +4492,7 @@ mod tests {
                 DriveAction::Open { ref uri, ref fragment, from_sidebar: false, .. }
                     if uri == &request.uri && fragment.as_deref() == Some("details")));
             send_drive_result
-                .send((id, Ok(DriveResult::Document(document(None)))))
+                .send((id, Ok(DriveResult::document(document(None)))))
                 .ok()
                 .unwrap();
             assert!(!browser.tick(window, cx).opened());
@@ -4828,7 +4834,7 @@ mod tests {
             let fast_document =
                 read(|_| Ok(b"# Fast document".to_vec()), fast.into(), None).unwrap();
             send_drive_result
-                .send((fast_id, Ok(DriveResult::Document(fast_document))))
+                .send((fast_id, Ok(DriveResult::document(fast_document))))
                 .unwrap();
             browser.tick(window, cx);
             assert_eq!(browser.document_tab().unwrap().document.uri, fast);
@@ -4837,7 +4843,7 @@ mod tests {
             let slow_document =
                 read(|_| Ok(b"# Slow document".to_vec()), slow.into(), None).unwrap();
             send_drive_result
-                .send((slow_id, Ok(DriveResult::Document(slow_document))))
+                .send((slow_id, Ok(DriveResult::document(slow_document))))
                 .unwrap();
             assert!(!browser.tick(window, cx).opened());
             assert_eq!(browser.document_tab().unwrap().document.uri, fast);

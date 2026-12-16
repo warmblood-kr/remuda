@@ -1,0 +1,13 @@
+id: lua-long-elseif
+valid:
+  - 'if a then run() elseif b then wait() else stop() end'
+  - 'if a then if b then run() elseif c then wait() end elseif d then stop() end'
+  - 'print("elseif elseif") -- elseif elseif'
+invalid:
+  - 'if a then run() elseif b then wait() elseif c then stop() end'
+  - |
+    if a then run()
+    elseif b then wait()
+    -- Another branch
+    elseif c then stop()
+    elseif d then retry() end
