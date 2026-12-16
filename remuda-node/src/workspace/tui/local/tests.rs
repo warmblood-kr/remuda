@@ -1879,7 +1879,7 @@ fn render_styled_of_the_session_list_moves_the_brand_to_the_footer() {
 fn render_styled_of_the_empty_session_list_moves_the_brand_to_the_footer() {
     let mut ui = make_ui(vec![]);
     // What a real refresh() would have fetched for an empty herd: the
-    // two fixed lines `tools.lua`'s `remuda._refresh_sessions_buffer`
+    // two fixed lines `script/presentation/session_list.lua`'s `remuda._refresh_sessions_buffer`
     // returns, now content rather than a Rust string literal.
     ui.sessions_text = vec![
         "the herd is empty.".into(),
@@ -1921,7 +1921,7 @@ fn new_session(path: &std::path::Path, name: &str) {
 /// The e2e counterpart to the two literal oracles above: same expected
 /// bytes, but fed from a real daemon instead of hand-built fixtures.
 // Proves the half of the migration the hand-fed oracle can't: that
-// tools.lua's real three-row, styled output renders as expected. Measured ~13ms: one daemon thread, two `sh`
+// script/presentation/session_list.lua's real three-row, styled output renders as expected. Measured ~13ms: one daemon thread, two `sh`
 // children, one held Attach connection, one Eval round trip.
 #[test]
 fn render_styled_of_the_session_list_moves_the_real_brand_to_the_footer() {
@@ -1940,7 +1940,7 @@ fn render_styled_of_the_session_list_moves_the_real_brand_to_the_footer() {
     let (list_w, _) = layout(80, widest(&ui));
     let (rows, lines, _) =
         sessions_buffer_lines(&path, list_w, 0, None).expect("refresh sessions buffer");
-    // tools.lua's three-row contract: status cell, separator, bold name
+    // script/presentation/session_list.lua's three-row contract: status cell, separator, bold name
     // (cyan when selected), detail on row two, then a blank spacer row.
     assert_eq!(rows, 3);
     assert_eq!(

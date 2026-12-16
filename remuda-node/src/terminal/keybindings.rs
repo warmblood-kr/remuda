@@ -391,7 +391,7 @@ pub(crate) fn bundled_snapshot(overrides: &str) -> Result<Snapshot, String> {
         table.set("_registry", lua.create_table()?)?;
         table.set("json", crate::script::json::bindings(&lua)?)?;
         lua.globals().set("remuda", table)?;
-        lua.load(include_str!("../tools.lua")).exec()?;
+        crate::script::install_tools(&lua)?;
         lua.load(overrides).exec()?;
         lua.load(SNAPSHOT_LUA).eval()
     };
@@ -488,7 +488,7 @@ mod tests {
                 super::help_validator(&lua).unwrap(),
             )
             .unwrap();
-        lua.load(include_str!("../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         lua.load(
             r#"
             local snapshot = remuda.keymap_snapshot
@@ -614,7 +614,7 @@ mod native_tests {
             .set("json", crate::script::json::bindings(&lua).unwrap())
             .unwrap();
         lua.globals().set("remuda", table).unwrap();
-        lua.load(include_str!("../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         assert!(!lua
             .load("return remuda.keymap_snapshot().ready")
             .eval::<bool>()

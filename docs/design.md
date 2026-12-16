@@ -25,10 +25,23 @@ place, `remuda._registry`, keyed by name, each entry carrying `name`,
 
 Rust populates its own bindings' entries before `tools.lua` loads
 (`script.rs`'s `WORDS` table, written into `remuda._registry` by
-`registry_bindings`). `tools.lua` populates the rest as it defines each word,
+`registry_bindings`). `tools.lua` and its modules populate the remaining entries
 through a small `register(name, about, signature)` helper — and `remuda.tool`
 calls that helper itself, so anything registered as an MCP tool documents
 itself for free, with no second place to remember it.
+
+Daemon images and keymap snapshots both use `script::install_tools`.
+Rust compiles a private table of named chunks from bundled sources.
+`tools.lua` calls them in dependency order, passing their helpers as local
+arguments. No module is installed in `package.loaded` or exposed on the
+public API. Changes to bundled sources still require rebuilding the host.
+
+Under `remuda-node/src/script/`, `terminal/` owns input and expectations,
+`workspace/handles.lua` owns buffer, session and window handles, and
+`presentation/session_list.lua` turns session snapshots into rows.
+`tools/` contains MCP dispatch, built-in tools and registry formatting.
+CLI requirements and process execution live in `cli/` and `runtime/`.
+Registration ownership and rollback stay together in `tools.lua`.
 
 `remuda doc` renders the registry as a sorted, human-readable manual
 (`remuda._registry_dump`) — one line per word, generated from the same data
