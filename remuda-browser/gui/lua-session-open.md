@@ -249,8 +249,11 @@ with `wait`. No automatic retries. A v1 controller retains its original
 
 To use the same rule after document review, point both
 `REMUDA_BROWSER_REPLY_OPEN_LUA` and `REMUDA_BROWSER_REVIEW_LUA` at that file,
-or set `REMUDA_WORKSPACE_LUA` alone. The first linked review retains the
-message controller when both scripts match. On `review.restore_origin` the
+or set `REMUDA_WORKSPACE_LUA` alone. Each explicit linked review retains the
+message controller when both v2 scripts match. The parent keeps the original
+source and each child starts at idle. A newer review or leaving the route
+invalidates the previous child. After failure, choosing a link again is a new
+user action. No background retry reads a document. On `review.restore_origin` the
 parent receives `review.returned` once with fresh draft facts and one of
 `event.closed`, `event.failed` or `event.cancelled`. The sample resumes only
 after a normal close. A stale view cannot take focus. A different review

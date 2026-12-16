@@ -151,6 +151,8 @@ impl DraftFacts {
 /// and its owner handles Back. Each transition still gets an isolated VM.
 #[derive(Clone)]
 struct Flow {
+    // A new explicit review or dropping the route revokes earlier continuations.
+    review_owner: Option<std::sync::Weak<()>>,
     parent: Option<Box<Flow>>,
     source: std::sync::Arc<[u8]>,
     state: std::sync::Arc<std::sync::Mutex<String>>,
@@ -159,10 +161,17 @@ struct Flow {
 impl Flow {
     fn new(source: Vec<u8>) -> Self {
         Self {
+            review_owner: None,
             parent: None,
             source: source.into(),
             state: std::sync::Arc::new(std::sync::Mutex::new("idle".into())),
         }
+    }
+
+    fn current(&self) -> bool {
+        self.review_owner
+            .as_ref()
+            .is_none_or(|owner| owner.upgrade().is_some())
     }
 
     fn controlled(&self) -> bool {
@@ -189,6 +198,9 @@ impl Flow {
         facts: Option<DraftFacts>,
         allowed: &[&str],
     ) -> Option<String> {
+        if !self.current() {
+            return None;
+        }
         let mut state = self.state.lock().ok()?;
         if *state == "stopped" {
             return None;
@@ -279,6 +291,9 @@ impl Resume<'_> {
     /// Called in the same UI turn. Focus never creates or readdresses a reply.
     /// The outcome can advance Lua state but cannot request another effect.
     pub fn apply(self, current: Option<DraftSnapshot<'_>>, focus: impl FnOnce()) {
+        if !self.0.current() {
+            return;
+        }
         let result = match current {
             Some(now)
                 if now.target == self.1.target
@@ -476,6 +491,7 @@ fn split_plan(plan: &mlua::Table) -> Option<ReviewLayout> {
 /// A notification may keep its review controller until explicit link selection.
 #[derive(Default)]
 pub struct NotificationRoute {
+    active_review: Option<std::sync::Arc<()>>,
     pub session_chat: bool,
     pub review: Option<ReviewScript>,
     flow: Option<Flow>,
@@ -488,9 +504,25 @@ impl NotificationRoute {
         (flow.header() == Some(b"-- controller:2")).then(|| DraftController(flow.clone(), None))
     }
 
-    /// Consume the pinned script for the first explicit link. The child has a fresh
-    /// phase and only its parent can decide what happens on return.
+    /// A matching v2 pair keeps the pinned source across explicit links.
+    /// Never share child phase, and preserve one-shot behavior for older policies.
     pub fn review_for_link(&mut self) -> Option<ReviewScript> {
+        if let Some(flow) = self.flow.as_ref().filter(|flow| {
+            flow.header() == Some(b"-- controller:2")
+                && self
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| review.0.source == flow.source)
+        }) {
+            let owner = std::sync::Arc::new(());
+            let mut parent = flow.clone();
+            parent.review_owner = Some(std::sync::Arc::downgrade(&owner));
+            let mut child = Flow::new(flow.source.to_vec());
+            child.review_owner = parent.review_owner.clone();
+            child.parent = Some(Box::new(parent));
+            self.active_review = Some(owner);
+            return Some(ReviewScript(child));
+        }
         let mut script = self.review.take()?;
         if let Some(flow) = &self.flow {
             if flow.source == script.0.source {
@@ -876,6 +908,7 @@ impl Policy {
                     review.source().map(ReviewScript::new)
                 },
                 flow: Some(flow),
+                active_review: None,
                 confirm: command == "confirm_thread",
             };
         }
@@ -1562,6 +1595,46 @@ fn review_returns_once_with_fresh_facts_to_the_pinned_controller() {
             resume.apply(Some(snapshot(binding)), || focused = true);
         }
         assert_eq!(focused, focus);
-        assert_eq!(&*route.flow.unwrap().state.lock().unwrap(), "reading");
+        // The policy on disk changed. B fails and a fresh explicit retry still
+        // belongs to the original message. A late result cannot drive the parent.
+        let start = |route: &mut NotificationRoute| {
+            let ReviewStart::Read(plan) = route.review_for_link().unwrap().start(true) else {
+                panic!()
+            };
+            plan
+        };
+        let late = start(&mut route);
+        let failed = start(&mut route);
+        assert!(late.return_controller(ReviewExit::Closed).is_none());
+        assert!(failed
+            .return_controller(ReviewExit::Failed)
+            .unwrap()
+            .decide(snapshot(Binding::Same))
+            .is_none());
+        let retry = start(&mut route);
+        assert_eq!(retry.ready(), ReviewLayout::FocusDocument);
+        let request = retry
+            .return_controller(ReviewExit::Closed)
+            .unwrap()
+            .decide(snapshot(Binding::Same))
+            .unwrap();
+        let mut resumed = false;
+        request.apply(Some(snapshot(Binding::Same)), || resumed = true);
+        assert!(resumed);
+        let orphan = start(&mut route);
+        assert_eq!(
+            &*route.flow.as_ref().unwrap().state.lock().unwrap(),
+            "reading"
+        );
+        drop(route);
+        assert!(orphan.return_controller(ReviewExit::Closed).is_none());
     }
+}
+
+#[test]
+fn legacy_review_is_still_one_shot() {
+    let policy = Policy(PolicySource::Bundled);
+    let mut route = policy.notification(false, &policy);
+    assert!(route.review_for_link().is_some());
+    assert!(route.review_for_link().is_none());
 }
