@@ -45,8 +45,28 @@ enum Step {
     Ready { expect: Expect },
     #[serde(rename = "message.loaded")]
     Loaded { can_reply: bool, expect: Expect },
+    #[serde(rename = "review.begin")]
+    Begin { wide: bool, expect: Expect },
+    #[serde(rename = "review.ready")]
+    Document { expect: Expect },
+    #[serde(rename = "review.late_ready")]
+    Late {},
+    #[serde(rename = "review.closed")]
+    Close(Exit),
+    #[serde(rename = "review.failed")]
+    Fail(Exit),
+    #[serde(rename = "review.cancelled")]
+    Cancel(Exit),
     #[serde(rename = "message.back")]
     Back { expect: Expect },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exit {
+    expect: Expect,
+    parent: Expect,
+    focus_draft: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,9 +84,12 @@ fn replay(source: &[u8], case: &Scenario) {
     let policy = Policy::new(Some(file.0.clone()));
     assert_eq!(policy.source().as_deref(), Some(source));
     let mut route = None;
+    let mut review = None;
+    let mut finished: Option<ReviewPresentation> = None;
     for (index, step) in case.steps.iter().enumerate() {
         let at = format!("{} step {}", case.id, index + 1);
         TRACE.set(Some(Vec::new()));
+        let mut parent = None;
         let expected = match step {
             Step::Open { compact, expect } => {
                 assert!(route.is_none(), "{at}: already open");
@@ -81,25 +104,66 @@ fn replay(source: &[u8], case: &Scenario) {
                 route.as_ref().expect(&at).focus_draft(*can_reply);
                 expect
             }
+            Step::Begin { wide, expect } => {
+                assert!(review.is_none(), "{at}: review already active");
+                let link = route.as_mut().expect(&at).review_for_link().expect(&at);
+                finished = None;
+                match link.start(*wide) {
+                    ReviewStart::Read(plan) => review = Some(plan),
+                    ReviewStart::Native => (),
+                    _ => panic!("{at}: expected read or native"),
+                }
+                expect
+            }
+            Step::Document { expect } => {
+                let layout = review.as_ref().expect(&at).ready();
+                assert_eq!(
+                    layout == ReviewLayout::FocusDocument,
+                    expect.command == "review.focus_document",
+                    "{at}"
+                );
+                expect
+            }
+            Step::Close(exit) | Step::Fail(exit) | Step::Cancel(exit) => {
+                let reason = match step {
+                    Step::Close(_) => ReviewExit::Closed,
+                    Step::Fail(_) => ReviewExit::Failed,
+                    _ => ReviewExit::Cancelled,
+                };
+                let plan = review.take().expect(&at);
+                assert_eq!(plan.resume_draft(reason), exit.focus_draft, "{at}");
+                finished = Some(plan);
+                parent = Some(&exit.parent);
+                &exit.expect
+            }
+            Step::Late {} => {
+                let layout = finished.as_ref().expect(&at).ready();
+                assert_eq!(layout, ReviewLayout::AlongsideConversation, "{at}");
+                assert!(TRACE.take().unwrap().is_empty(), "{at}: stale decision");
+                continue;
+            }
             Step::Back { expect } => {
                 route.take().expect(&at).back_to_list();
                 expect
             }
         };
         let decisions = TRACE.take().unwrap();
-        let [actual] = decisions.as_slice() else {
-            panic!("{at}: expected one decision, got {}", decisions.len());
-        };
-        assert!(
-            actual.source.as_ref() == source,
-            "{at}: unexpected fallback"
-        );
-        assert_eq!(
-            actual.command, expected.command,
-            "{at} {} actual vs expected",
-            actual.event
-        );
-        assert_eq!(actual.state, expected.state, "{at} {}", actual.event);
+        assert_eq!(decisions.len(), 1 + usize::from(parent.is_some()), "{at}");
+        for (actual, expected) in decisions
+            .iter()
+            .zip(std::iter::once(expected).chain(parent))
+        {
+            assert!(
+                actual.source.as_ref() == source,
+                "{at}: unexpected fallback"
+            );
+            assert_eq!(
+                actual.command, expected.command,
+                "{at} {} actual vs expected",
+                actual.event
+            );
+            assert_eq!(actual.state, expected.state, "{at} {}", actual.event);
+        }
     }
 }
 
@@ -164,4 +228,66 @@ fn external_workspace() {
     println!("external {:x} {}", Sha256::digest(&source), case.id);
     replay(source.as_bytes(), &case);
     println!("REPLAY_OK {}", case.steps.len());
+}
+
+#[test]
+fn review_round_trip_and_interrupted_reads() {
+    let normal = include_str!("scenarios/review-return.json");
+    let cancelled = include_str!("scenarios/review-cancel.json");
+    let failed = cancelled.replace("review.cancelled", "review.failed");
+    for json in [normal, cancelled, &failed] {
+        replay(BUNDLED.as_bytes(), &serde_json::from_str(json).unwrap());
+    }
+}
+
+#[test]
+fn narrow_review_and_reply_eligibility_are_native_constraints() {
+    let policy = Policy::bundled();
+    assert!(matches!(
+        policy.start_review(None, false),
+        ReviewStart::Native
+    ));
+    let script =
+        with_rules(r#"transitions.loading["message.loaded"] = move("reading", "focus_draft")"#);
+    let file = TestPolicyFile::new("eligibility");
+    std::fs::write(&file.0, script).unwrap();
+    let policy = Policy::new(Some(file.0.clone()));
+    let route = policy.notification(false, &policy);
+    assert!(route.thread_ready());
+    TRACE.set(Some(Vec::new()));
+    assert!(!route.focus_draft(false));
+    let decisions = TRACE.take().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].command, "focus_draft");
+}
+
+#[test]
+#[should_panic(expected = "notification-back step 1: unexpected fallback")]
+fn fallback_cannot_pass_for_the_edited_controller() {
+    let broken = format!("{BUNDLED}\ninvalid lua");
+    replay(broken.as_bytes(), &serde_json::from_str(CASE).unwrap());
+}
+
+#[test]
+fn duplicate_close_cannot_return_to_the_parent_twice() {
+    let policy = Policy::bundled();
+    let mut route = policy.notification(false, &policy);
+    assert!(route.thread_ready());
+    assert!(!route.focus_draft(true));
+    let ReviewStart::Read(plan) = route.review_for_link().unwrap().start(true) else {
+        panic!("missing read")
+    };
+    let duplicate = plan.clone();
+    assert_eq!(plan.ready(), ReviewLayout::FocusDocument);
+    TRACE.set(Some(Vec::new()));
+    assert!(!plan.resume_draft(ReviewExit::Closed));
+    assert!(!duplicate.resume_draft(ReviewExit::Closed));
+    let decisions = TRACE.take().unwrap();
+    assert_eq!(
+        decisions
+            .iter()
+            .map(|d| d.event.as_str())
+            .collect::<Vec<_>>(),
+        ["review.closed", "review.returned"]
+    );
 }
