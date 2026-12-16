@@ -149,6 +149,12 @@ impl TuiPty {
         let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
         command.args(["-s", "cluster-tree"]);
         command.args(route);
+        command.env_remove("REMUDA_TUI_SESSION_OPEN_LUA");
+        command.env_remove("REMUDA_WORKSPACE_LUA");
+        let controller = runtime.join("workspace.lua");
+        if controller.is_file() {
+            command.env("REMUDA_WORKSPACE_LUA", controller);
+        }
         command.env("REMUDA_NO_TUI_INSTALL_PROMPT", "1");
         command.env("REMUDA_RUNTIME_DIR", runtime);
         command.env("HOME", runtime.join("home"));
@@ -244,16 +250,23 @@ fn conversation_switches_inside_the_live_cluster_workspace() {
     )
     .unwrap();
     assert!(matches!(response, Response::Value(name) if name == "workspace-agent"));
+    let controller = daemon.runtime.join("workspace.lua");
+    let open = "if event.kind=='session.open' then return 'session.open_chat' end";
+    std::fs::write(&controller, "return 'default'").unwrap();
     let mut local = TuiPty::with_route(&daemon.runtime, &[]);
     local.wait_for("workspace-agent", Duration::from_secs(5));
-    local.writer.write_all(b"\x1b[18~").unwrap();
+    std::fs::write(&controller, open).unwrap();
+    local.writer.write_all(b"\r").unwrap();
     local.wait_for("Conversation · workspace-agent", Duration::from_secs(5));
     local.writer.write_all(b"\x1b[18~").unwrap();
     local.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
     drop(local);
+    std::fs::write(&controller, "return 'default'").unwrap();
     let mut tui = TuiPty::start(&daemon.runtime);
     tui.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
-    tui.writer.write_all(b"\x1b[18~").unwrap(); // F7
+    std::fs::write(&controller, open).unwrap();
+    tui.writer.write_all(b"\r").unwrap(); // live controller edit
+
     let screen = tui.wait_for("Conversation · workspace-agent", Duration::from_secs(5));
     assert!(screen.contains('│'), "{screen}");
     assert!(!screen.contains("WORKSPACE_PTY"), "{screen}");

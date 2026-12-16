@@ -1,5 +1,11 @@
 # One workspace controller
 
+The bundled [version 1 controller](../../remuda-node/src/workspace/workspace-v1.lua)
+keeps native session and Drive sidebar preferences. On an explicit Review, it
+opens the reader with document focus. Opening a reply or a TUI Inbox item
+captures the controller for the first Review of that message. No document is
+read until the user chooses its link.
+
 Set `REMUDA_WORKSPACE_LUA` to one absolute local file before launching the Browser
 or either TUI. Edits apply on the next action. An explicit per-action environment
 variable takes precedence, including when its path is invalid. Existing scripts
@@ -17,7 +23,45 @@ return "default"
 Only eligible native actions dispatch these events. Each accepts only its own
 results. A pending Review keeps its original script until completion.
 
-## Experimental Lua policy for opening a session
+## Compose existing panes
+
+Use the following file to stack the conversation above the document after a
+successful read. Change `vertical` to `horizontal` to put them side by side.
+The named panes keep their native state. Back or Esc returns to the conversation.
+
+```lua
+-- remuda-workspace:1
+if event.kind == "notification.open" then return "notification.review" end
+if event.kind == "review.begin" then return "review.compose" end
+if event.kind == "review.ready" and caps.split then
+    return {
+        version = 1,
+        layout = {
+            split = "vertical",
+            children = {panes.chat, panes.document},
+            chat_percent = 45
+        },
+        focus = panes.document,
+        back = "restore_origin"
+    }
+end
+return "default"
+```
+
+Version 1 accepts this ordered pair of panes and an integer chat percentage
+from 30 to 70. The default is 50. The Browser preserves manually resized
+widths. A short window falls back to a horizontal split. A narrow TUI shows
+one document. A wide Review can also return `review.focus_chat`,
+`review.focus_document`, or `review.document_only`.
+
+The first line may declare the controller version as shown above. Headerless
+legacy files remain usable. An unknown declared version, invalid path, or
+script failure falls back to native handling. To roll back without restarting,
+copy the bundled source or a previous working file over the selected local file.
+To disable a controller explicitly, use a local file containing `return "default"`.
+Existing requests keep their captured policy. Only local files are loaded.
+
+## Per-action overrides
 
 Start a new Browser process with `REMUDA_BROWSER_SESSION_OPEN_LUA` pointing to an absolute path on a local disk. This experiment uses the process environment, so a Browser already running without it must be closed first. For example, save this as `open.lua` and launch from a shell:
 
@@ -30,7 +74,7 @@ return "session.open_chat"
 REMUDA_BROWSER_SESSION_OPEN_LUA="$PWD/open.lua" remuda-gui
 ```
 
-Click a running session in the sidebar or focus its row and press Enter. Edit the file to return `"default"` and open the same session again to restore native mode selection. The native preference and compact-layout defaults still apply. The script receives only `compact`, a boolean indicating the existing compact mobile layout heuristic.
+Click a running session in the sidebar or focus its row and press Enter. Edit the file to return `"default"` and open the same session again to restore native mode selection. The native preference and compact-layout defaults still apply. The session event exposes `compact`, a boolean indicating the existing compact mobile layout heuristic.
 
 Rust resolves the current session instance and checks that its inbox supports Conversation before consulting the policy. Each activation uses a fresh Lua state with no host API or standard library in the script environment. Source is limited to 16 KiB, Lua memory to 256 KiB and execution to 10,000 VM instructions. A missing file, invalid result, or script failure uses the normal open path. The manual mode buttons and explicit notification destinations still use their own native handlers.
 
@@ -81,8 +125,8 @@ end
 return "default"
 ```
 
-At click time the script receives only `wide`. At completion it receives only
-`ready`. The workspace uses the script captured at click time for that read.
+The click event exposes `wide`. The completion event exposes `ready`, `caps` and
+`panes`. The workspace uses the script captured at click time for that read.
 Edit the file to change the next Review. At completion, `"review.document_only"`
 maximizes the existing document panel. The native Back action returns to the
 same conversation and draft. Other results or script errors keep the conversation
@@ -91,11 +135,12 @@ choice at click time.
 
 Rust checks the active thread, message, link and request before calling the
 completion policy. Denied, superseded or no-longer-current reads do not call it.
-### Cluster TUI workspace
 
-The cluster TUI handles Conversation in the workspace loop while keeping the
-session tree and peer state live. F7 switches between Terminal and Conversation.
-F6 moves between the session tree and Conversation. The shared
+### Terminal workspaces
+
+Both TUIs handle Conversation in the workspace loop while keeping the
+session catalog live. The cluster TUI also keeps its peer tree live. F7 switches between Terminal and Conversation.
+In the cluster TUI, F6 moves between the session tree and Conversation. The shared
 `REMUDA_TUI_SESSION_OPEN_LUA` action also applies to Enter on a current session
 row. The unconfigured path retains the native terminal action.
 

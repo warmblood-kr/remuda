@@ -580,6 +580,29 @@ impl LocalGui {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn open_fixture_reply(
+        &mut self,
+        source: InboxSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notifications.history.push_front((
+            Destination::Chat(source),
+            Event {
+                id: "older".into(),
+                unix_seconds: 1,
+                kind: Kind::ChatReply {
+                    thread_id: "inquiry".into(),
+                    subject: "Review".into(),
+                    sender: "agent".into(),
+                    preview: String::new(),
+                },
+            },
+        ));
+        assert!(self.try_open_notification("older", window, cx));
+    }
+
     fn try_open_notification(
         &mut self,
         id: &str,

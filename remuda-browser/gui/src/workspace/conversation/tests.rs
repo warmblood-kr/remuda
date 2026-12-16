@@ -797,32 +797,46 @@ fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAp
 
 #[gpui::test]
 fn review_policy_opens_the_current_threads_document_alongside_chat(cx: &mut TestAppContext) {
-    assert_review_policy(cx, false, false, false);
+    exercise_review(cx, ReviewCase::SideBySide);
 }
 
 #[gpui::test]
 fn review_policy_composes_document_only_and_returns_to_the_same_draft(cx: &mut TestAppContext) {
-    assert_review_policy(cx, true, false, false);
+    exercise_review(cx, ReviewCase::DocumentOnly);
 }
 
 #[gpui::test]
 fn review_policy_focuses_document_and_returns_to_the_draft(cx: &mut TestAppContext) {
-    assert_review_policy(cx, false, true, false);
+    exercise_review(cx, ReviewCase::FocusDocument);
 }
 
 #[gpui::test]
 fn review_policy_stacks_the_same_live_panels(cx: &mut TestAppContext) {
-    assert_review_policy(cx, false, false, true);
+    exercise_review(cx, ReviewCase::Stacked);
 }
 
-fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: bool, stacked: bool) {
+#[gpui::test]
+fn review_policy_discards_a_completion_after_switching_session(cx: &mut TestAppContext) {
+    exercise_review(cx, ReviewCase::SwitchSession);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewCase {
+    SideBySide,
+    DocumentOnly,
+    FocusDocument,
+    Stacked,
+    SwitchSession,
+}
+
+fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("review.lua");
-    let script = if stacked {
-        "if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
-    } else if focus {
+    let script = if case == ReviewCase::Stacked {
+        "if event.kind=='notification.open' then return 'notification.review' end if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
+    } else if case == ReviewCase::FocusDocument {
         "if ready then return 'review.focus_document' end return 'review.compose'"
-    } else if document_only {
+    } else if case == ReviewCase::DocumentOnly {
         "if ready then return 'review.document_only' end return 'review.compose'"
     } else {
         "return 'review.side_by_side'"
@@ -840,9 +854,24 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
         .into_iter()
         .find(|source| source.destination() == "m2")
         .unwrap();
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut gui = LocalGui::new();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut gui = gui_for(
+            window,
+            cx,
+            Session {
+                name: "draft-origin".into(),
+                instance_id: Some("original".into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            },
+        );
         gui.conversation = WorkspaceConversation::with_inbox(inbox);
+        gui.conversation.reply_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
         gui.conversation.review_policy =
             remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
         let focus = cx.focus_handle();
@@ -852,7 +881,7 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
     });
     cx.simulate_resize(gpui::size(px(1300.), px(720.)));
     view.update_in(cx, |gui, window, cx| {
-        gui.open_notified_reply("inquiry".into(), "older".into(), source, window, cx);
+        gui.open_fixture_reply(source, window, cx);
     });
     wait_for(&view, cx, |gui| {
         state(gui).timeline.page.as_ref().is_some_and(|page| {
@@ -877,7 +906,15 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
         cx.notify();
     });
     set_draft(&view, cx, "Keep this Review draft");
+    if case == ReviewCase::SwitchSession {
+        assert_review_cannot_follow_session_change(&view, cx);
+        return;
+    }
     let owner = view.read_with(cx, |gui, _| gui.conversation_owner());
+    if case == ReviewCase::Stacked {
+        // This Review belongs to the original notification, even after a live edit.
+        std::fs::write(&policy, "return 'review.side_by_side'").unwrap();
+    }
     click(cx, "conversation-review-0");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -885,7 +922,7 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
             gui.tick(window, cx);
             let docs = gui.documents.as_ref().unwrap().read(cx);
             docs.showing_document()
-                && docs.split_requested() != document_only
+                && docs.split_requested() != (case == ReviewCase::DocumentOnly)
                 && gui.showing_conversation(window)
         });
         if opened {
@@ -895,14 +932,23 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
     }
-    if stacked {
+    assert_review_return(&view, cx, owner, case);
+}
+
+fn assert_review_return(
+    view: &Entity<LocalGui>,
+    cx: &mut VisualTestContext,
+    owner: Option<ConversationOwner>,
+    case: ReviewCase,
+) {
+    if case == ReviewCase::Stacked {
         cx.run_until_parked();
         let chat = cx.debug_bounds("session-pane").unwrap();
         let document = cx.debug_bounds("browser-document-body").unwrap();
         assert!(document.origin.y >= chat.origin.y + chat.size.height - px(1.));
         assert!(document.size.height > px(100.));
     }
-    if focus {
+    if case == ReviewCase::FocusDocument {
         view.update_in(cx, |gui, window, cx| {
             assert!(gui
                 .documents
@@ -914,7 +960,7 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
         });
         cx.run_until_parked();
     }
-    if document_only {
+    if case == ReviewCase::DocumentOnly {
         assert!(cx.debug_bounds("conversation-message-older").is_none());
         view.update_in(cx, |gui, window, cx| {
             assert!(gui.navigate_back(window, cx));
@@ -929,6 +975,63 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
             "Keep this Review draft"
         );
     });
+    view.update_in(cx, |gui, window, cx| {
+        if gui.documents.as_ref().unwrap().read(cx).showing_document() {
+            assert!(gui.navigate_back(window, cx));
+        }
+        assert!(gui.navigate_back(window, cx));
+        assert_eq!(gui.selection.as_ref().unwrap().instance, "original");
+        assert_eq!(
+            gui.line_input.as_ref().unwrap().bytes(cx).unwrap(),
+            b"terminal draft\r"
+        );
+    });
+}
+
+fn assert_review_cannot_follow_session_change(view: &Entity<LocalGui>, cx: &mut VisualTestContext) {
+    view.update_in(cx, |gui, window, cx| {
+        let message = state(gui)
+            .timeline
+            .page
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.message_id == "older")
+            .unwrap();
+        let target = gui.review_targets(message).pop().unwrap();
+        gui.review_document(target, window, cx);
+        assert!(gui.documents.as_ref().unwrap().read(cx).review_pending());
+        gui.select_sessions_surface();
+        let next = Session {
+            name: "another-session".into(),
+            instance_id: Some("next".into()),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+        };
+        gui.catalog_state.sessions.replace(vec![next.clone()]);
+        gui.select_session(None, next);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pending = view.update_in(cx, |gui, window, cx| {
+            gui.tick(window, cx);
+            let docs = gui.documents.as_ref().unwrap().read(cx);
+            assert_eq!(gui.selection.as_ref().unwrap().instance, "next");
+            assert!(!docs.showing_document());
+            assert!(!docs.owns_document_focus(window, cx));
+            docs.review_pending()
+        });
+        if !pending {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[gpui::test]

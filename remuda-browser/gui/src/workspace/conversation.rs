@@ -276,6 +276,7 @@ struct Timeline {
     latest_pull: Option<Pixels>,
     reveal_sent: Option<SentMessage>,
     notification_message: Option<String>,
+    notification_review: Option<remuda::workspace::presentation_policy::ReviewScript>,
     notification_request: Option<ScopedRequest>,
     notification_scroll: Rc<Cell<bool>>,
     next_refresh: Instant,
@@ -1179,6 +1180,7 @@ impl Timeline {
             latest_pull: None,
             reveal_sent: None,
             notification_message: None,
+            notification_review: None,
             notification_request: None,
             notification_scroll: Rc::new(Cell::new(false)),
             next_refresh: Instant::now(),
@@ -1682,11 +1684,29 @@ impl LocalGui {
         if !self.review_target_current(&target, window) {
             return;
         }
-        let Some(reader) = &self.documents else {
+        let Some(reader) = self.documents.clone() else {
             return;
         };
         let presentation = crate::document::browser::Browser::wide(window)
-            .then(|| self.conversation.review_policy.begin_review())
+            .then(|| {
+                let pinned = self.conversation_state_mut().and_then(|state| {
+                    let timeline = &mut state.timeline;
+                    if timeline.notification_message.as_ref() == Some(&target.message)
+                        && timeline
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.destination() == target.mailbox)
+                    {
+                        timeline.notification_review.take()
+                    } else {
+                        None
+                    }
+                });
+                pinned.map_or_else(
+                    || self.conversation.review_policy.begin_review(),
+                    |script| script.begin(),
+                )
+            })
             .flatten();
         if let Some(presentation) = presentation {
             if reader.update(cx, |reader, _| reader.open_review_link(&target.uri)) {
@@ -1778,13 +1798,11 @@ impl LocalGui {
                         key.id == thread_id && key.mailbox.as_deref() == Some(source.destination())
                     })
         });
-        if existing_session_thread
-            && self.conversation.reply_policy.select(
-                "compact",
-                self.platform.defaults_to_conversation(window),
-                b"notification.session_chat",
-            )
-        {
+        let route = self.conversation.reply_policy.notification(
+            self.platform.defaults_to_conversation(window),
+            &self.conversation.review_policy,
+        );
+        if existing_session_thread && route.session_chat {
             self.select_sessions_surface();
             self.conversation.policy_open_chat = true;
             self.node_details_requested = false;
@@ -1806,6 +1824,7 @@ impl LocalGui {
             return;
         };
         if let Ok(request) = Request::Open(message_id.clone()).scoped(source, None) {
+            state.timeline.notification_review = route.review;
             state.timeline.notification_message = Some(message_id);
             state.timeline.notification_request = Some(request);
             self.tick_conversation(window, cx);

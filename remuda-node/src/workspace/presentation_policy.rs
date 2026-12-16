@@ -102,12 +102,38 @@ fn split_plan(plan: &mlua::Table) -> Option<ReviewLayout> {
     })
 }
 
+/// A notification may keep its review controller until explicit link selection.
+#[derive(Default)]
+pub struct NotificationRoute {
+    pub session_chat: bool,
+    pub review: Option<ReviewScript>,
+}
+
+pub struct ReviewScript(Vec<u8>);
+
+impl ReviewScript {
+    pub fn begin(&self) -> Option<ReviewPresentation> {
+        Policy::review_source(self.0.clone())
+    }
+}
+
 /// A process-local Lua choice for an explicit workspace presentation action.
-pub struct Policy(Option<PathBuf>);
+#[derive(PartialEq, Eq)]
+pub struct Policy(PolicySource);
+
+#[derive(PartialEq, Eq)]
+enum PolicySource {
+    Disabled,
+    Bundled,
+    File(PathBuf),
+}
 
 impl Policy {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self(path.filter(|path| path.is_absolute()))
+        Self(
+            path.filter(|path| path.is_absolute())
+                .map_or(PolicySource::Disabled, PolicySource::File),
+        )
     }
 
     pub fn from_variable(name: &str) -> Self {
@@ -118,11 +144,14 @@ impl Policy {
 
     fn resolve(specific: Option<PathBuf>, shared: impl FnOnce() -> Option<PathBuf>) -> Self {
         // Explicit per-action overrides retain their old fallback even when invalid.
-        Self::new(specific.or_else(shared))
+        match specific.or_else(shared) {
+            Some(path) => Self::new(Some(path)),
+            None => Self(PolicySource::Bundled),
+        }
     }
 
     pub fn configured(&self) -> bool {
-        self.0.is_some()
+        self.0 != PolicySource::Disabled
     }
 
     pub fn session_open(&self, event: SessionOpen) -> SessionOpenIntent {
@@ -145,9 +174,36 @@ impl Policy {
             .unwrap_or(false)
     }
 
+    pub fn notification(&self, compact: bool, review: &Self) -> NotificationRoute {
+        let Some(source) = self.source() else {
+            return NotificationRoute::default();
+        };
+        evaluate(&source, "notification.open", "compact", compact, |action| {
+            NotificationRoute {
+                session_chat: matches!(
+                    action,
+                    b"notification.session_chat" | b"notification.review"
+                ),
+                review: (action == b"notification.review")
+                    .then(|| {
+                        if self == review {
+                            Some(ReviewScript(source.clone()))
+                        } else {
+                            review.source().map(ReviewScript)
+                        }
+                    })
+                    .flatten(),
+            }
+        })
+        .unwrap_or_default()
+    }
+
     /// The caller has validated the current target and wide-screen capability.
     pub fn begin_review(&self) -> Option<ReviewPresentation> {
-        let source = self.source()?;
+        Self::review_source(self.source()?)
+    }
+
+    fn review_source(source: Vec<u8>) -> Option<ReviewPresentation> {
         let compose = evaluate(
             &source,
             "review.begin",
@@ -163,7 +219,11 @@ impl Policy {
     }
 
     fn source(&self) -> Option<Vec<u8>> {
-        let path = self.0.as_ref()?;
+        let path = match &self.0 {
+            PolicySource::File(path) => path,
+            PolicySource::Disabled => return None,
+            PolicySource::Bundled => return Some(include_bytes!("workspace-v1.lua").to_vec()),
+        };
         if !path.metadata().ok()?.is_file() {
             return None;
         }
@@ -173,6 +233,11 @@ impl Policy {
             .take(MAX_SOURCE_BYTES + 1)
             .read_to_end(&mut source)
             .ok()?;
+        let line = source.split(|byte| *byte == b'\n').next()?;
+        let header = line.strip_suffix(b"\r").unwrap_or(line);
+        if header.starts_with(b"-- remuda-workspace:") && header != b"-- remuda-workspace:1" {
+            return None;
+        }
         (source.len() as u64 <= MAX_SOURCE_BYTES).then_some(source)
     }
 }
@@ -307,6 +372,66 @@ mod tests {
             };
             assert_eq!(run(&replaced), ReviewLayout::AlongsideConversation);
         }
+    }
+
+    #[test]
+    fn bundled_workspace_defaults_and_live_rollback_preserve_native_session_selection() {
+        let bundled = Policy::resolve(None, || None);
+        assert_eq!(
+            bundled.session_open(SessionOpen { compact: false }),
+            SessionOpenIntent::Native
+        );
+        assert_eq!(
+            bundled
+                .notification(false, &bundled)
+                .review
+                .unwrap()
+                .begin()
+                .unwrap()
+                .ready(),
+            ReviewLayout::FocusDocument
+        );
+        let file = TestPolicyFile::new("versioned");
+        let user = Policy::resolve(None, || Some(file.0.clone()));
+        for bad in [
+            "-- remuda-workspace:2\nreturn 'session.open_chat'",
+            "if ?",
+            "while true do end",
+        ] {
+            std::fs::write(&file.0, bad).unwrap();
+            assert_eq!(
+                user.session_open(SessionOpen { compact: false }),
+                SessionOpenIntent::Native
+            );
+        }
+        std::fs::write(
+            &file.0,
+            "-- remuda-workspace:1\r\nreturn 'session.open_chat'",
+        )
+        .unwrap();
+        assert_eq!(
+            user.session_open(SessionOpen { compact: false }),
+            SessionOpenIntent::Conversation
+        );
+        std::fs::write(&file.0, include_bytes!("workspace-v1.lua")).unwrap();
+        assert_eq!(
+            user.session_open(SessionOpen { compact: false }),
+            SessionOpenIntent::Native
+        );
+    }
+
+    #[test]
+    fn notification_review_keeps_one_script_until_the_next_activation() {
+        let file = TestPolicyFile::new("notification-review");
+        let policy = Policy::new(Some(file.0.clone()));
+        std::fs::write(&file.0, "if event.kind=='notification.open' then return 'notification.review' end if ready then return 'review.document_only' end return 'review.compose'").unwrap();
+        let route = policy.notification(false, &policy);
+        std::fs::write(&file.0, "return 'default'").unwrap();
+        assert_eq!(
+            route.review.unwrap().begin().unwrap().ready(),
+            ReviewLayout::DocumentOnly
+        );
+        assert!(policy.notification(false, &policy).review.is_none());
     }
 
     #[test]

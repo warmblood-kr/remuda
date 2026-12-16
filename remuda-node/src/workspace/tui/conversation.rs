@@ -90,6 +90,13 @@ impl Conversations {
             .event(event, target, inbox, keymap, refresh_at)
     }
 
+    pub(super) fn take_review_script(
+        &mut self,
+    ) -> Option<crate::workspace::presentation_policy::ReviewScript> {
+        let target = self.active()?.clone();
+        self.panels.get_mut(&target)?.review_script.take()
+    }
+
     pub(super) fn document_link(&self) -> Option<DocumentLink> {
         let target = self.active()?;
         let panel = self.panels.get(target)?;
@@ -145,6 +152,7 @@ struct Conversation {
     pending: Option<Pending>,
     notice: String,
     unconfirmed: bool,
+    review_script: Option<crate::workspace::presentation_policy::ReviewScript>,
 }
 
 pub(super) enum Exit {
@@ -200,6 +208,12 @@ impl Conversation {
         if !matches!(request, Request::Page(_, _)) {
             self.notice.clear();
         }
+        if matches!(request, Request::Open(_)) {
+            use crate::workspace::presentation_policy::Policy;
+            self.review_script = Policy::from_variable("REMUDA_BROWSER_REPLY_OPEN_LUA")
+                .notification(false, &Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA"))
+                .review;
+        }
         let (reply, result) = mpsc::channel();
         let job = request.clone();
         let inbox = Arc::clone(inbox);
@@ -226,6 +240,17 @@ impl Conversation {
         match result {
             Ok(Reply::Page(page)) => self.set_page(request, page),
             Ok(Reply::Opened(message)) => {
+                if !self.page.as_ref().is_some_and(|page| {
+                    page.messages.iter().any(|row| {
+                        row.message_id == message.message_id
+                            && row.thread_id == message.thread_id
+                            && row.storage_node() == message.storage_node()
+                    })
+                }) {
+                    self.review_script = None;
+                    self.notice = "Inbox changed. Refresh and select the message again.".into();
+                    return;
+                }
                 if let Some(row) = self.page.as_mut().and_then(|page| {
                     page.messages
                         .iter_mut()
@@ -314,7 +339,10 @@ impl Conversation {
     fn back(&mut self) -> Option<Exit> {
         self.mode = match self.mode {
             Mode::Messages => return Some(Exit::Terminal),
-            Mode::Reading => Mode::Messages,
+            Mode::Reading => {
+                self.review_script = None;
+                Mode::Messages
+            }
             Mode::Composing if self.reply_to.is_some() => Mode::Reading,
             Mode::Composing => Mode::Messages,
         };
