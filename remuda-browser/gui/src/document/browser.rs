@@ -741,6 +741,7 @@ impl DriveOpen {
 }
 
 pub(crate) struct Browser {
+    confirm_web: bool,
     drive_open_policy: remuda::workspace::presentation_policy::Policy,
     _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
@@ -909,6 +910,9 @@ impl Browser {
             panel_bounds: Default::default(),
             viewport: Default::default(),
             focus,
+            confirm_web: remuda::workspace::presentation_policy::Policy::layout()
+                .view_preferences(platform.touch_dividers)
+                .confirm_web,
             drive_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_DRIVE_OPEN_LUA",
             ),
@@ -2039,14 +2043,39 @@ impl Browser {
         selection: Option<&Selection>,
     ) -> terminal_view::LinkHandler {
         let selection = selection.cloned();
-        std::rc::Rc::new(move |uri, _, cx| match Target::parse(uri) {
+        std::rc::Rc::new(move |uri, window, cx| match Target::parse(uri) {
             Some(Target::Drive(link)) => {
                 let _ = browser.update(cx, |this, cx| {
                     this.open_drive_target(link);
                     cx.notify();
                 });
             }
-            Some(Target::Web(url)) => cx.open_url(url.as_str()),
+            Some(Target::Web(url)) => {
+                let Some(owner) = browser.upgrade() else {
+                    return;
+                };
+                if !owner.read(cx).confirm_web {
+                    cx.open_url(url.as_str());
+                    return;
+                }
+                let answer = window.prompt(
+                    gpui::PromptLevel::Info,
+                    "Open this link in your browser?",
+                    Some(url.as_str()),
+                    &[
+                        gpui::PromptButton::cancel("Cancel"),
+                        gpui::PromptButton::ok("Open"),
+                    ],
+                    cx,
+                );
+                let weak = browser.clone();
+                cx.spawn(async move |cx| {
+                    if answer.await.ok() == Some(1) && weak.upgrade().is_some() {
+                        cx.update(|cx| cx.open_url(url.as_str()));
+                    }
+                })
+                .detach();
+            }
             Some(Target::File(url)) => {
                 let _ = browser.update(cx, |this, cx| {
                     let origin = this.access.terminal_origin(selection.as_ref());
@@ -3970,6 +3999,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn terminal_web_confirmation_can_cancel_without_leaving_the_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            let mut browser = Browser::local(None, focus, cx);
+            browser.confirm_web = true;
+            browser
+        });
+        let handler = Browser::terminal_link_handler(view.downgrade(), None);
+        cx.update(|window, app| handler("https://example.org/", window, app));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
     fn drive_open_policy_pins_focus_to_the_foreground_request(cx: &mut gpui::TestAppContext) {
         let path = tempfile::tempdir().unwrap();
         let policy = path.path().join("drive.lua");
@@ -4335,6 +4382,7 @@ mod tests {
                 panel_bounds: Default::default(),
                 viewport: Default::default(),
                 focus,
+                confirm_web: false,
                 drive_open_policy: remuda::workspace::presentation_policy::Policy::new(None),
                 document_focus: cx.focus_handle(),
                 workspace_document_origin: None,

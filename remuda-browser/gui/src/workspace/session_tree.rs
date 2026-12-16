@@ -419,14 +419,33 @@ impl LocalGui {
         let filtering = !query.is_empty() || self.attention_only;
         let primary_name = self.primary_node_label();
         let mut entries = Vec::new();
-        let groups = std::iter::once(None).chain(
-            self.catalog_state
-                .peers
-                .iter()
-                .enumerate()
-                .filter(|(_, peer)| peer.admitted)
-                .map(Some),
-        );
+        let peers = self
+            .catalog_state
+            .peers
+            .iter()
+            .enumerate()
+            .filter(|(_, peer)| peer.admitted);
+        let offline = |peer: &Peer| {
+            self.view_preferences.available_first
+                && self
+                    .catalog_state
+                    .peer_status(&peer.fingerprint)
+                    .is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            Reachability::Connecting | Reachability::Offline
+                        )
+                    })
+        };
+        let available = peers.clone().filter(|(_, peer)| !offline(peer));
+        let deferred = self
+            .view_preferences
+            .available_first
+            .then_some(peers)
+            .into_iter()
+            .flatten()
+            .filter(|(_, peer)| offline(peer));
+        let groups = std::iter::once(None).chain(available.chain(deferred).map(Some));
         for peer in groups {
             let (name, expanded, rows, loading, unavailable, flagged) =
                 if let Some((_, peer)) = peer {

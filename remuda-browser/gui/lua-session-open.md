@@ -330,3 +330,31 @@ focus and node overlays. Only a failed connection to the still-selected saved
 mobile profile can offer its edit form. No changes are saved by this event.
 Drive expansion is shared with the cluster TUI. Keeping the expansion state
 still refreshes the directory. Reply focus never changes the recipient.
+
+### View preferences
+
+At creation, GUI components read workspace.open through the layout policy.
+This runs outside the paint and key handling loops. Edit the branch in the
+bundled file or put the following before the first event dispatch in a copy
+of resume-reply.lua. Reopen the workspace after changing these preferences.
+
+```lua
+if event.kind == "workspace.open" then
+    return {
+        available_first = true,
+        unread_first = true,
+        participants_only = false,
+        compact_sidebar = event.touch,
+        confirm_web = true,
+        dark = true
+    }
+end
+```
+
+The local node stays first. Connecting and offline peers move after the
+other peers. Unread threads move before read ones within loaded history.
+The mention menu can restrict suggestions to current participants. This
+does not grant or revoke membership. A compact initial sidebar remains
+resizable. Confirming a terminal web link uses the native URL prompt.
+A saved theme, including System, takes precedence over the dark flag.
+Omit dark to follow the system by default. Only Lua booleans are accepted.

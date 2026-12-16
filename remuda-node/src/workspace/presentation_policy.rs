@@ -117,6 +117,17 @@ impl Navigation {
     }
 }
 
+/// Decoded once at workspace creation. Painting and typing never evaluate a script.
+#[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
+pub struct ViewPreferences {
+    pub available_first: bool,
+    pub unread_first: bool,
+    pub participants_only: bool,
+    pub compact_sidebar: bool,
+    pub confirm_web: bool,
+    pub dark: Option<bool>,
+}
+
 /// The native caller has resolved a session eligible for Conversation.
 pub struct SessionOpen {
     pub compact: bool,
@@ -817,6 +828,32 @@ impl Policy {
         .unwrap_or(SessionOpenIntent::Native)
     }
 
+    pub fn view_preferences(&self, touch: bool) -> ViewPreferences {
+        self.source()
+            .and_then(|source| {
+                execute(&source, "workspace.open", "touch", touch, |result| {
+                    let Value::Table(table) = result else {
+                        return None;
+                    };
+                    let flag =
+                        |key: &str| matches!(table.raw_get::<Value>(key), Ok(Value::Boolean(true)));
+                    Some(ViewPreferences {
+                        available_first: flag("available_first"),
+                        unread_first: flag("unread_first"),
+                        participants_only: flag("participants_only"),
+                        compact_sidebar: flag("compact_sidebar"),
+                        confirm_web: flag("confirm_web"),
+                        dark: match table.raw_get::<Value>("dark") {
+                            Ok(Value::Boolean(v)) => Some(v),
+                            _ => None,
+                        },
+                    })
+                })
+            })
+            .flatten()
+            .unwrap_or_default()
+    }
+
     pub fn layout() -> Self {
         Self::from_variable("REMUDA_BROWSER_LAYOUT_LUA")
     }
@@ -1164,6 +1201,36 @@ impl Drop for TestPolicyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_preferences_are_typed_and_captured_per_view() {
+        let file = TestPolicyFile::new("view");
+        let policy = Policy::new(Some(file.0.clone()));
+        std::fs::write(&file.0,"if event.kind=='workspace.open' then return {available_first=true,unread_first=true,participants_only=event.touch,compact_sidebar=true,confirm_web=true,dark=false} end").unwrap();
+        let first = policy.view_preferences(true);
+        assert!(!policy.view_preferences(false).participants_only);
+        std::fs::write(
+            &file.0,
+            "return {dark=1,available_first='true',confirm_web={}}",
+        )
+        .unwrap();
+        assert_eq!(policy.view_preferences(true), ViewPreferences::default());
+        assert_eq!(
+            first,
+            ViewPreferences {
+                available_first: true,
+                unread_first: true,
+                participants_only: true,
+                compact_sidebar: true,
+                confirm_web: true,
+                dark: Some(false)
+            }
+        );
+        assert_eq!(
+            Policy(PolicySource::Bundled).view_preferences(false),
+            ViewPreferences::default()
+        );
+    }
 
     #[test]
     fn navigation_decisions_are_scoped_and_keep_native_fallbacks() {

@@ -138,6 +138,7 @@ enum TreeRow {
 }
 
 struct LocalGui {
+    view_preferences: remuda::workspace::presentation_policy::ViewPreferences,
     _refresh_task: Option<gpui::Task<()>>,
     platform: WorkspacePlatform,
     terminal: WorkspaceTerminal,
@@ -244,7 +245,10 @@ impl LocalGui {
         node_operations: Option<Arc<dyn NodeOperations>>,
     ) -> Self {
         let (preview_sender, preview_results) = mpsc::channel();
+        let view_preferences = remuda::workspace::presentation_policy::Policy::layout()
+            .view_preferences(platform.touch_dividers);
         Self {
+            view_preferences,
             _refresh_task: None,
             platform,
             terminal,
@@ -256,7 +260,11 @@ impl LocalGui {
             search: None,
             attention_only: false,
             show_help: false,
-            sidebar_width: 266.,
+            sidebar_width: if view_preferences.compact_sidebar {
+                222.
+            } else {
+                266.
+            },
             resize_start: None,
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
@@ -1610,7 +1618,20 @@ fn default_window_bounds(cx: &App) -> Bounds<gpui::Pixels> {
 /// Applies the saved theme choice and keeps `System` in step with the OS.
 pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     if let Some(path) = crate::theme::preference_path() {
-        crate::theme::set_preference(crate::theme::load(&path));
+        let saved = crate::theme::load(&path);
+        let preference = if path.exists() {
+            saved
+        } else {
+            match remuda::workspace::presentation_policy::Policy::layout()
+                .view_preferences(WorkspacePlatform::current().touch_dividers)
+                .dark
+            {
+                Some(true) => crate::theme::Preference::Dark,
+                Some(false) => crate::theme::Preference::Light,
+                None => saved,
+            }
+        };
+        crate::theme::set_preference(preference);
     }
     let os_dark = |window: &Window| {
         matches!(
