@@ -797,23 +797,30 @@ fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAp
 
 #[gpui::test]
 fn review_policy_opens_the_current_threads_document_alongside_chat(cx: &mut TestAppContext) {
-    assert_review_policy(cx, false, false);
+    assert_review_policy(cx, false, false, false);
 }
 
 #[gpui::test]
 fn review_policy_composes_document_only_and_returns_to_the_same_draft(cx: &mut TestAppContext) {
-    assert_review_policy(cx, true, false);
+    assert_review_policy(cx, true, false, false);
 }
 
 #[gpui::test]
 fn review_policy_focuses_document_and_returns_to_the_draft(cx: &mut TestAppContext) {
-    assert_review_policy(cx, false, true);
+    assert_review_policy(cx, false, true, false);
 }
 
-fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: bool) {
+#[gpui::test]
+fn review_policy_stacks_the_same_live_panels(cx: &mut TestAppContext) {
+    assert_review_policy(cx, false, false, true);
+}
+
+fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: bool, stacked: bool) {
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("review.lua");
-    let script = if focus {
+    let script = if stacked {
+        "if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
+    } else if focus {
         "if ready then return 'review.focus_document' end return 'review.compose'"
     } else if document_only {
         "if ready then return 'review.document_only' end return 'review.compose'"
@@ -887,6 +894,13 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
         assert!(Instant::now() < deadline, "review document did not open");
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
+    }
+    if stacked {
+        cx.run_until_parked();
+        let chat = cx.debug_bounds("session-pane").unwrap();
+        let document = cx.debug_bounds("browser-document-body").unwrap();
+        assert!(document.origin.y >= chat.origin.y + chat.size.height - px(1.));
+        assert!(document.size.height > px(100.));
     }
     if focus {
         view.update_in(cx, |gui, window, cx| {

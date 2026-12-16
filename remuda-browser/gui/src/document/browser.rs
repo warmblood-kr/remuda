@@ -768,6 +768,7 @@ pub(crate) struct Browser {
     focus: FocusHandle,
     document_focus: FocusHandle,
     workspace_document_origin: Option<FocusHandle>,
+    pub(crate) review_split: Option<(bool, u8)>,
     drive_focus: FocusHandle,
     split: bool,
     maximized: Option<Content>,
@@ -905,6 +906,7 @@ impl Browser {
             ),
             document_focus: cx.focus_handle(),
             workspace_document_origin: None,
+            review_split: None,
             drive_focus: cx.focus_handle(),
             split: false,
             maximized: None,
@@ -1034,6 +1036,7 @@ impl Browser {
     }
     fn switch_document_tab(&mut self, index: usize, cx: &App) {
         if index != self.document_index {
+            self.review_split = None;
             self.hide_native_document(cx);
             self.document_index = index;
         }
@@ -1044,6 +1047,7 @@ impl Browser {
     }
     pub(crate) fn select_terminal(&mut self, cx: &App) {
         self.active = Content::Terminal;
+        self.review_split = None;
         self.maximized = None;
         self.hide_native_document(cx);
     }
@@ -1240,10 +1244,26 @@ impl Browser {
                     let layout = review_presentation
                         .filter(|_| review)
                         .map(ReviewPresentation::ready);
+                    let (layout, split) = match layout {
+                        Some(ReviewLayout::Split {
+                            vertical,
+                            chat_percent,
+                            focus_chat,
+                        }) => (
+                            Some(if focus_chat {
+                                ReviewLayout::FocusConversation
+                            } else {
+                                ReviewLayout::FocusDocument
+                            }),
+                            Some((vertical, chat_percent)),
+                        ),
+                        other => (other, None),
+                    };
                     if layout == Some(ReviewLayout::FocusConversation) {
                         opened_from_drive = DriveOpen::ReviewChat;
                     }
                     self.open_document(document, true, window, cx);
+                    self.review_split = split;
                     if layout == Some(ReviewLayout::DocumentOnly)
                         || self.maximized == Some(Content::Terminal)
                     {
@@ -1291,6 +1311,7 @@ impl Browser {
         cx: &mut App,
     ) {
         self.link_error = None;
+        self.review_split = None;
         self.split = true;
         self.store_document(document, true, window, cx);
         if focus {
@@ -1385,6 +1406,7 @@ impl Browser {
             return;
         }
         if index != self.document_index {
+            self.review_split = None;
             let closed = self.document_tabs.remove(index);
             closed.document.media.release_images(window);
             if index < self.document_index {
@@ -4276,6 +4298,7 @@ mod tests {
                 drive_open_policy: remuda::workspace::presentation_policy::Policy::new(None),
                 document_focus: cx.focus_handle(),
                 workspace_document_origin: None,
+                review_split: None,
                 drive_focus: cx.focus_handle(),
                 split: false,
                 maximized: None,
