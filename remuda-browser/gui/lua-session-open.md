@@ -275,3 +275,11 @@ A session alert in the GUI uses REMUDA_BROWSER_ALERT_LUA or the shared file.
 It runs for current Chat-capable destinations, supplies compact, chat_available
 and remote, and accepts alert.chat or alert.terminal (the default).
 Back returns to the saved workspace. Inbox reply routing is unchanged.
+
+### Drive sidebar
+
+On a file selection, the GUI and cluster TUI call drive.open with
+from_sidebar=true. Return document.only to maximize the successful foreground
+read, or document.focus to use normal document focus (already the TUI default).
+Tab and zoom take precedence over pending layout changes. The local-only TUI
+has no general Drive sidebar. Explicit conversation reviews use review.begin.

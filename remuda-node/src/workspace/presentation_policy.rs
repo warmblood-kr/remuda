@@ -32,6 +32,13 @@ pub struct SessionOpen {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveIntent {
+    Native,
+    Focus,
+    DocumentOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionOpenIntent {
     Native,
     Terminal,
@@ -685,6 +692,19 @@ impl Policy {
             ],
         )
         .unwrap_or(SessionOpenIntent::Native)
+    }
+
+    pub fn drive_open(&self) -> DriveIntent {
+        self.choice(
+            "drive.open",
+            ("from_sidebar", true),
+            &[],
+            &[
+                ("document.focus", DriveIntent::Focus),
+                ("document.only", DriveIntent::DocumentOnly),
+            ],
+        )
+        .unwrap_or(DriveIntent::Native)
     }
 
     pub fn alert_chat(&self, compact: bool, available: bool, remote: bool) -> bool {

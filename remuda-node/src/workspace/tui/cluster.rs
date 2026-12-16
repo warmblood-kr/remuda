@@ -4840,7 +4840,10 @@ impl PreviewLayout {
     }
 }
 
+use crate::workspace::presentation_policy::DriveIntent;
+
 struct DocumentPreview {
+    sidebar_intent: Option<DriveIntent>,
     result: Option<mpsc::Receiver<Result<String, String>>>,
     presentation: Option<DocumentRequest>,
     content: Option<Result<String, String>>,
@@ -4878,6 +4881,22 @@ impl DocumentPreview {
                 )
                 .map_err(|error| error.to_string())
         })
+    }
+
+    fn load_sidebar(
+        connection: tui_documents::TerminalConnection,
+        uri: String,
+        size: Option<u64>,
+        loading: Arc<AtomicBool>,
+    ) -> Option<Self> {
+        let mut preview = Self::load_drive(connection, uri, size, loading)?;
+        preview.sidebar_intent = Some(
+            crate::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_DRIVE_OPEN_LUA",
+            )
+            .drive_open(),
+        );
+        Some(preview)
     }
 
     fn load_drive(
@@ -4933,6 +4952,7 @@ impl DocumentPreview {
             presentation: None,
             content: None,
             offset: 0,
+            sidebar_intent: None,
             focus: PreviewPane::Document,
             maximized: None,
             origin,
@@ -4947,6 +4967,7 @@ impl DocumentPreview {
             presentation: Some(request),
             content: Some(Ok(text)),
             offset: 0,
+            sidebar_intent: None,
             focus: PreviewPane::Document,
             maximized: None,
             origin: None,
@@ -4988,6 +5009,15 @@ impl DocumentPreview {
                 .result
                 .as_ref()
                 .and_then(|result| result.try_recv().ok());
+        }
+        if let Some(content) = &self.content {
+            let intent = self.sidebar_intent.take();
+            if content.is_ok()
+                && self.focus == PreviewPane::Document
+                && intent == Some(DriveIntent::DocumentOnly)
+            {
+                self.maximized = Some(PreviewPane::Document);
+            }
         }
     }
 
@@ -5109,6 +5139,7 @@ impl DocumentPreview {
         }
         match key.code {
             KeyCode::Char('z') => {
+                self.sidebar_intent = None;
                 self.maximized = if self.maximized.is_some() {
                     None
                 } else {
@@ -5116,6 +5147,7 @@ impl DocumentPreview {
                 };
             }
             KeyCode::Tab if self.maximized.is_none() => {
+                self.sidebar_intent = None;
                 self.focus = if document_focused {
                     PreviewPane::Terminal
                 } else {
@@ -5231,7 +5263,7 @@ fn workspace_event(
         Some(drive::Action::Handled) => WorkspaceEvent::Handled,
         Some(drive::Action::Open { uri, size }) => {
             let Some(preview) =
-                DocumentPreview::load_drive(connection.clone(), uri, size, file_loading.clone())
+                DocumentPreview::load_sidebar(connection.clone(), uri, size, file_loading.clone())
             else {
                 return WorkspaceEvent::Handled;
             };
@@ -5755,7 +5787,7 @@ impl ClusterChat {
         };
         match drive_event(ui, event, false) {
             Some(drive::Action::Open { uri, size }) => {
-                if let Some(preview) = DocumentPreview::load_drive(
+                if let Some(preview) = DocumentPreview::load_sidebar(
                     document_connection.clone(),
                     uri,
                     size,
@@ -6315,6 +6347,26 @@ mod tests {
         let mut ui = ClusterUi::new(node, sessions, at);
         ui.set_keymap(crate::terminal::keybindings::test_snapshot(""));
         ui
+    }
+
+    #[test]
+    fn sidebar_drive_only_applies_to_successful_foreground_read_once() {
+        use super::{DocumentPreview, DriveIntent, PreviewPane};
+        let mut preview =
+            DocumentPreview::load("test".into(), None, Default::default(), || Ok(vec![])).unwrap();
+        preview.sidebar_intent = Some(DriveIntent::DocumentOnly);
+        preview.content = Some(Err("refused".into()));
+        preview.poll_content();
+        assert!(preview.maximized.is_none());
+        preview.content = Some(Ok("text".into()));
+        preview.poll_content();
+        assert!(preview.maximized.is_none());
+        preview.sidebar_intent = Some(DriveIntent::DocumentOnly);
+        preview.poll_content();
+        assert!(preview.maximized == Some(PreviewPane::Document));
+        preview.maximized = None;
+        preview.poll_content();
+        assert!(preview.maximized.is_none());
     }
 
     #[test]
