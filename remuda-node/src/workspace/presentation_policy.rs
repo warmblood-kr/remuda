@@ -30,9 +30,68 @@ pub enum ReviewLayout {
     },
 }
 
+/// Clones share the continuation, even when a native view holds the read
+/// and its owner handles Back. Each transition still gets an isolated VM.
+#[derive(Clone)]
+struct Flow {
+    source: std::sync::Arc<[u8]>,
+    state: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Flow {
+    fn new(source: Vec<u8>) -> Self {
+        Self {
+            source: source.into(),
+            state: std::sync::Arc::new(std::sync::Mutex::new("idle".into())),
+        }
+    }
+
+    fn controlled(&self) -> bool {
+        self.source
+            .split(|b| *b == b'\n')
+            .nth(1)
+            .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"-- controller:1")
+    }
+
+    // No autonomous loop. One native event admits at most one command.
+    fn step(&self, kind: &str, key: &str, value: bool, allowed: &[&str]) -> Option<String> {
+        let mut state = self.state.lock().ok()?;
+        if *state == "stopped" {
+            return None;
+        }
+        let decision = run(&self.source, kind, key, value, &state, |result| {
+            let Value::Table(table) = result else {
+                return None;
+            };
+            let Value::String(next) = table.raw_get::<Value>("state").ok()? else {
+                return None;
+            };
+            let Value::String(command) = table.raw_get::<Value>("command").ok()? else {
+                return None;
+            };
+            let next = next.to_str().ok()?;
+            let command = command.to_str().ok()?;
+            if !(1..=48).contains(&next.len())
+                || !next.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                || !allowed.contains(&command.as_ref())
+            {
+                return None;
+            }
+            Some((next.to_string(), command.to_string()))
+        })
+        .flatten();
+        let Some((next, command)) = decision else {
+            *state = "stopped".into();
+            return None;
+        };
+        *state = next;
+        Some(command)
+    }
+}
+
 /// Valid for one scoped Review read. A composing script is captured at click time.
 #[derive(Default, Clone)]
-pub struct ReviewPresentation(Option<Vec<u8>>);
+pub struct ReviewPresentation(Option<Flow>);
 
 /// Only a native, still-current target can satisfy a read command.
 pub enum ReviewStart {
@@ -59,7 +118,20 @@ impl ReviewPresentation {
         self.0
             .as_ref()
             .and_then(|source| {
-                evaluate(source, kind, "finished", true, |a| {
+                if source.controlled() {
+                    return Some(
+                        source
+                            .step(
+                                kind,
+                                "finished",
+                                true,
+                                &["review.resume_draft", "review.restore_origin"],
+                            )
+                            .as_deref()
+                            == Some("review.resume_draft"),
+                    );
+                }
+                evaluate(&source.source, kind, "finished", true, |a| {
                     a == b"review.resume_draft"
                 })
             })
@@ -70,8 +142,29 @@ impl ReviewPresentation {
         let Some(source) = self.0.as_ref() else {
             return ReviewLayout::AlongsideConversation;
         };
+        if source.controlled() {
+            return match source
+                .step(
+                    "review.ready",
+                    "ready",
+                    true,
+                    &[
+                        "review.document_only",
+                        "review.focus_document",
+                        "review.focus_chat",
+                        "review.side_by_side",
+                    ],
+                )
+                .as_deref()
+            {
+                Some("review.document_only") => ReviewLayout::DocumentOnly,
+                Some("review.focus_document") => ReviewLayout::FocusDocument,
+                Some("review.focus_chat") => ReviewLayout::FocusConversation,
+                _ => ReviewLayout::AlongsideConversation,
+            };
+        }
         execute(
-            source,
+            &source.source,
             "review.ready",
             "ready",
             true,
@@ -140,11 +233,36 @@ pub struct NotificationRoute {
     pub review: Option<ReviewScript>,
 }
 
-pub struct ReviewScript(Vec<u8>);
+pub struct ReviewScript(Flow);
 
 impl ReviewScript {
+    fn new(source: Vec<u8>) -> Self {
+        Self(Flow::new(source))
+    }
+
     pub fn start(self, wide: bool) -> ReviewStart {
-        let action = evaluate(&self.0, "review.begin", "wide", wide, |a| match a {
+        if self.0.controlled() {
+            return match self
+                .0
+                .step(
+                    "review.begin",
+                    "wide",
+                    wide,
+                    &["review.read", "review.confirm", "review.cancel", "native"],
+                )
+                .as_deref()
+            {
+                Some("review.read") => ReviewStart::Read(ReviewPresentation(Some(self.0))),
+                Some("review.confirm") => ReviewStart::Confirm(self),
+                Some("native") => ReviewStart::Native,
+                Some(_) => ReviewStart::Cancel,
+                None if self.0.source.as_ref() != include_bytes!("workspace-v1.lua") => {
+                    Self::new(include_bytes!("workspace-v1.lua").to_vec()).start(wide)
+                }
+                None => ReviewStart::Cancel,
+            };
+        }
+        let action = evaluate(&self.0.source, "review.begin", "wide", wide, |a| match a {
             b"review.confirm" => ReviewStart::Confirm(Self(self.0.clone())),
             b"review.cancel" => ReviewStart::Cancel,
             b"review.read" => ReviewStart::Read(ReviewPresentation(Some(self.0.clone()))),
@@ -159,7 +277,12 @@ impl ReviewScript {
 
     // Consume the pinned decision. An invalid continuation cannot start I/O.
     pub fn confirmed(self) -> Option<ReviewPresentation> {
-        evaluate(&self.0, "review.confirmed", "confirmed", true, |a| {
+        if self.0.controlled() {
+            self.0
+                .step("review.confirmed", "confirmed", true, &["review.read"])?;
+            return Some(ReviewPresentation(Some(self.0)));
+        }
+        evaluate(&self.0.source, "review.confirmed", "confirmed", true, |a| {
             a == b"review.read"
         })?
         .then_some(ReviewPresentation(Some(self.0)))
@@ -247,9 +370,9 @@ impl Policy {
                 review: (action == b"notification.review")
                     .then(|| {
                         if self == review {
-                            Some(ReviewScript(source.clone()))
+                            Some(ReviewScript::new(source.clone()))
                         } else {
-                            review.source().map(ReviewScript)
+                            review.source().map(ReviewScript::new)
                         }
                     })
                     .flatten(),
@@ -260,12 +383,12 @@ impl Policy {
 
     pub fn start_review(&self, pinned: Option<ReviewScript>, wide: bool) -> ReviewStart {
         pinned
-            .or_else(|| self.source().map(ReviewScript))
+            .or_else(|| self.source().map(ReviewScript::new))
             .map_or(ReviewStart::Native, |script| script.start(wide))
     }
 
     pub fn begin_review(&self) -> Option<ReviewPresentation> {
-        ReviewScript(self.source()?).begin()
+        ReviewScript::new(self.source()?).begin()
     }
 
     fn source(&self) -> Option<Vec<u8>> {
@@ -313,6 +436,17 @@ fn execute<T>(
     value: bool,
     decode: impl FnOnce(Value) -> T,
 ) -> Option<T> {
+    run(source, kind, key, value, "", decode)
+}
+
+fn run<T>(
+    source: &[u8],
+    kind: &str,
+    key: &str,
+    value: bool,
+    state: &str,
+    decode: impl FnOnce(Value) -> T,
+) -> Option<T> {
     let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).ok()?;
     lua.set_memory_limit(MAX_LUA_BYTES).ok()?;
     lua.set_hook(
@@ -328,6 +462,9 @@ fn execute<T>(
     let event = lua.create_table().ok()?;
     event.set("kind", kind).ok()?;
     event.set(key, value).ok()?;
+    if !state.is_empty() {
+        env.set("state", state).ok()?;
+    }
     env.set("event", event).ok()?;
     if kind == "review.ready" {
         let panes = lua.create_table().ok()?;
@@ -398,7 +535,7 @@ mod tests {
     #[test]
     fn review_split_accepts_only_the_registered_pair_and_bounded_size() {
         let script = "return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=40},focus=panes.chat,back='restore_origin'}";
-        let run = |s: &str| ReviewPresentation(Some(s.as_bytes().to_vec())).ready();
+        let run = |s: &str| ReviewPresentation(Some(Flow::new(s.as_bytes().to_vec()))).ready();
         assert_eq!(
             run(script),
             ReviewLayout::Split {
@@ -580,4 +717,68 @@ fn review_sequence_is_pinned_and_rejects_invalid_continuations() {
         policy.start_review(None, true),
         ReviewStart::Cancel
     ));
+}
+
+#[test]
+fn replay_workspace_without_effects() {
+    let bundled = include_str!("workspace-v1.lua");
+    for command in ["wait", "focus_draft"] {
+        let script = bundled.replace(r#""wait""#, &format!("\"{command}\""));
+        let flow = Flow::new(script.into_bytes());
+        assert!(flow.controlled());
+        for (event, expected) in [
+            ("notification.open", "open_thread"),
+            ("thread.ready", "load_message"),
+            ("message.loaded", command),
+            ("message.back", "restore_origin"),
+        ] {
+            assert_eq!(
+                flow.step(event, "compact", false, &[expected]).as_deref(),
+                Some(expected)
+            );
+        }
+        assert!(flow
+            .step("message.loaded", "compact", false, &[command])
+            .is_none());
+    }
+    for script in [
+        bundled,
+        "return {state='go',command='send'}",
+        "while true do end",
+    ] {
+        let flow = Flow::new(script.as_bytes().to_vec());
+        assert!(flow
+            .step("message.loaded", "compact", false, &["focus_draft"])
+            .is_none());
+        assert!(flow
+            .step("notification.open", "compact", false, &["open_thread"])
+            .is_none());
+    }
+}
+
+#[test]
+fn controller_shares_review_state_with_back_and_never_replays_a_read() {
+    let script = include_str!("workspace-v1.lua")
+        .replace(
+            "if wide then return move(\"fetching\", \"review.read\")",
+            "if wide then return move(\"confirming\", \"review.confirm\")",
+        )
+        .replace("review.restore_origin", "review.resume_draft");
+    let start = || ReviewScript::new(script.as_bytes().to_vec()).start(true);
+    let ReviewStart::Confirm(wait) = start() else {
+        panic!()
+    };
+    assert!(wait.cancelled());
+    let ReviewStart::Confirm(wait) = start() else {
+        panic!()
+    };
+    let plan = wait.confirmed().unwrap();
+    let exit = plan.clone();
+    assert_eq!(plan.ready(), ReviewLayout::FocusDocument);
+    assert!(exit.resume_draft(ReviewExit::Closed));
+    assert!(!exit.resume_draft(ReviewExit::Closed));
+    let ReviewStart::Confirm(wait) = start() else {
+        panic!()
+    };
+    assert!(wait.confirmed().unwrap().resume_draft(ReviewExit::Failed));
 }
