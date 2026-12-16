@@ -31,7 +31,9 @@ use gpui_kit::{
     },
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
-use remuda::workspace::presentation_policy::{ReviewExit, ReviewPresentation, ReviewStart};
+use remuda::workspace::presentation_policy::{
+    DraftFacts, DraftTarget, ReviewExit, ReviewPresentation, ReviewStart,
+};
 use remuda_core::workspace::inbox::InboxOp;
 use std::{
     cell::{Cell, RefCell},
@@ -239,6 +241,26 @@ struct Conversation {
     preparing_send: Option<PreparingSend>,
     attachments: Vec<attachments::Attachment>,
     attachment_pending: bool,
+}
+
+impl Conversation {
+    fn draft_facts(&self, m: &Message, cx: &App) -> DraftFacts {
+        DraftFacts {
+            binding: DraftTarget::new(m).binding(
+                self.reply_to
+                    .as_ref()
+                    .map(|r| DraftTarget::new(&r.parent))
+                    .as_ref(),
+            ),
+            has_text: !self.editor.read(cx).value().is_empty(),
+            reply_capable: m.can_reply(),
+            unconfirmed: self.unconfirmed,
+            pending: self.pending_write.is_some() || self.preparing_send.is_some(),
+            group: self.group.is_some(),
+            attachments: !self.attachments.is_empty(),
+            attachment_pending: self.attachment_pending,
+        }
+    }
 }
 
 struct ReplyTo {
@@ -810,10 +832,13 @@ impl WorkspaceConversation {
                             && !conversation.attachment_pending
                             && conversation.reply_to.is_none()
                             && conversation.editor.read(cx).value().is_empty();
-                        if timeline
+                        if conversation
+                            .timeline
                             .notification_route
                             .as_ref()
-                            .is_some_and(|route| route.focus_draft(safe))
+                            .is_some_and(|route| {
+                                route.loaded(safe, Some(conversation.draft_facts(message, cx)))
+                            })
                         {
                             conversation.reply_to = Some(ReplyTo {
                                 parent: *message.clone(),

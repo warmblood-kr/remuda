@@ -6,6 +6,7 @@ use crate::terminal::{
     text::strip_terminal_controls,
 };
 use crate::workspace::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
+use crate::workspace::presentation_policy::{DraftFacts, DraftTarget};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{
     collections::HashMap,
@@ -174,7 +175,7 @@ struct Conversation {
     scroll: usize,
     link_index: usize,
     draft: LineComposer,
-    reply_to: Option<String>,
+    reply_to: Option<DraftTarget>,
     pending: Option<Pending>,
     notice: String,
     unconfirmed: bool,
@@ -327,9 +328,14 @@ impl Conversation {
                     && self.opened.as_ref().is_some_and(|m| {
                         m.can_reply()
                             && (self.draft.text().is_empty()
-                                || self.reply_to.as_ref() == Some(&m.message_id))
+                                || self.reply_to.as_ref().map(|p| &p.message)
+                                    == Some(&m.message_id))
                     });
-                if self.route.as_ref().is_some_and(|r| r.focus_draft(eligible)) {
+                if self
+                    .route
+                    .as_ref()
+                    .is_some_and(|r| r.loaded(eligible, self.draft_facts()))
+                {
                     self.start_reply();
                 }
             }
@@ -491,11 +497,27 @@ impl Conversation {
         }
     }
 
+    fn draft_facts(&self) -> Option<DraftFacts> {
+        let m = self.opened.as_ref()?;
+        Some(DraftFacts {
+            binding: DraftTarget::new(m).panel_binding(self.reply_to.as_ref()),
+            has_text: !self.draft.text().is_empty(),
+            reply_capable: m.can_reply(),
+            unconfirmed: self.unconfirmed,
+            pending: self.pending.is_some(),
+            group: false,
+            attachments: false,
+            attachment_pending: false,
+        })
+    }
+
     fn start_reply(&mut self) {
         if let Some(message) = self.opened.as_ref().filter(|m| m.can_reply()) {
             let parent = &message.message_id;
-            if self.draft.text().is_empty() || self.reply_to.as_ref() == Some(parent) {
-                self.reply_to = Some(parent.clone());
+            if self.draft.text().is_empty()
+                || self.reply_to.as_ref().map(|p| &p.message) == Some(parent)
+            {
+                self.reply_to = Some(DraftTarget::new(message));
                 self.mode = Mode::Composing;
                 self.notice.clear();
             } else {
@@ -527,7 +549,7 @@ impl Conversation {
                     Request::Send {
                         subject: None,
                         text: self.draft.text().into(),
-                        reply_to: self.reply_to.clone(),
+                        reply_to: self.reply_to.as_ref().map(|p| p.message.clone()),
                     },
                 );
             }
@@ -705,7 +727,13 @@ impl Conversations {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        assert_eq!(self.panels[&target].reply_to.as_deref(), Some("review-msg"));
+        assert_eq!(
+            self.panels[&target]
+                .reply_to
+                .as_ref()
+                .map(|p| p.message.as_str()),
+            Some("review-msg")
+        );
         press(self, KeyCode::Esc);
         press(self, KeyCode::Esc);
         self.panels.get_mut(&target).unwrap().test_policy = None;
