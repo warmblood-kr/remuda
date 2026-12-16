@@ -34,6 +34,7 @@ pub enum ReviewLayout {
 /// and its owner handles Back. Each transition still gets an isolated VM.
 #[derive(Clone)]
 struct Flow {
+    parent: Option<Box<Flow>>,
     source: std::sync::Arc<[u8]>,
     state: std::sync::Arc<std::sync::Mutex<String>>,
 }
@@ -41,6 +42,7 @@ struct Flow {
 impl Flow {
     fn new(source: Vec<u8>) -> Self {
         Self {
+            parent: None,
             source: source.into(),
             state: std::sync::Arc::new(std::sync::Mutex::new("idle".into())),
         }
@@ -119,17 +121,23 @@ impl ReviewPresentation {
             .as_ref()
             .and_then(|source| {
                 if source.controlled() {
-                    return Some(
-                        source
-                            .step(
-                                kind,
-                                "finished",
-                                true,
-                                &["review.resume_draft", "review.restore_origin"],
-                            )
-                            .as_deref()
-                            == Some("review.resume_draft"),
-                    );
+                    let resume = source.step(
+                        kind,
+                        "finished",
+                        true,
+                        &["review.resume_draft", "review.restore_origin"],
+                    )? == "review.resume_draft";
+                    return match &source.parent {
+                        Some(parent) => Some(
+                            parent.step(
+                                "review.returned",
+                                "resume",
+                                resume,
+                                &["focus_draft", "wait"],
+                            )? == "focus_draft",
+                        ),
+                        None => Some(resume),
+                    };
                 }
                 evaluate(&source.source, kind, "finished", true, |a| {
                     a == b"review.resume_draft"
@@ -236,6 +244,32 @@ pub struct NotificationRoute {
 }
 
 impl NotificationRoute {
+    /// Consume the pinned script for the first explicit link. The child has a fresh
+    /// phase and only its parent can decide what happens on return.
+    pub fn review_for_link(&mut self) -> Option<ReviewScript> {
+        let mut script = self.review.take()?;
+        if let Some(flow) = &self.flow {
+            if flow.source == script.0.source {
+                script.0.parent = Some(Box::new(flow.clone()));
+            }
+        }
+        Some(script)
+    }
+
+    /// Consuming the route keeps Back available even if the script fails.
+    pub fn back_to_list(self) -> bool {
+        self.flow.is_some_and(|flow| {
+            flow.step(
+                "message.back",
+                "back",
+                true,
+                &["restore_origin", "show_list"],
+            )
+            .as_deref()
+                == Some("show_list")
+        })
+    }
+
     pub fn needs_confirmation(&self) -> bool {
         self.confirm
     }
@@ -256,8 +290,9 @@ impl NotificationRoute {
     pub fn thread_ready(&self) -> bool {
         !self.confirm
             && self.flow.as_ref().is_none_or(|flow| {
-                flow.step("thread.ready", "ready", true, &["load_message"])
-                    .is_some()
+                flow.step("thread.ready", "ready", true, &["load_message", "wait"])
+                    .as_deref()
+                    == Some("load_message")
             })
     }
 
@@ -851,4 +886,40 @@ fn controller_shares_review_state_with_back_and_never_replays_a_read() {
         panic!()
     };
     assert!(wait.confirmed().unwrap().resume_draft(ReviewExit::Failed));
+}
+
+#[test]
+fn parent_resumes_after_review_and_selects_back_destination() {
+    let file = TestPolicyFile::new("nested-return");
+    let policy = Policy::new(Some(file.0.clone()));
+    let script = include_str!("workspace-v1.lua")
+        .replace(
+            r#"move("reading", resume and "focus_draft" or "wait")"#,
+            r#"move("returned", "focus_draft")"#,
+        )
+        .replace(
+            r#"state == "reading" and e == "message.back""#,
+            r#"state == "returned" and e == "message.back""#,
+        )
+        .replace(r#""restore_origin""#, r#""show_list""#);
+    for exit in [
+        ReviewExit::Closed,
+        ReviewExit::Failed,
+        ReviewExit::Cancelled,
+    ] {
+        std::fs::write(&file.0, &script).unwrap();
+        let mut route = policy.notification(false, &policy);
+        assert!(route.thread_ready());
+        assert!(!route.focus_draft(true));
+        std::fs::write(&file.0, "return 'default'").unwrap();
+        let ReviewStart::Read(plan) = route.review_for_link().unwrap().start(true) else {
+            panic!()
+        };
+        if matches!(exit, ReviewExit::Closed) {
+            assert_eq!(plan.ready(), ReviewLayout::FocusDocument);
+        }
+        assert!(plan.resume_draft(exit));
+        assert!(!plan.resume_draft(exit));
+        assert!(route.back_to_list());
+    }
 }

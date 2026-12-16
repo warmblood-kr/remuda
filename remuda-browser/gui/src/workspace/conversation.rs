@@ -1746,7 +1746,7 @@ impl LocalGui {
                     .as_ref()
                     .is_some_and(|source| source.destination() == target.mailbox)
             {
-                timeline.notification_route.as_mut()?.review.take()
+                timeline.notification_route.as_mut()?.review_for_link()
             } else {
                 None
             }
@@ -1759,6 +1759,7 @@ impl LocalGui {
             ReviewStart::Cancel => {}
             ReviewStart::Read(plan) => self.read_review(target, plan, window, cx),
             ReviewStart::Confirm(wait) => {
+                let activation = self.conversation.activation;
                 let answer = window.prompt(
                     gpui::PromptLevel::Info,
                     "Open this Drive document?",
@@ -1772,7 +1773,9 @@ impl LocalGui {
                 cx.spawn_in(window, async move |view, cx| {
                     let confirmed = answer.await.ok() == Some(1);
                     let _ = view.update_in(cx, |gui, window, cx| {
-                        if !gui.review_target_current(&target, window) {
+                        if gui.conversation.activation != activation
+                            || !gui.review_target_current(&target, window)
+                        {
                             return;
                         }
                         if confirmed {
@@ -1908,6 +1911,25 @@ impl LocalGui {
         }
     }
 
+    pub(super) fn leave_notified_message(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.conversation.activation += 1;
+        let Some(state) = self.conversation_state_mut() else {
+            return false;
+        };
+        state.timeline.notification_request = None;
+        state.timeline.activated_at = None;
+        state
+            .timeline
+            .notification_route
+            .take()
+            .is_some_and(|route| route.back_to_list())
+            && self.close_conversation_thread(window, cx)
+    }
+
     pub(super) fn open_notified_reply(
         &mut self,
         thread_id: String,
@@ -1970,6 +1992,7 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_review();
         self.remember_workspace(window, cx);
         self.leave_notification_for_workspace(window, cx);
         self.drive_selected = false;
@@ -2012,6 +2035,8 @@ impl LocalGui {
         };
         if let Ok(request) = Request::Open(message_id.clone()).scoped(source, None) {
             if !route.thread_ready() {
+                state.timeline.notification_route = Some(route);
+                cx.notify();
                 return;
             }
             state.timeline.activated_at = Some(Instant::now());

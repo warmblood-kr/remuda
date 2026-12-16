@@ -178,7 +178,9 @@ impl LocalGui {
             cx.notify();
             return true;
         }
-        if self.restore_notification_workspace(window, cx) {
+        if self.leave_notified_message(window, cx)
+            || self.restore_notification_workspace(window, cx)
+        {
             return true;
         }
         if self.showing_conversation(window) && self.close_conversation_thread(window, cx) {

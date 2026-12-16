@@ -14,6 +14,8 @@ if state then
         return move("loading", "load_message")
     elseif state == "loading" and e == "message.loaded" then
         return move("reading", "wait")
+    elseif state == "reading" and e == "review.returned" then
+        return move("reading", resume and "focus_draft" or "wait")
     elseif state == "reading" and e == "message.back" then
         return move("done", "restore_origin")
     elseif state == "idle" and e == "review.begin" then
@@ -24,24 +26,11 @@ if state then
     elseif state == "fetching" and e == "review.ready" then
         return move("viewing", "review.focus_document")
     elseif (state == "viewing" and e == "review.closed")
-        or (state == "fetching" and (e == "review.failed" or e == "review.closed"))
+        or (state == "fetching" and (e == "review.failed" or e == "review.closed" or e == "review.cancelled"))
         or (state == "confirming" and e == "review.cancelled") then
         return move("done", "review.restore_origin")
     end
     return
 end
--- Host bindings validate the selected session, message, and Drive grant.
-if event.kind == "notification.open" then
-    return "notification.review"
-end
-if event.kind == "review.begin" and event.wide then
-    return "review.read"
-end
-if event.kind == "review.closed" or event.kind == "review.failed" then
-    return "review.restore_origin"
-end
-if event.kind == "review.ready" then
-    return "review.focus_document"
-end
--- Preserve native session preferences, explicit keys, and sidebar focus.
+-- Session and Drive selection retain the native preference.
 return "default"
