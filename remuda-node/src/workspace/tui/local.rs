@@ -3803,6 +3803,50 @@ fn refresh_conversation<P: SessionPort + ?Sized>(
     Ok(())
 }
 
+fn conversation_input(
+    endpoint: NodeEndpoint<'_>,
+    conversations: &mut conversation::Conversations,
+    review: &mut super::cluster::ReviewPane,
+    file_loading: &Arc<AtomicBool>,
+    event: Event,
+    ui: &Ui,
+    painted: &mut String,
+) -> bool {
+    let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+    if review.handle(&event, width, height) {
+        return false;
+    }
+    if let NodeEndpoint::Daemon(root) = endpoint {
+        if review.open_link(
+            conversations,
+            &event,
+            width,
+            file_loading,
+            &tui_documents::TerminalConnection::Daemon(root.to_owned()),
+        ) {
+            return false;
+        }
+    }
+    match conversations.event(event, &ui.keymap) {
+        Some(conversation::Exit::Quit) => return true,
+        Some(conversation::Exit::Terminal) => {
+            review.clear();
+            conversations.deactivate();
+            painted.clear();
+        }
+        None => {}
+    }
+    false
+}
+
+fn input_tick(focus: Focus) -> Duration {
+    if focus == Focus::Session {
+        TICK_TYPING
+    } else {
+        TICK
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_node_port<P: SessionPort + ?Sized>(
     endpoint: NodeEndpoint<'_>,
@@ -3884,11 +3928,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
         } else {
             force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
         }
-        let tick = if ui.focus == Focus::Session {
-            TICK_TYPING
-        } else {
-            TICK
-        };
+        let tick = input_tick(ui.focus);
         if conversations.active().is_none()
             && refresh_cadence.take(Instant::now(), tick, force_refresh)
         {
@@ -3938,42 +3978,26 @@ fn run_node_port<P: SessionPort + ?Sized>(
             force_refresh = true;
         }
 
-        let wait = if conversations.active().is_some() {
-            Duration::from_millis(60)
-        } else {
-            tick
-        };
-        if !crossterm::event::poll(wait)? {
+        if !crossterm::event::poll(
+            conversations
+                .active()
+                .map_or(tick, |_| Duration::from_millis(60)),
+        )? {
             continue;
         }
-        // Reset before every read: a stale `true` from a prior iteration
-        // must never leak into an unrelated tick.
         selection_moved = false;
         let event = crossterm::event::read()?;
         if conversations.active().is_some() {
-            let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-            if review.handle(&event, width, height) {
-                continue;
-            }
-            if let NodeEndpoint::Daemon(root) = endpoint {
-                if review.open_link(
-                    &mut conversations,
-                    &event,
-                    width,
-                    &file_loading,
-                    &tui_documents::TerminalConnection::Daemon(root.to_owned()),
-                ) {
-                    continue;
-                }
-            }
-            match conversations.event(event, &ui.keymap) {
-                Some(conversation::Exit::Quit) => return Ok(false),
-                Some(conversation::Exit::Terminal) => {
-                    review.clear();
-                    conversations.deactivate();
-                    painted.clear();
-                }
-                None => {}
+            if conversation_input(
+                endpoint,
+                &mut conversations,
+                &mut review,
+                &file_loading,
+                event,
+                &ui,
+                &mut painted,
+            ) {
+                return Ok(false);
             }
             continue;
         }
@@ -4084,9 +4108,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             Action::Conversation(target) => {
                 held = None;
                 paste_capture.set(true)?;
-                if conversations.supports(&target) {
-                    conversations.activate(target);
-                }
+                conversations.activate_supported(target);
                 painted.clear();
             }
             Action::Restart if !path.restartable() => {

@@ -51,6 +51,12 @@ impl Conversations {
             .is_some_and(|inbox| inbox.supports(target))
     }
 
+    pub(super) fn activate_supported(&mut self, target: Selection) {
+        if self.supports(&target) {
+            self.activate(target);
+        }
+    }
+
     pub(super) fn activate(&mut self, target: Selection) {
         self.panels.entry(target.clone()).or_default();
         self.active = Some((target, Instant::now()));
