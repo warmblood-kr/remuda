@@ -30,6 +30,95 @@ pub enum ReviewLayout {
     },
 }
 
+/// Native identity is retained by the editor and never serialized to Lua.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DraftTarget {
+    pub message: String,
+    thread: String,
+    mailbox: Option<String>,
+}
+
+impl DraftTarget {
+    pub fn new(m: &super::inbox::Message) -> Self {
+        Self {
+            message: m.message_id.clone(),
+            thread: m.thread_id.clone(),
+            mailbox: m.storage_node().map(str::to_owned),
+        }
+    }
+
+    // The TUI keeps a distinct panel per Selection (peer, session, instance).
+    // Unrouted messages within that panel belong to its single Inbox endpoint.
+    pub(crate) fn panel_binding(&self, parent: Option<&Self>) -> Binding {
+        if self.mailbox.is_none() && parent.is_some_and(|p| p.mailbox.is_none()) {
+            return if parent == Some(self) {
+                Binding::Same
+            } else {
+                Binding::Other
+            };
+        }
+        self.binding(parent)
+    }
+
+    pub fn binding(&self, parent: Option<&Self>) -> Binding {
+        match parent {
+            None => Binding::None,
+            Some(p) if self.mailbox.is_none() || p.mailbox.is_none() => Binding::Unknown,
+            Some(p) if p == self => Binding::Same,
+            Some(_) => Binding::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    None,
+    Same,
+    Other,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DraftFacts {
+    pub binding: Binding,
+    pub has_text: bool,
+    pub reply_capable: bool,
+    pub unconfirmed: bool,
+    pub pending: bool,
+    pub group: bool,
+    pub attachments: bool,
+    pub attachment_pending: bool,
+}
+
+impl DraftFacts {
+    fn expose(self, event: &mlua::Table) -> mlua::Result<()> {
+        event.set(
+            "binding",
+            match self.binding {
+                Binding::None => "none",
+                Binding::Same => "same",
+                Binding::Other => "other",
+                Binding::Unknown => "unknown",
+            },
+        )?;
+        event.set(
+            "delivery",
+            if self.unconfirmed {
+                "uncertain"
+            } else if self.pending {
+                "pending"
+            } else {
+                "settled"
+            },
+        )?;
+        event.set("has_text", self.has_text)?;
+        event.set("reply_capable", self.reply_capable)?;
+        event.set("group", self.group)?;
+        event.set("attachments", self.attachments)?;
+        event.set("attachment_pending", self.attachment_pending)
+    }
+}
+
 /// Clones share the continuation, even when a native view holds the read
 /// and its owner handles Back. Each transition still gets an isolated VM.
 #[derive(Clone)]
@@ -57,11 +146,22 @@ impl Flow {
 
     // No autonomous loop. One native event admits at most one command.
     fn step(&self, kind: &str, key: &str, value: bool, allowed: &[&str]) -> Option<String> {
+        self.transition(kind, key, value, None, allowed)
+    }
+
+    fn transition(
+        &self,
+        kind: &str,
+        key: &str,
+        value: bool,
+        facts: Option<DraftFacts>,
+        allowed: &[&str],
+    ) -> Option<String> {
         let mut state = self.state.lock().ok()?;
         if *state == "stopped" {
             return None;
         }
-        let decision = run(&self.source, kind, key, value, &state, |result| {
+        let decision = run(&self.source, kind, key, value, facts, &state, |result| {
             let Value::Table(table) = result else {
                 return None;
             };
@@ -297,11 +397,16 @@ impl NotificationRoute {
     }
 
     pub fn focus_draft(&self, eligible: bool) -> bool {
+        self.loaded(eligible, None)
+    }
+
+    pub fn loaded(&self, eligible: bool, facts: Option<DraftFacts>) -> bool {
         self.flow.as_ref().is_some_and(|flow| {
-            flow.step(
+            flow.transition(
                 "message.loaded",
                 "can_reply",
                 eligible,
+                facts,
                 &["wait", "focus_draft"],
             )
             .as_deref()
@@ -541,7 +646,7 @@ fn execute<T>(
     value: bool,
     decode: impl FnOnce(Value) -> T,
 ) -> Option<T> {
-    run(source, kind, key, value, "", decode)
+    run(source, kind, key, value, None, "", decode)
 }
 
 fn run<T>(
@@ -549,6 +654,7 @@ fn run<T>(
     kind: &str,
     key: &str,
     value: bool,
+    facts: Option<DraftFacts>,
     state: &str,
     decode: impl FnOnce(Value) -> T,
 ) -> Option<T> {
@@ -567,6 +673,9 @@ fn run<T>(
     let event = lua.create_table().ok()?;
     event.set("kind", kind).ok()?;
     event.set(key, value).ok()?;
+    if let Some(facts) = facts {
+        facts.expose(&event).ok()?;
+    }
     if !state.is_empty() {
         env.set("state", state).ok()?;
     }
@@ -922,4 +1031,36 @@ fn parent_resumes_after_review_and_selects_back_destination() {
         assert!(!plan.resume_draft(exit));
         assert!(route.back_to_list());
     }
+}
+
+#[test]
+fn draft_scope_and_delivery_are_facts_not_legacy_permission() {
+    let mut target = DraftTarget {
+        message: "m".into(),
+        thread: "t".into(),
+        mailbox: None,
+    };
+    assert!(target.binding(Some(&target)) == Binding::Unknown);
+    assert!(target.panel_binding(Some(&target)) == Binding::Same);
+    target.mailbox = Some("one".into());
+    let mut other = target.clone();
+    other.mailbox = Some("two".into());
+    assert!(target.binding(Some(&other)) == Binding::Other);
+    let facts = DraftFacts {
+        binding: Binding::Same,
+        has_text: true,
+        reply_capable: true,
+        unconfirmed: true,
+        pending: false,
+        group: false,
+        attachments: false,
+        attachment_pending: false,
+    };
+    let flow=Flow::new(br#"if event.binding=='same' and event.has_text and event.delivery=='uncertain' and not event.can_reply and event.text==nil and event.message_id==nil then return {state='ok',command='focus_draft'} end"#.to_vec());
+    let route = NotificationRoute {
+        flow: Some(flow.clone()),
+        ..Default::default()
+    };
+    assert!(!route.loaded(false, Some(facts)));
+    assert_eq!(&*flow.state.lock().unwrap(), "ok");
 }
