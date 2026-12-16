@@ -1917,3 +1917,32 @@ fn a_mod_applies_its_shipped_migration_files_on_open() {
     }
     assert_eq!(schema, "2 from start 0");
 }
+
+#[test]
+fn successful_reloads_release_previous_start_closures() {
+    let home = DataHome::new();
+    write_entry(
+        &home.entry(),
+        include_str!("fixtures/mod_lifecycle/weak_start.lua"),
+    );
+    fs::write(
+        home.root.join("remuda/mods/sample/extension.toml"),
+        "name = \"sample\"\nentry = \"packages/sample/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n",
+    ).unwrap();
+    let image = Image::spawn(
+        Path::new("/tmp/remuda-mod-lifecycle-unused.sock"),
+        Arc::new(Registry::new()),
+        Arc::new(Counters::default()),
+    );
+    read_value(&image, "captures = setmetatable({}, {__mode='v'})");
+    for i in 1..=5 {
+        read_value(
+            &image,
+            &format!("generation = {i}; remuda.reload('sample')"),
+        );
+    }
+    assert_eq!(
+        read_value(&image, "collectgarbage(); collectgarbage(); return captures[1] == nil and captures[4] == nil and captures[5] ~= nil"),
+        "true"
+    );
+}

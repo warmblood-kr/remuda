@@ -7,6 +7,19 @@ local function declaration(key, fail)
         end}
 end
 local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
+-- Dropping this mod would uncover the default toggle on a key the user now owns.
+local stops = 0
+local current = declaration('z')
+current.stop = function() stops = stops + 1 end
+local fresh, data, begin = remuda._activate_module('guest', current)
+assert(fresh)
+begin(data)
+remuda.rebind('session.list.browse', 'session.compose', 'l')
+local before = remuda.keymap_snapshot().generation
+local accepted, problem = pcall(remuda._activate_module, 'guest', current)
+assert(not accepted and tostring(problem):match('conflicting binding'))
+assert(stops == 0 and remuda.keymap_snapshot().generation == before)
+remuda.rebind('session.list.browse', 'session.compose', 'm')
 local ok, state, start = remuda._activate_module('guest', declaration('z'))
 assert(ok); start(state)
 assert(toggle().key == 'z')

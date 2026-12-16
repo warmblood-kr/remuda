@@ -1444,6 +1444,7 @@ local function new_activation(name, candidate, state, version, timeout_ms, tool_
     activation.start_attempted = true
     local result = with_owner(name, candidate.start, started_state)
     activation.started = true
+    activation.rollback = nil -- the current caller still holds its own rollback
     return result
   end
   activation = {
@@ -1591,6 +1592,15 @@ local function rollback_activation(name, activation, previous, saved, owned)
   restart_module(name, previous, owned)
 end
 
+local function start_for_launch(activation, previous, commands_only, rollback)
+  -- Only a deferred start needs the snapshot after this call completes.
+  if commands_only and activation.commands and not (previous or empty_activation).started then
+    if activation.start then activation.rollback = rollback end
+    return nil
+  end
+  return activation.start
+end
+
 local function activate_candidate(name, candidate, commands_only)
   local version = module_version(candidate)
   validate_callbacks(candidate, {"start", "commands", "stop", "resume", "ready"})
@@ -1604,6 +1614,9 @@ local function activate_candidate(name, candidate, commands_only)
   validate_callbacks(candidate, {"source_refresh_ready", "daemon_reload_ready"})
   local previous = modules[name]
   local state = module_state_for(name, candidate, previous, migrations, version)
+
+  -- A user may now own a key that removing this mod would expose.
+  if previous and keymaps then keymaps.check_drop(name) end
 
   -- Stop the previous activation while it still owns its registrations and
   -- before the replacement's start can run. A cleanup error is diagnostic,
@@ -1638,11 +1651,8 @@ local function activate_candidate(name, candidate, commands_only)
   local function rollback()
     rollback_activation(name, activation, previous, saved, owned)
   end
-  local start, commands = activation.start, activation.commands
-  activation.rollback = rollback
-  local launch_start = start
-  if commands_only and commands and not (previous or empty_activation).started then launch_start = nil end
-  return true, state, launch_start, rollback, commands
+  local start = start_for_launch(activation, previous, commands_only, rollback)
+  return true, state, start, rollback, activation.commands
 end
 
 -- REACTIVATE false is `exec`: ensure the mod is active and launch a
