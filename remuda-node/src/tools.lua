@@ -41,7 +41,18 @@ local function sorted_keys(registry, only)
   return keys
 end
 
-local arg_list, quoted = bundle.registry_formats(remuda, register, sorted_keys)
+local function array_length(value, label)
+  if type(value) ~= "table" then
+    error(label .. " must be an array", 0)
+  end
+  local length = #value
+  for key in pairs(value) do
+    if not positive_integer(key, length) then
+      error(label .. " must be a dense array", 0)
+    end
+  end
+  return length
+end
 
 local function owned_values(name, owners, values)
   local saved = {}
@@ -51,16 +62,17 @@ local function owned_values(name, owners, values)
   return saved
 end
 
-local scope = bundle.owner(remuda, register, owned_values)
-local with_owner = scope.call
-local cancel_owner_timers = bundle.timers(remuda, register, scope)
-local keymaps = nil
-if remuda._keymap_factory then
-  local api
-  api, keymaps = remuda._keymap_factory(scope.current,
-    remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help, register)
-  for name, fn in pairs(api) do remuda[name] = fn end
-  remuda._keymap_factory, remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help = nil, nil, nil, nil
+-- Equal depths retain registration order, including after replacement.
+local function insert_by_depth(entries, entry)
+  local at = #entries + 1
+  while at > 1 and (entries[at - 1].depth or 0) > entry.depth do at = at - 1 end
+  table.insert(entries, at, entry)
+end
+
+local function registration_set(items)
+  local set = {}
+  for _, item in ipairs(items or {}) do set[item] = true end
+  return set
 end
 
 -- The handler's `caller.env` holds forwarded CLI environment values and must
@@ -76,50 +88,45 @@ local function caller_context()
   return context
 end
 
-local extensions = bundle.extension_commands(remuda, register, scope.current, nonempty, caller_context, owned_values)
+-- Capture host capabilities before installing any user-visible callbacks.
+local arg_list, quoted = bundle.registry_formats(remuda, register, sorted_keys)
+
+local scope = bundle.owner(remuda, register, owned_values)
+local cancel_owner_timers = bundle.timers(remuda, register, scope)
+
+local keymaps
+if remuda._keymap_factory then
+  local api
+  api, keymaps = remuda._keymap_factory(scope.current,
+    remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help, register)
+  for name, fn in pairs(api) do remuda[name] = fn end
+  remuda._keymap_factory, remuda._keymap_validate, remuda._keymap_config_status, remuda._keymap_validate_help = nil, nil, nil, nil
+end
+
+local extensions = bundle.extension_commands(remuda, register, scope.current,
+  nonempty, caller_context, owned_values)
 local new_pending_handle, deliver_pending_events = bundle.pending(remuda, register, optional_type)
 _G.__remuda_pending_tick = deliver_pending_events
 
 local tool_registry = bundle.registry(remuda, register, scope, nonempty, positive_integer, arg_list)
 
 local expect = bundle.expect(remuda, register, nonempty)
+local scheduler = bundle.schedules(remuda, register, scope,
+  optional_name, registry_keys, expect, deliver_pending_events)
 
-local scheduler = bundle.schedules(remuda, register, scope, optional_name, registry_keys, expect, deliver_pending_events)
-
--- Equal depths retain registration order, including after replacement.
-local function insert_by_depth(entries, entry)
-  local at = #entries + 1
-  while at > 1 and (entries[at - 1].depth or 0) > entry.depth do at = at - 1 end
-  table.insert(entries, at, entry)
-end
-
-local function registration_set(items)
-  local set = {}
-  for _, item in ipairs(items or {}) do set[item] = true end
-  return set
-end
-
-local hook_registry = bundle.hooks(remuda, register, scope, nonempty, optional_type, sorted_keys, insert_by_depth, registration_set)
+-- Hooks and Advice use the same ordering rules and owner context.
+local events = {
+  scope = scope, nonempty = nonempty, optional_type = optional_type,
+  sorted_keys = sorted_keys, insert_by_depth = insert_by_depth,
+}
+local hook_registry = bundle.hooks(remuda, register, events, registration_set)
 remuda.on("session_output", expect.on_output,
   { group = "remuda.expect", id = "session-output" })
 
-local advice_registry = bundle.advice(remuda, register, scope, nonempty, optional_type, sorted_keys, insert_by_depth)
-
-local function array_length(value, label)
-  if type(value) ~= "table" then
-    error(label .. " must be an array", 0)
-  end
-  local length = #value
-  for key in pairs(value) do
-    if not positive_integer(key, length) then
-      error(label .. " must be a dense array", 0)
-    end
-  end
-  return length
-end
+local advice_registry = bundle.advice(remuda, register, events)
 
 local points = bundle.contributions(remuda, register, scope.current, nonempty, optional_type, array_length)
-local mod_state = bundle.state(with_owner, positive_integer)
+local mod_state = bundle.state(scope.call, positive_integer)
 
 -- Opt-in lifecycle-managed mods keep their initialized state in the image and
 -- declare registrations as data. Reload stages the declaration and migrations

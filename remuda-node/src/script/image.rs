@@ -1699,12 +1699,38 @@ mod tests {
                 "@remuda/script/presentation/session_list.lua",
             ),
             ("_call", "@remuda/script/tools/mcp.lua"),
+            ("tool", "@remuda/script/tools/registry.lua"),
+            (
+                "_registry_dump",
+                "@remuda/script/tools/registry_formats.lua",
+            ),
+            ("pending", "@remuda/script/runtime/pending.lua"),
+            ("schedule", "@remuda/script/runtime/schedules.lua"),
+            ("after", "@remuda/script/runtime/timers.lua"),
+            ("on", "@remuda/script/events/hooks.lua"),
+            ("advise", "@remuda/script/events/advice.lua"),
+            (
+                "extension_command",
+                "@remuda/script/cli/extension_commands.lua",
+            ),
+            ("contribute", "@remuda/script/mods/contributions.lua"),
+            ("_module_readiness", "@remuda/script/mods/readiness.lua"),
+            ("_module_set_field", "@remuda/script/mods/owner.lua"),
+            ("_activate_module", "@remuda/script/mods/lifecycle.lua"),
         ] {
             let function: mlua::Function = api.get(word).unwrap();
             assert_eq!(function.info().source.as_deref(), Some(source));
         }
-        assert!(!globals.contains_key("bundle").unwrap());
-        assert!(!api.contains_key("bundle").unwrap());
+        for private in [
+            "bundle",
+            "registries",
+            "prepare_manifest",
+            "modules",
+            "scope",
+        ] {
+            assert!(!globals.contains_key(private).unwrap(), "{private}");
+            assert!(!api.contains_key(private).unwrap(), "{private}");
+        }
     }
 
     #[test]

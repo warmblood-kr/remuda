@@ -106,7 +106,7 @@ fn listed(path: &Path) -> Vec<String> {
 fn the_tool_surface_is_the_frame_plus_the_image() {
     // Checked in both directions — a tool served but not declared fails, and a
     // name declared but never served fails too. On a fresh daemon the whole
-    // list is `TOOLS` plus what `src/tools.lua` registers: `wait_for`, plus
+    // list is `TOOLS` plus what `src/script/tools/builtins.lua` registers: `wait_for`, plus
     // `request_counts`/`schedule_skips` (docs/steps/033's follow-up — see
     // `named_counters_are_reachable_over_a_real_mcp_tools_call` below).
     //

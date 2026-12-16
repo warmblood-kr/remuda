@@ -4,7 +4,7 @@
 //! remuda가 알면 안 된다 (see
 //! `docs/steps/031-native-keeps-the-clock-lua-keeps-the-calendar.md`). This type
 //! knows only its own period and the current time; every registrant's own
-//! interval and every registrant's own callback live in Lua (`tools.lua`'s
+//! interval and every registrant's own callback live in Lua (`runtime/schedules.lua`'s
 //! `remuda.schedule`/`remuda._run_due_schedules`), not here.
 //!
 //! A registered schedule is in-memory only and does not survive a daemon

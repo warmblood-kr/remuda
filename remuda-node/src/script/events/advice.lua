@@ -1,4 +1,6 @@
-local remuda, register, scope, nonempty, optional_type, sorted_keys, insert_by_depth = ...
+local remuda, register, deps = ...
+local scope, nonempty, optional_type = deps.scope, deps.nonempty, deps.optional_type
+local sorted_keys, insert_by_depth = deps.sorted_keys, deps.insert_by_depth
 
 -- advice: nadvice semantics on a function stored at a named path under
 -- `remuda` (hook-design §2). The first `advise` keeps the slot's function as

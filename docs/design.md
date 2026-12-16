@@ -60,9 +60,31 @@ public API. Changes to bundled sources still require rebuilding the host.
 Under `remuda-node/src/script/`, `terminal/` owns input and expectations,
 `workspace/handles.lua` owns buffer, session and window handles, and
 `presentation/session_list.lua` turns session snapshots into rows.
-`tools/` contains MCP dispatch, built-in tools and registry formatting.
-CLI requirements and process execution live in `cli/` and `runtime/`.
-Registration ownership and rollback stay together in `tools.lua`.
+`tools/registry.lua` publishes both direct and declared tools. Registry
+formatting, built-in tools and MCP dispatch consume that shared vocabulary.
+`cli/` owns extension commands and requirements. The command and MCP paths
+share the same captured caller lookup. `runtime/` handles processes, timers,
+pending replies and schedules. Each tick delivers pending events, updates
+the clock, advances terminal expectations and collects due schedules.
+`events/` owns hook snapshots and advice chains.
+
+### Reloading a mod
+
+Start with [mods/lifecycle.lua](../remuda-node/src/script/mods/lifecycle.lua)
+to follow an activation across registries. Each registry owns its saved data
+and restoration rules. The controller decides when to invoke those operations.
+
+1. `mods/manifest.lua` validates declarations and `mods/state.lua` prepares
+   versioned state. Check for key conflicts before stopping the current mod.
+2. Stop the previous version, cancel its timers, snapshot registrations and
+   install replacements. `mods/owner.lua` tracks the current callback owner
+   and protects core fields. `mods/contributions.lua` owns extension points.
+3. Rust calls the commands and start callbacks. On failure it invokes the
+   Lua rollback to restore registrations and resume the previous version.
+   A deferred start retains its rollback until it runs. A completed start
+   releases that reference. User code can still have external side effects.
+4. `mods/readiness.lua` queries the active version for startup, source refresh
+   and daemon reload. These queries do not trigger an activation.
 
 `remuda doc` renders the registry as a sorted, human-readable manual
 (`remuda._registry_dump`) — one line per word, generated from the same data

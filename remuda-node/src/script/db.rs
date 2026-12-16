@@ -1,7 +1,7 @@
 //! `remuda.db`: SQLite databases for mods (#778), on the daemon's Lua thread.
 //!
 //! Each mod owns a namespace: `remuda.db.open("notes")` in mod `butler`
-//! opens `<state>/remuda/db/butler/notes.db`. `tools.lua` passes the running
+//! opens `<state>/remuda/db/butler/notes.db`. `mods/owner.lua` passes the running
 //! mod's name (its `current_owner`), so a mod names only the database. Files
 //! are private through `crate::platform::sqlite::open`.
 //!
@@ -68,7 +68,7 @@ const ALLOWED_PRAGMAS: [&str; 12] = [
     "user_version",
 ];
 
-/// Bind `remuda._db_open(owner, name, opts)`; `tools.lua` wraps it.
+/// Bind `remuda._db_open(owner, name, opts)`; `mods/owner.lua` wraps it.
 pub(crate) fn register(lua: &Lua, remuda: &Table) -> mlua::Result<()> {
     remuda.set(
         "_db_open",
