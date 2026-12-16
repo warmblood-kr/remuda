@@ -1993,6 +1993,51 @@ impl PtyAgent {
     }
 }
 
+#[cfg(unix)]
+struct Signal {
+    number: i32,
+    name: &'static str,
+    descriptions: &'static [&'static str],
+}
+
+#[cfg(unix)]
+macro_rules! signal {
+    ($name:ident, $($description:literal),+) => {
+        Signal {
+            number: libc::$name,
+            name: stringify!($name),
+            descriptions: &[$($description),+],
+        }
+    };
+}
+
+#[cfg(unix)]
+const SIGNALS: &[Signal] = &[
+    signal!(SIGHUP, "hangup", "hangup (terminal line hangup)"),
+    signal!(SIGINT, "interrupt", "interrupt (user)"),
+    signal!(SIGQUIT, "quit", "quit (core dumped)"),
+    signal!(
+        SIGILL,
+        "illegal instruction",
+        "illegal instruction (core dumped)"
+    ),
+    signal!(SIGTRAP, "trace/bpt trap", "trace/breakpoint trap"),
+    signal!(SIGABRT, "abort trap", "aborted", "abort trap (core dumped)"),
+    signal!(SIGBUS, "bus error", "bus error (core dumped)"),
+    signal!(SIGFPE, "floating point exception", "arithmetic exception"),
+    signal!(SIGKILL, "killed", "killed (no core)"),
+    signal!(SIGUSR1, "user defined signal 1"),
+    signal!(SIGUSR2, "user defined signal 2"),
+    signal!(
+        SIGSEGV,
+        "segmentation fault",
+        "segmentation fault (core dumped)"
+    ),
+    signal!(SIGPIPE, "broken pipe"),
+    signal!(SIGALRM, "alarm clock"),
+    signal!(SIGTERM, "terminated", "termination"),
+];
+
 pub(crate) fn signal_number(description: &str) -> Option<i32> {
     if let Some(number) = description
         .rsplit_once(':')
@@ -2008,24 +2053,10 @@ pub(crate) fn signal_number(description: &str) -> Option<i32> {
             .map_or(description, |(name, _)| name)
             .trim()
             .to_ascii_lowercase();
-        match description.as_str() {
-            "hangup" | "hangup (terminal line hangup)" => Some(libc::SIGHUP),
-            "interrupt" | "interrupt (user)" => Some(libc::SIGINT),
-            "quit" | "quit (core dumped)" => Some(libc::SIGQUIT),
-            "illegal instruction" | "illegal instruction (core dumped)" => Some(libc::SIGILL),
-            "trace/bpt trap" | "trace/breakpoint trap" => Some(libc::SIGTRAP),
-            "abort trap" | "aborted" | "abort trap (core dumped)" => Some(libc::SIGABRT),
-            "bus error" | "bus error (core dumped)" => Some(libc::SIGBUS),
-            "floating point exception" | "arithmetic exception" => Some(libc::SIGFPE),
-            "killed" | "killed (no core)" => Some(libc::SIGKILL),
-            "user defined signal 1" => Some(libc::SIGUSR1),
-            "user defined signal 2" => Some(libc::SIGUSR2),
-            "segmentation fault" | "segmentation fault (core dumped)" => Some(libc::SIGSEGV),
-            "broken pipe" => Some(libc::SIGPIPE),
-            "alarm clock" => Some(libc::SIGALRM),
-            "terminated" | "termination" => Some(libc::SIGTERM),
-            _ => None,
-        }
+        SIGNALS
+            .iter()
+            .find(|signal| signal.descriptions.contains(&description.as_str()))
+            .map(|signal| signal.number)
     }
     #[cfg(not(unix))]
     {
@@ -2036,25 +2067,10 @@ pub(crate) fn signal_number(description: &str) -> Option<i32> {
 
 #[cfg(unix)]
 pub(crate) fn signal_name(signal: i32) -> Option<String> {
-    let name = match signal {
-        libc::SIGHUP => "SIGHUP",
-        libc::SIGINT => "SIGINT",
-        libc::SIGQUIT => "SIGQUIT",
-        libc::SIGILL => "SIGILL",
-        libc::SIGTRAP => "SIGTRAP",
-        libc::SIGABRT => "SIGABRT",
-        libc::SIGBUS => "SIGBUS",
-        libc::SIGFPE => "SIGFPE",
-        libc::SIGKILL => "SIGKILL",
-        libc::SIGUSR1 => "SIGUSR1",
-        libc::SIGUSR2 => "SIGUSR2",
-        libc::SIGTERM => "SIGTERM",
-        libc::SIGSEGV => "SIGSEGV",
-        libc::SIGPIPE => "SIGPIPE",
-        libc::SIGALRM => "SIGALRM",
-        _ => return None,
-    };
-    Some(name.to_string())
+    SIGNALS
+        .iter()
+        .find(|entry| entry.number == signal)
+        .map(|entry| entry.name.to_owned())
 }
 
 #[cfg(not(unix))]
@@ -2185,6 +2201,23 @@ mod tests {
 
         assert!(agent.terminate().is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_catalog_round_trips_descriptions_and_prioritizes_numbers() {
+        for signal in super::SIGNALS {
+            for description in signal.descriptions {
+                assert_eq!(signal_number(description), Some(signal.number));
+            }
+            assert_eq!(
+                super::signal_name(signal.number).as_deref(),
+                Some(signal.name)
+            );
+        }
+        assert_eq!(signal_number("Terminated: 42"), Some(42));
+        assert_eq!(signal_number("unknown"), None);
+        assert_eq!(super::signal_name(0), None);
     }
 
     #[cfg(unix)]
