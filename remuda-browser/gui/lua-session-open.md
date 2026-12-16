@@ -301,17 +301,59 @@ events return strings. The native behavior remains the fallback.
 | --- | --- | --- |
 | REMUDA_BROWSER_RECOVERY_LUA | line.failed (uncertain, busy, limited) | line.guide or line.native |
 | REMUDA_BROWSER_RECOVERY_LUA | session.ended (has_live) | session.select_live or session.keep_snapshot |
-| REMUDA_BROWSER_LAYOUT_LUA | layout.open (touch) | layout.read, layout.equal or layout.work |
+| REMUDA_BROWSER_LAYOUT_LUA | layout.open (touch) | geometry table or legacy preset |
 | REMUDA_STARTUP_LUA | startup.options (missing, stopped) | startup.connect or startup.versions |
 
 The GUI and both TUIs keep line delivery receipts authoritative. A hint can
 explain refusal or uncertainty, never resubmit a line. In the cluster TUI a
 live row can be selected while the ended snapshot remains the active view
-with input disabled. Layout suggests 40%, 50% or 60% terminal width at GUI
-split creation or TUI document creation. Minimum sizes, explicit review
+with input disabled. Layout suggests initial geometry at GUI split creation or cluster TUI document creation. Minimum sizes, explicit review
 layouts and manual resizing take precedence. The interactive CLI may show
 a connection or version hint in its setup menu. It never chooses an option
 or confirms installation on behalf of the user.
+
+#### Layout values from Lua
+
+Set `REMUDA_BROWSER_LAYOUT_LUA` to the absolute path of a local Lua file.
+The shared `REMUDA_WORKSPACE_LUA` controller can handle the same event.
+
+```lua
+if event.kind == "layout.open" then
+    return {
+        terminal_percent = event.touch and 55 or 63,
+        sidebar_px = 310,
+        tree_indent_px = 10,
+        divider_px = event.touch and 24 or 9,
+        sidebar_divider_px = event.touch and 24 or 7,
+        sidebar_cols = 37,
+        drive_sidebar_cols = 32,
+    }
+end
+return "default"
+```
+
+| Integer field | Accepted values | Where it applies |
+|---|---|---|
+| terminal_percent | 1–99 | Terminal share of a document split in the GUI and cluster TUI |
+| sidebar_px | 208–4096 | Initial GUI session sidebar width, overriding compact_sidebar |
+| tree_indent_px | 0–24 | GUI session indentation per level, up to eight levels |
+| divider_px | 5–48, touch 20–48 | GUI document divider |
+| sidebar_divider_px | 5–48, touch 20–48 | GUI session sidebar divider |
+| sidebar_cols | 24–255 | Cluster TUI session tree width in columns |
+| drive_sidebar_cols | 24–255 | Cluster TUI Drive tree width in columns |
+
+Each invalid or missing field falls back independently. GUI units are logical
+pixels. Both TUI trees are capped at half the screen. Without a suggestion,
+the session tree sizes to its contents and Drive uses 28 columns. A missing
+terminal percentage preserves the GUI half split and the TUI's native
+one-third document width, subject to minimums. Legacy strings `layout.read`,
+`layout.equal` and `layout.work` still request 40%, 50% and 60%.
+
+The workspace reads sidebar settings at creation. Reopen the workspace to
+pick up external edits. The cluster TUI also reads the terminal percentage
+when creating a preview. Rendering and dragging use stored values. Editing
+the built-in defaults in `controllers/workspace.lua` requires a rebuild.
+
 
 ### Navigation defaults
 
