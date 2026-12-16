@@ -819,7 +819,7 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
     let directory = tempfile::tempdir().unwrap();
     let policy = directory.path().join("review.lua");
     let script = if stacked {
-        "if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
+        "if event.kind=='notification.open' then return 'notification.review' end if ready then return {version=1,layout={split='vertical',children={panes.chat,panes.document},chat_percent=45},focus=panes.chat,back='restore_origin'} end return 'review.compose'"
     } else if focus {
         "if ready then return 'review.focus_document' end return 'review.compose'"
     } else if document_only {
@@ -843,6 +843,8 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut gui = LocalGui::new();
         gui.conversation = WorkspaceConversation::with_inbox(inbox);
+        gui.conversation.reply_policy =
+            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
         gui.conversation.review_policy =
             remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
         let focus = cx.focus_handle();
@@ -878,6 +880,10 @@ fn assert_review_policy(cx: &mut TestAppContext, document_only: bool, focus: boo
     });
     set_draft(&view, cx, "Keep this Review draft");
     let owner = view.read_with(cx, |gui, _| gui.conversation_owner());
+    if stacked {
+        // This Review belongs to the original notification, even after a live edit.
+        std::fs::write(&policy, "return 'review.side_by_side'").unwrap();
+    }
     click(cx, "conversation-review-0");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

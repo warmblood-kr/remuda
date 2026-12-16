@@ -102,6 +102,21 @@ fn split_plan(plan: &mlua::Table) -> Option<ReviewLayout> {
     })
 }
 
+/// A notification may keep its review controller until explicit link selection.
+#[derive(Default)]
+pub struct NotificationRoute {
+    pub session_chat: bool,
+    pub review: Option<ReviewScript>,
+}
+
+pub struct ReviewScript(Vec<u8>);
+
+impl ReviewScript {
+    pub fn begin(&self) -> Option<ReviewPresentation> {
+        Policy::review_source(self.0.clone())
+    }
+}
+
 /// A process-local Lua choice for an explicit workspace presentation action.
 pub struct Policy(Option<PathBuf>);
 
@@ -145,9 +160,36 @@ impl Policy {
             .unwrap_or(false)
     }
 
+    pub fn notification(&self, compact: bool, review: &Self) -> NotificationRoute {
+        let Some(source) = self.source() else {
+            return NotificationRoute::default();
+        };
+        evaluate(&source, "notification.open", "compact", compact, |action| {
+            NotificationRoute {
+                session_chat: matches!(
+                    action,
+                    b"notification.session_chat" | b"notification.review"
+                ),
+                review: (action == b"notification.review")
+                    .then(|| {
+                        if self.0 == review.0 {
+                            Some(ReviewScript(source.clone()))
+                        } else {
+                            review.source().map(ReviewScript)
+                        }
+                    })
+                    .flatten(),
+            }
+        })
+        .unwrap_or_default()
+    }
+
     /// The caller has validated the current target and wide-screen capability.
     pub fn begin_review(&self) -> Option<ReviewPresentation> {
-        let source = self.source()?;
+        Self::review_source(self.source()?)
+    }
+
+    fn review_source(source: Vec<u8>) -> Option<ReviewPresentation> {
         let compose = evaluate(
             &source,
             "review.begin",
@@ -307,6 +349,20 @@ mod tests {
             };
             assert_eq!(run(&replaced), ReviewLayout::AlongsideConversation);
         }
+    }
+
+    #[test]
+    fn notification_review_keeps_one_script_until_the_next_activation() {
+        let file = TestPolicyFile::new("notification-review");
+        let policy = Policy::new(Some(file.0.clone()));
+        std::fs::write(&file.0, "if event.kind=='notification.open' then return 'notification.review' end if ready then return 'review.document_only' end return 'review.compose'").unwrap();
+        let route = policy.notification(false, &policy);
+        std::fs::write(&file.0, "return 'default'").unwrap();
+        assert_eq!(
+            route.review.unwrap().begin().unwrap().ready(),
+            ReviewLayout::DocumentOnly
+        );
+        assert!(policy.notification(false, &policy).review.is_none());
     }
 
     #[test]

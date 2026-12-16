@@ -5555,7 +5555,12 @@ impl ReviewPane {
                     file_loading.clone(),
                 ) {
                     let presentation = ConversationDocument::split_width(cols)
-                        .then(|| self.review_policy.begin_review())
+                        .then(|| {
+                            conversations.take_review_script().map_or_else(
+                                || self.review_policy.begin_review(),
+                                |script| script.begin(),
+                            )
+                        })
                         .flatten()
                         .unwrap_or_default();
                     self.document = Some(ConversationDocument {
