@@ -1534,10 +1534,45 @@ fn review_sequence_is_pinned_and_rejects_invalid_continuations() {
 }
 
 #[test]
+fn bundled_review_exits_are_scoped_to_their_phases() {
+    for (state, accepted) in [
+        ("idle", [false, false, false]),
+        ("confirming", [false, false, true]),
+        ("fetching", [true, true, true]),
+        ("viewing", [true, false, false]),
+        ("reading", [false, false, false]),
+    ] {
+        for (kind, allowed) in ["review.closed", "review.failed", "review.cancelled"]
+            .into_iter()
+            .zip(accepted)
+        {
+            let flow = Flow::new(include_bytes!("workspace-v1.lua").to_vec());
+            *flow.state.lock().unwrap() = state.into();
+            assert_eq!(
+                flow.step(kind, "finished", true, &["review.restore_origin"])
+                    .is_some(),
+                allowed,
+                "{state} / {kind}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+fn with_rules(rules: &str) -> String {
+    let (head, dispatch) = include_str!("workspace-v1.lua")
+        .split_once("    local phase = transitions[state]")
+        .unwrap();
+    format!("{head}{rules}\n    local phase = transitions[state]{dispatch}")
+}
+
+#[test]
 fn replay_workspace_without_effects() {
     let bundled = include_str!("workspace-v1.lua");
     for command in ["wait", "focus_draft"] {
-        let script = bundled.replace(r#""wait""#, &format!("\"{command}\""));
+        let script = with_rules(&format!(
+            r#"transitions.loading["message.loaded"] = move("reading", "{command}")"#
+        ));
         let flow = Flow::new(script.into_bytes());
         assert!(flow.controlled());
         for (event, expected) in [
@@ -1572,12 +1607,15 @@ fn replay_workspace_without_effects() {
 
 #[test]
 fn controller_shares_review_state_with_back_and_never_replays_a_read() {
-    let script = include_str!("workspace-v1.lua")
-        .replace(
-            "if wide then return move(\"fetching\", \"review.read\")",
-            "if wide then return move(\"confirming\", \"review.confirm\")",
-        )
-        .replace("review.restore_origin", "review.resume_draft");
+    let script = with_rules(
+        r#"
+        transitions.idle["review.begin"] = move("confirming", "review.confirm")
+        local resume = move("done", "review.resume_draft")
+        transitions.confirming["review.cancelled"] = resume
+        transitions.fetching["review.failed"] = resume
+        transitions.viewing["review.closed"] = resume
+    "#,
+    );
     let start = || ReviewScript::new(script.as_bytes().to_vec()).start(true);
     let ReviewStart::Confirm(wait) = start() else {
         panic!()
@@ -1601,16 +1639,12 @@ fn controller_shares_review_state_with_back_and_never_replays_a_read() {
 fn parent_resumes_after_review_and_selects_back_destination() {
     let file = TestPolicyFile::new("nested-return");
     let policy = Policy::new(Some(file.0.clone()));
-    let script = include_str!("workspace-v1.lua")
-        .replace(
-            r#"move("reading", resume and "focus_draft" or "wait")"#,
-            r#"move("returned", "focus_draft")"#,
-        )
-        .replace(
-            r#"state == "reading" and e == "message.back""#,
-            r#"state == "returned" and e == "message.back""#,
-        )
-        .replace(r#""restore_origin""#, r#""show_list""#);
+    let script = with_rules(
+        r#"
+        transitions.reading["review.returned"] = move("returned", "focus_draft")
+        transitions.returned = {["message.back"] = move("done", "show_list")}
+    "#,
+    );
     for exit in [
         ReviewExit::Closed,
         ReviewExit::Failed,
