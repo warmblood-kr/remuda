@@ -5358,7 +5358,7 @@ impl ConversationDocument {
 
     fn render(
         &mut self,
-        ui: &ClusterUi,
+        ui: Option<&ClusterUi>,
         conversations: &mut conversation::Conversations,
         cols: u16,
         rows: u16,
@@ -5371,7 +5371,12 @@ impl ConversationDocument {
         }
         let document_cols = (cols / 3).max(28);
         let chat_cols = cols - document_cols - 1;
-        let chat = render_conversation(ui, conversations, chat_cols, rows, now);
+        let chat = match ui {
+            Some(ui) => render_conversation(ui, conversations, chat_cols, rows, now),
+            None => conversations
+                .panel_frame(chat_cols, rows, false)
+                .unwrap_or_default(),
+        };
         let mut document = self
             .preview
             .document_lines(document_cols, rows.saturating_sub(1));
@@ -5421,11 +5426,121 @@ fn is_file_link(cell: &vt100::Cell) -> bool {
     })
 }
 
+pub(super) struct ReviewPane {
+    document: Option<ConversationDocument>,
+    review_policy: crate::workspace::presentation_policy::Policy,
+}
+impl ReviewPane {
+    pub(super) fn new() -> Self {
+        Self {
+            document: None,
+            review_policy: crate::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_REVIEW_LUA",
+            ),
+        }
+    }
+    pub(super) fn clear(&mut self) {
+        self.document = None;
+    }
+    pub(super) fn local_frame(
+        &mut self,
+        conversations: &mut conversation::Conversations,
+        cols: u16,
+        rows: u16,
+    ) -> Option<String> {
+        self.poll(conversations, cols);
+        if let Some(doc) = &mut self.document {
+            Some(
+                doc.render(None, conversations, cols, rows, Duration::ZERO)
+                    .replace('\n', "\r\n"),
+            )
+        } else {
+            conversations.panel_frame(cols, rows, false)
+        }
+    }
+    fn poll(&mut self, conversations: &mut conversation::Conversations, cols: u16) {
+        if let Some(document) = &mut self.document {
+            if conversations.active() != Some(&document.target)
+                || document
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| conversations.document_link().as_ref() != Some(link))
+            {
+                self.document = None;
+            } else if let Err(error) = document.poll(cols) {
+                conversations.notice(format!("Could not review the document: {error}"));
+                self.document = None;
+            }
+        }
+    }
+
+    pub(super) fn handle(&mut self, event: &crossterm::event::Event, cols: u16, rows: u16) -> bool {
+        if let Some(document) = &mut self.document {
+            let (handled, close) = document.event(event, cols, rows);
+            if close {
+                self.document = None;
+            }
+            if handled {
+                return true;
+            }
+        }
+
+        false
+    }
+    pub(super) fn open_link(
+        &mut self,
+        conversations: &mut conversation::Conversations,
+        event: &crossterm::event::Event,
+        cols: u16,
+        file_loading: &Arc<AtomicBool>,
+        document_connection: &tui_documents::TerminalConnection,
+    ) -> bool {
+        use crossterm::event::{Event, KeyCode, KeyEventKind};
+        if matches!(event, Event::Key(key)
+                    if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
+        {
+            if let Some(link) = conversations.document_link() {
+                if self
+                    .document
+                    .as_ref()
+                    .is_some_and(|document| document.link.as_ref() == Some(&link))
+                {
+                    if let Some(document) = &mut self.document {
+                        document.preview.focus = PreviewPane::Document;
+                    }
+                    return true;
+                }
+                if let Some(preview) = DocumentPreview::load_drive(
+                    document_connection.clone(),
+                    link.uri.clone(),
+                    None,
+                    file_loading.clone(),
+                ) {
+                    let presentation = ConversationDocument::split_width(cols)
+                        .then(|| self.review_policy.begin_review())
+                        .flatten()
+                        .unwrap_or_default();
+                    self.document = Some(ConversationDocument {
+                        target: link.target.clone(),
+                        link: Some(link),
+                        preview,
+                        presentation: Some(presentation),
+                    });
+                } else {
+                    conversations.notice("Drive is unavailable or busy. Try again.".into());
+                }
+                return true;
+            }
+        }
+
+        false
+    }
+}
+
 struct ClusterChat {
     conversations: conversation::Conversations,
-    chat_document: Option<ConversationDocument>,
+    review: ReviewPane,
     chat_focused: bool,
-    review_policy: crate::workspace::presentation_policy::Policy,
     session_open_policy: crate::workspace::presentation_policy::Policy,
 }
 
@@ -5441,26 +5556,9 @@ impl ClusterChat {
         self.conversations.active().is_some()
     }
 
-    fn poll(&mut self, cols: u16) {
-        if let Some(document) = &mut self.chat_document {
-            if self.conversations.active() != Some(&document.target)
-                || document
-                    .link
-                    .as_ref()
-                    .is_some_and(|link| self.conversations.document_link().as_ref() != Some(link))
-            {
-                self.chat_document = None;
-            } else if let Err(error) = document.poll(cols) {
-                self.conversations
-                    .notice(format!("Could not review the document: {error}"));
-                self.chat_document = None;
-            }
-        }
-    }
-
     fn render(&mut self, ui: &ClusterUi, cols: u16, rows: u16, now: Duration) -> String {
-        if let Some(document) = &mut self.chat_document {
-            document.render(ui, &mut self.conversations, cols, rows, now)
+        if let Some(document) = &mut self.review.document {
+            document.render(Some(ui), &mut self.conversations, cols, rows, now)
         } else if !self.chat_focused && usize::from(cols) < SPLIT_MIN_COLS {
             let mut tree = scroll_tree_to_selection(
                 ui.tree_lines(usize::from(cols), now),
@@ -5483,14 +5581,8 @@ impl ClusterChat {
         document_connection: &tui_documents::TerminalConnection,
     ) -> WorkspaceEvent {
         use crossterm::event::{Event, KeyCode, KeyEventKind};
-        if let Some(document) = &mut self.chat_document {
-            let (handled, close) = document.event(event, cols, rows);
-            if close {
-                self.chat_document = None;
-            }
-            if handled {
-                return WorkspaceEvent::Handled;
-            }
+        if self.review.handle(event, cols, rows) {
+            return WorkspaceEvent::Handled;
         }
         if ui
             .drive
@@ -5506,42 +5598,14 @@ impl ClusterChat {
             return WorkspaceEvent::Handled;
         }
         if self.chat_focused {
-            if matches!(event, Event::Key(key)
-                    if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
-            {
-                if let Some(link) = self.conversations.document_link() {
-                    if self
-                        .chat_document
-                        .as_ref()
-                        .is_some_and(|document| document.link.as_ref() == Some(&link))
-                    {
-                        if let Some(document) = &mut self.chat_document {
-                            document.preview.focus = PreviewPane::Document;
-                        }
-                        return WorkspaceEvent::Handled;
-                    }
-                    if let Some(preview) = DocumentPreview::load_drive(
-                        document_connection.clone(),
-                        link.uri.clone(),
-                        None,
-                        file_loading.clone(),
-                    ) {
-                        let presentation = ConversationDocument::split_width(cols)
-                            .then(|| self.review_policy.begin_review())
-                            .flatten()
-                            .unwrap_or_default();
-                        self.chat_document = Some(ConversationDocument {
-                            target: link.target.clone(),
-                            link: Some(link),
-                            preview,
-                            presentation: Some(presentation),
-                        });
-                    } else {
-                        self.conversations
-                            .notice("Drive is unavailable or busy. Try again.".into());
-                    }
-                    return WorkspaceEvent::Handled;
-                }
+            if self.review.open_link(
+                &mut self.conversations,
+                event,
+                cols,
+                file_loading,
+                document_connection,
+            ) {
+                return WorkspaceEvent::Handled;
             }
             match self.conversations.event(event.clone(), &ui.keymap) {
                 Some(conversation::Exit::Terminal) => {
@@ -5564,7 +5628,7 @@ impl ClusterChat {
                     size,
                     file_loading.clone(),
                 ) {
-                    self.chat_document = Some(ConversationDocument {
+                    self.review.document = Some(ConversationDocument {
                         target,
                         link: None,
                         preview,
@@ -5743,13 +5807,11 @@ fn run_loop(
     ui.inbox_available = conversations.is_available();
     let session_open_policy =
         crate::workspace::presentation_policy::Policy::from_variable("REMUDA_TUI_SESSION_OPEN_LUA");
-    let review_policy =
-        crate::workspace::presentation_policy::Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA");
+
     let mut chat = ClusterChat {
         conversations,
-        chat_document: None,
+        review: ReviewPane::new(),
         chat_focused: true,
-        review_policy,
         session_open_policy,
     };
     let mut previous = None;
@@ -5796,7 +5858,7 @@ fn run_loop(
         }
         let terminal_size = crossterm::terminal::size().unwrap_or((80, 24));
         let (cols, rows) = normalized_terminal_size(terminal_size.0, terminal_size.1);
-        chat.poll(cols);
+        chat.review.poll(&mut chat.conversations, cols);
         sync_terminal_preview(
             &ui,
             showing_chat,
@@ -6263,12 +6325,18 @@ mod tests {
             assert!(Instant::now() < deadline, "Drive document did not complete");
             std::thread::yield_now();
         }
-        let frame = review.render(ui, conversations, 132, 24, Duration::ZERO);
+        let frame = review.render(Some(ui), conversations, 132, 24, Duration::ZERO);
         assert!(
             frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
             "{frame}"
         );
-        let frame = review.render(ui, conversations, 48, 24, Duration::ZERO);
+        let mut pane = super::ReviewPane::new();
+        pane.document = Some(review);
+        let local = pane.local_frame(conversations, 132, 24).unwrap();
+        assert!(local.contains("Review request") && local.contains("VERIFIED_DOCUMENT"));
+        assert!(!local.contains("F6 tree"));
+        let mut review = pane.document.take().unwrap();
+        let frame = review.render(Some(ui), conversations, 48, 24, Duration::ZERO);
         assert!(
             !frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
             "{frame}"
@@ -6281,6 +6349,11 @@ mod tests {
             ),
             (true, true)
         );
+        review.target.instance = "superseded".into();
+        pane.document = Some(review);
+        let stale = pane.local_frame(conversations, 132, 24).unwrap();
+        assert!(pane.document.is_none());
+        assert!(!stale.contains("VERIFIED_DOCUMENT"));
         assert!(conversations
             .frame(70, 24)
             .unwrap()

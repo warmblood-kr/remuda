@@ -3774,6 +3774,7 @@ fn refresh_conversation<P: SessionPort + ?Sized>(
     held: &mut Option<(String, P::Keys)>,
     painted: &mut String,
     cadence: &mut RefreshCadence<Instant>,
+    review: &mut super::cluster::ReviewPane,
 ) -> std::io::Result<()> {
     let Some(target) = chat.active().cloned() else {
         return Ok(());
@@ -3783,7 +3784,7 @@ fn refresh_conversation<P: SessionPort + ?Sized>(
         reconcile_list_selection(path, ui, held, Some(&target.name), Some(&target.instance));
         if ui.conversation_target().as_ref() == Some(&target) && chat.supports(&target) {
             let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-            if let Some(frame) = chat.panel_frame(cols, rows, false) {
+            if let Some(frame) = review.local_frame(chat, cols, rows) {
                 if frame != *painted {
                     let mut stdout = std::io::stdout().lock();
                     stdout.write_all(b"\x1b[H\x1b[2J")?;
@@ -3795,6 +3796,7 @@ fn refresh_conversation<P: SessionPort + ?Sized>(
             }
         }
     }
+    review.clear();
     chat.deactivate();
     ui.notice = Some("Conversation unavailable. Select a current session.".into());
     painted.clear();
@@ -3836,6 +3838,8 @@ fn run_node_port<P: SessionPort + ?Sized>(
     ui.node_header_label = remote
         .as_ref()
         .map_or(ui.node_header_label, |_| "Remote node");
+    let mut review = super::cluster::ReviewPane::new();
+    let file_loading = Arc::new(AtomicBool::new(false));
     let mut chat_cadence = RefreshCadence::immediate();
     let mut conversations = conversation::Conversations::new(endpoint.inbox(remote.is_none()));
     ui.inbox_available = conversations.is_available();
@@ -3874,6 +3878,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
                 &mut held,
                 &mut painted,
                 &mut chat_cadence,
+                &mut review,
             )?;
             force_refresh = true;
         } else {
@@ -3946,9 +3951,25 @@ fn run_node_port<P: SessionPort + ?Sized>(
         selection_moved = false;
         let event = crossterm::event::read()?;
         if conversations.active().is_some() {
+            let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+            if review.handle(&event, width, height) {
+                continue;
+            }
+            if let NodeEndpoint::Daemon(root) = endpoint {
+                if review.open_link(
+                    &mut conversations,
+                    &event,
+                    width,
+                    &file_loading,
+                    &tui_documents::TerminalConnection::Daemon(root.to_owned()),
+                ) {
+                    continue;
+                }
+            }
             match conversations.event(event, &ui.keymap) {
                 Some(conversation::Exit::Quit) => return Ok(false),
                 Some(conversation::Exit::Terminal) => {
+                    review.clear();
                     conversations.deactivate();
                     painted.clear();
                 }

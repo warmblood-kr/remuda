@@ -456,7 +456,7 @@ impl Conversation {
             });
         }
         lines.resize(body + 1, String::new());
-        let document_help = (workspace && self.mode == Mode::Reading)
+        let document_help = (self.mode == Mode::Reading)
             .then(|| {
                 let links = crate::document::links::in_message(&self.opened.as_ref()?.text);
                 let uri = links.get(self.link_index)?;
