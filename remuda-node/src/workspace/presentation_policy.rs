@@ -352,6 +352,8 @@ impl Flow {
         } else {
             next
         };
+        #[cfg(test)]
+        replay::record(&self.source, kind, &command, &state);
         Some(command)
     }
 }
@@ -1625,32 +1627,14 @@ fn bundled_domains_return_explicit_choices_before_native_fallback() {
     }
 }
 
+#[cfg(test)]
+#[path = "controllers/replay.rs"]
+mod replay;
+
 #[test]
-fn replay_workspace_without_effects() {
-    let bundled = BUNDLED;
-    for command in ["wait", "focus_draft"] {
-        let script = with_rules(&format!(
-            r#"transitions.loading["message.loaded"] = move("reading", "{command}")"#
-        ));
-        let flow = Flow::new(script.into_bytes());
-        assert!(flow.controlled());
-        for (event, expected) in [
-            ("notification.open", "open_thread"),
-            ("thread.ready", "load_message"),
-            ("message.loaded", command),
-            ("message.back", "restore_origin"),
-        ] {
-            assert_eq!(
-                flow.step(event, "compact", false, &[expected]).as_deref(),
-                Some(expected)
-            );
-        }
-        assert!(flow
-            .step("message.loaded", "compact", false, &[command])
-            .is_none());
-    }
+fn invalid_workspace_sequences_stop_without_effects() {
     for script in [
-        bundled,
+        BUNDLED,
         "return {state='go',command='send'}",
         "while true do end",
     ] {
