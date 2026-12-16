@@ -5190,6 +5190,7 @@ fn drive_event(
 }
 
 enum WorkspaceEvent {
+    Quit,
     Ignored,
     Handled,
     PreviewChanged,
@@ -5420,6 +5421,278 @@ fn is_file_link(cell: &vt100::Cell) -> bool {
     })
 }
 
+struct ClusterChat {
+    conversations: conversation::Conversations,
+    chat_document: Option<ConversationDocument>,
+    chat_focused: bool,
+    review_policy: crate::workspace::presentation_policy::Policy,
+    session_open_policy: crate::workspace::presentation_policy::Policy,
+}
+
+impl ClusterChat {
+    fn sync_target(&mut self, ui: &ClusterUi) -> bool {
+        if self
+            .conversations
+            .active()
+            .is_some_and(|target| !ui.conversation_current(target))
+        {
+            self.conversations.deactivate();
+        }
+        self.conversations.active().is_some()
+    }
+
+    fn poll(&mut self, cols: u16) {
+        if let Some(document) = &mut self.chat_document {
+            if self.conversations.active() != Some(&document.target)
+                || document
+                    .link
+                    .as_ref()
+                    .is_some_and(|link| self.conversations.document_link().as_ref() != Some(link))
+            {
+                self.chat_document = None;
+            } else if let Err(error) = document.poll(cols) {
+                self.conversations
+                    .notice(format!("Could not review the document: {error}"));
+                self.chat_document = None;
+            }
+        }
+    }
+
+    fn render(&mut self, ui: &ClusterUi, cols: u16, rows: u16, now: Duration) -> String {
+        if let Some(document) = &mut self.chat_document {
+            document.render(ui, &mut self.conversations, cols, rows, now)
+        } else if !self.chat_focused && usize::from(cols) < SPLIT_MIN_COLS {
+            let mut tree = scroll_tree_to_selection(
+                ui.tree_lines(usize::from(cols), now),
+                usize::from(rows.saturating_sub(1)),
+            );
+            tree.push("Enter open session · F6 conversation · F7 terminal".into());
+            tree.join("\n")
+        } else {
+            render_conversation(ui, &mut self.conversations, cols, rows, now)
+        }
+    }
+
+    fn input(
+        &mut self,
+        ui: &mut ClusterUi,
+        event: &crossterm::event::Event,
+        cols: u16,
+        rows: u16,
+        file_loading: &Arc<AtomicBool>,
+        document_connection: &tui_documents::TerminalConnection,
+    ) -> WorkspaceEvent {
+        use crossterm::event::{Event, KeyCode, KeyEventKind};
+        if let Some(document) = &mut self.chat_document {
+            let (handled, close) = document.event(event, cols, rows);
+            if close {
+                self.chat_document = None;
+            }
+            if handled {
+                return WorkspaceEvent::Handled;
+            }
+        }
+        if ui
+            .drive
+            .as_mut()
+            .is_some_and(|drive| drive.upload_event(event, &ui.keymap))
+        {
+            return WorkspaceEvent::Handled;
+        }
+        if matches!(event, Event::Key(key)
+                if key.kind == KeyEventKind::Press && key.code == KeyCode::F(6) && key.modifiers.is_empty())
+        {
+            self.chat_focused = !self.chat_focused;
+            return WorkspaceEvent::Handled;
+        }
+        if self.chat_focused {
+            if matches!(event, Event::Key(key)
+                    if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
+            {
+                if let Some(link) = self.conversations.document_link() {
+                    if self
+                        .chat_document
+                        .as_ref()
+                        .is_some_and(|document| document.link.as_ref() == Some(&link))
+                    {
+                        if let Some(document) = &mut self.chat_document {
+                            document.preview.focus = PreviewPane::Document;
+                        }
+                        return WorkspaceEvent::Handled;
+                    }
+                    if let Some(preview) = DocumentPreview::load_drive(
+                        document_connection.clone(),
+                        link.uri.clone(),
+                        None,
+                        file_loading.clone(),
+                    ) {
+                        let presentation = ConversationDocument::split_width(cols)
+                            .then(|| self.review_policy.begin_review())
+                            .flatten()
+                            .unwrap_or_default();
+                        self.chat_document = Some(ConversationDocument {
+                            target: link.target.clone(),
+                            link: Some(link),
+                            preview,
+                            presentation: Some(presentation),
+                        });
+                    } else {
+                        self.conversations
+                            .notice("Drive is unavailable or busy. Try again.".into());
+                    }
+                    return WorkspaceEvent::Handled;
+                }
+            }
+            match self.conversations.event(event.clone(), &ui.keymap) {
+                Some(conversation::Exit::Terminal) => {
+                    self.conversations.deactivate();
+                    return WorkspaceEvent::PreviewChanged;
+                }
+                Some(conversation::Exit::Quit) => return WorkspaceEvent::Quit,
+                None => {}
+            }
+            return WorkspaceEvent::Handled;
+        }
+        let Some(target) = self.conversations.active().cloned() else {
+            return WorkspaceEvent::Ignored;
+        };
+        match drive_event(ui, event, false) {
+            Some(drive::Action::Open { uri, size }) => {
+                if let Some(preview) = DocumentPreview::load_drive(
+                    document_connection.clone(),
+                    uri,
+                    size,
+                    file_loading.clone(),
+                ) {
+                    self.chat_document = Some(ConversationDocument {
+                        target,
+                        link: None,
+                        preview,
+                        presentation: None,
+                    });
+                }
+                WorkspaceEvent::Handled
+            }
+            Some(drive::Action::Handled) => WorkspaceEvent::Handled,
+            None => WorkspaceEvent::Ignored,
+        }
+    }
+
+    fn session_key(
+        &mut self,
+        ui: &mut ClusterUi,
+        event: &crossterm::event::Event,
+        previous: &mut Option<vt100::Parser>,
+        now: Duration,
+    ) -> bool {
+        use crossterm::event::KeyEventKind;
+        let showing_chat = self.conversations.active().is_some();
+        if let crossterm::event::Event::Key(key) = event {
+            if showing_chat && ui.conversation_key(*key) {
+                self.conversations.deactivate();
+                *previous = None;
+                return true;
+            }
+            if open_conversation(
+                ui,
+                *key,
+                &mut self.conversations,
+                &self.session_open_policy,
+                now,
+            ) {
+                self.chat_focused = true;
+                *previous = None;
+                return true;
+            }
+            if showing_chat
+                && key.kind == KeyEventKind::Press
+                && ui.keymap.resolve("cluster.tree", *key) == Some("cluster.select")
+                && ui.conversation_target().is_some()
+            {
+                self.conversations.deactivate();
+                *previous = None;
+            }
+        }
+
+        false
+    }
+}
+
+fn sync_terminal_preview(
+    ui: &ClusterUi,
+    showing_chat: bool,
+    documents: &tui_documents::Subscription,
+    file_preview: &mut Option<DocumentPreview>,
+    previous: &mut Option<vt100::Parser>,
+) {
+    if file_preview
+        .as_ref()
+        .and_then(|preview| preview.origin.as_ref())
+        .is_some_and(|origin| ui.remote_active.as_ref() != Some(origin))
+    {
+        *file_preview = None;
+        *previous = None;
+    }
+    if !showing_chat
+        && DocumentPreview::terminal_navigation(ui)
+        && file_preview
+            .as_ref()
+            .is_none_or(|preview| preview.presentation.is_none())
+    {
+        if let Some((request, text)) = documents.next() {
+            *file_preview = Some(DocumentPreview::from_delivery(request, text));
+            *previous = None;
+        }
+    }
+}
+
+type LinkPress = ((u16, u16), String, RemoteSelection);
+fn handle_link_mouse(
+    mouse: crossterm::event::MouseEvent,
+    ui: &ClusterUi,
+    previous: &mut Option<vt100::Parser>,
+    link_press: &mut Option<LinkPress>,
+    file_preview: &mut Option<DocumentPreview>,
+    document_connection: &tui_documents::TerminalConnection,
+    file_loading: &Arc<AtomicBool>,
+) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let point = (mouse.row, mouse.column);
+    let link = previous
+        .as_ref()
+        .and_then(|frame| frame.screen().cell(point.0, point.1))
+        .filter(|cell| is_file_link(cell))
+        .and_then(vt100::Cell::hyperlink);
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            *link_press = link
+                .zip(ui.remote_active.as_ref())
+                .map(|(uri, origin)| (point, uri.to_owned(), origin.clone()));
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            if let (
+                Some((pressed, uri, origin)),
+                Some(target),
+                Some(current @ RemoteSelection::Session { .. }),
+            ) = (link_press.take(), link, &ui.remote_active)
+            {
+                if pressed == point && uri == target && &origin == current {
+                    *file_preview = DocumentPreview::load_link(
+                        document_connection.clone(),
+                        current.clone(),
+                        uri,
+                        file_loading.clone(),
+                    );
+                    if file_preview.is_some() {
+                        *previous = None;
+                    }
+                }
+            }
+        }
+        MouseEventKind::Drag(_) => *link_press = None,
+        _ => {}
+    }
+}
 #[allow(
     clippy::too_many_lines,
     reason = "one event loop owns terminal focus, previews, and input routing"
@@ -5466,14 +5739,19 @@ fn run_loop(
     ui.file_link_hits = true;
     let document_connection = endpoint.documents();
     ui.drive = Some(drive::Sidebar::new(document_connection.clone()));
-    let mut conversations = conversation::Conversations::new(endpoint.inbox());
+    let conversations = conversation::Conversations::new(endpoint.inbox());
     ui.inbox_available = conversations.is_available();
     let session_open_policy =
         crate::workspace::presentation_policy::Policy::from_variable("REMUDA_TUI_SESSION_OPEN_LUA");
     let review_policy =
         crate::workspace::presentation_policy::Policy::from_variable("REMUDA_BROWSER_REVIEW_LUA");
-    let mut chat_document: Option<ConversationDocument> = None;
-    let mut chat_focused = true;
+    let mut chat = ClusterChat {
+        conversations,
+        chat_document: None,
+        chat_focused: true,
+        review_policy,
+        session_open_policy,
+    };
     let mut previous = None;
     let mut file_mouse = FileMouseCapture::default();
     let mut file_preview: Option<DocumentPreview> = None;
@@ -5497,13 +5775,7 @@ fn run_loop(
         if let Some(port) = remote_calls.as_mut() {
             ui.apply_remote_replies(port, clock.now());
         }
-        if conversations
-            .active()
-            .is_some_and(|target| !ui.conversation_current(target))
-        {
-            conversations.deactivate();
-        }
-        let showing_chat = conversations.active().is_some();
+        let showing_chat = chat.sync_target(&ui);
         runtime.paste_capture.set(
             showing_chat
                 || ui.remote_keys_mode.is_some()
@@ -5524,38 +5796,14 @@ fn run_loop(
         }
         let terminal_size = crossterm::terminal::size().unwrap_or((80, 24));
         let (cols, rows) = normalized_terminal_size(terminal_size.0, terminal_size.1);
-        if let Some(document) = &mut chat_document {
-            if conversations.active() != Some(&document.target)
-                || document
-                    .link
-                    .as_ref()
-                    .is_some_and(|link| conversations.document_link().as_ref() != Some(link))
-            {
-                chat_document = None;
-            } else if let Err(error) = document.poll(cols) {
-                conversations.notice(format!("Could not review the document: {error}"));
-                chat_document = None;
-            }
-        }
-        if file_preview
-            .as_ref()
-            .and_then(|preview| preview.origin.as_ref())
-            .is_some_and(|origin| ui.remote_active.as_ref() != Some(origin))
-        {
-            file_preview = None;
-            previous = None;
-        }
-        if !showing_chat
-            && DocumentPreview::terminal_navigation(&ui)
-            && file_preview
-                .as_ref()
-                .is_none_or(|preview| preview.presentation.is_none())
-        {
-            if let Some((request, text)) = documents.next() {
-                file_preview = Some(DocumentPreview::from_delivery(request, text));
-                previous = None;
-            }
-        }
+        chat.poll(cols);
+        sync_terminal_preview(
+            &ui,
+            showing_chat,
+            documents,
+            &mut file_preview,
+            &mut previous,
+        );
         let layout = file_preview
             .as_ref()
             .map(|preview| preview.layout(&ui, cols, clock.now()));
@@ -5578,17 +5826,8 @@ fn run_loop(
         }
         let captured = resize.and_then(|_| capture_local_pane(&mut ui, endpoint, clock));
         let body = captured.unwrap_or_default();
-        let frame = if let Some(document) = &mut chat_document {
-            document.render(&ui, &mut conversations, cols, rows, now)
-        } else if showing_chat && !chat_focused && usize::from(cols) < SPLIT_MIN_COLS {
-            let mut tree = scroll_tree_to_selection(
-                ui.tree_lines(usize::from(cols), now),
-                usize::from(rows.saturating_sub(1)),
-            );
-            tree.push("Enter open session · F6 conversation · F7 terminal".into());
-            tree.join("\n")
-        } else if showing_chat {
-            render_conversation(&ui, &mut conversations, cols, rows, now)
+        let frame = if showing_chat {
+            chat.render(&ui, cols, rows, now)
         } else {
             match (layout, &mut file_preview) {
                 (Some(layout), Some(preview)) => {
@@ -5643,98 +5882,15 @@ fn run_loop(
             }),
         )? {
             let event = crossterm::event::read()?;
-            use crossterm::event::{Event, KeyCode, KeyEventKind};
-            if let Some(document) = &mut chat_document {
-                let (handled, close) = document.event(&event, cols, rows);
-                if close {
-                    chat_document = None;
-                }
-                if handled {
-                    continue;
-                }
-            }
-            if showing_chat
-                && ui
-                    .drive
-                    .as_mut()
-                    .is_some_and(|drive| drive.upload_event(&event, &ui.keymap))
-            {
-                continue;
-            }
-            if showing_chat
-                && matches!(&event, Event::Key(key)
-                if key.kind == KeyEventKind::Press && key.code == KeyCode::F(6) && key.modifiers.is_empty())
-            {
-                chat_focused = !chat_focused;
-                continue;
-            }
-            if showing_chat && chat_focused {
-                if matches!(&event, Event::Key(key)
-                    if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
-                {
-                    if let Some(link) = conversations.document_link() {
-                        if chat_document
-                            .as_ref()
-                            .is_some_and(|document| document.link.as_ref() == Some(&link))
-                        {
-                            if let Some(document) = &mut chat_document {
-                                document.preview.focus = PreviewPane::Document;
-                            }
-                            continue;
-                        }
-                        if let Some(preview) = DocumentPreview::load_drive(
-                            document_connection.clone(),
-                            link.uri.clone(),
-                            None,
-                            file_loading.clone(),
-                        ) {
-                            let presentation = ConversationDocument::split_width(cols)
-                                .then(|| review_policy.begin_review())
-                                .flatten()
-                                .unwrap_or_default();
-                            chat_document = Some(ConversationDocument {
-                                target: link.target.clone(),
-                                link: Some(link),
-                                preview,
-                                presentation: Some(presentation),
-                            });
-                        } else {
-                            conversations.notice("Drive is unavailable or busy. Try again.".into());
-                        }
-                        continue;
-                    }
-                }
-                match conversations.event(event, &ui.keymap) {
-                    Some(conversation::Exit::Terminal) => {
-                        conversations.deactivate();
-                        previous = None;
-                    }
-                    Some(conversation::Exit::Quit) => return Ok(()),
-                    None => {}
-                }
-                continue;
-            }
-            let effect = if let Some(target) = conversations.active().cloned() {
-                match drive_event(&mut ui, &event, false) {
-                    Some(drive::Action::Open { uri, size }) => {
-                        if let Some(preview) = DocumentPreview::load_drive(
-                            document_connection.clone(),
-                            uri,
-                            size,
-                            file_loading.clone(),
-                        ) {
-                            chat_document = Some(ConversationDocument {
-                                target,
-                                link: None,
-                                preview,
-                                presentation: None,
-                            });
-                        }
-                        WorkspaceEvent::Handled
-                    }
-                    Some(drive::Action::Handled) => WorkspaceEvent::Handled,
-                    None => WorkspaceEvent::Ignored,
-                }
+            let effect = if showing_chat {
+                chat.input(
+                    &mut ui,
+                    &event,
+                    cols,
+                    rows,
+                    &file_loading,
+                    &document_connection,
+                )
             } else {
                 workspace_event(
                     &mut ui,
@@ -5746,6 +5902,7 @@ fn run_loop(
                 )
             };
             match effect {
+                WorkspaceEvent::Quit => return Ok(()),
                 WorkspaceEvent::Ignored => {}
                 WorkspaceEvent::Handled => continue,
                 WorkspaceEvent::PreviewChanged => {
@@ -5753,63 +5910,19 @@ fn run_loop(
                     continue;
                 }
             }
-            if let crossterm::event::Event::Key(key) = &event {
-                if showing_chat && ui.conversation_key(*key) {
-                    conversations.deactivate();
-                    previous = None;
-                    continue;
-                }
-                if open_conversation(&mut ui, *key, &mut conversations, &session_open_policy, now) {
-                    chat_focused = true;
-                    previous = None;
-                    continue;
-                }
-                if showing_chat
-                    && key.kind == KeyEventKind::Press
-                    && ui.keymap.resolve("cluster.tree", *key) == Some("cluster.select")
-                    && ui.conversation_target().is_some()
-                {
-                    conversations.deactivate();
-                    previous = None;
-                }
+            if chat.session_key(&mut ui, &event, &mut previous, now) {
+                continue;
             }
             if let crossterm::event::Event::Mouse(mouse) = event {
-                use crossterm::event::{MouseButton, MouseEventKind};
-                let point = (mouse.row, mouse.column);
-                let link = previous
-                    .as_ref()
-                    .and_then(|frame| frame.screen().cell(point.0, point.1))
-                    .filter(|cell| is_file_link(cell))
-                    .and_then(vt100::Cell::hyperlink);
-                match mouse.kind {
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        link_press = link
-                            .zip(ui.remote_active.as_ref())
-                            .map(|(uri, origin)| (point, uri.to_owned(), origin.clone()));
-                    }
-                    MouseEventKind::Up(MouseButton::Left) => {
-                        if let (
-                            Some((pressed, uri, origin)),
-                            Some(target),
-                            Some(current @ RemoteSelection::Session { .. }),
-                        ) = (link_press.take(), link, &ui.remote_active)
-                        {
-                            if pressed == point && uri == target && &origin == current {
-                                file_preview = DocumentPreview::load_link(
-                                    document_connection.clone(),
-                                    current.clone(),
-                                    uri,
-                                    file_loading.clone(),
-                                );
-                                if file_preview.is_some() {
-                                    previous = None;
-                                }
-                            }
-                        }
-                    }
-                    MouseEventKind::Drag(_) => link_press = None,
-                    _ => {}
-                }
+                handle_link_mouse(
+                    mouse,
+                    &ui,
+                    &mut previous,
+                    &mut link_press,
+                    &mut file_preview,
+                    &document_connection,
+                    &file_loading,
+                );
                 continue;
             }
             let redraw = ui.is_redraw(&event);
@@ -5824,7 +5937,7 @@ fn run_loop(
             }
             // A tree action can open a native modal or transfer input to the PTY.
             if showing_chat && !DocumentPreview::terminal_navigation(&ui) {
-                conversations.deactivate();
+                chat.conversations.deactivate();
                 previous = None;
             }
             ui.send_close_pending_via(endpoint, port(&mut remote_calls), clock.now());
@@ -6079,6 +6192,26 @@ mod tests {
             frame.starts_with("Conversation · dev") && !frame.contains('│'),
             "{frame}"
         );
+        assert_conversation_review(&ui, &mut conversations, enter);
+        assert!(matches!(
+            conversations.event(
+                Event::Key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE)),
+                &ui.keymap
+            ),
+            Some(super::conversation::Exit::Terminal)
+        ));
+        let mut replacement = sessions();
+        replacement[0].instance_id = Some("replacement".into());
+        ui.sessions_synced(replacement, Duration::ZERO);
+        assert!(!ui.conversation_current(conversations.active().unwrap()));
+    }
+
+    fn assert_conversation_review(
+        ui: &ClusterUi,
+        conversations: &mut super::conversation::Conversations,
+        enter: crossterm::event::KeyEvent,
+    ) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
         let deadline = Instant::now() + Duration::from_secs(3);
         while !conversations
             .frame(70, 24)
@@ -6115,12 +6248,12 @@ mod tests {
             assert!(Instant::now() < deadline, "Drive document did not complete");
             std::thread::yield_now();
         }
-        let frame = review.render(&ui, &mut conversations, 132, 24, Duration::ZERO);
+        let frame = review.render(ui, conversations, 132, 24, Duration::ZERO);
         assert!(
             frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
             "{frame}"
         );
-        let frame = review.render(&ui, &mut conversations, 48, 24, Duration::ZERO);
+        let frame = review.render(ui, conversations, 48, 24, Duration::ZERO);
         assert!(
             !frame.contains("Review request") && frame.contains("VERIFIED_DOCUMENT"),
             "{frame}"
@@ -6137,18 +6270,6 @@ mod tests {
             .frame(70, 24)
             .unwrap()
             .contains("Review request"));
-
-        assert!(matches!(
-            conversations.event(
-                Event::Key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE)),
-                &ui.keymap
-            ),
-            Some(super::conversation::Exit::Terminal)
-        ));
-        let mut replacement = sessions();
-        replacement[0].instance_id = Some("replacement".into());
-        ui.sessions_synced(replacement, Duration::ZERO);
-        assert!(!ui.conversation_current(conversations.active().unwrap()));
     }
 
     #[test]
