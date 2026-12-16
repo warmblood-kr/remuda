@@ -53,6 +53,11 @@ single-action interface above.
 | review.returned | resume | wait, focus_draft |
 | message.back | back | restore_origin, show_list |
 
+Each state owns an event table. Add or replace a handler on the affected
+state before dispatch. Other states do not inherit the change. Only the
+selected handler runs. An unregistered transition returns no command and
+the host stops that flow. Native command allowlists still apply.
+
 For a concrete experiment, change the bundled `notification.open` decision to
 `move("pending", "confirm_thread")` and the `message.loaded` decision to
 `move("reading", can_reply and "focus_draft" or "wait")`. On the next
@@ -234,7 +239,7 @@ rendering are available through the Browser document viewer.
 Set `REMUDA_BROWSER_REPLY_OPEN_LUA` to the absolute local path of
 [resume-reply.lua](resume-reply.lua) before starting either client. The bundled
 controller still opens messages for reading. For a comparison, change the
-sample's `return reply()` to `return move("reading", "wait")` and open the
+sample's `["message.loaded"] = reply` to `["message.loaded"] = wait` and open the
 message again. A running interaction keeps its original script.
 
 The second line `-- controller:2` opts into a scoped reply operation.

@@ -819,7 +819,10 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
             if resume {
                 script.to_owned()
             } else {
-                script.replace("return reply()", "return move('reading','wait')")
+                script.replace(
+                    r#"["message.loaded"] = reply"#,
+                    r#"["message.loaded"] = wait"#,
+                )
             },
         )
         .unwrap();

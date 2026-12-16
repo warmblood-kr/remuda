@@ -2281,23 +2281,21 @@ end
 -- green while alive and red when dead — liveness outranks advisory state, and
 -- the dot's colour is the only place the list says it. A decorator that still
 -- reports an activity keeps its meaning as an icon; its word is not drawn.
+local status_icons = {
+  working = "🏇",
+  idle = "\27[32m○\27[0m ",
+  blocked = "\27[31m!\27[0m ",
+}
+local activity_state = {working = "working", idle = "idle", ["needs you"] = "blocked"}
+
 local function status_cell(session, decoration)
-  local dot = session.alive and "\27[32m●\27[0m " or "\27[31m●\27[0m "
-  if not session.alive then return dot end
-  local state
-  if session.program_status_fresh == true and type(session.program_status) == "table" then
-    state = session.program_status.state
-  end
-  if state ~= "working" and state ~= "idle" and state ~= "blocked" then
-    local activity = type(decoration) == "table" and decoration.activity or nil
-    if activity == "working" then state = "working"
-    elseif activity == "idle" then state = "idle"
-    elseif activity == "needs you" then state = "blocked" end
-  end
-  if state == "working" then return "🏇" end
-  if state == "idle" then return "\27[32m○\27[0m " end
-  if state == "blocked" then return "\27[31m!\27[0m " end
-  return dot
+  if not session.alive then return "\27[31m●\27[0m " end
+  local status = session.program_status
+  local fresh = session.program_status_fresh == true and type(status) == "table"
+  local activity = type(decoration) == "table" and decoration.activity
+  return (fresh and status_icons[status.state])
+    or status_icons[activity_state[activity]]
+    or "\27[32m●\27[0m "
 end
 
 local function render_session_snapshot(sessions, width, selected_name, selected_id, strict, selected_index)
