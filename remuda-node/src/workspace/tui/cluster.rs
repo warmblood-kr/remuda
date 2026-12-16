@@ -6173,6 +6173,21 @@ mod tests {
             &policy,
             Duration::ZERO
         ));
+        for (source, expected) in include!("../../../tests/fixtures/session_open_cases.inc") {
+            std::fs::write(&file.0, source).unwrap();
+            assert_eq!(
+                super::open_conversation(
+                    &mut ui,
+                    enter,
+                    &mut conversations,
+                    &policy,
+                    Duration::ZERO
+                ),
+                expected,
+                "{source}"
+            );
+            conversations.deactivate();
+        }
         std::fs::write(&file.0, "return 'session.open_chat'").unwrap();
         assert!(super::open_conversation(
             &mut ui,

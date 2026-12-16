@@ -4981,6 +4981,15 @@ mod composer_tests {
             user
         };
 
+        for (source, expected) in include!("../../../tests/fixtures/session_open_cases.inc") {
+            std::fs::write(path, source).unwrap();
+            let mut case = configured();
+            assert_eq!(
+                matches!(press(&mut case, KeyCode::Enter), Action::Conversation(_)),
+                expected,
+                "{source}"
+            );
+        }
         let mut browse = configured();
         assert!(matches!(press(&mut browse, KeyCode::Enter),
             Action::Conversation(target) if target.name == "agent" && target.instance == "instance-agent"

@@ -1,4 +1,23 @@
-# Experimental Lua policy for opening a session
+# One workspace controller
+
+Set `REMUDA_WORKSPACE_LUA` to one absolute local file before launching the Browser
+or either TUI. Edits apply on the next action. An explicit per-action environment
+variable takes precedence, including when its path is invalid. Existing scripts
+keep their original boolean globals. The same flag is available on `event`.
+
+```lua
+if event.kind == "session.open" then return "session.open_chat" end
+if event.kind == "drive.open" then return "document.focus" end
+if event.kind == "notification.open" then return "notification.session_chat" end
+if event.kind == "review.begin" then return "review.compose" end
+if event.kind == "review.ready" then return "review.document_only" end
+return "default"
+```
+
+Only eligible native actions dispatch these events. Each accepts only its own
+results. A pending Review keeps its original script until completion.
+
+## Experimental Lua policy for opening a session
 
 Start a new Browser process with `REMUDA_BROWSER_SESSION_OPEN_LUA` pointing to an absolute path on a local disk. This experiment uses the process environment, so a Browser already running without it must be closed first. For example, save this as `open.lua` and launch from a shell:
 
