@@ -198,6 +198,7 @@ pub struct ClusterUi {
     composer: LineComposer,
     keymap: crate::terminal::keybindings::Snapshot,
     composer_focused: bool,
+    modes: crate::workspace::presentation_policy::ModeHistory,
     inbox_available: bool,
     composer_target: Option<(String, String)>,
     input_sender: InputSender,
@@ -579,6 +580,7 @@ impl ClusterUi {
             composer: LineComposer::default(),
             keymap: crate::terminal::keybindings::Snapshot::default(),
             composer_focused: false,
+            modes: Default::default(),
             inbox_available: false,
             composer_target: None,
             input_sender,
@@ -5282,8 +5284,10 @@ fn open_conversation(
         return explicit;
     };
     if activate
-        && policy.session_open(SessionOpen { compact: false }) != SessionOpenIntent::Conversation
+        && policy.reopen(SessionOpen { compact: false }, ui.modes.previous(&target))
+            != SessionOpenIntent::Conversation
     {
+        ui.modes.remember(&target, false);
         return false;
     }
 
@@ -5297,6 +5301,7 @@ fn open_conversation(
         TreeSelection::RemoteSession { .. } => ui.remote_active = ui.remote_selected.clone(),
         _ => return false,
     }
+    ui.modes.remember(&target, true);
     conversations.activate(target);
     true
 }
@@ -6380,7 +6385,11 @@ mod tests {
             );
             conversations.deactivate();
         }
-        std::fs::write(&file.0, "return 'session.open_chat'").unwrap();
+        std::fs::write(
+            &file.0,
+            "if event.was_chat then return 'session.restore_mode' end",
+        )
+        .unwrap();
         assert!(super::open_conversation(
             &mut ui,
             enter,

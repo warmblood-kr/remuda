@@ -98,7 +98,8 @@ pub(super) struct WorkspaceConversation {
     pending_review: Option<PendingReview>,
     displayed_review: Option<(u64, PendingReview)>,
     preference: Option<bool>,
-    pub(super) policy_open_chat: bool,
+    pub(super) modes: remuda::workspace::presentation_policy::ModeHistory,
+    pub(super) policy_mode: Option<bool>,
     states: HashMap<ConversationOwner, Conversation>,
     open_threads: HashMap<ThreadOrigin, ThreadKey>,
     new_topic: Option<ThreadKey>,
@@ -117,7 +118,7 @@ pub(super) struct WorkspaceConversation {
 
 pub(super) struct AttentionReturn {
     preference: Option<bool>,
-    policy_open_chat: bool,
+    policy_mode: Option<bool>,
     archive: bool,
     threads: bool,
     composing_chat: bool,
@@ -342,7 +343,7 @@ impl WorkspaceConversation {
     pub(super) fn attention_return(&self) -> AttentionReturn {
         AttentionReturn {
             preference: self.preference,
-            policy_open_chat: self.policy_open_chat,
+            policy_mode: self.policy_mode,
             archive: self.archive_visible,
             threads: self.threads_visible,
             composing_chat: self.composing_chat,
@@ -352,7 +353,7 @@ impl WorkspaceConversation {
 
     pub(super) fn restore_after_attention(&mut self, previous: AttentionReturn) {
         self.preference = previous.preference;
-        self.policy_open_chat = previous.policy_open_chat;
+        self.policy_mode = previous.policy_mode;
         self.archive_visible = previous.archive;
         self.threads_visible = previous.threads;
         self.composing_chat = previous.composing_chat;
@@ -379,7 +380,8 @@ impl WorkspaceConversation {
             pending_review: None,
             displayed_review: None,
             preference: None,
-            policy_open_chat: false,
+            modes: Default::default(),
+            policy_mode: None,
             states: HashMap::new(),
             open_threads: HashMap::new(),
             new_topic: None,
@@ -422,8 +424,11 @@ impl WorkspaceConversation {
     fn is_visible(&self, selection: Option<&Selection>, compact: bool) -> bool {
         self.threads_visible
             || self.archive_visible
-            || (self.policy_open_chat || self.preference.unwrap_or(compact))
-                && self.supports(selection)
+            || self.entry_mode(compact) && self.supports(selection)
+    }
+
+    pub(super) fn entry_mode(&self, compact: bool) -> bool {
+        self.policy_mode.or(self.preference).unwrap_or(compact)
     }
 
     pub(super) fn threads_visible(&self) -> bool {
@@ -2117,7 +2122,7 @@ impl LocalGui {
         });
         if existing_session_thread && route.session_chat {
             self.select_sessions_surface();
-            self.conversation.policy_open_chat = true;
+            self.conversation.policy_mode = Some(true);
             self.node_details_requested = false;
             self.close_sidebar_overlay(window, cx);
             self.stop_terminal_for_conversation();
@@ -2229,7 +2234,8 @@ impl LocalGui {
         if enabled {
             self.stop_terminal_for_conversation();
         }
-        self.conversation.policy_open_chat = false;
+        self.conversation.policy_mode = None;
+        self.conversation.modes.remember(&selection, enabled);
         self.conversation.preference = Some(enabled);
         self.node_details_requested = false;
         if let Some(documents) = &self.documents {

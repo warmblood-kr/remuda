@@ -148,6 +148,7 @@ pub struct Ui {
     node_selected: bool,
     node_status: crate::daemon::status::Status,
     cluster_browser: bool,
+    modes: crate::workspace::presentation_policy::ModeHistory,
     inbox_available: bool,
     session_open_policy: crate::workspace::presentation_policy::Policy,
     pub sessions: CatalogSnapshot<SessionSummary>,
@@ -237,6 +238,7 @@ impl Ui {
             node_selected: false,
             node_status: crate::daemon::status::Status::default(),
             cluster_browser: false,
+            modes: Default::default(),
             inbox_available: false,
             session_open_policy: crate::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_TUI_SESSION_OPEN_LUA",
@@ -337,6 +339,9 @@ impl Ui {
         self.composer
             .set_history_target(&format!("{name}\0{instance_id}"));
         self.compose_target = Some((name, instance_id));
+        if let Some(target) = self.conversation_target() {
+            self.modes.remember(&target, false);
+        }
         self.notice = None;
         self.focus = Focus::Session;
         Action::Nothing
@@ -1366,6 +1371,9 @@ impl Ui {
             return Action::Nothing;
         }
         let name = session.name.clone();
+        if let Some(target) = self.conversation_target() {
+            self.modes.remember(&target, false);
+        }
         self.notice = None;
         self.focus = Focus::Session;
         self.compose_target = None;
@@ -3223,10 +3231,10 @@ impl Ui {
 
         if self.inbox_available {
             if let Some(selection) = self.conversation_target() {
-                if self
-                    .session_open_policy
-                    .session_open(SessionOpen { compact: false })
-                    == SessionOpenIntent::Conversation
+                if self.session_open_policy.reopen(
+                    SessionOpen { compact: false },
+                    self.modes.previous(&selection),
+                ) == SessionOpenIntent::Conversation
                 {
                     return Action::Conversation(selection);
                 }
@@ -4108,6 +4116,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             Action::Conversation(target) => {
                 held = None;
                 paste_capture.set(true)?;
+                ui.modes.remember(&target, true);
                 conversations.activate_supported(target);
                 painted.clear();
             }
@@ -5095,6 +5104,19 @@ mod composer_tests {
                 "{source}"
             );
         }
+        let mut returning = configured();
+        let target = returning.conversation_target().unwrap();
+        returning.modes.remember(&target, true);
+        std::fs::write(
+            path,
+            "if event.has_previous_mode and event.was_chat then return 'session.open_chat' end",
+        )
+        .unwrap();
+        assert!(matches!(
+            press(&mut returning, KeyCode::Enter),
+            Action::Conversation(_)
+        ));
+        std::fs::write(path, "return 'session.open_chat'").unwrap();
         let mut browse = configured();
         assert!(matches!(press(&mut browse, KeyCode::Enter),
             Action::Conversation(target) if target.name == "agent" && target.instance == "instance-agent"

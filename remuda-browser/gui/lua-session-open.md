@@ -255,3 +255,23 @@ parent receives `review.returned` once with fresh draft facts and one of
 `event.closed`, `event.failed` or `event.cancelled`. The sample resumes only
 after a normal close. A stale view cannot take focus. A different review
 script keeps its own behavior and cannot resume the parent controller.
+
+## Re-entering a session and opening a session alert
+
+Use these branches before the final return in a workspace policy.
+
+```lua
+if event.kind == "session.open" and event.has_previous_mode then
+    return "session.restore_mode"
+elseif event.kind == "alert.open" and event.chat_available then
+    return "alert.chat"
+end
+```
+
+The GUI and both TUIs remember up to 64 session mode choices per workspace,
+keyed by peer, name and instance. Only booleans reach Lua (compact,
+has_previous_mode, was_chat). An unknown mode preserves native behavior.
+A session alert in the GUI uses REMUDA_BROWSER_ALERT_LUA or the shared file.
+It runs for current Chat-capable destinations, supplies compact, chat_available
+and remote, and accepts alert.chat or alert.terminal (the default).
+Back returns to the saved workspace. Inbox reply routing is unchanged.

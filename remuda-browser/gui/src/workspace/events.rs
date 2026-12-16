@@ -448,10 +448,13 @@ impl Notifications {
 
 impl LocalGui {
     pub(super) fn notification_panel_has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
-        [&self.notifications.panel_focus, &self.notifications.button_focus]
-            .into_iter()
-            .flatten()
-            .any(|focus| focus.contains_focused(window, cx))
+        [
+            &self.notifications.panel_focus,
+            &self.notifications.button_focus,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|focus| focus.contains_focused(window, cx))
     }
 
     pub(super) fn notification_panel_handles_back(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -465,9 +468,11 @@ impl LocalGui {
     }
 
     pub(super) fn close_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel_focused = self.notifications.panel_focus.as_ref().is_some_and(|panel| {
-            panel.contains_focused(window, cx)
-        });
+        let panel_focused = self
+            .notifications
+            .panel_focus
+            .as_ref()
+            .is_some_and(|panel| panel.contains_focused(window, cx));
         self.dismiss_notification_reply(window, cx);
         self.notifications.open = false;
         if panel_focused {
@@ -721,7 +726,7 @@ impl LocalGui {
             )
     }
 
-    fn open_session_alert(
+    pub(super) fn open_session_alert(
         &mut self,
         node: Option<&String>,
         session: &str,
@@ -767,8 +772,16 @@ impl LocalGui {
         self.workspace_notice = None;
         self.leave_notification_for_workspace(window, cx);
         self.drive_selected = false;
-        self.select_session(peer.cloned(), item);
-        self.select_conversation(false, window, cx);
+        if !self.select_session(peer.cloned(), item) {
+            self.restore_notification_workspace(window, cx);
+            return true;
+        }
+        let chat = self.alert_policy.alert_chat(
+            self.platform.defaults_to_conversation(window),
+            self.conversation.supports(self.selection.as_ref()),
+            peer.is_some(),
+        );
+        self.select_conversation(chat, window, cx);
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.select_terminal(cx));
         }

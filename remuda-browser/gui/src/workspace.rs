@@ -154,6 +154,7 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
+    alert_policy: remuda::workspace::presentation_policy::Policy,
     session_open_policy: remuda::workspace::presentation_policy::Policy,
     threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
@@ -260,6 +261,9 @@ impl LocalGui {
             sidebar_touch_resize: false,
             document_split: document_split::DocumentSplit::new(platform.touch_dividers),
             conversation: conversation::WorkspaceConversation::unavailable(),
+            alert_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_ALERT_LUA",
+            ),
             session_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_SESSION_OPEN_LUA",
             ),
@@ -343,7 +347,7 @@ impl LocalGui {
         self.preview_refresh.invalidate();
     }
     fn clear_preview(&mut self) {
-        self.conversation.policy_open_chat = false;
+        self.conversation.policy_mode = None;
         self.cancel_preview_request();
         self.terminal.clear_preview_retry();
         self.detach();
@@ -492,19 +496,27 @@ impl LocalGui {
     fn apply_session_open_policy(&mut self, window: &Window) -> bool {
         use remuda::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
 
-        self.conversation.policy_open_chat = false;
+        self.conversation.policy_mode = None;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection) && self.conversation.supports(Some(selection))
         });
-        if can_open_chat
-            && self.session_open_policy.session_open(SessionOpen {
-                compact: self.platform.defaults_to_conversation(window),
-            }) == SessionOpenIntent::Conversation
-        {
-            self.stop_terminal_for_conversation();
-            self.conversation.policy_open_chat = true;
+        if let Some(target) = self.selection.clone().filter(|_| can_open_chat) {
+            let compact = self.platform.defaults_to_conversation(window);
+            match self.session_open_policy.reopen(
+                SessionOpen { compact },
+                self.conversation.modes.previous(&target),
+            ) {
+                SessionOpenIntent::Conversation => {
+                    self.stop_terminal_for_conversation();
+                    self.conversation.policy_mode = Some(true);
+                }
+                SessionOpenIntent::Terminal => self.conversation.policy_mode = Some(false),
+                SessionOpenIntent::Native => {}
+            }
+            let chat = self.conversation.entry_mode(compact);
+            self.conversation.modes.remember(&target, chat);
         }
-        self.conversation.policy_open_chat
+        self.conversation.policy_mode == Some(true)
     }
 
     fn open_session_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
