@@ -2201,20 +2201,7 @@ fn the_status_cell_leads_the_name_row_and_names_the_state() {
     let _daemon = daemon_at(&path);
     eval(
         &path,
-        r#"
-            remuda.ls = function() return {
-              { name = "plain", alive = true, attached = false },
-              { name = "busy", alive = true, attached = true, program_status = { state = "working" }, program_status_fresh = true },
-              { name = "resting", alive = true, attached = false, program_status = { state = "idle" }, program_status_fresh = true },
-              { name = "waiting", alive = true, attached = false, program_status = { state = "blocked" }, program_status_fresh = true },
-              { name = "stale", alive = true, attached = false, program_status = { state = "idle" }, program_status_fresh = false },
-              { name = "agent", alive = true, attached = false },
-              { name = "gone", alive = false, attached = false },
-            } end
-            remuda.session_detail = function(s)
-              if s.name == "agent" or s.name == "gone" then return "claude · opus · 12K" end
-            end
-        "#,
+        include_str!("../../../../tests/fixtures/tui/the_status_cell_leads_the_name_row_and_names_the_state.lua"),
     );
     let (_, lines, _) = sessions_buffer_lines(&path, 40, 0, None).expect("refresh sessions buffer");
     let entry = |i: usize| (lines[i * 3].as_str(), lines[i * 3 + 1].as_str());

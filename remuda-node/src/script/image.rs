@@ -1246,63 +1246,7 @@ fn install_execution_guards(lua: &Lua, budget: LuaExecutionBudget) -> mlua::Resu
         "__remuda_charge_coroutine",
         lua.create_function(move |_, ()| charge_budget.charge_coroutine())?,
     )?;
-    lua.load(
-        r#"
-        local budget_expired = __remuda_budget_expired
-        local install_coroutine_hook = __remuda_install_coroutine_hook
-        local charge_coroutine = __remuda_charge_coroutine
-        local pack, unpack = table.pack, table.unpack
-        local function rethrow_if_expired()
-          if budget_expired() then error("Lua execution limit exceeded", 0) end
-        end
-
-        local raw_pcall, raw_xpcall = pcall, xpcall
-        pcall = function(...)
-          local result = pack(raw_pcall(...))
-          rethrow_if_expired()
-          return unpack(result, 1, result.n)
-        end
-        xpcall = function(fn, handler, ...)
-          if type(handler) ~= "function" then
-            local result = pack(raw_xpcall(fn, handler, ...))
-            rethrow_if_expired()
-            return unpack(result, 1, result.n)
-          end
-          local function guarded_handler(err)
-            local handled = pack(raw_pcall(handler, err))
-            rethrow_if_expired()
-            if not handled[1] then error(handled[2], 0) end
-            return unpack(handled, 2, handled.n)
-          end
-          local result = pack(raw_xpcall(fn, guarded_handler, ...))
-          rethrow_if_expired()
-          return unpack(result, 1, result.n)
-        end
-
-        local co = coroutine
-        local raw_create, raw_resume = co.create, co.resume
-        co.create = function(fn)
-          charge_coroutine()
-          return raw_create(fn)
-        end
-        co.resume = function(thread, ...)
-          charge_coroutine()
-          install_coroutine_hook(thread)
-          local result = pack(raw_resume(thread, ...))
-          if not result[1] then rethrow_if_expired() end
-          return unpack(result, 1, result.n)
-        end
-        co.wrap = function(fn)
-          local thread = co.create(fn)
-          return function(...)
-            local result = pack(co.resume(thread, ...))
-            if not result[1] then error(result[2], 0) end
-            return unpack(result, 2, result.n)
-          end
-        end
-        "#,
-    )
-    .exec()?;
+    lua.load(include_str!("execution_guards.lua")).exec()?;
     Ok(())
 }
 
@@ -1743,27 +1687,7 @@ mod tests {
     fn session_snapshot_renderer_binds_decorated_rows_to_immutable_instances() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            remuda.buffer = {new = function() error('shared buffer touched') end}
-            remuda.session_order = function(sessions)
-                return {{name='child', depth=1}, {name='lead', depth=0}}
-            end
-            remuda.session_list_decorate = function(session)
-                local description = session.name == 'child' and 'codex · model · 42%' or 'claude'
-                session.instance_id = 'tampered'
-                return { layout='compact', description=description }
-            end
-            local view = remuda._render_sessions_snapshot({
-                {name='lead', instance_id='lead-1', alive=true},
-                {name='child', instance_id='child-1', alive=true},
-            }, 50, 'child', 'child-1')
-            assert(view.height == 1 and #view.entries == 2)
-            assert(view.entries[1].name == 'child' and view.entries[1].instance_id == 'child-1')
-            assert(view.entries[1].lines[1]:find('codex', 1, true))
-            assert(view.entries[1].lines[1]:sub(1, 2) == '  ')
-            assert(view.entries[2].name == 'lead' and view.entries[2].instance_id == 'lead-1')
-
-        "#,
+            include_str!("../../tests/fixtures/image/session_snapshot_renderer_binds_decorated_rows_to_immutable_instances.lua"),
         )
         .exec()
         .unwrap();
@@ -1773,17 +1697,7 @@ mod tests {
     fn session_snapshot_renderer_recreated_name_does_not_inherit_selection() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            local view = remuda._render_sessions_snapshot({
-                {name='work', instance_id='new', alive=true}
-            }, 40, 'work', 'old')
-            assert(view.entries[1].instance_id == 'new')
-            assert(not view.entries[1].lines[1]:find('\27[1;7;36m', 1, true))
-            local selected = remuda._render_sessions_snapshot({
-                {name='work', instance_id='new', alive=true}
-            }, 40, 'work', 'new')
-            assert(selected.entries[1].lines[1]:find('\27[1;7;36m', 1, true))
-        "#,
+            include_str!("../../tests/fixtures/image/session_snapshot_renderer_recreated_name_does_not_inherit_selection.lua"),
         )
         .exec()
         .unwrap();
@@ -1792,53 +1706,27 @@ mod tests {
     #[test]
     fn local_compact_and_plain_sessions_render_without_sparse_rows() {
         let lua = lifecycle_lua();
-        lua.load(r#"
-            local contents = 'unchanged'
-            remuda.session = {list = function() return {
-                {name='agent-one', instance_id='1', alive=true},
-                {name='shell', instance_id='2', alive=true},
-                {name='agent-two', instance_id='3', alive=true},
-            } end}
-            remuda.buffer = {new = function(name)
-                assert(name == '*sessions*')
-                return {set = function(_, value) contents = value end}
-            end}
-            remuda.session_list_decorate = function(row)
-                if row.name ~= 'shell' then return {layout='compact', description='codex'} end
-            end
-            remuda._refresh_sessions_buffer(80, 0, 'agent-one')
-            assert(contents:sub(1, 2) == '\30' .. '1')
-            local _, line_count = contents:gsub('\n', '')
-            assert(line_count == 3, contents)
-            assert(contents:find('agent%-one') and contents:find('shell') and contents:find('agent%-two'))
-        "#).exec().unwrap();
+        lua.load(include_str!("../../tests/fixtures/image/local_compact_and_plain_sessions_render_without_sparse_rows.lua")).exec().unwrap();
     }
 
     #[test]
     fn snapshot_hooks_cannot_mutate_nested_caller_data() {
         let lua = lifecycle_lua();
-        lua.load(r#"
-            local source = {name='one', instance_id='i', alive=true, program_status={state='working', nested={count=2}}}
-            remuda.session_order = function(rows) rows[1].program_status.nested.count=9; return {} end
-            remuda.session_list_decorate = function(row) row.program_status.state='idle' end
-            remuda._render_sessions_snapshot({source}, 30)
-            assert(source.program_status.state == 'working')
-            assert(source.program_status.nested.count == 2)
-        "#).exec().unwrap();
+        lua.load(include_str!(
+            "../../tests/fixtures/image/snapshot_hooks_cannot_mutate_nested_caller_data.lua"
+        ))
+        .exec()
+        .unwrap();
     }
 
     #[test]
     fn local_session_list_accepts_an_empty_session_name() {
         let lua = lifecycle_lua();
-        lua.load(r#"
-            local text
-            remuda.session = {list=function() return {{name='',alive=true},{name='other',alive=true}} end}
-            remuda.buffer = {new=function() return {set=function(_,value) text=value end} end}
-            remuda._refresh_sessions_buffer(80, 0, '')
-            assert(text:find('other', 1, true), text)
-            assert(text:find('\27[1;7;36m\27[0m', 1, true), text)
-            assert(not pcall(remuda._render_sessions_snapshot, {{name='',instance_id='i'}}, 30))
-        "#).exec().unwrap();
+        lua.load(include_str!(
+            "../../tests/fixtures/image/local_session_list_accepts_an_empty_session_name.lua"
+        ))
+        .exec()
+        .unwrap();
     }
 
     #[test]
@@ -2567,36 +2455,7 @@ mod tests {
     fn module_reload_replaces_owned_hooks_and_tools_but_keeps_initialized_state() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            local initialized = 0
-            local function declaration(step, tool_name)
-              return {
-                api = "remuda-module-v1",
-                state_version = 1,
-                initialize = function()
-                  initialized = initialized + 1
-                  return { count = 0 }
-                end,
-                hooks = {{ event = "probe", run = function(state)
-                  state.count = state.count + step
-                end }},
-                tools = {{
-                  name = tool_name,
-                  about = "A sufficiently long description for this test tool.",
-                  run = function(state) return tostring(state.count) end,
-                }},
-              }
-            end
-            assert(remuda._activate_module("sample", declaration(1, "sample_old")))
-            remuda.emit("probe")
-            assert(remuda.tools.sample_old() == "1")
-            assert(remuda._activate_module("sample", declaration(10, "sample_new")))
-            remuda.emit("probe")
-            assert(initialized == 1)
-            assert(remuda.tools.sample_old == nil)
-            assert(remuda.tools.sample_new() == "11")
-            assert(#remuda.hooks.probe == 1)
-            "#,
+            include_str!("../../tests/fixtures/image/module_reload_replaces_owned_hooks_and_tools_but_keeps_initialized_state.lua"),
         )
         .exec()
         .expect("reload should keep one hook and the original state");
@@ -2606,43 +2465,7 @@ mod tests {
     fn failed_state_migration_keeps_the_previous_state_and_registrations() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            local v1 = {
-              api = "remuda-module-v1", state_version = 1,
-              initialize = function() return { nested = { count = 4 } } end,
-              hooks = {{ event = "probe", run = function(state)
-                state.nested.count = state.nested.count + 1
-              end }},
-            }
-            assert(remuda._activate_module("sample", v1))
-            local v2 = {
-              api = "remuda-module-v1", state_version = 2,
-              initialize = function() error("must not initialize on reload") end,
-              migrations = {[1] = function(state)
-                state.nested.count = state.nested.count + 10
-                return { total = state.nested.count }
-              end},
-              hooks = {{ event = "probe", run = function(state)
-                state.total = state.total + 1
-                remuda._observed_total = state.total
-              end }},
-            }
-            assert(remuda._activate_module("sample", v2))
-            local broken = {
-              api = "remuda-module-v1", state_version = 3,
-              initialize = function() return {} end,
-              migrations = {[2] = function(state)
-                state.total = -1
-                error("migration failed")
-              end},
-              hooks = {},
-            }
-            local ok = pcall(remuda._activate_module, "sample", broken)
-            assert(not ok)
-            remuda.emit("probe")
-            assert(remuda._observed_total == 15)
-            assert(#remuda.hooks.probe == 1)
-            "#,
+            include_str!("../../tests/fixtures/image/failed_state_migration_keeps_the_previous_state_and_registrations.lua"),
         )
         .exec()
         .expect("failed migration must leave the prior module active");
@@ -2652,29 +2475,7 @@ mod tests {
     fn contributions_are_ordered_replaced_by_id_and_handed_out_as_copies() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            remuda.contribute("p", "b", { order = 10 })
-            remuda.contribute("p", "a", { order = 10 })
-            remuda.contribute("p", "z", { order = -5 })
-            remuda.contribute("p", "c", {})
-            remuda.contribute("other", "x", {})
-            local ids = {}
-            for i, item in ipairs(remuda.contributions("p")) do ids[i] = item.id end
-            assert(table.concat(ids, ",") == "z,c,a,b", table.concat(ids, ","))
-
-            remuda.contribute("p", "a", { order = -10, label = "new" })
-            local first = remuda.contributions("p")[1]
-            assert(first.id == "a" and first.entry.label == "new" and first.owner == nil)
-            assert(#remuda.contributions("p") == 4, "same id replaces")
-            assert(#remuda.contributions("none") == 0)
-
-            first.id, first.owner = "hacked", "me"
-            assert(remuda.contributions("p")[1].id == "a", "wrappers are copies")
-            for _, bad in ipairs({ { "", "i", {} }, { "p", "", {} }, { "p", "i", "x" },
-                                   { "p", "i", { order = "1" } } }) do
-              assert(not pcall(remuda.contribute, bad[1], bad[2], bad[3]), "refused: " .. tostring(bad[2]))
-            end
-            "#,
+            include_str!("../../tests/fixtures/image/contributions_are_ordered_replaced_by_id_and_handed_out_as_copies.lua"),
         )
         .exec()
         .expect("contribute/contributions");
@@ -2684,28 +2485,7 @@ mod tests {
     fn declared_contributions_are_owned_bound_to_state_and_replaced_on_reload() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            local function declaration(ids)
-              local entries = {}
-              for i, id in ipairs(ids) do
-                entries[i] = { id = id, order = i, run = function(state, x) return state.tag .. ":" .. x end }
-              end
-              return { api = "remuda-module-v1", state_version = 1,
-                initialize = function() return { tag = "s" } end,
-                contributes = { ["host.command"] = entries } }
-            end
-            remuda.contribute("host.command", "foreign", { order = 99 })
-            assert(remuda._activate_module("guest", declaration({ "one", "two" })))
-            local list = remuda.contributions("host.command")
-            assert(#list == 3 and list[1].id == "one" and list[1].owner == "guest")
-            assert(list[1].entry.run("x") == "s:x", "function fields are bound to state")
-            assert(list[3].id == "foreign" and list[3].owner == nil)
-
-            assert(remuda._activate_module("guest", declaration({ "three" })))
-            local ids = {}
-            for i, item in ipairs(remuda.contributions("host.command")) do ids[i] = item.id end
-            assert(table.concat(ids, ",") == "three,foreign", "reload replaces only its own: " .. table.concat(ids, ","))
-            "#,
+            include_str!("../../tests/fixtures/image/declared_contributions_are_owned_bound_to_state_and_replaced_on_reload.lua"),
         )
         .exec()
         .expect("declared contributions");
@@ -2714,21 +2494,9 @@ mod tests {
     #[test]
     fn a_failed_start_rolls_back_declared_contributions() {
         let lua = lifecycle_lua();
-        lua.load(
-            r#"
-            local function declaration(id)
-              return { api = "remuda-module-v1", state_version = 1,
-                initialize = function() return {} end,
-                contributes = { p = {{ id = id }} } }
-            end
-            assert(remuda._activate_module("guest", declaration("old")))
-            local ok, _, _, rollback = remuda._activate_module("guest", declaration("new"))
-            assert(ok and remuda.contributions("p")[1].id == "new")
-            rollback()
-            local list = remuda.contributions("p")
-            assert(#list == 1 and list[1].id == "old" and list[1].owner == "guest", "rollback restores")
-            "#,
-        )
+        lua.load(include_str!(
+            "../../tests/fixtures/image/a_failed_start_rolls_back_declared_contributions.lua"
+        ))
         .exec()
         .expect("rollback of contributions");
     }
@@ -2737,19 +2505,7 @@ mod tests {
     fn invalid_declared_contributions_are_refused_before_anything_changes() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            local function with(contributes)
-              return { api = "remuda-module-v1", state_version = 1,
-                initialize = function() return {} end, contributes = contributes }
-            end
-            assert(remuda._activate_module("guest", with({ p = {{ id = "kept" }} })))
-            for _, bad in ipairs({ { p = {{ id = "a" }, { id = "a" }} }, { p = {{}} },
-                                   { p = { "x" } }, { [""] = {{ id = "a" }} }, "x" }) do
-              assert(not pcall(remuda._activate_module, "guest", with(bad)))
-              local list = remuda.contributions("p")
-              assert(#list == 1 and list[1].id == "kept", "a refused declaration changed nothing")
-            end
-            "#,
+            include_str!("../../tests/fixtures/image/invalid_declared_contributions_are_refused_before_anything_changes.lua"),
         )
         .exec()
         .expect("invalid declarations");
@@ -2759,28 +2515,7 @@ mod tests {
     fn a_declared_contribution_owned_by_another_mod_is_refused() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            local function with(id)
-              return { api = "remuda-module-v1", state_version = 1,
-                initialize = function() return {} end,
-                contributes = { ["host.command"] = {{ id = id, label = "mine" }} } }
-            end
-            assert(remuda._activate_module("alpha", with("shared")))
-            local ok, err = pcall(remuda._activate_module, "beta", with("shared"))
-            assert(not ok, "a cross-mod replace must be refused")
-            err = tostring(err)
-            for _, part in ipairs({ "alpha", "beta", "host.command/shared" }) do
-              assert(err:find(part, 1, true), "error must name " .. part .. ": " .. err)
-            end
-            local list = remuda.contributions("host.command")
-            assert(#list == 1 and list[1].owner == "alpha", "the owner's entry is untouched")
-            assert(remuda._activate_module("alpha", with("shared")), "the owner may still reload it")
-            local replaced, err = pcall(remuda.contribute, "host.command", "shared", { label = "imperative" })
-            assert(not replaced and tostring(err):find("alpha", 1, true),
-              "an owner-less caller cannot replace a mod's contribution")
-            assert(remuda.contributions("host.command")[1].entry.label == "mine",
-              "the owner's entry remains untouched")
-            "#,
+            include_str!("../../tests/fixtures/image/a_declared_contribution_owned_by_another_mod_is_refused.lua"),
         )
         .exec()
         .expect("cross-mod contribution refusal");
@@ -2790,20 +2525,7 @@ mod tests {
     fn a_returned_entry_is_a_copy_that_cannot_reach_the_registry() {
         let lua = lifecycle_lua();
         lua.load(
-            r#"
-            assert(remuda._activate_module("alpha", { api = "remuda-module-v1", state_version = 1,
-              initialize = function() return {} end,
-              contributes = { p = {{ id = "owned", order = 5, label = "alpha" }} } }))
-            remuda.contribute("p", "free", { order = 10, label = "free" })
-            for _, row in ipairs(remuda.contributions("p")) do
-              row.entry.order, row.entry.label = -999, "hacked"
-            end
-            local list = remuda.contributions("p")
-            assert(list[1].id == "owned" and list[1].entry.order == 5 and list[1].entry.label == "alpha",
-              "an owned entry changed through a returned row")
-            assert(list[2].id == "free" and list[2].entry.order == 10 and list[2].entry.label == "free",
-              "an imperative entry changed through a returned row")
-            "#,
+            include_str!("../../tests/fixtures/image/a_returned_entry_is_a_copy_that_cannot_reach_the_registry.lua"),
         )
         .exec()
         .expect("returned entries are copies");

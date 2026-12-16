@@ -1,0 +1,15 @@
+local s = remuda.storage
+local a, b = s.get("suite"):data(), s.get("other"):data()
+local value = string.char(0, 255, 1)
+assert(a:write("mail/a.bin", value) and a:exists("mail/a.bin"), "write and exists mail/a.bin")
+local read, err = a:read("mail/a.bin"); assert(read == value and err == nil, "read mail/a.bin")
+assert(b:read("mail/a.bin") == nil, "namespace isolation")
+assert(a:write("mail/b.bin", "b"), "write mail/b.bin")
+local names = a:list("mail/")
+assert(#names == 2 and names[1] == "mail/a.bin" and names[2] == "mail/b.bin", "list mail/")
+assert(a:delete("mail/a.bin") and not a:exists("mail/a.bin"), "delete mail/a.bin")
+local folded = s.get("folded"):data(); folded:write("token", "x")
+assert(not pcall(function() folded:write("Token", "x") end), "reject case-only name collision")
+local limited = s.get("limited"):data()
+for i = 1, 1024 do limited:write("entry" .. i, "x") end
+assert(not pcall(function() limited:write("overflow", "x") end), "reject 1025th entry")
