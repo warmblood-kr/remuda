@@ -17,11 +17,14 @@ often simulate many events in a single script. To review them too, add
 
 Luacheck uses the Lua 5.4 standard library and the globals that each host
 provides. Keep new globals scoped to the file or fixture that needs them.
-For an additional complexity report, run the following command. Boolean
-operators count toward complexity, even in table initializers.
+The default check limits each function and top-level chunk under
+`remuda-node/src` and `remuda-browser/gui` to cyclomatic complexity 10.
+Boolean operators count, even in table initializers. Compatibility fixtures
+are outside this limit. To see the most complex production functions,
+run a stricter report locally.
 
 ```sh
-luacheck --max-cyclomatic-complexity 10 remuda-node/src remuda-browser/gui
+luacheck --max-cyclomatic-complexity 8 remuda-node/src remuda-browser/gui
 ```
 
 Put substantial Lua programs in `.lua` files and embed them with

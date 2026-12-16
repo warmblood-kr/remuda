@@ -5,7 +5,7 @@ local function move(next_state, command)
 end
 
 local e = event.kind
-if state then
+local function transition()
     local restore = move("done", "review.restore_origin")
     local transitions = {
         idle = {
@@ -35,6 +35,8 @@ if state then
     local handle = phase and phase[e]
     return handle and handle()
 end
+
+if state then return transition() end
 
 -- Each action has one entry. Unknown actions retain the native preference.
 local actions = {
