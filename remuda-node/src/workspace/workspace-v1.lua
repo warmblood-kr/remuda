@@ -4,7 +4,10 @@ if event.kind == "notification.open" then
     return "notification.review"
 end
 if event.kind == "review.begin" and event.wide then
-    return "review.compose"
+    return "review.read"
+end
+if event.kind == "review.closed" or event.kind == "review.failed" then
+    return "review.restore_origin"
 end
 if event.kind == "review.ready" then
     return "review.focus_document"

@@ -5328,7 +5328,12 @@ fn render_conversation(
     .join("\n")
 }
 
+use crate::workspace::presentation_policy::{
+    ReviewExit, ReviewPresentation, ReviewScript, ReviewStart,
+};
+
 struct ConversationDocument {
+    exit: ReviewPresentation,
     split: Option<(bool, u8)>,
     target: Selection,
     link: Option<conversation::DocumentLink>,
@@ -5465,12 +5470,14 @@ fn is_file_link(cell: &vt100::Cell) -> bool {
 }
 
 pub(super) struct ReviewPane {
+    waiting: Option<(conversation::DocumentLink, ReviewScript)>,
     document: Option<ConversationDocument>,
     review_policy: crate::workspace::presentation_policy::Policy,
 }
 impl ReviewPane {
     pub(super) fn new() -> Self {
         Self {
+            waiting: None,
             document: None,
             review_policy: crate::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_REVIEW_LUA",
@@ -5478,6 +5485,7 @@ impl ReviewPane {
         }
     }
     pub(super) fn clear(&mut self) {
+        self.waiting = None;
         self.document = None;
     }
     pub(super) fn local_frame(
@@ -5497,6 +5505,13 @@ impl ReviewPane {
         }
     }
     fn poll(&mut self, conversations: &mut conversation::Conversations, cols: u16) {
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|(link, _)| conversations.document_link().as_ref() != Some(link))
+        {
+            self.waiting = None;
+        }
         if let Some(document) = &mut self.document {
             if conversations.active() != Some(&document.target)
                 || document
@@ -5506,16 +5521,54 @@ impl ReviewPane {
             {
                 self.document = None;
             } else if let Err(error) = document.poll(cols) {
+                if document.exit.resume_draft(ReviewExit::Failed) {
+                    conversations.resume_review_draft();
+                }
                 conversations.notice(format!("Could not review the document: {error}"));
                 self.document = None;
             }
         }
     }
 
-    pub(super) fn handle(&mut self, event: &crossterm::event::Event, cols: u16, rows: u16) -> bool {
+    pub(super) fn handle(
+        &mut self,
+        conversations: &mut conversation::Conversations,
+        event: &crossterm::event::Event,
+        cols: u16,
+        rows: u16,
+    ) -> bool {
+        use crossterm::event::{Event, KeyCode, KeyEventKind};
+        if let Event::Key(key) = event {
+            if key.kind == KeyEventKind::Press
+                && (key.code != KeyCode::Char('d') || !key.modifiers.is_empty())
+            {
+                if let Some((link, wait)) = self.waiting.take() {
+                    conversations.notice(String::new());
+                    if key.code == KeyCode::Esc {
+                        if conversations.document_link().as_ref() == Some(&link) && wait.cancelled()
+                        {
+                            conversations.resume_review_draft();
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
         if let Some(document) = &mut self.document {
             let (handled, close) = document.event(event, cols, rows);
             if close {
+                if document.link.is_some()
+                    && conversations.document_link() == document.link
+                    && document
+                        .exit
+                        .resume_draft(if document.preview.content.is_some() {
+                            ReviewExit::Closed
+                        } else {
+                            ReviewExit::Cancelled
+                        })
+                {
+                    conversations.resume_review_draft();
+                }
                 self.document = None;
             }
             if handled {
@@ -5533,6 +5586,23 @@ impl ReviewPane {
         file_loading: &Arc<AtomicBool>,
         document_connection: &tui_documents::TerminalConnection,
     ) -> bool {
+        self.open_with(conversations, event, cols, |uri| {
+            DocumentPreview::load_drive(
+                document_connection.clone(),
+                uri.to_owned(),
+                None,
+                file_loading.clone(),
+            )
+        })
+    }
+
+    fn open_with(
+        &mut self,
+        conversations: &mut conversation::Conversations,
+        event: &crossterm::event::Event,
+        cols: u16,
+        load: impl FnOnce(&str) -> Option<DocumentPreview>,
+    ) -> bool {
         use crossterm::event::{Event, KeyCode, KeyEventKind};
         if matches!(event, Event::Key(key)
                     if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
@@ -5548,22 +5618,34 @@ impl ReviewPane {
                     }
                     return true;
                 }
-                if let Some(preview) = DocumentPreview::load_drive(
-                    document_connection.clone(),
-                    link.uri.clone(),
-                    None,
-                    file_loading.clone(),
-                ) {
-                    let presentation = ConversationDocument::split_width(cols)
-                        .then(|| {
-                            conversations.take_review_script().map_or_else(
-                                || self.review_policy.begin_review(),
-                                |script| script.begin(),
-                            )
-                        })
-                        .flatten()
-                        .unwrap_or_default();
+                let wide = ConversationDocument::split_width(cols);
+                let presentation = if let Some((expected, wait)) = self.waiting.take() {
+                    conversations.notice(String::new());
+                    if link != expected {
+                        return true;
+                    }
+                    let Some(plan) = wait.confirmed() else {
+                        return true;
+                    };
+                    plan
+                } else {
+                    match self
+                        .review_policy
+                        .start_review(conversations.take_review_script(), wide)
+                    {
+                        ReviewStart::Native => ReviewPresentation::default(),
+                        ReviewStart::Read(plan) => plan,
+                        ReviewStart::Cancel => return true,
+                        ReviewStart::Confirm(wait) => {
+                            self.waiting = Some((link, wait));
+                            conversations.notice("Open document? d confirm · Esc cancel".into());
+                            return true;
+                        }
+                    }
+                };
+                if let Some(preview) = load(&link.uri) {
                     self.document = Some(ConversationDocument {
+                        exit: presentation.clone(),
                         split: None,
                         target: link.target.clone(),
                         link: Some(link),
@@ -5571,6 +5653,9 @@ impl ReviewPane {
                         presentation: Some(presentation),
                     });
                 } else {
+                    if presentation.resume_draft(ReviewExit::Failed) {
+                        conversations.resume_review_draft();
+                    }
                     conversations.notice("Drive is unavailable or busy. Try again.".into());
                 }
                 return true;
@@ -5625,7 +5710,10 @@ impl ClusterChat {
         document_connection: &tui_documents::TerminalConnection,
     ) -> WorkspaceEvent {
         use crossterm::event::{Event, KeyCode, KeyEventKind};
-        if self.review.handle(event, cols, rows) {
+        if self
+            .review
+            .handle(&mut self.conversations, event, cols, rows)
+        {
             return WorkspaceEvent::Handled;
         }
         if ui
@@ -5676,6 +5764,7 @@ impl ClusterChat {
                     file_loading.clone(),
                 ) {
                     self.review.document = Some(ConversationDocument {
+                        exit: Default::default(),
                         split: None,
                         target,
                         link: None,
@@ -6356,7 +6445,9 @@ mod tests {
             std::thread::yield_now();
         };
         assert_eq!(link.uri, "remuda:///proof/notes.md");
+        check_review_confirmation(conversations);
         let mut review = super::ConversationDocument {
+            exit: Default::default(),
             split: None,
             target: link.target.clone(),
             link: Some(link),
@@ -6408,6 +6499,44 @@ mod tests {
             .frame(70, 24)
             .unwrap()
             .contains("Review request"));
+    }
+
+    fn check_review_confirmation(conversations: &mut super::conversation::Conversations) {
+        use crate::workspace::presentation_policy::{Policy, TestPolicyFile};
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let file = TestPolicyFile::new("review-confirm");
+        let mut pane = super::ReviewPane::new();
+        pane.review_policy = Policy::new(Some(file.0.clone()));
+        conversations.take_review_script();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let open = key(KeyCode::Char('d'));
+        let reads = std::cell::Cell::new(0);
+        let load = |_: &str| {
+            reads.set(reads.get() + 1);
+            None
+        };
+        std::fs::write(
+            &file.0,
+            "if confirmed then return 'review.read' end return 'review.confirm'",
+        )
+        .unwrap();
+        for cols in [48, 132] {
+            assert!(pane.open_with(conversations, &open, cols, load));
+            assert!(pane.waiting.is_some());
+            assert!(pane.handle(conversations, &key(KeyCode::Esc), cols, 24));
+            assert!(pane.waiting.is_none());
+            assert_eq!(reads.get(), 0);
+        }
+        pane.open_with(conversations, &open, 132, load);
+        std::fs::write(&file.0, "return 'review.cancel'").unwrap();
+        pane.open_with(conversations, &open, 132, load);
+        assert_eq!(reads.get(), 1);
+        pane.open_with(conversations, &open, 132, load);
+        assert_eq!(reads.get(), 1);
+        std::fs::write(&file.0, "return 'review.read'").unwrap();
+        pane.open_with(conversations, &open, 132, load);
+        assert_eq!(reads.get(), 2);
+        conversations.notice(String::new());
     }
 
     fn assert_review_composition(

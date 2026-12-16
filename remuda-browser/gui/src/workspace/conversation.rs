@@ -31,7 +31,7 @@ use gpui_kit::{
     },
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
-use remuda::workspace::presentation_policy::ReviewPresentation;
+use remuda::workspace::presentation_policy::{ReviewExit, ReviewPresentation, ReviewStart};
 use remuda_core::workspace::inbox::InboxOp;
 use std::{
     cell::{Cell, RefCell},
@@ -67,6 +67,7 @@ struct ReviewTarget {
 }
 
 struct PendingReview {
+    wide: bool,
     origin_focus: Option<FocusHandle>,
     target: ReviewTarget,
     presentation: ReviewPresentation,
@@ -91,6 +92,7 @@ pub(super) struct WorkspaceConversation {
     reply_policy: remuda::workspace::presentation_policy::Policy,
     review_policy: remuda::workspace::presentation_policy::Policy,
     pending_review: Option<PendingReview>,
+    displayed_review: Option<(u64, PendingReview)>,
     preference: Option<bool>,
     pub(super) policy_open_chat: bool,
     states: HashMap<ConversationOwner, Conversation>,
@@ -321,6 +323,7 @@ impl WorkspaceConversation {
                 "REMUDA_BROWSER_REVIEW_LUA",
             ),
             pending_review: None,
+            displayed_review: None,
             preference: None,
             policy_open_chat: false,
             states: HashMap::new(),
@@ -1647,6 +1650,7 @@ impl LocalGui {
 
     pub(super) fn finish_review(&mut self) {
         self.conversation.pending_review = None;
+        self.conversation.displayed_review = None;
     }
 
     pub(super) fn review_current(
@@ -1659,7 +1663,7 @@ impl LocalGui {
             .pending_review
             .as_ref()
             .is_some_and(|review| {
-                crate::document::browser::Browser::wide(window)
+                (!review.wide || crate::document::browser::Browser::wide(window))
                     && review.origin_focus.as_ref().map_or_else(
                         || window.focused(cx).is_none(),
                         |focus| focus.is_focused(window),
@@ -1667,7 +1671,7 @@ impl LocalGui {
                     && self.review_target_current(&review.target, window)
             });
         if !current {
-            self.finish_review();
+            self.conversation.pending_review = None;
         }
         self.conversation
             .pending_review
@@ -1687,41 +1691,120 @@ impl LocalGui {
         let Some(reader) = self.documents.clone() else {
             return;
         };
-        let presentation = crate::document::browser::Browser::wide(window)
-            .then(|| {
-                let pinned = self.conversation_state_mut().and_then(|state| {
-                    let timeline = &mut state.timeline;
-                    if timeline.notification_message.as_ref() == Some(&target.message)
-                        && timeline
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| source.destination() == target.mailbox)
-                    {
-                        timeline.notification_review.take()
-                    } else {
-                        None
-                    }
-                });
-                pinned.map_or_else(
-                    || self.conversation.review_policy.begin_review(),
-                    |script| script.begin(),
-                )
-            })
-            .flatten();
-        if let Some(presentation) = presentation {
-            if reader.update(cx, |reader, _| reader.open_review_link(&target.uri)) {
-                self.conversation.pending_review = Some(PendingReview {
-                    origin_focus: window.focused(cx),
-                    target,
-                    presentation,
-                });
+        let wide = crate::document::browser::Browser::wide(window);
+        let pinned = self.conversation_state_mut().and_then(|state| {
+            let timeline = &mut state.timeline;
+            if timeline.notification_message.as_ref() == Some(&target.message)
+                && timeline
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.destination() == target.mailbox)
+            {
+                timeline.notification_review.take()
             } else {
-                self.workspace_notice = Some("Drive is unavailable or busy. Try again.".into());
+                None
             }
+        });
+        match self.conversation.review_policy.start_review(pinned, wide) {
+            ReviewStart::Native => {
+                reader.update(cx, |reader, _| reader.open_drive_link(&target.uri));
+                cx.notify();
+            }
+            ReviewStart::Cancel => {}
+            ReviewStart::Read(plan) => self.read_review(target, plan, window, cx),
+            ReviewStart::Confirm(wait) => {
+                let answer = window.prompt(
+                    gpui::PromptLevel::Info,
+                    "Open this Drive document?",
+                    Some(&target.uri),
+                    &[
+                        gpui::PromptButton::cancel("Cancel"),
+                        gpui::PromptButton::ok("Open"),
+                    ],
+                    cx,
+                );
+                cx.spawn_in(window, async move |view, cx| {
+                    let confirmed = answer.await.ok() == Some(1);
+                    let _ = view.update_in(cx, |gui, window, cx| {
+                        if !gui.review_target_current(&target, window) {
+                            return;
+                        }
+                        if confirmed {
+                            if let Some(plan) = wait.confirmed() {
+                                gui.read_review(target, plan, window, cx);
+                            }
+                        } else if wait.cancelled() {
+                            gui.focus_review_draft(window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn read_review(
+        &mut self,
+        target: ReviewTarget,
+        presentation: ReviewPresentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(reader) = self.documents.clone() else {
+            return;
+        };
+        if reader.update(cx, |reader, _| reader.open_review_link(&target.uri)) {
+            self.conversation.pending_review = Some(PendingReview {
+                wide: crate::document::browser::Browser::wide(window),
+                origin_focus: window.focused(cx),
+                target,
+                presentation,
+            });
         } else {
-            reader.update(cx, |reader, _| reader.open_drive_link(&target.uri));
+            if presentation.resume_draft(ReviewExit::Failed) {
+                self.focus_review_draft(window, cx);
+            }
+            self.workspace_notice = Some("Drive is unavailable or busy. Try again.".into());
         }
         cx.notify();
+    }
+
+    pub(super) fn complete_review(
+        &mut self,
+        result: &crate::document::browser::DriveOpen,
+        generation: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::document::browser::DriveOpen;
+        let Some(review) = self.conversation.pending_review.take() else {
+            return;
+        };
+        match result {
+            DriveOpen::Review | DriveOpen::ReviewChat => {
+                self.conversation.displayed_review = generation.map(|id| (id, review))
+            }
+            DriveOpen::ReviewFailed(_) if review.presentation.resume_draft(ReviewExit::Failed) => {
+                self.focus_review_draft(window, cx)
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn return_from_review(
+        &mut self,
+        generation: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((id, review)) = self.conversation.displayed_review.take() {
+            if Some(id) == generation
+                && self.review_target_current(&review.target, window)
+                && review.presentation.resume_draft(ReviewExit::Closed)
+            {
+                self.focus_review_draft(window, cx);
+            }
+        }
     }
 
     fn conversation_state(&self) -> Option<&Conversation> {

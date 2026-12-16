@@ -959,6 +959,11 @@ impl Browser {
     }
 
     #[cfg(test)]
+    pub(crate) fn drive_request_count(&self) -> u64 {
+        self.drive.as_ref().unwrap().call
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_review_fixture(focus: FocusHandle, cx: &mut App) -> Self {
         let mut browser = Self::local(None, focus, cx);
         browser.drive = Some(Drive::with_reader(|action| match action {
@@ -1027,6 +1032,9 @@ impl Browser {
     }
     pub(crate) fn unseen_document(&self) -> bool {
         self.document_tabs.iter().any(DocumentTab::unseen)
+    }
+    pub(crate) fn current_generation(&self) -> Option<u64> {
+        self.document_tab().map(|tab| tab.generation)
     }
     fn document_tab(&self) -> Option<&DocumentTab> {
         self.document_tabs.get(self.document_index)

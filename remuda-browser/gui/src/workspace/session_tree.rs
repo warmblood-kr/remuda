@@ -168,6 +168,13 @@ impl LocalGui {
         if self.documents.as_ref().is_some_and(|docs| {
             docs.update(cx, |docs, cx| docs.dismiss_workspace_document(window, cx))
         }) {
+            self.return_from_review(
+                self.documents
+                    .as_ref()
+                    .and_then(|docs| docs.read(cx).current_generation()),
+                window,
+                cx,
+            );
             cx.notify();
             return true;
         }
