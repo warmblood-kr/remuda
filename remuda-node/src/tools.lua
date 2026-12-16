@@ -124,7 +124,17 @@ local mod_state = bundle.state(with_owner, positive_integer)
 -- Opt-in lifecycle-managed mods keep their initialized state in the image and
 -- declare registrations as data. Reload stages the declaration and migrations
 -- before replacing the mod's hook group and tools.
+local registries = {
+  tools = tool_registry, schedules = scheduler, hooks = hook_registry,
+  advice = advice_registry, contributions = points, commands = extensions,
+  keymaps = keymaps, fields = scope,
+}
+local prepare_manifest = bundle.manifest({
+  nonempty = nonempty, positive_integer = positive_integer,
+  optional_type = optional_type, array_length = array_length,
+}, registries, mod_state)
 local modules = {}
+bundle.readiness(remuda, register, modules)
 remuda._module_resume_supported = true
 register("_module_resume_supported", "Whether rollback supports a cached resume callback without clearing restored registrations.", "_module_resume_supported: boolean")
 -- Rollback restores the old activation's declared registrations from the
@@ -150,101 +160,6 @@ local function stop_module_activation(name, module)
   if not ok then
     io.stderr:write("remuda module stop error for " .. name .. ": " .. tostring(err) .. "\n")
   end
-end
-
--- Source refresh must ask the active version before replacing any registrations.
-function remuda._source_refresh_check(name)
-  local active = modules[name]
-  if not active then return end
-  if not active.source_refresh_ready then
-    error("source refresh deferred: active mod lacks source_refresh_ready; explicitly reload it when idle before using source refresh", 0)
-  end
-  if not active.resume then
-    error("source refresh deferred: active mod lacks resume; explicitly reload it when idle before using source refresh", 0)
-  end
-  local reason = active.source_refresh_ready(active.state)
-  if reason ~= nil then error("source refresh deferred: " .. tostring(reason) .. "; retry when idle", 0) end
-end
-
-local function module_version(candidate)
-  if type(candidate) ~= "table" or candidate.api ~= "remuda-module-v1" then
-    error("mod entry must return a remuda-module-v1 declaration", 0)
-  end
-  local version = candidate.state_version
-  if not positive_integer(version, math.huge) then
-    error("module state_version must be a positive integer", 0)
-  end
-  if type(candidate.initialize) ~= "function" then
-    error("module declaration needs an initialize function", 0)
-  end
-  return version
-end
-
-local function validate_callbacks(candidate, keys)
-  for _, key in ipairs(keys) do
-    if not optional_type(candidate[key], "function") then
-      error("module " .. key .. " must be a function", 0)
-    end
-  end
-end
-
-local function ready_timeout(candidate)
-  local timeout_ms = candidate.timeout_ms
-  if timeout_ms == nil then timeout_ms = 30000 end
-  if candidate.ready ~= nil and not positive_integer(timeout_ms, 240000) then
-    error("module timeout_ms must be an integer from 1 through 240000", 0)
-  end
-  if candidate.ready == nil and candidate.timeout_ms ~= nil then
-    error("module timeout_ms requires a ready function", 0)
-  end
-  return timeout_ms
-end
-
-local function runnable(entry)
-  return type(entry) == "table" and type(entry.run) == "function"
-end
-
-local function prepare_hooks(candidate)
-  local hooks = candidate.hooks or {}
-  local hook_count = array_length(hooks, "module hooks")
-  for index = 1, hook_count do
-    local hook = hooks[index]
-    if not runnable(hook) or not nonempty(hook.event) then
-      error("each module hook needs a non-empty event and run function", 0)
-    end
-  end
-  return hooks, hook_count
-end
-
-local function prepare_tools(name, candidate)
-  local tools = candidate.tools or {}
-  return tool_registry.prepare(name, tools, array_length(tools, "module tools"))
-end
-
-local function prepare_schedules(candidate)
-  local schedules = candidate.schedules or {}
-  local schedule_count = array_length(schedules, "module schedules")
-  for index = 1, schedule_count do
-    local schedule = schedules[index]
-    if type(schedule) ~= "table" or scheduler.problem(schedule) then
-      error("each module schedule needs a positive every, a run function, an optional finite non-negative after, and an optional non-empty name", 0)
-    end
-  end
-  return schedules, schedule_count
-end
-
-local function prepare_advice(candidate)
-  local declared_advice = candidate.advice or {}
-  local advice_count = array_length(declared_advice, "module advice")
-  for index = 1, advice_count do
-    local advice = declared_advice[index]
-    if not runnable(advice) or not advice_registry.supports(advice.how)
-      or not nonempty(advice.id) then
-      error("each module advice needs a path, a known how, an id and a run function", 0)
-    end
-    advice_registry.check_target(advice.path)
-  end
-  return declared_advice, advice_count
 end
 
 local empty_activation = {tools = {}, schedules = {}}
@@ -376,18 +291,9 @@ local function start_for_launch(activation, previous, commands_only, rollback)
 end
 
 local function activate_candidate(name, candidate, commands_only)
-  local version = module_version(candidate)
-  validate_callbacks(candidate, {"start", "commands", "stop", "resume", "ready"})
-  local timeout_ms = ready_timeout(candidate)
-  local hooks, hook_count = prepare_hooks(candidate)
-  local tools, prepared_tools, tool_names = prepare_tools(name, candidate)
-  local schedules, schedule_count = prepare_schedules(candidate)
-  local declared_advice, advice_count = prepare_advice(candidate)
-  local contributes = points.prepare(name, candidate)
-  local migrations = mod_state.migrations(candidate, version)
-  validate_callbacks(candidate, {"source_refresh_ready", "daemon_reload_ready"})
+  local plan = prepare_manifest(name, candidate)
   local previous = modules[name]
-  local state = mod_state.prepare(name, candidate, previous, migrations, version)
+  local state = mod_state.prepare(name, candidate, previous, plan.migrations, plan.version)
 
   -- A user may now own a key that removing this mod would expose.
   if previous and keymaps then keymaps.check_drop(name) end
@@ -400,26 +306,26 @@ local function activate_candidate(name, candidate, commands_only)
 
   -- Snapshot what this activation replaces, so a failing `start` can put the
   -- previous activation back (#129). State mutated by that `start` stays.
-  local saved = snapshot_registrations(name, tool_names, previous)
+  local saved = snapshot_registrations(name, plan.tool_names, previous)
 
   -- Everything the mod owns goes: its reserved group (declared hooks) and
   -- whatever it registered imperatively in its own extent.
   local group = "remuda-module:" .. name
   local function owned(hook) return hook.group == group or hook.owner == name end
-  replace_bindings(name, declared_advice, advice_count, state)
+  replace_bindings(name, plan.advice, plan.advice_count, state)
   hook_registry.remove(owned)
   tool_registry.unregister(name, previous)
-  hook_registry.install(name, group, hooks, hook_count, state)
-  tool_registry.install(name, tools, prepared_tools, state)
+  hook_registry.install(name, group, plan.hooks, plan.hook_count, state)
+  tool_registry.install(name, plan.tools, plan.prepared_tools, state)
   for _, handle in ipairs((previous or empty_activation).schedules) do
     remuda.cancel(handle)
   end
   points.remove(name, {})
-  local declared_contributions = points.install(name, contributes, state)
-  local schedule_handles = scheduler.install(name, schedules, schedule_count, state)
-  local activation = new_activation(name, candidate, state, version, timeout_ms,
-    tool_names, schedule_handles, declared_contributions)
-  advice_registry.record(name, activation, declared_advice, advice_count)
+  local declared_contributions = points.install(name, plan.contributions, state)
+  local schedule_handles = scheduler.install(name, plan.schedules, plan.schedule_count, state)
+  local activation = new_activation(name, candidate, state, plan.version, plan.timeout_ms,
+    plan.tool_names, schedule_handles, declared_contributions)
+  advice_registry.record(name, activation, plan.advice, plan.advice_count)
   modules[name] = activation
 
   local function rollback()
@@ -458,56 +364,6 @@ function remuda._stop_modules()
     cancel_owner_timers(name)
   end
 end
-
--- `remuda reload` asks every active mod before it hands the daemon over.
--- daemon_reload_ready(state) returns nil when a reload is fine now, or a
--- reason; a mod without it never blocks. One line per mod that says no.
-function remuda._daemon_reload_check()
-  local names = {}
-  for name, module in pairs(modules) do
-    if module.daemon_reload_ready and not module.stopped then
-      names[#names + 1] = name
-    end
-  end
-  table.sort(names)
-  local busy = {}
-  for _, name in ipairs(names) do
-    local module = modules[name]
-    local ok, reason = pcall(module.daemon_reload_ready, module.state)
-    if not ok then
-      busy[#busy + 1] = "mod " .. name .. ": daemon_reload_ready failed: " .. tostring(reason)
-    elseif reason ~= nil then
-      busy[#busy + 1] = "mod " .. name .. ": " .. tostring(reason)
-    end
-  end
-  return table.concat(busy, "\n")
-end
-register("_daemon_reload_check", "Internal: why active mods say a daemon reload must wait, one line each.", "_daemon_reload_check() -> string")
-
--- The CLI polls this small lifecycle result between Eval requests. Keep the
--- readiness callback in the declaration table, not as another public remuda
--- word; an absent callback preserves today's immediate exec completion.
-local function readiness_result(ready, message, timeout_ms)
-  if message == nil then
-    if ready == true then return { status = "ready" } end
-    if ready == nil then return { status = "pending", timeout_ms = timeout_ms } end
-  elseif ready == nil and type(message) == "string" then
-    return { status = "failed", message = message }
-  end
-  return {
-    status = "failed",
-    message = "ready must return true, nil, or nil, message",
-  }
-end
-function remuda._module_readiness(name)
-  local module = modules[name]
-  if not module or not module.ready then return { status = "ready" } end
-  local ok, ready, message = pcall(module.ready, module.state)
-  if not ok then return { status = "failed", message = tostring(ready) } end
-  return readiness_result(ready, message, module.timeout_ms)
-end
-
-register("_module_readiness", "Internal readiness poll for remuda exec.", "_module_readiness(name) -> {status, timeout_ms?, message?}")
 
 bundle.handles(remuda, register, nonempty, sorted_keys)
 bundle.mcp(remuda, register, sorted_keys, quoted, caller_context)

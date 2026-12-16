@@ -73,6 +73,8 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
     module!("registry", "script/tools/registry.lua");
     module!("contributions", "script/mods/contributions.lua");
     module!("state", "script/mods/state.lua");
+    module!("manifest", "script/mods/manifest.lua");
+    module!("readiness", "script/mods/readiness.lua");
     lua.load(include_str!("tools.lua"))
         .set_name("@remuda/tools.lua")
         .call::<()>(bundle)
