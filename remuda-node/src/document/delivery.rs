@@ -53,38 +53,36 @@ impl Pending {
         if now < self.discovery_deadline {
             return None;
         }
-        let mut outcomes = self.recipients.values().map(|recipient| match recipient {
-            Recipient::Finished(outcome) => Some(*outcome),
-            _ => None,
-        });
-        let mut displayed = 0;
-        let mut read_failed = false;
-        let mut too_large = false;
-        let mut unknown = false;
-        for outcome in &mut outcomes {
-            match outcome {
-                Some(Outcome::Displayed) => displayed += 1,
-                Some(Outcome::ReadFailed) => read_failed = true,
-                Some(Outcome::TooLarge) => too_large = true,
-                Some(Outcome::Unknown) => unknown = true,
-                Some(_) => {}
-                None => return None,
-            }
-        }
-        Some(if displayed > 0 && displayed == self.recipients.len() {
-            Outcome::Displayed
-        } else if displayed > 0 {
-            Outcome::PartiallyDisplayed
-        } else if too_large {
-            Outcome::TooLarge
-        } else if unknown {
-            Outcome::Unknown
-        } else if read_failed {
-            Outcome::ReadFailed
-        } else {
-            Outcome::NoActiveBrowser
-        })
+        summarize(self.recipients.values())
     }
+}
+
+// A single display takes precedence over failures. Otherwise report the
+// strongest failure, independent of the order in which browsers replied.
+fn summarize<'a>(recipients: impl Iterator<Item = &'a Recipient>) -> Option<Outcome> {
+    const FAILURES: &[Outcome] = &[Outcome::TooLarge, Outcome::Unknown, Outcome::ReadFailed];
+    let mut strongest = FAILURES.len();
+    let mut displayed = 0;
+    let mut total = 0;
+    for recipient in recipients {
+        let Recipient::Finished(outcome) = recipient else {
+            return None;
+        };
+        total += 1;
+        if *outcome == Outcome::Displayed {
+            displayed += 1;
+        } else if let Some(rank) = FAILURES.iter().position(|failure| failure == outcome) {
+            strongest = strongest.min(rank);
+        }
+    }
+    Some(match displayed {
+        0 => FAILURES
+            .get(strongest)
+            .copied()
+            .unwrap_or(Outcome::NoActiveBrowser),
+        n if n == total => Outcome::Displayed,
+        _ => Outcome::PartiallyDisplayed,
+    })
 }
 
 struct Completed {
@@ -304,6 +302,19 @@ impl Delivery {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn incomplete_receipts_wait_and_failure_order_is_stable() {
+        use super::{summarize, Outcome::*, Recipient::*};
+        let mut replies = [Finished(ReadFailed), Finished(Unknown), Finished(TooLarge)];
+        assert_eq!(summarize(replies.iter()), Some(TooLarge));
+        replies.reverse();
+        assert_eq!(summarize(replies.iter()), Some(TooLarge));
+        replies[0] = Finished(Displayed);
+        assert_eq!(summarize(replies.iter()), Some(PartiallyDisplayed));
+        replies[2] = Waiting;
+        assert_eq!(summarize(replies.iter()), None);
+    }
+
     use super::*;
 
     fn request() -> DocumentRequest {

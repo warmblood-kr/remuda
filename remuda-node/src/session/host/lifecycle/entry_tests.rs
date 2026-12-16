@@ -146,3 +146,38 @@ fn missing_required_capability_refuses_before_any_controller_mutation() {
         drop(cleanup);
     }
 }
+
+#[test]
+fn launch_limits_report_the_first_violation_and_accept_exact_bounds() {
+    let mut launch = Launch {
+        name: String::new(),
+        argv: vec![],
+        cwd: "/".into(),
+        agent: "shell".into(),
+        rows: 24,
+        cols: 80,
+        env: vec![(
+            "REMUDA_SESSION_HOST_TEST".into(),
+            "x".repeat(MAX_ENV_VALUE + 1),
+        )],
+    };
+    assert_eq!(refusal(&launch), Some("the session name is empty"));
+    launch.name = "a".repeat(64);
+    assert_eq!(refusal(&launch), Some("the command is empty"));
+    launch.argv = vec!["x".repeat(MAX_ARGV_BYTES)];
+    assert_eq!(
+        refusal(&launch),
+        Some("an environment variable value is over 128 KiB")
+    );
+    launch.env[0].1.pop();
+    assert_eq!(
+        refusal(&launch),
+        Some("REMUDA_SESSION_HOST_* environment variables are reserved")
+    );
+    launch.env = (0..4)
+        .map(|n| (n.to_string(), "x".repeat(MAX_ENV_VALUE - 1)))
+        .collect();
+    assert_eq!(refusal(&launch), None);
+    launch.env[0].1.push('x');
+    assert_eq!(refusal(&launch), Some("the environment is over 512 KiB"));
+}
