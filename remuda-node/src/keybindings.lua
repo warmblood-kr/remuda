@@ -9,14 +9,21 @@ return function(owner, validate, config_status, validate_help)
     for key, value in pairs(row) do out[key] = value end
     return out
   end
-  local function effective(source)
+  -- A user override wins over a mod, and a mod wins over defaults.
+  local function overrides(row, previous)
+    if not previous or row.owner == nil then return true end
+    return previous.owner ~= nil and row.owner ~= '__defaults'
+  end
+  local function bindings_by_action(source)
     local actions = {}
     for _, row in ipairs(source) do
       local id = row.context .. '/' .. row.action
-      local previous = actions[id]
-      if not previous or row.owner == nil
-        or (previous.owner ~= nil and row.owner ~= '__defaults') then actions[id] = row end
+      if overrides(row, actions[id]) then actions[id] = row end
     end
+    return actions
+  end
+  local function effective(source)
+    local actions = bindings_by_action(source)
     local rows, keys = {}, {}
     for _, row in pairs(actions) do
       if row.key then
@@ -54,9 +61,12 @@ return function(owner, validate, config_status, validate_help)
       error('binding is owned by ' .. row.owner, 3)
     end
   end
+  local function check_action(action)
+    if type(action) ~= 'string' or action == '' then error('binding needs an action name', 3) end
+  end
   function api.define_key(spec)
     if type(spec) ~= 'table' then error('define_key needs a table', 2) end
-    if type(spec.action) ~= 'string' or spec.action == '' then error('binding needs an action name', 2) end
+    check_action(spec.action)
     local key = validate(spec.context, spec.key, spec.action)
     if type(spec.help) ~= 'string' then error('binding needs printable help', 2) end
     validate_help(spec.help)
@@ -64,7 +74,7 @@ return function(owner, validate, config_status, validate_help)
     commit({context=spec.context, key=key, action=spec.action, help=spec.help, owner=initializing and '__defaults' or owner()})
   end
   function api.rebind(context, action, key)
-    if type(action) ~= 'string' or action == '' then error('binding needs an action name', 2) end
+    check_action(action)
     key = validate(context, key, action)
     local row = find(context, action)
     if not row then error('no binding for action ' .. action, 2) end

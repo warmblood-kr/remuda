@@ -20,6 +20,22 @@ remuda.tools = {}
 -- loaded; it never imports an extension's command parser.
 remuda._extension_commands = {}
 
+local function nonempty(value)
+  return type(value) == "string" and value ~= ""
+end
+
+local function optional_type(value, kind)
+  return value == nil or type(value) == kind
+end
+
+local function optional_name(value)
+  return value == nil or nonempty(value)
+end
+
+local function positive_integer(value, limit)
+  return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= limit
+end
+
 -- Owner by dynamic extent (hook-design §3): while a lifecycle mod's own code
 -- runs (initialize, start, and its declared hooks, tools and schedules), what
 -- it registers imperatively is tagged with its name, so reload and rollback
@@ -83,7 +99,7 @@ end
 local extension_command_owners = {}
 
 function remuda.extension_command(name, handler)
-  if type(name) ~= "string" or name == "" then error("a mod command needs a name", 2) end
+  if not nonempty(name) then error("a mod command needs a name", 2) end
   if type(handler) ~= "function" then error("a mod command needs a handler", 2) end
   remuda._extension_commands[name] = handler
   extension_command_owners[name] = current_owner
@@ -93,16 +109,22 @@ end
 -- replace remuda.caller; its result is merged into the handler's caller data.
 local native_caller = remuda.caller
 local native_caller_live = remuda._caller_live
+local function caller_context()
+  local context = native_caller()
+  if context.kind == "session" then
+    native_caller_live(context.session, context.instance_id)
+  end
+  return context
+end
+
 function remuda._dispatch_extension_command(name, args, caller)
   local handler = remuda._extension_commands[name]
   if not handler then
     error("mod command " .. tostring(name) .. " is not loaded; run `remuda " .. tostring(name) .. "` first", 2)
   end
-  local context = native_caller()
-  if context.kind == "session" then
-    native_caller_live(context.session, context.instance_id)
-  end
-  local caller_data = type(caller) == "table" and caller or {}
+  local context = caller_context()
+  local caller_data = caller
+  if type(caller_data) ~= "table" then caller_data = {} end
   caller_data.kind = context.kind
   caller_data.session = context.session
   caller_data.instance_id = context.instance_id
@@ -143,8 +165,12 @@ function remuda._load_extension_command(name, owner, refresh)
   if not registered then
     remuda._extension_commands[name], extension_command_owners[name] = nil, nil
   end
-  local reason = loaded and ("it did not register the command " .. tostring(name))
-    or tostring(err):match("^[^\n]*")
+  local reason
+  if loaded then
+    reason = "it did not register the command " .. tostring(name)
+  else
+    reason = tostring(err):match("^[^\n]*")
+  end
   remuda.fail("remuda: mod " .. tostring(owner) .. " could not be loaded: " .. reason
     .. "\nNext: remuda mod info " .. tostring(owner))
 end
@@ -163,31 +189,30 @@ local function new_pending_handle(timeout, on_cancel)
   handle.__remuda_pending_handle = native_handle
   function handle:resolve(...) return native_handle:resolve(...) end
   function handle:reject(...) return native_handle:reject(...) end
-  function handle:prompt_secret(prompt)
+  local function check_prompt(prompt, method)
     if type(prompt) ~= "table" or type(prompt.label) ~= "string" or type(prompt.callback) ~= "function" then
-      error("prompt_secret needs a label and callback", 2)
+      error(method .. " needs a label and callback", 3)
     end
-    local prompt_id = native_handle:prompt_secret(prompt.label)
-    local callbacks = pending_secret_handlers[id] or {}
-    pending_secret_handlers[id] = callbacks
-    callbacks[prompt_id] = prompt.callback
+  end
+  local function remember(handlers, prompt_id, callback)
+    handlers[id] = handlers[id] or {}
+    handlers[id][prompt_id] = callback
     return prompt_id
   end
+  function handle:prompt_secret(prompt)
+    check_prompt(prompt, "prompt_secret")
+    local prompt_id = native_handle:prompt_secret(prompt.label)
+    return remember(pending_secret_handlers, prompt_id, prompt.callback)
+  end
   function handle:prompt_line(prompt)
-    if type(prompt) ~= "table" or type(prompt.label) ~= "string" or type(prompt.callback) ~= "function" then
-      error("prompt_line needs a label and callback", 2)
-    end
-    if prompt.default ~= nil and type(prompt.default) ~= "string" then
-      error("prompt_line default must be a string", 2)
-    end
-    if prompt.preface ~= nil and type(prompt.preface) ~= "string" then
-      error("prompt_line preface must be a string", 2)
+    check_prompt(prompt, "prompt_line")
+    for _, key in ipairs({"default", "preface"}) do
+      if not optional_type(prompt[key], "string") then
+        error("prompt_line " .. key .. " must be a string", 2)
+      end
     end
     local prompt_id = native_handle:prompt_line(prompt.label, prompt.default, prompt.preface)
-    local callbacks = pending_line_handlers[id] or {}
-    pending_line_handlers[id] = callbacks
-    callbacks[prompt_id] = prompt.callback
-    return prompt_id
+    return remember(pending_line_handlers, prompt_id, prompt.callback)
   end
   return handle
 end
@@ -200,20 +225,25 @@ function remuda.pending(options)
     error("pending timeout must be a positive number no greater than 300 seconds", 2)
   end
   local on_cancel = options.on_cancel
-  if on_cancel ~= nil and type(on_cancel) ~= "function" then
+  if not optional_type(on_cancel, "function") then
     error("pending on_cancel must be a function", 2)
   end
   return new_pending_handle(timeout, on_cancel)
 end
 
+-- Remove the callback before running user code, which can open a new prompt.
+local function take_prompt(handlers, event)
+  local callbacks = handlers[event.id]
+  if not callbacks then return end
+  local callback = callbacks[event.prompt_id]
+  callbacks[event.prompt_id] = nil
+  if next(callbacks) == nil then handlers[event.id] = nil end
+  return callback
+end
+
 local function deliver_prompts(handlers, events, field)
   for _, event in ipairs(events) do
-    local callbacks = handlers[event.id]
-    local callback = callbacks and callbacks[event.prompt_id]
-    if callbacks then
-      callbacks[event.prompt_id] = nil
-      if next(callbacks) == nil then handlers[event.id] = nil end
-    end
+    local callback = take_prompt(handlers, event)
     if callback then
       local ok = pcall(callback, event[field], event.error)
       if not ok then
@@ -271,7 +301,7 @@ local function validate_tool_name(spec)
     error("a tool declaration must be a table", 3)
   end
   local name = spec.name
-  if type(name) ~= "string" or name == "" then
+  if not nonempty(name) then
     error("a tool needs a name", 3)
   end
   -- A description is what a model chooses from, so an unusable one is refused
@@ -298,7 +328,7 @@ end
 
 local function validate_tool_needs(name, args, needs)
   for key in pairs(needs) do
-    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #needs then
+    if not positive_integer(key, #needs) then
       error("tool needs must be a dense array", 3)
     end
   end
@@ -366,18 +396,18 @@ local function invalid_delay(after)
   return after ~= nil and (type(after) ~= "number" or after < 0 or after ~= after or after == math.huge)
 end
 
-local function validate_schedule(spec)
-  if spec.name ~= nil and (type(spec.name) ~= "string" or spec.name == "") then
-    error("a schedule's name, when given, must be a non-empty string", 3)
+local function schedule_problem(spec)
+  if not optional_name(spec.name) then
+    return "a schedule's name, when given, must be a non-empty string"
   end
   if type(spec.every) ~= "number" or spec.every <= 0 then
-    error("a schedule needs a positive `every` (seconds)", 3)
+    return "a schedule needs a positive `every` (seconds)"
   end
   if invalid_delay(spec.after) then
-    error("a schedule's `after`, when given, must be a finite non-negative number of seconds", 3)
+    return "a schedule's `after`, when given, must be a finite non-negative number of seconds"
   end
   if type(spec.run) ~= "function" then
-    error("a schedule needs a `run` function", 3)
+    return "a schedule needs a `run` function"
   end
 end
 
@@ -390,12 +420,14 @@ end
 -- the other, the gap measured on 09-13. Ownership is the returned handle;
 -- only `remuda.cancel(handle)` removes it.
 function remuda.schedule(spec)
-  validate_schedule(spec)
+  local problem = schedule_problem(spec)
+  if problem then error(problem, 2) end
   local owner = current_owner
   local handle = setmetatable({ name = spec.name }, Schedule)
   -- With no `after`, last_run=0 preserves the daemon-uptime-dependent first
   -- firing. An explicit delay instead anchors the first deadline at creation.
-  local last_run = spec.after == nil and 0 or schedule_clock_now + spec.after - spec.every
+  local last_run = 0
+  if spec.after ~= nil then last_run = schedule_clock_now + spec.after - spec.every end
   remuda.schedules[handle] = {
     name = spec.name,
     every = spec.every,
@@ -417,8 +449,7 @@ register("cancel", "Cancel a schedule by the handle `schedule()` returned.", "ca
 
 local pending_expects = {}
 local expect_clock_now
-local function branch_matches(branch, screen)
-  local matcher = branch.match
+local function matches_screen(matcher, screen)
   if type(matcher) == "function" then return not not matcher(screen) end
   if type(matcher) == "string" then return screen:find(matcher) ~= nil end
   return false
@@ -450,11 +481,15 @@ local function expect_time(handle, now)
   return now or expect_clock_now or 0
 end
 
+local function next_poll(options, now)
+  return now + (tonumber(options.interval) or 1)
+end
+
 local function expect_due(handle, now, force)
   local state, options = handle.state, handle.options
   if not state.deadline then
     state.deadline = now + handle.timeout
-    state.next_at = now + (tonumber(options.interval) or 1)
+    state.next_at = next_poll(options, now)
     return force
   end
   if not force and now < state.next_at then return false end
@@ -469,7 +504,7 @@ local function expect_action(handle, branch, index, screen, now)
   if branch.continue then
     state.disarmed = state.disarmed or {}
     state.disarmed[index] = true
-    state.next_at = now + (tonumber(options.interval) or 1)
+    state.next_at = next_poll(options, now)
     state.last_result = "continue"
     return "continue", state.branch, screen
   end
@@ -477,59 +512,52 @@ local function expect_action(handle, branch, index, screen, now)
   return state.status, state.branch, screen
 end
 
+local function finish_expect(handle, status, screen, callback)
+  local state = handle.state
+  state.status, state.screen = status, screen
+  if callback then
+    local ok, err = pcall(callback, screen, handle)
+    if not ok then state.error = err end
+  end
+  return state.status, nil, screen
+end
+
 local function expect_unmatched(handle, screen, now, matched_disarmed)
   local state, options = handle.state, handle.options
   if not matched_disarmed then
-    local unknown = options.unknown
-    local unknown_ok, is_unknown = pcall(function()
-      return (type(unknown) == "function" and unknown(screen))
-        or (type(unknown) == "string" and screen:find(unknown) ~= nil)
-    end)
-    if not unknown_ok then return expect_error(handle, is_unknown, screen) end
-    if is_unknown then
-      state.status, state.screen, state.last_screen = "unknown", screen, screen
-      if options.on_unknown then
-        local ok, err = pcall(options.on_unknown, screen, handle)
-        if not ok then state.error = err end
-      end
-      return state.status, nil, screen
-    end
+    local ok, unknown = pcall(matches_screen, options.unknown, screen)
+    if not ok then return expect_error(handle, unknown, screen) end
     state.last_screen = screen
+    if unknown then return finish_expect(handle, "unknown", screen, options.on_unknown) end
   end
   if now >= state.deadline then
-    state.status, state.screen = "timeout", screen
-    if options.on_timeout then
-      local ok, err = pcall(options.on_timeout, screen, handle)
-      if not ok then state.error = err end
-    end
-    return state.status, nil, screen
+    return finish_expect(handle, "timeout", screen, options.on_timeout)
   end
-  state.next_at = now + (tonumber(options.interval) or 1)
+  state.next_at = next_poll(options, now)
   return "waiting", nil, screen
 end
 
+local function match_branch(branch, screen, state, index)
+  if not matches_screen(branch.match, screen) then
+    if state.disarmed then state.disarmed[index] = nil end
+    return "miss"
+  end
+  if branch.continue and state.disarmed and state.disarmed[index] then return "held" end
+  return "fire"
+end
+
 local function expect_branches(handle, screen, now)
-  local state = handle.state
   local matched_disarmed = false
   for index, branch in ipairs(handle.branches) do
-    local ok, matched = pcall(branch_matches, branch, screen)
-    if not ok then return expect_error(handle, matched, screen) end
-    if not matched and state.disarmed then
-      state.disarmed[index] = nil
-    elseif matched then
-      if branch.continue and state.disarmed and state.disarmed[index] then
-        matched_disarmed = true
-      else
-        return expect_action(handle, branch, index, screen, now)
-      end
-    end
+    local ok, result = pcall(match_branch, branch, screen, handle.state, index)
+    if not ok then return expect_error(handle, result, screen) end
+    if result == "fire" then return expect_action(handle, branch, index, screen, now) end
+    if result == "held" then matched_disarmed = true end
   end
   return expect_unmatched(handle, screen, now, matched_disarmed)
 end
 
--- One step is kept separate from the wake-up source: the current driver is
--- the one-second clock below, and a future PTY output event can call this same
--- function without changing remuda.expect's API.
+-- Timer ticks respect the polling interval. Session output forces a fresh capture.
 local function expect_step(handle, now, force)
   local state, options = handle.state, handle.options
   if state.status ~= "pending" then return state.status, state.branch, state.screen end
@@ -552,7 +580,7 @@ local function expect_timing(options)
 end
 
 function remuda.expect(session, branches, options)
-  if type(session) ~= "string" or session == "" then error("expect needs a session name", 2) end
+  if not nonempty(session) then error("expect needs a session name", 2) end
   if type(branches) ~= "table" or #branches == 0 then error("expect needs at least one branch", 2) end
   options = options or {}
   local timeout = expect_timing(options)
@@ -571,37 +599,22 @@ function remuda.expect(session, branches, options)
 end
 register("expect", "Watch a session asynchronously. Branches match a Lua pattern or predicate and run a key list or callback; `continue` keeps watching. Options accept a bounded timeout and unknown-screen matcher/callback.", "expect(session, branches, options?) -> handle")
 
-local function expect_tick(now)
-  expect_clock_now = now or expect_clock_now or 0
+-- A clock tick wakes every expectation. Output wakes only its own session.
+local function wake_expects(now, session, force)
   local keep = {}
   for _, handle in ipairs(pending_expects) do
-    if handle.state.status == "pending" then
-      local ok, err = pcall(expect_step, handle, now)
-      if not ok then
-        handle.state.status, handle.state.error = "error", err
-        if handle.options.on_error then pcall(handle.options.on_error, err, handle) end
-      end
-      if handle.state.status == "pending" then keep[#keep + 1] = handle end
+    if not force or handle.session == session then
+      local ok, err = pcall(expect_step, handle, now, force)
+      if not ok then expect_error(handle, err) end
     end
+    if handle.state.status == "pending" then keep[#keep + 1] = handle end
   end
   pending_expects = keep
 end
 
-local function expect_output(name)
-  local keep = {}
-  for _, handle in ipairs(pending_expects) do
-    if handle.state.status == "pending" then
-      if handle.session == name then
-        local ok, err = pcall(expect_step, handle, expect_clock_now, true)
-        if not ok then
-          handle.state.status, handle.state.error = "error", err
-          if handle.options.on_error then pcall(handle.options.on_error, err, handle) end
-        end
-      end
-      if handle.state.status == "pending" then keep[#keep + 1] = handle end
-    end
-  end
-  pending_expects = keep
+local function expect_tick(now)
+  expect_clock_now = now or expect_clock_now or 0
+  wake_expects(now)
 end
 
 local function option_label(line)
@@ -636,8 +649,6 @@ end
 register("expect_option", "Pick a unique numbered menu option by its label.", "expect_option(screen, label_predicate) -> number|nil")
 
 local function tick_expectations(now)
-  -- Expectations are advanced from the same native one-second clock. A
-  -- future PTY output event may call this local directly to reduce latency.
   -- Preserve expectation-specific injected clocks: nil here lets each
   -- expectation's options.now() supply its own time, while schedule_now is
   -- the fallback clock only for periodic schedules.
@@ -647,20 +658,28 @@ local function tick_expectations(now)
   end
 end
 
--- Called once per native tick with the current time (seconds, native's
--- clock). Fires every schedule whose own interval has elapsed since ITS OWN
--- last run — native never sees or compares an individual interval itself.
-function remuda._take_due_schedules(now)
-  deliver_pending_events()
-  local schedule_now = now or expect_clock_now or schedule_clock_now
-  schedule_clock_now = schedule_now
-  tick_expectations(now)
+local function registry_keys(registry, only)
+  if only ~= nil then
+    if registry[only] ~= nil then return {only} end
+    return {}
+  end
+  local keys = {}
+  for key in pairs(registry) do keys[#keys + 1] = key end
+  return keys
+end
+
+local function sorted_keys(registry, only)
+  local keys = registry_keys(registry, only)
+  -- Lua's hash order differs between runs, and `tools/list` is something a
+  -- person diffs. Sorted, so the same registry always renders the same list.
+  table.sort(keys)
+  return keys
+end
+
+local function due_schedules(schedule_now)
   -- Snapshot the handles, as `emit` does: a run() that schedules must not add
   -- keys mid-`pairs` (undefined in Lua). A cancel mid-tick still takes effect.
-  local handles = {}
-  for handle in pairs(remuda.schedules) do
-    handles[#handles + 1] = handle
-  end
+  local handles = registry_keys(remuda.schedules)
   local due = {}
   for _, handle in ipairs(handles) do
     local schedule = remuda.schedules[handle]
@@ -674,6 +693,18 @@ function remuda._take_due_schedules(now)
   end
   return due
 end
+
+-- Called once per native tick with the current time (seconds, native's
+-- clock). Fires every schedule whose own interval has elapsed since ITS OWN
+-- last run — native never sees or compares an individual interval itself.
+function remuda._take_due_schedules(now)
+  deliver_pending_events()
+  local schedule_now = now or expect_clock_now or schedule_clock_now
+  schedule_clock_now = schedule_now
+  tick_expectations(now)
+  return due_schedules(schedule_now)
+end
+
 
 function remuda._run_due_schedules(now)
   for _, due in ipairs(remuda._take_due_schedules(now)) do
@@ -736,6 +767,13 @@ local function source_of(fn)
   return remuda._function_source and remuda._function_source(fn) or nil
 end
 
+-- Equal depths retain registration order, including after replacement.
+local function insert_by_depth(entries, entry)
+  local at = #entries + 1
+  while at > 1 and (entries[at - 1].depth or 0) > entry.depth do at = at - 1 end
+  table.insert(entries, at, entry)
+end
+
 local function add_hook(event, entry)
   local hooks = remuda.hooks[event] or {}
   remuda.hooks[event] = hooks
@@ -744,23 +782,25 @@ local function add_hook(event, entry)
       if hooks[i].id == entry.id and hooks[i].group == entry.group then table.remove(hooks, i) end
     end
   end
-  local at = #hooks + 1
-  while at > 1 and (hooks[at - 1].depth or 0) > entry.depth do at = at - 1 end
-  table.insert(hooks, at, entry)
+  insert_by_depth(hooks, entry)
+end
+
+local function check_hook_group(group)
+  if type(group) == "string" and group:match("^remuda%-module:") then
+    error("hook groups beginning with `remuda-module:` are reserved", 3)
+  end
 end
 
 function remuda.on(event, fn, opts)
-  if type(event) ~= "string" or event == "" then
+  if not nonempty(event) then
     error("a hook needs an event name", 2)
   end
   if type(fn) ~= "function" then
     error("a hook needs a function", 2)
   end
   opts = opts or {}
-  if type(opts.group) == "string" and opts.group:match("^remuda%-module:") then
-    error("hook groups beginning with `remuda-module:` are reserved", 2)
-  end
-  if opts.depth ~= nil and type(opts.depth) ~= "number" then
+  check_hook_group(opts.group)
+  if not optional_type(opts.depth, "number") then
     error("a hook depth must be a number", 2)
   end
   add_hook(event, { fn = fn, group = opts.group, id = opts.id, depth = opts.depth or 0,
@@ -768,7 +808,7 @@ function remuda.on(event, fn, opts)
 end
 register("on", "Register a callback to run when an event fires. `opts`: `group`, `id` (same group+id replaces), `depth` (-100..100, lower first).", "on(event, fn, opts?) -> nil")
 
-remuda.on("session_output", function(name) expect_output(name) end,
+remuda.on("session_output", function(name) wake_expects(expect_clock_now, name, true) end,
   { group = "remuda.expect", id = "session-output" })
 
 -- A snapshot, not a live reference to `remuda.hooks[event]` — a hook that
@@ -827,11 +867,7 @@ end
 register("emit_filter", "Thread a value through each hook as `hook(value, ...)`; nil or an error leaves it unchanged.", "emit_filter(event, value, ...) -> value")
 
 function remuda.hook_list(event)
-  local events = {}
-  for name in pairs(remuda.hooks) do
-    if event == nil or name == event then events[#events + 1] = name end
-  end
-  table.sort(events)
+  local events = sorted_keys(remuda.hooks, event)
   local rows = {}
   for _, name in ipairs(events) do
     for _, hook in ipairs(remuda.hooks[name]) do
@@ -936,8 +972,14 @@ register("_advice_reattach", "Re-install advice trampolines over redefined funct
 local function validate_advice(how, fn, opts)
   if not ADVICE_KINDS[how] then error("unknown advice kind " .. tostring(how), 3) end
   if type(fn) ~= "function" then error("advice needs a function", 3) end
-  if type(opts.id) ~= "string" or opts.id == "" then error("advice needs an id", 3) end
-  if opts.depth ~= nil and type(opts.depth) ~= "number" then error("an advice depth must be a number", 3) end
+  if not nonempty(opts.id) then error("advice needs an id", 3) end
+  if not optional_type(opts.depth, "number") then error("an advice depth must be a number", 3) end
+end
+
+local function remove_advice_id(list, id)
+  for i = #list, 1, -1 do
+    if list[i].id == id then table.remove(list, i) end
+  end
 end
 
 function remuda.advise(path, how, fn, opts)
@@ -951,13 +993,9 @@ function remuda.advise(path, how, fn, opts)
     entry.base = parent[key]
     advised[path] = entry
   end
-  for i = #entry.list, 1, -1 do
-    if entry.list[i].id == opts.id then table.remove(entry.list, i) end
-  end
+  remove_advice_id(entry.list, opts.id)
   local advice = { id = opts.id, how = how, fn = fn, depth = opts.depth or 0, owner = current_owner }
-  local at = #entry.list + 1
-  while at > 1 and entry.list[at - 1].depth > advice.depth do at = at - 1 end
-  table.insert(entry.list, at, advice)
+  insert_by_depth(entry.list, advice)
   entry.trampoline = nil -- the chain changed: always compose afresh
   reattach(path, entry)
 end
@@ -966,9 +1004,7 @@ register("advise", "Wrap the function at a `remuda.*` path. `how`: around|before
 function remuda.unadvise(path, id)
   local entry = advised[path]
   if not entry then return end
-  for i = #entry.list, 1, -1 do
-    if entry.list[i].id == id then table.remove(entry.list, i) end
-  end
+  remove_advice_id(entry.list, id)
   local parent, key = advice_slot(path)
   if #entry.list == 0 then
     if trampolines[parent[key]] then parent[key] = entry.base end
@@ -988,11 +1024,7 @@ end
 register("advice_member", "Whether advice with this id is on a path.", "advice_member(path, id) -> boolean")
 
 function remuda.advice_list(path)
-  local paths = {}
-  for name in pairs(advised) do
-    if path == nil or name == path then paths[#paths + 1] = name end
-  end
-  table.sort(paths)
+  local paths = sorted_keys(advised, path)
   local rows = {}
   for _, name in ipairs(paths) do
     for _, advice in ipairs(advised[name].list) do
@@ -1051,23 +1083,25 @@ register("event_counts", "How many times each event has been emitted.", "event_c
 -- Every hook in GROUP, across every event — an augroup clears as a unit
 -- regardless of which events its members are on, so one extension's cleanup
 -- can never reach a hook another extension (or group) registered.
-function remuda.clear_hooks(opts)
-  opts = opts or {}
-  if opts.group == nil then
-    error("clear_hooks needs a `group` — clearing every hook at once is not offered", 2)
-  end
-  if type(opts.group) == "string" and opts.group:match("^remuda%-module:") then
-    error("hook groups beginning with `remuda-module:` are reserved", 2)
-  end
-  for event, hooks in pairs(remuda.hooks) do
+local function remove_hooks(owned)
+  for event, registered in pairs(remuda.hooks) do
     local kept = {}
-    for _, hook in ipairs(hooks) do
-      if hook.group ~= opts.group then
+    for _, hook in ipairs(registered) do
+      if not owned(hook) then
         kept[#kept + 1] = hook
       end
     end
     remuda.hooks[event] = kept
   end
+end
+
+function remuda.clear_hooks(opts)
+  opts = opts or {}
+  if opts.group == nil then
+    error("clear_hooks needs a `group` — clearing every hook at once is not offered", 2)
+  end
+  check_hook_group(opts.group)
+  remove_hooks(function(hook) return hook.group == opts.group end)
 end
 register("clear_hooks", "Remove every hook registered under a group.", "clear_hooks(opts) -> nil")
 
@@ -1084,20 +1118,24 @@ local function shallow_copy(entry)
 end
 
 local function contribution_problem(point, id, entry)
-  if type(point) ~= "string" or point == "" then return "a contribution needs a point name" end
-  if type(id) ~= "string" or id == "" then return "a contribution needs an id" end
+  if not nonempty(point) then return "a contribution needs a point name" end
+  if not nonempty(id) then return "a contribution needs an id" end
   if type(entry) ~= "table" then return "a contribution entry must be a table" end
-  if entry.order ~= nil and type(entry.order) ~= "number" then return "a contribution order must be a number" end
+  if not optional_type(entry.order, "number") then return "a contribution order must be a number" end
+end
+
+local function check_contribution_owner(point, id, owner, level)
+  local existing = contributions[point] and contributions[point][id]
+  if existing and existing.owner ~= nil and existing.owner ~= owner then
+    error("contribution " .. point .. "/" .. id .. " is owned by mod " .. existing.owner
+      .. "; mod " .. tostring(owner or "<outside lifecycle>") .. " cannot replace it", level)
+  end
 end
 
 function remuda.contribute(point, id, entry)
   local problem = contribution_problem(point, id, entry)
   if problem then error(problem, 2) end
-  local existing = contributions[point] and contributions[point][id]
-  if existing and existing.owner ~= nil and existing.owner ~= current_owner then
-    error("contribution " .. point .. "/" .. id .. " is owned by mod " .. existing.owner
-      .. "; mod " .. tostring(current_owner or "<outside lifecycle>") .. " cannot replace it", 2)
-  end
+  check_contribution_owner(point, id, current_owner, 3)
   contributions[point] = contributions[point] or {}
   contributions[point][id] = { owner = current_owner, entry = shallow_copy(entry) }
 end
@@ -1129,18 +1167,6 @@ local function registration_set(items)
   local set = {}
   for _, item in ipairs(items or {}) do set[item] = true end
   return set
-end
-
-local function remove_hooks(owned)
-  for event, registered in pairs(remuda.hooks) do
-    local kept = {}
-    for _, hook in ipairs(registered) do
-      if not owned(hook) then
-        kept[#kept + 1] = hook
-      end
-    end
-    remuda.hooks[event] = kept
-  end
 end
 
 local function remove_commands(name)
@@ -1223,38 +1249,40 @@ local function in_module_namespace(name, key)
   return key:sub(1, #name + 2) == "_" .. name .. "_" or key:sub(1, #name + 1) == name .. "_"
 end
 
-local function set_module_field(name, key, value)
-  if type(key) ~= "string" then error("mod " .. name .. " may only set string-named remuda fields", 2) end
+local function check_module_field(name, key)
   if core_fields[key] then
-    error("mod " .. name .. " cannot replace remuda." .. key .. ", which core owns", 2)
+    error("mod " .. name .. " cannot replace remuda." .. key .. ", which core owns", 3)
   end
   local owner = field_owners[key]
   if owner and owner ~= name then
-    error("mod " .. name .. " cannot replace remuda." .. key .. ", which mod " .. owner .. " owns", 2)
+    error("mod " .. name .. " cannot replace remuda." .. key .. ", which mod " .. owner .. " owns", 3)
   end
   -- An unowned field that already exists (left by a legacy exec) is adopted
   -- only in the mod's own namespace, remuda._NAME_* or remuda.NAME_*.
   if not owner and remuda[key] ~= nil and not in_module_namespace(name, key) then
     error("mod " .. name .. " cannot take over remuda." .. key .. ": it may adopt existing fields"
-      .. " only under remuda._" .. name .. "_* or remuda." .. name .. "_*", 2)
+      .. " only under remuda._" .. name .. "_* or remuda." .. name .. "_*", 3)
   end
+end
+
+local function set_module_field(name, key, value)
+  if type(key) ~= "string" then error("mod " .. name .. " may only set string-named remuda fields", 2) end
+  check_module_field(name, key)
   field_owners[key] = value ~= nil and name or nil
   remuda[key] = value
 end
 remuda._module_set_field = set_module_field
 
+local scalar = {["nil"] = true, boolean = true, number = true, string = true}
 local function clone_module_state(value, seen)
   local kind = type(value)
-  if kind == "nil" or kind == "boolean" or kind == "number" or kind == "string" then
-    return value
-  end
+  if scalar[kind] then return value end
   if kind ~= "table" then
     error("module state migrations only support plain tables and scalar values", 0)
   end
   if getmetatable(value) ~= nil then
     error("module state migrations cannot clone tables with metatables", 0)
   end
-  seen = seen or {}
   if seen[value] then return seen[value] end
   local copy = {}
   seen[value] = copy
@@ -1270,7 +1298,7 @@ local function array_length(value, label)
   end
   local length = #value
   for key in pairs(value) do
-    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > length then
+    if not positive_integer(key, length) then
       error(label .. " must be a dense array", 0)
     end
   end
@@ -1280,16 +1308,15 @@ end
 -- Source refresh must ask the active version before replacing any registrations.
 function remuda._source_refresh_check(name)
   local active = modules[name]
-  if active and not active.source_refresh_ready then
+  if not active then return end
+  if not active.source_refresh_ready then
     error("source refresh deferred: active mod lacks source_refresh_ready; explicitly reload it when idle before using source refresh", 0)
   end
-  if active and not active.resume then
+  if not active.resume then
     error("source refresh deferred: active mod lacks resume; explicitly reload it when idle before using source refresh", 0)
   end
-  if active and active.source_refresh_ready then
-    local reason = active.source_refresh_ready(active.state)
-    if reason ~= nil then error("source refresh deferred: " .. tostring(reason) .. "; retry when idle", 0) end
-  end
+  local reason = active.source_refresh_ready(active.state)
+  if reason ~= nil then error("source refresh deferred: " .. tostring(reason) .. "; retry when idle", 0) end
 end
 
 local function module_version(candidate)
@@ -1297,7 +1324,7 @@ local function module_version(candidate)
     error("mod entry must return a remuda-module-v1 declaration", 0)
   end
   local version = candidate.state_version
-  if type(version) ~= "number" or version % 1 ~= 0 or version < 1 then
+  if not positive_integer(version, math.huge) then
     error("module state_version must be a positive integer", 0)
   end
   if type(candidate.initialize) ~= "function" then
@@ -1308,7 +1335,7 @@ end
 
 local function validate_callbacks(candidate, keys)
   for _, key in ipairs(keys) do
-    if candidate[key] ~= nil and type(candidate[key]) ~= "function" then
+    if not optional_type(candidate[key], "function") then
       error("module " .. key .. " must be a function", 0)
     end
   end
@@ -1317,8 +1344,7 @@ end
 local function ready_timeout(candidate)
   local timeout_ms = candidate.timeout_ms
   if timeout_ms == nil then timeout_ms = 30000 end
-  if candidate.ready ~= nil and (type(timeout_ms) ~= "number" or timeout_ms % 1 ~= 0
-    or timeout_ms < 1 or timeout_ms > 240000) then
+  if candidate.ready ~= nil and not positive_integer(timeout_ms, 240000) then
     error("module timeout_ms must be an integer from 1 through 240000", 0)
   end
   if candidate.ready == nil and candidate.timeout_ms ~= nil then
@@ -1327,13 +1353,16 @@ local function ready_timeout(candidate)
   return timeout_ms
 end
 
+local function runnable(entry)
+  return type(entry) == "table" and type(entry.run) == "function"
+end
+
 local function prepare_hooks(candidate)
   local hooks = candidate.hooks or {}
   local hook_count = array_length(hooks, "module hooks")
   for index = 1, hook_count do
     local hook = hooks[index]
-    if type(hook) ~= "table" or type(hook.event) ~= "string" or hook.event == ""
-      or type(hook.run) ~= "function" then
+    if not runnable(hook) or not nonempty(hook.event) then
       error("each module hook needs a non-empty event and run function", 0)
     end
   end
@@ -1346,7 +1375,7 @@ local function prepare_tools(name, candidate)
   local prepared_tools, tool_names, seen_tools = {}, {}, {}
   for index = 1, tool_count do
     local declared = tools[index]
-    if type(declared) ~= "table" or type(declared.run) ~= "function" then
+    if not runnable(declared) then
       error("each module tool needs a run function", 0)
     end
     local spec = {
@@ -1371,21 +1400,23 @@ local function prepare_tools(name, candidate)
   return tools, prepared_tools, tool_names
 end
 
-local function valid_schedule(schedule)
-  if type(schedule) ~= "table" or type(schedule.every) ~= "number" or schedule.every <= 0 then return false end
-  return type(schedule.run) == "function" and not invalid_delay(schedule.after)
-    and (schedule.name == nil or (type(schedule.name) == "string" and schedule.name ~= ""))
-end
-
 local function prepare_schedules(candidate)
   local schedules = candidate.schedules or {}
   local schedule_count = array_length(schedules, "module schedules")
   for index = 1, schedule_count do
-    if not valid_schedule(schedules[index]) then
+    local schedule = schedules[index]
+    if type(schedule) ~= "table" or schedule_problem(schedule) then
       error("each module schedule needs a positive every, a run function, an optional finite non-negative after, and an optional non-empty name", 0)
     end
   end
   return schedules, schedule_count
+end
+
+local function check_advice_target(path)
+  local found, parent, key = pcall(advice_slot, path)
+  if not found or type(parent[key]) ~= "function" then
+    error("module advice path " .. tostring(path) .. " holds no function", 0)
+  end
 end
 
 local function prepare_advice(candidate)
@@ -1393,14 +1424,11 @@ local function prepare_advice(candidate)
   local advice_count = array_length(declared_advice, "module advice")
   for index = 1, advice_count do
     local advice = declared_advice[index]
-    if type(advice) ~= "table" or type(advice.run) ~= "function" or not ADVICE_KINDS[advice.how]
-      or type(advice.id) ~= "string" or advice.id == "" then
+    if not runnable(advice) or not ADVICE_KINDS[advice.how]
+      or not nonempty(advice.id) then
       error("each module advice needs a path, a known how, an id and a run function", 0)
     end
-    local found, parent, key = pcall(advice_slot, advice.path)
-    if not found or type(parent[key]) ~= "function" then
-      error("module advice path " .. tostring(advice.path) .. " holds no function", 0)
-    end
+    check_advice_target(advice.path)
   end
   return declared_advice, advice_count
 end
@@ -1413,11 +1441,7 @@ local function validate_entries(name, point, entries)
     if problem then error("module " .. problem, 0) end
     if seen[entry.id] then error("module declares duplicate contribution " .. point .. "/" .. entry.id, 0) end
     seen[entry.id] = true
-    local existing = contributions[point] and contributions[point][entry.id]
-    if existing and existing.owner ~= nil and existing.owner ~= name then
-      error("contribution " .. point .. "/" .. entry.id .. " is owned by mod " .. existing.owner
-        .. "; mod " .. name .. " cannot replace it", 0)
-    end
+    check_contribution_owner(point, entry.id, name, 0)
   end
 end
 
@@ -1438,7 +1462,7 @@ local function module_migrations(candidate, version)
     error("module migrations must be a table keyed by prior state version", 0)
   end
   for from, migrate in pairs(migrations) do
-    if type(from) ~= "number" or from % 1 ~= 0 or from < 1 or from >= version
+    if not positive_integer(from, version - 1)
       or type(migrate) ~= "function" then
       error("module migrations must map prior versions to functions", 0)
     end
@@ -1463,7 +1487,7 @@ local function module_state_for(name, candidate, previous, migrations, version)
       if type(migrate) ~= "function" then
         error("module is missing migration from state version " .. from, 0)
       end
-      local migrated = migrate(clone_module_state(state))
+      local migrated = migrate(clone_module_state(state, {}))
       if type(migrated) ~= "table" then
         error("module migration must return a state table", 0)
       end
@@ -1473,25 +1497,23 @@ local function module_state_for(name, candidate, previous, migrations, version)
   return state
 end
 
+local empty_activation = {tools = {}, schedules = {}}
 local function snapshot_tools(name, tool_names, previous)
   local saved_tools = {}
-  for _, tool_name in ipairs(tool_names) do
-    saved_tools[tool_name] = { remuda.tools[tool_name], remuda._registry[tool_name], module_tool_owners[tool_name] }
+  local function save(key)
+    saved_tools[key] = { remuda.tools[key], remuda._registry[key], module_tool_owners[key] }
   end
-  for _, tool_name in ipairs(previous and previous.tools or {}) do
-    saved_tools[tool_name] = { remuda.tools[tool_name], remuda._registry[tool_name], module_tool_owners[tool_name] }
-  end
-  for tool_name, owner in pairs(module_tool_owners) do
-    if owner == name then
-      saved_tools[tool_name] = { remuda.tools[tool_name], remuda._registry[tool_name], owner }
-    end
+  for _, key in ipairs(tool_names) do save(key) end
+  for _, key in ipairs((previous or empty_activation).tools) do save(key) end
+  for key, owner in pairs(module_tool_owners) do
+    if owner == name then save(key) end
   end
   return saved_tools
 end
 
 local function snapshot_schedules(name, previous)
   local saved_schedules, saved_owner_schedules = {}, {}
-  for _, handle in ipairs(previous and previous.schedules or {}) do
+  for _, handle in ipairs((previous or empty_activation).schedules) do
     saved_schedules[handle] = remuda.schedules[handle]
   end
   for handle, schedule in pairs(remuda.schedules) do
@@ -1509,23 +1531,26 @@ local function snapshot_contributions()
   return saved_contributions
 end
 
+local function owned_values(name, owners, values)
+  local saved = {}
+  for key, owner in pairs(owners) do
+    if owner == name then saved[key] = values[key] end
+  end
+  return saved
+end
+
 local function snapshot_registrations(name, tool_names, previous)
-  local saved_hooks, saved_commands = {}, {}
+  local saved_hooks = {}
   local saved_keys = keymaps and keymaps.save(name)
   local saved_advice = snapshot_advice()
-  local saved_fields = {}
-  for key, owner in pairs(field_owners) do
-    if owner == name then saved_fields[key] = remuda[key] end
-  end
+  local saved_fields = owned_values(name, field_owners, remuda)
   for event, registered in pairs(remuda.hooks) do
     saved_hooks[event] = { table.unpack(registered) }
   end
   local saved_tools = snapshot_tools(name, tool_names, previous)
   local schedules, owned_schedules = snapshot_schedules(name, previous)
   local saved_contributions = snapshot_contributions()
-  for command, owner in pairs(extension_command_owners) do
-    if owner == name then saved_commands[command] = remuda._extension_commands[command] end
-  end
+  local saved_commands = owned_values(name, extension_command_owners, remuda._extension_commands)
   return {
     hooks = saved_hooks, commands = saved_commands, fields = saved_fields,
     keys = saved_keys, advice = saved_advice, tools = saved_tools,
@@ -1553,7 +1578,7 @@ local function replace_advice(name, saved, declared_advice, advice_count, state)
 end
 
 local function unregister_tools(name, previous)
-  for _, old_name in ipairs(previous and previous.tools or {}) do
+  for _, old_name in ipairs((previous or empty_activation).tools) do
     if module_tool_owners[old_name] == name then
       remuda.tools[old_name] = nil
       remuda._registry[old_name] = nil
@@ -1616,8 +1641,10 @@ local function install_schedules(name, schedules, schedule_count, state)
 end
 
 local function new_activation(name, candidate, state, version, timeout_ms, tool_names, schedule_handles, declared_contributions)
-  local stop = candidate.stop and function(stopped_state)
-    return with_owner(name, candidate.stop, stopped_state)
+  local function owned_callback(key)
+    if candidate[key] then
+      return function(module_state) return with_owner(name, candidate[key], module_state) end
+    end
   end
   local activation
   local start = candidate.start and function(started_state)
@@ -1626,12 +1653,6 @@ local function new_activation(name, candidate, state, version, timeout_ms, tool_
     activation.started = true
     return result
   end
-  local commands = candidate.commands and function(command_state)
-    return with_owner(name, candidate.commands, command_state)
-  end
-  local ready = candidate.ready and function(ready_state)
-    return with_owner(name, candidate.ready, ready_state)
-  end
   activation = {
     version = version,
     state = state,
@@ -1639,15 +1660,15 @@ local function new_activation(name, candidate, state, version, timeout_ms, tool_
     schedules = schedule_handles,
     advice = {},
     contributions = declared_contributions,
-    stop = stop,
+    stop = owned_callback("stop"),
     start = start,
-    commands = commands,
-    resume = candidate.resume and function(module_state) return with_owner(name, candidate.resume, module_state) end,
+    commands = owned_callback("commands"),
+    resume = owned_callback("resume"),
     started = false,
     start_attempted = false,
-    source_refresh_ready = candidate.source_refresh_ready and function(module_state) return with_owner(name, candidate.source_refresh_ready, module_state) end,
-    daemon_reload_ready = candidate.daemon_reload_ready and function(module_state) return with_owner(name, candidate.daemon_reload_ready, module_state) end,
-    ready = ready,
+    source_refresh_ready = owned_callback("source_refresh_ready"),
+    daemon_reload_ready = owned_callback("daemon_reload_ready"),
+    ready = owned_callback("ready"),
     timeout_ms = timeout_ms,
     stopped = false,
   }
@@ -1670,8 +1691,7 @@ end
 local function restore_hooks(saved_hooks, owned)
   for event, registered in pairs(remuda.hooks) do
     local restored = saved_hooks[event] or {}
-    local known = {}
-    for _, hook in ipairs(restored) do known[hook] = true end
+    local known = registration_set(restored)
     for _, hook in ipairs(registered) do
       if not owned(hook) and not known[hook] then
         restored[#restored + 1] = hook
@@ -1811,7 +1831,7 @@ local function activate_candidate(name, candidate, commands_only)
   unregister_tools(name, previous)
   install_hooks(name, group, hooks, hook_count, state)
   install_tools(name, tools, prepared_tools, state)
-  for _, handle in ipairs(previous and previous.schedules or {}) do
+  for _, handle in ipairs((previous or empty_activation).schedules) do
     remuda.cancel(handle)
   end
   remove_contributions(name, {})
@@ -1828,7 +1848,7 @@ local function activate_candidate(name, candidate, commands_only)
   local start, commands = activation.start, activation.commands
   activation.rollback = rollback
   local launch_start = start
-  if commands_only and commands and not (previous and previous.started) then launch_start = nil end
+  if commands_only and commands and not (previous or empty_activation).started then launch_start = nil end
   return true, state, launch_start, rollback, commands
 end
 
@@ -1837,7 +1857,7 @@ end
 -- replaces an activation and re-runs its hooks (#116).
 -- A `start` that failed rolls back (#129), so the next `exec` retries it.
 function remuda._activate_module(name, candidate, reactivate, commands_only)
-  if type(name) ~= "string" or name == "" then
+  if not nonempty(name) then
     error("module name must be a non-empty string", 0)
   end
   if reactivate == false and modules[name] ~= nil then
@@ -1890,16 +1910,11 @@ register("_daemon_reload_check", "Internal: why active mods say a daemon reload 
 -- The CLI polls this small lifecycle result between Eval requests. Keep the
 -- readiness callback in the declaration table, not as another public remuda
 -- word; an absent callback preserves today's immediate exec completion.
-function remuda._module_readiness(name)
-  local module = modules[name]
-  if not module or not module.ready then return { status = "ready" } end
-  local ok, ready, message = pcall(module.ready, module.state)
-  if not ok then return { status = "failed", message = tostring(ready) } end
-  if ready == true and message == nil then return { status = "ready" } end
-  if ready == nil and message == nil then
-    return { status = "pending", timeout_ms = module.timeout_ms }
-  end
-  if ready == nil and type(message) == "string" then
+local function readiness_result(ready, message, timeout_ms)
+  if message == nil then
+    if ready == true then return { status = "ready" } end
+    if ready == nil then return { status = "pending", timeout_ms = timeout_ms } end
+  elseif ready == nil and type(message) == "string" then
     return { status = "failed", message = message }
   end
   return {
@@ -1907,6 +1922,14 @@ function remuda._module_readiness(name)
     message = "ready must return true, nil, or nil, message",
   }
 end
+function remuda._module_readiness(name)
+  local module = modules[name]
+  if not module or not module.ready then return { status = "ready" } end
+  local ok, ready, message = pcall(module.ready, module.state)
+  if not ok then return { status = "failed", message = tostring(ready) } end
+  return readiness_result(ready, message, module.timeout_ms)
+end
+
 register("_module_readiness", "Internal readiness poll for remuda exec.", "_module_readiness(name) -> {status, timeout_ms?, message?}")
 
 local escapes = {
@@ -1926,16 +1949,6 @@ local function quoted(text)
   return '"' .. escaped .. '"'
 end
 
-local function sorted_keys(table_value)
-  local keys = {}
-  for key in pairs(table_value) do
-    keys[#keys + 1] = key
-  end
-  -- Lua's hash order differs between runs, and `tools/list` is something a
-  -- person diffs. Sorted, so the same registry always renders the same list.
-  table.sort(keys)
-  return keys
-end
 
 -- buffer and window: named text an extension can create and show, and a
 -- screen rectangle to show it in — Emacs's own split. Pure Lua state, the
@@ -1992,7 +2005,7 @@ register("buffer", "Namespace for creating and listing named text buffers.", "ta
 -- Create-if-absent, return-if-present — so two mods naming the same
 -- buffer share it rather than racing to overwrite it.
 function remuda.buffer.new(name)
-  if type(name) ~= "string" or name == "" then
+  if not nonempty(name) then
     error("a buffer needs a name", 2)
   end
   local existing = remuda.buffers[name]
@@ -2053,7 +2066,7 @@ end
 -- hold. (`context_left` is not implemented: a generic pty has no channel a
 -- caller's token budget would arrive on. Named so a future one lands here.)
 local function session_handle(name)
-  if type(name) ~= "string" or name == "" then
+  if not nonempty(name) then
     error("a session needs a name", 2)
   end
   return setmetatable({ name = name }, Session)
@@ -2222,10 +2235,7 @@ function remuda._call(name, arguments, caller)
   word, arguments = tool_for_call(name, arguments)
   -- Preserve only the bridge capability. Native identity is captured before
   -- extensions load and always replaces any supplied caller fields.
-  local context = native_caller()
-  if context.kind == "session" then
-    native_caller_live(context.session, context.instance_id)
-  end
+  local context = caller_context()
   local caller_data = {
     capability = type(caller) == "table" and caller.capability or nil,
     kind = context.kind,
@@ -2249,7 +2259,7 @@ register("_call", "Dispatch one MCP tools/call by name. Always supplies a fresh 
 remuda.input = {}
 
 local input_line_prompt_glyphs = { "❯", ">", "›" }
-local input_line_codex_placeholder = "Ask Codex to do anything"
+local input_placeholders = {codex = "Ask Codex to do anything"}
 
 local function input_line_trim(text)
   local first = text:find("%S")
@@ -2290,48 +2300,36 @@ local function snapshot_cursor(screen)
   end
   local cursor = screen.cursor
   if cursor.visible ~= true then return nil, "session cursor is hidden" end
-  if type(cursor.row) ~= "number" or cursor.row % 1 ~= 0
-      or cursor.row < 1 or cursor.row > #screen.rows then
+  if not positive_integer(cursor.row, #screen.rows) then
     return nil, "session cursor row is outside the captured screen"
   end
   return cursor
 end
 
-local function is_framed_input(kind, lines, cursor)
-  local has_claude_frame = kind == "claude"
-  -- In generic mode, a stray vertical box character elsewhere on screen is
-  -- not enough to classify the cursor row as a Claude composer frame.
-  if kind == nil then
-    local cursor_raw = lines[cursor.row]
-    if cursor_raw:sub(1, 3) == "│" then
-      local after_frame = cursor_raw:sub(4):gsub("^ +", "")
-      for _, glyph in ipairs(input_line_prompt_glyphs) do
-        if after_frame:sub(1, #glyph) == glyph then has_claude_frame = true; break end
-      end
+local function parse_prompt(line, kind)
+  local frame = kind == "claude"
+  local offset = 0
+  if (frame or kind == nil) and line:sub(1, 3) == "│" then
+    line, offset = line:sub(4), 1
+  end
+  local spaces, body = line:match("^( *)(.*)$")
+  for _, glyph in ipairs(input_line_prompt_glyphs) do
+    if body:sub(1, #glyph) == glyph then
+      return body:sub(#glyph + 1), offset + #spaces + 1, offset == 1 or frame
     end
   end
-  return has_claude_frame
+  -- Generic mode requires both the bar and a supported prompt glyph.
+  return nil, nil, frame
 end
 
-local function prompt_text(raw_cursor_line, cursor, has_claude_frame)
-  local is_framed_prompt = has_claude_frame and raw_cursor_line:sub(1, 3) == "│"
-  local prompt_line = raw_cursor_line
-  if is_framed_prompt then prompt_line = prompt_line:sub(4) end
-  local cursor_line = prompt_line:gsub("^ +", "")
-  local prompt_glyph, text
-  for _, glyph in ipairs(input_line_prompt_glyphs) do
-    if cursor_line:sub(1, #glyph) == glyph then
-      prompt_glyph, text = glyph, cursor_line:sub(#glyph + 1)
-      break
-    end
-  end
-  if not prompt_glyph then return nil, "cursor row has no supported prompt glyph" end
-  local leading_spaces = prompt_line:match("^( *)")
-  local prefix = #leading_spaces + (is_framed_prompt and 1 or 0) + 1
-  if cursor.col ~= prefix + 1 and cursor.col ~= prefix + 2 then
+local function prompt_empty(text, prefix, col, placeholder)
+  if not text then return nil, "cursor row has no supported prompt glyph" end
+  if col ~= prefix + 1 and col ~= prefix + 2 then
     return nil, "cursor column is not immediately after the prompt glyph"
   end
-  return input_line_trim(text:gsub("│%s*$", ""))
+  text = input_line_trim(text:gsub("│%s*$", ""))
+  if text == "" or text == placeholder then return true end
+  return nil, "cursor prompt contains visible text"
 end
 
 -- true means only that the cursor row matches the empty-prompt shape; callers
@@ -2343,26 +2341,18 @@ end
 local function input_line_empty_from_snapshot(kind, screen)
   local cursor, reason = snapshot_cursor(screen)
   if not cursor then return nil, reason end
-  local lines = {}
-  for index, row in ipairs(screen.rows) do
-    -- Butler's notify policy discards dim spans on the cursor row before
-    -- checking it: dim ghost suggestions are not unsent user input.
-    lines[index] = input_line_row_text(row, index == cursor.row):gsub("\194\160", " ")
+  -- Only the prompt and its immediate predecessor can affect this result.
+  -- Ignore dim ghost suggestions on the prompt itself.
+  local line = input_line_row_text(screen.rows[cursor.row], true):gsub("\194\160", " ")
+  local text, prefix, framed = parse_prompt(line, kind)
+  if cursor.row > 1 then
+    local above = input_line_row_text(screen.rows[cursor.row - 1], false):gsub("\194\160", " ")
+    if has_draft_above(above, framed) then
+      return nil, "non-blank rows appear above the cursor prompt"
+    end
   end
-  local has_claude_frame = is_framed_input(kind, lines, cursor)
-  if cursor.row > 1 and has_draft_above(lines[cursor.row - 1], has_claude_frame) then
-    return nil, "non-blank rows appear above the cursor prompt"
-  end
-  local text, failure = prompt_text(lines[cursor.row], cursor, has_claude_frame)
-  if not text then return nil, failure end
-  if (kind == "codex" or kind == nil) and text == input_line_codex_placeholder then
-    return true
-  end
-  if text ~= "" then return nil, "cursor prompt contains visible text" end
-
-  -- Rows below the cursor are footer area (`? for shortcuts` applies to all
-  -- kinds); they never change the cursor-row allow-list result.
-  return true
+  local placeholder = input_placeholders[kind or "codex"]
+  return prompt_empty(text, prefix, cursor.col, placeholder)
 end
 
 local function valid_input_kind(kind)
@@ -2370,10 +2360,10 @@ local function valid_input_kind(kind)
 end
 
 function remuda.input_line_empty(session, opts)
-  if type(session) ~= "string" or session == "" then
+  if not nonempty(session) then
     return nil, "session must be a non-empty name"
   end
-  if opts ~= nil and type(opts) ~= "table" then
+  if not optional_type(opts, "table") then
     return nil, "opts must be a table"
   end
   local kind = opts and opts.kind
@@ -2457,13 +2447,13 @@ local status_icons = {
   idle = "\27[32m○\27[0m ",
   blocked = "\27[31m!\27[0m ",
 }
-local activity_state = {working = "working", idle = "idle", ["needs you"] = "blocked"}
+local activity_state = {working = "working", idle = "idle", ["needs you"] = "blocked", other = "other"}
 
 local function status_cell(session, decoration)
   if not session.alive then return "\27[31m●\27[0m " end
   local status = session.program_status
   local fresh = session.program_status_fresh == true and type(status) == "table"
-  local activity = type(decoration) == "table" and decoration.activity
+  local activity = decoration.activity
   return (fresh and status_icons[status.state])
     or status_icons[activity_state[activity]]
     or "\27[32m●\27[0m "
@@ -2473,15 +2463,14 @@ local function validate_snapshot_size(sessions)
   local count, length = 0, #sessions
   assert(length <= 256, "session snapshot too large")
   for key in pairs(sessions) do
-    assert(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= length, "invalid session snapshot key")
+    assert(positive_integer(key, length), "invalid session snapshot key")
     count = count + 1
   end
   assert(count == length, "sparse session snapshot")
 end
 
-local function validate_snapshot_id(id)
-  assert(type(id) == "string" and id ~= "" and #id <= 256
-    and not id:find("[%z\1-\31\127]"), "unbound session instance")
+local function valid_snapshot_key(value)
+  return nonempty(value) and #value <= 256 and not value:find("[%z\1-\31\127]")
 end
 
 local function snapshot_entries(sessions, strict)
@@ -2491,33 +2480,37 @@ local function snapshot_entries(sessions, strict)
   for _, session in ipairs(sessions) do
     assert(type(session) == "table" and type(session.name) == "string", "invalid session name")
     if strict then
-      assert(session.name ~= "" and #session.name <= 256 and not session.name:find("[%z\1-\31\127]"), "invalid session name")
+      assert(valid_snapshot_key(session.name), "invalid session name")
     elseif session.name:find("[\t\r\n]") then
       frameable = false
     end
     assert(not seen[session.name], "duplicate session name")
     local id = session.instance_id
-    if strict then validate_snapshot_id(id) end
+    if strict then assert(valid_snapshot_key(id), "unbound session instance") end
     seen[session.name] = { name = session.name, instance_id = id, snapshot = session_copy(session), depth = 0 }
     ordered[#ordered + 1] = seen[session.name]
   end
   return ordered, seen, frameable
 end
 
-local function ordered_entries(requested, ordered, seen)
-  local chosen, result = {}, {}
+local function session_depth(value)
+  local depth = tonumber(value)
+  if not depth or depth ~= depth then return 0 end
+  return math.max(0, math.min(20, math.floor(depth)))
+end
+
+local function ordered_entries(requested, ordered, remaining)
+  -- Consume each known name once, then append omitted sessions in source order.
+  local result = {}
   for _, item in ipairs(requested) do
-    local name = type(item) == "table" and item.name
-    local entry = type(name) == "string" and seen[name]
-    if entry and not chosen[name] then
-      local depth = tonumber(item.depth) or 0
-      if depth ~= depth then depth = 0 end
-      entry.depth = math.max(0, math.min(20, math.floor(depth)))
-      result[#result + 1], chosen[name] = entry, true
+    local entry = type(item) == "table" and remaining[item.name]
+    if entry then
+      entry.depth = session_depth(item.depth)
+      result[#result + 1], remaining[entry.name] = entry, nil
     end
   end
   for _, entry in ipairs(ordered) do
-    if not chosen[entry.name] then result[#result + 1] = entry end
+    if remaining[entry.name] then result[#result + 1] = entry end
   end
   return result
 end
@@ -2535,92 +2528,73 @@ local function session_order(ordered, seen, frameable)
 end
 
 local function safe_text(value, limit)
-  if type(value) ~= "string" then return nil end
+  if not nonempty(value) then return nil end
   value = value:gsub("[%z\1-\31\127]", " ")
   if not utf8.len(value) then return nil end
-  if #value > limit then
-    value = value:sub(1, limit)
-    while #value > 0 and not utf8.len(value) do value = value:sub(1, -2) end
-  end
-  return value ~= "" and value or nil
+  if #value <= limit then return value end
+  -- Byte limits must never split a code point.
+  return value:sub(1, utf8.offset(value, 0, limit + 1) - 1)
 end
 
-local function decoration_fields(decoration, fields)
-  -- A decorator that reports only an activity still counts as decorated: its
-  -- word is no longer drawn, but the legacy detail hook must not fill the
-  -- gap with text the owner asked the list to stop showing.
-  local decorated = false
-  if decoration then
-    local activity = decoration.activity
-    if activity == "working" or activity == "idle" or activity == "other" or activity == "needs you" then decorated = true end
-    local kind = safe_text(decoration.agent_kind, 32)
-    local description = safe_text(decoration.description, 160)
-    if kind then fields[#fields + 1] = kind; decorated = true end
-    if description then fields[#fields + 1] = description; decorated = true end
-  end
-  return decorated
+local function session_hint(hook, entry)
+  if type(hook) ~= "function" then return nil end
+  local ok, value = pcall(hook, session_copy(entry.snapshot))
+  if ok then return value end
 end
 
-local function session_decoration(entry)
-  local decoration
-  if type(remuda.session_list_decorate) == "function" then
-    local ok, value = pcall(remuda.session_list_decorate, session_copy(entry.snapshot))
-    if ok and type(value) == "table" then decoration = value end
+local function session_detail(entry, decoration)
+  local fields = {safe_text(decoration.agent_kind, 32)}
+  fields[#fields + 1] = safe_text(decoration.description, 160)
+  if #fields > 0 then return table.concat(fields, " · ") end
+  -- Activity alone suppresses legacy detail, even when it has no icon.
+  if not activity_state[decoration.activity] then
+    return safe_text(session_hint(remuda.session_detail, entry), 256)
   end
-  return decoration
 end
 
 local function decorate_session(entry)
-  local decoration = session_decoration(entry)
-  local fields = {}
-  local decorated = decoration_fields(decoration, fields)
-  if not decorated and type(remuda.session_detail) == "function" then
-    local ok, value = pcall(remuda.session_detail, session_copy(entry.snapshot))
-    if ok then local detail = safe_text(value, 256); if detail then fields[#fields + 1] = detail end end
-  end
-  entry.detail = #fields > 0 and table.concat(fields, " · ") or nil
+  local decoration = session_hint(remuda.session_list_decorate, entry)
+  if type(decoration) ~= "table" then decoration = {} end
+  entry.detail = session_detail(entry, decoration)
   entry.status = status_cell(entry.snapshot, decoration)
-  return decoration and decoration.layout == "compact"
+  return decoration.layout == "compact"
 end
 
 local function selected_session(entry, index, selected_name, selected_id, selected_index)
-  return selected_name ~= nil and entry.name == selected_name and (selected_id == nil or entry.instance_id == selected_id)
-    or selected_name == nil and selected_index ~= nil and index - 1 == selected_index
+  if selected_name == nil then return index - 1 == selected_index end
+  return entry.name == selected_name and (selected_id == nil or entry.instance_id == selected_id)
 end
 
+local name_styles = {[true] = "\27[1;7;36m", [false] = "\27[1m"}
 local function session_lines(entry, selected, compact)
-  local detail = entry.detail
-  local name_style = selected and "\27[1;7;36m" or "\27[1m"
-  local reset = "\27[0m"
-  local first = entry.status .. " " .. name_style .. entry.name .. reset
-  local second = detail and ("\27[2m" .. detail .. reset) or ""
-  local lines
-  if compact then
-    lines = { detail and first .. "  " .. second or first }
-  else
-    lines = { first, second, "" }
-  end
   local pad = string.rep(" ", 2 * entry.depth)
-  for i, line in ipairs(lines) do lines[i] = pad .. line end
-  return lines
+  local style = name_styles[selected]
+  local first = pad .. entry.status .. " " .. style .. entry.name .. "\27[0m"
+  local second = ""
+  if entry.detail then
+    second = "\27[2m" .. entry.detail .. "\27[0m"
+    if compact then return { first .. "  " .. second } end
+  end
+  if compact then return { first } end
+  return { first, pad .. second, pad }
 end
 
 local function render_session_snapshot(sessions, _, selected_name, selected_id, strict, selected_index)
   local entries, seen, frameable = snapshot_entries(sessions, strict)
   local ordered, has_order = session_order(entries, seen, frameable)
-  local compact = false
+  local height = 3
   for _, entry in ipairs(ordered) do
-    if decorate_session(entry) then compact = true end
+    if decorate_session(entry) then height = 1 end
   end
   local rows = {}
   for index, entry in ipairs(ordered) do
     local selected = selected_session(entry, index, selected_name, selected_id, selected_index)
     rows[index] = {
       name = entry.name, instance_id = entry.instance_id,
-      lines = session_lines(entry, selected, compact),
+      lines = session_lines(entry, selected, height == 1),
     }
   end
-  return { height = compact and 1 or 3, entries = rows, has_order = has_order }
+  return { height = height, entries = rows, has_order = has_order }
 end
 
 function remuda._render_sessions_snapshot(sessions, width, selected_name, selected_id)
@@ -2708,12 +2682,12 @@ local function registry_rst(rows)
   return table.concat(lines, "\n")
 end
 
+local registry_formats = {json = registry_json, markdown = registry_markdown, rst = registry_rst}
 function remuda._registry_dump(format)
-  local rows = registry_rows()
-  if format == "json" then return registry_json(rows) end
-  if format == "markdown" then return registry_markdown(rows) end
-  if format == nil or format == "rst" then return registry_rst(rows) end
-  error("unknown documentation format: " .. tostring(format), 0)
+  if format == nil then format = "rst" end
+  local render = registry_formats[format]
+  if not render then error("unknown documentation format: " .. tostring(format), 0) end
+  return render(registry_rows())
 end
 register("_registry_dump", "Render the live word registry as documentation.", "_registry_dump(format?) -> string")
 
@@ -2733,43 +2707,46 @@ local function cap_list_has(caps, key, want)
   end
   return false
 end
-local function cap_int(need, key)
-  local v = rawget(need, key)
-  if v == nil then return nil, true end
-  if math.type(v) ~= "integer" then return nil, false end
-  return v, true
-end
+local version_keys = {"spec_version", "report_version"}
 -- Unit-test images load this file without the native cli binding.
 if remuda.cli then
   local function feature_count(features)
-    -- Fail closed: a dense array of at most 1024 strings, no other keys.
-    local n, keys = rawlen(features), 0
-    if n > 1024 then return nil end
-    for i = 1, n do
-      if type(rawget(features, i)) ~= "string" then return nil end
+    if type(features) ~= "table" then return nil end
+    -- With distinct positive integer keys, count == maximum proves density.
+    local n, last = 0, 0
+    for key, value in next, features do
+      if not positive_integer(key, 1024) or type(value) ~= "string" then return nil end
+      n, last = n + 1, math.max(last, key)
     end
-    for _ in next, features do
-      keys = keys + 1
-      if keys > n then return nil end
-    end
-    return n
+    if n == last then return n end
   end
 
   local function current_capabilities()
     local cli = rawget(remuda, "cli")
-    local getter = type(cli) == "table" and rawget(cli, "capabilities") or nil
-    local called, caps = false, nil
-    if type(getter) == "function" then called, caps = pcall(getter) end
+    if type(cli) ~= "table" then return end
+    local getter = rawget(cli, "capabilities")
+    if type(getter) ~= "function" then return end
+    local called, caps = pcall(getter)
     if called and type(caps) == "table" then return caps end
   end
 
-  local function missing_capabilities(caps, spec_v, report_v, features, n)
-    local missing = {}
-    if spec_v and not cap_list_has(caps, "spec_versions", spec_v) then
-      missing[#missing + 1] = "spec_version " .. spec_v
+  local function required_versions(need)
+    local versions = {}
+    for _, key in ipairs(version_keys) do
+      local value = rawget(need, key)
+      if value ~= nil and math.type(value) ~= "integer" then return nil end
+      if value then versions[#versions + 1] = {key = key, value = value} end
     end
-    if report_v and not cap_list_has(caps, "report_versions", report_v) then
-      missing[#missing + 1] = "report_version " .. report_v
+    return versions
+  end
+
+  local function missing_capabilities(caps, versions, features, n)
+    local missing = {}
+    for _, item in ipairs(versions) do
+      local key, version = item.key, item.value
+      if not cap_list_has(caps, key .. "s", version) then
+        missing[#missing + 1] = key .. " " .. version
+      end
     end
     for i = 1, n do
       local name = rawget(features, i)
@@ -2784,18 +2761,17 @@ if remuda.cli then
     local next_line = "\nNext: remuda upgrade"
     local bad = "remuda: invalid requirement.\nNext: remuda doc"
     if type(need) ~= "table" then return false, bad end
-    local spec_v, ok1 = cap_int(need, "spec_version")
-    local report_v, ok2 = cap_int(need, "report_version")
+    local versions = required_versions(need)
+    if not versions then return false, bad end
     local features = rawget(need, "features")
-    if not (ok1 and ok2) or (features ~= nil and type(features) ~= "table") then return false, bad end
-    features = features or {}
+    if features == nil then features = {} end
     local n = feature_count(features)
     if not n then return false, bad end
     local caps = current_capabilities()
     if not caps then
       return false, "remuda: this core predates CLI capabilities; upgrade it." .. next_line
     end
-    local missing = missing_capabilities(caps, spec_v, report_v, features, n)
+    local missing = missing_capabilities(caps, versions, features, n)
     if #missing == 0 then return true end
     return false, "remuda: this core is too old: missing " .. table.concat(missing, ", ") .. "." .. next_line
   end
@@ -2825,7 +2801,7 @@ remuda.tool({
     end
     local deadline = remuda.clock() + seconds * 1000
     local screen = remuda.capture(a.session)
-    if branch_matches({ match = a.pattern }, screen) then
+    if matches_screen(a.pattern, screen) then
       return screen
     end
 
@@ -2851,7 +2827,7 @@ remuda.tool({
         return
       end
       screen = latest
-      if branch_matches({ match = a.pattern }, screen) then
+      if matches_screen(a.pattern, screen) then
         pending:resolve(0, screen, "")
         return
       end
@@ -2899,10 +2875,10 @@ local function validate_process(spec, label)
   if type(spec.argv) ~= "table" or #spec.argv == 0 then
     error(label .. " needs a non-empty `argv`", 3)
   end
-  for i, arg in ipairs(spec.argv) do
-    if type(arg) ~= "string" or (i == 1 and arg == "") then
-      error(label .. " argv must contain strings and a non-empty executable", 3)
-    end
+  local invalid = label .. " argv must contain strings and a non-empty executable"
+  if spec.argv[1] == "" then error(invalid, 3) end
+  for _, arg in ipairs(spec.argv) do
+    if type(arg) ~= "string" then error(invalid, 3) end
   end
 end
 
@@ -2912,11 +2888,10 @@ end
 
 local function process_start(spec)
   validate_process(spec, "a process")
-  if spec.on_line ~= nil and (type(spec.on_line) ~= "string" or spec.on_line == "") then
-    error("a process's `on_line`, when given, must be a non-empty string", 2)
-  end
-  if spec.on_exit ~= nil and (type(spec.on_exit) ~= "string" or spec.on_exit == "") then
-    error("a process's `on_exit`, when given, must be a non-empty string", 2)
+  for _, key in ipairs({"on_line", "on_exit"}) do
+    if not optional_name(spec[key]) then
+      error("a process's `" .. key .. "`, when given, must be a non-empty string", 2)
+    end
   end
   if invalid_cwd(spec) then
     error("process cwd must be an absolute path to an existing directory. Next: pass the directory's full path.", 2)
@@ -2930,8 +2905,8 @@ end
 
 local function process_timeout(spec)
   local timeout = spec.timeout
-  if timeout == nil then timeout = 5 end
-  if type(timeout) ~= "number" or timeout ~= timeout or timeout <= 0 or timeout > 30 then
+  if timeout == nil then return 5 end
+  if type(timeout) ~= "number" or not (timeout > 0 and timeout <= 30) then
     error("process.run timeout must be positive and at most 30 seconds", 3)
   end
   return timeout
@@ -2939,10 +2914,7 @@ end
 
 local function process_hold_lines(spec)
   local stdin_hold_until_lines = spec.stdin_hold_until_lines
-  if stdin_hold_until_lines ~= nil and (type(stdin_hold_until_lines) ~= "number"
-      or stdin_hold_until_lines ~= stdin_hold_until_lines
-      or stdin_hold_until_lines % 1 ~= 0
-      or stdin_hold_until_lines < 1 or stdin_hold_until_lines > 1000) then
+  if stdin_hold_until_lines ~= nil and not positive_integer(stdin_hold_until_lines, 1000) then
     error("process.run stdin_hold_until_lines must be an integer from 1 through 1000. Next: pass a whole number in that range.", 3)
   end
   return stdin_hold_until_lines
@@ -2950,7 +2922,7 @@ end
 
 local function process_run(spec)
   validate_process(spec, "process.run")
-  if spec.stdin ~= nil and type(spec.stdin) ~= "string" then
+  if not optional_type(spec.stdin, "string") then
     error("process.run stdin must be a string", 2)
   end
   local timeout = process_timeout(spec)
