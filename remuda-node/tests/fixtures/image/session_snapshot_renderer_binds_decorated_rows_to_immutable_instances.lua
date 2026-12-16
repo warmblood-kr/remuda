@@ -1,5 +1,5 @@
 remuda.buffer = {new = function() error('shared buffer touched') end}
-remuda.session_order = function(sessions)
+remuda.session_order = function()
     return {{name='child', depth=1}, {name='lead', depth=0}}
 end
 remuda.session_list_decorate = function(session)

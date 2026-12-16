@@ -1,0 +1,11 @@
+id: lua-long-elseif
+language: Lua
+severity: warning
+message: Check whether a dispatch table would make this chain easier to extend. Preserve priority for overlapping conditions.
+rule:
+  kind: if_statement
+  has:
+    kind: elseif_statement
+    follows:
+      kind: elseif_statement
+      stopBy: end

@@ -13,8 +13,8 @@ end
 local list = remuda.contributions("host.command")
 assert(#list == 1 and list[1].owner == "alpha", "the owner's entry is untouched")
 assert(remuda._activate_module("alpha", with("shared")), "the owner may still reload it")
-local replaced, err = pcall(remuda.contribute, "host.command", "shared", { label = "imperative" })
-assert(not replaced and tostring(err):find("alpha", 1, true),
+local replaced, replace_error = pcall(remuda.contribute, "host.command", "shared", { label = "imperative" })
+assert(not replaced and tostring(replace_error):find("alpha", 1, true),
   "an owner-less caller cannot replace a mod's contribution")
 assert(remuda.contributions("host.command")[1].entry.label == "mine",
   "the owner's entry remains untouched")
