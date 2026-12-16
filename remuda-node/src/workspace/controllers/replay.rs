@@ -115,31 +115,26 @@ fn replay_workspace_without_effects() {
         replay(script.as_bytes(), &case);
     }
     let flow = Flow::new(BUNDLED.as_bytes().to_vec());
-    assert!(
-        flow.step("notification.open", "compact", false, &["open_thread"])
-            .is_some()
-    );
-    assert!(
-        flow.step("thread.ready", "ready", true, &["load_message"])
-            .is_some()
-    );
-    assert!(
-        flow.step("message.loaded", "can_reply", true, &["wait"])
-            .is_some()
-    );
-    assert!(
-        flow.step("message.back", "back", true, &["restore_origin"])
-            .is_some()
-    );
-    assert!(
-        flow.step(
+    assert!(flow
+        .step("notification.open", "compact", false, &["open_thread"])
+        .is_some());
+    assert!(flow
+        .step("thread.ready", "ready", true, &["load_message"])
+        .is_some());
+    assert!(flow
+        .step("message.loaded", "can_reply", true, &["wait"])
+        .is_some());
+    assert!(flow
+        .step("message.back", "back", true, &["restore_origin"])
+        .is_some());
+    assert!(flow
+        .step(
             "message.loaded",
             "can_reply",
             true,
             &["wait", "focus_draft"]
         )
-        .is_none()
-    );
+        .is_none());
 }
 
 #[test]
@@ -149,4 +144,24 @@ fn wrong_expectation_does_not_change_the_decision() {
         BUNDLED.as_bytes(),
         &serde_json::from_str(&CASE.replace("wait", "focus_draft")).unwrap(),
     );
+}
+
+#[test]
+fn disk_and_embedded_workspaces_match() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/workspace/controllers");
+    assert_eq!(bundle::external(&dir), BUNDLED);
+    replay(BUNDLED.as_bytes(), &serde_json::from_str(CASE).unwrap());
+}
+
+#[test]
+#[ignore = "tools/replay supplies the external source directory and scenario"]
+fn external_workspace() {
+    use sha2::{Digest, Sha256};
+    let dir = PathBuf::from(std::env::var_os("REMUDA_REPLAY_DIR").unwrap());
+    let path = PathBuf::from(std::env::var_os("REMUDA_REPLAY_CASE").unwrap());
+    let case: Scenario = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let source = bundle::external(&dir);
+    println!("external {:x} {}", Sha256::digest(&source), case.id);
+    replay(source.as_bytes(), &case);
+    println!("REPLAY_OK {}", case.steps.len());
 }

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Prepare once, then run a workspace scenario directly against edited Lua."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "remuda-node/src/workspace/controllers"
+CACHE = ROOT / "target/replay-host.json"
+TEST = "workspace::presentation_policy::replay::external_workspace"
+
+
+def inputs():
+    digest = hashlib.sha256()
+    names = subprocess.check_output([
+        "git", "ls-files", "-co", "--exclude-standard", "-z", "--",
+        "*.rs", "Cargo.lock", "Cargo.toml", "*/Cargo.toml", ".cargo/config.toml",
+    ])
+    for name in sorted(names.split(b"\0")):
+        if name and Path(os.fsdecode(name)).is_file():
+            digest.update(name + b"\0")
+            digest.update(hashlib.sha256(Path(os.fsdecode(name)).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def prepare():
+    result = subprocess.run([
+        "cargo", "test", "--locked", "-p", "remuda-node", "--lib", "--no-run",
+        "--message-format=json-render-diagnostics",
+    ], stdout=subprocess.PIPE, check=True)
+    artifacts = (json.loads(line) for line in result.stdout.splitlines())
+    binary, = [a["executable"] for a in artifacts
+               if a.get("reason") == "compiler-artifact" and a.get("executable")
+               and a["target"]["name"] == "remuda" and "lib" in a["target"]["kind"]
+               and a["profile"]["test"]]
+    CACHE.parent.mkdir(exist_ok=True)
+    CACHE.write_text(json.dumps([binary, inputs(), checksum(binary)]))
+    print(binary)
+
+
+def checksum(binary):
+    return hashlib.sha256(Path(binary).read_bytes()).hexdigest()
+
+
+def run(args):
+    if not CACHE.exists():
+        sys.exit("Run tools/replay prepare first")
+    binary, rust, sha = json.loads(CACHE.read_text())
+    if rust != inputs() or not Path(binary).is_file() or sha != checksum(binary):
+        sys.exit("Stale host. Run tools/replay prepare")
+    case = Path(args.case)
+    if case.suffix != ".json":
+        case = SOURCE / "scenarios" / (args.case + ".json")
+    env = dict(os.environ, REMUDA_REPLAY_DIR=str(args.source.resolve()),
+               REMUDA_REPLAY_CASE=str(case.resolve()))
+    result = subprocess.run([binary, "--ignored", "--exact", TEST, "--nocapture"],
+                            env=env, stdout=subprocess.PIPE, text=True)
+    print(result.stdout, end="")
+    if result.returncode or not re.search(r"^REPLAY_OK [1-9][0-9]*$", result.stdout, re.M):
+        sys.exit("Replay failed or no scenario ran")
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    commands.add_parser("prepare").set_defaults(action=lambda _: prepare())
+    runner = commands.add_parser("run")
+    runner.add_argument("case", help="scenario name or JSON path relative to repository root")
+    runner.add_argument("--source", type=Path, default=SOURCE)
+    runner.set_defaults(action=run)
+    options = parser.parse_args()
+    options.action(options)
