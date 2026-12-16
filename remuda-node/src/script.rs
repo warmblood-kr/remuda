@@ -68,6 +68,7 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
     module!("extension_commands", "script/cli/extension_commands.lua");
     module!("pending", "script/runtime/pending.lua");
     module!("schedules", "script/runtime/schedules.lua");
+    module!("hooks", "script/events/hooks.lua");
     lua.load(include_str!("tools.lua"))
         .set_name("@remuda/tools.lua")
         .call::<()>(bundle)
