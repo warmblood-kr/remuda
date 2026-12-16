@@ -32,6 +32,11 @@ if state then
     end
     return
 end
+-- Snapshot preferences once per view, outside paint and key handling.
+if e == "workspace.open" then
+    return {available_first=false, unread_first=false, participants_only=false,
+            compact_sidebar=false, confirm_web=false}
+end
 -- Existing defaults expressed as presentation decisions.
 if e == "threads.open" then return event.unread_only and "threads.unread" or "threads.all" end
 if e == "schedule.saved" then return event.all and "schedule.all" or "schedule.session" end

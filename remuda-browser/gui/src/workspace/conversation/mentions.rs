@@ -227,7 +227,7 @@ impl LocalGui {
             .map(|(_, target)| target.clone())
             .collect();
         let mailbox = source.map(InboxSource::destination);
-        let mut others = if source.is_some() {
+        let mut others = if source.is_some() && !self.view_preferences.participants_only {
             self.group_candidates()
                 .into_iter()
                 .map(|(label, recipient)| (label, self.mention_selection(recipient)))
