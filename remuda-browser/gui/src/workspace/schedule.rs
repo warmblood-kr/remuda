@@ -323,6 +323,11 @@ impl LocalGui {
                         if create {
                             view.draft = None;
                             view.saved = true;
+                            if view.recipient.is_some() {
+                                view.all_recipients = remuda::workspace::presentation_policy::Navigation::ScheduleSaved {
+                                    all: view.all_recipients,
+                                }.choose();
+                            }
                         }
                         view.list = Some(list);
                     }

@@ -574,6 +574,16 @@ impl Pairing {
                         }
                         Err(error) => {
                             eprintln!("remuda Browser: cluster open at {address}: {error}");
+                            if view.form.is_none()
+                                && view
+                                    .profiles
+                                    .selected()
+                                    .is_some_and(|p| p.address == address)
+                                && remuda::workspace::presentation_policy::Navigation::ConnectFailed
+                                    .choose()
+                            {
+                                view.open_form(view.profiles.selected().cloned(), window, cx);
+                            }
                             view.status = format!("Could not open cluster. {error}");
                         }
                     }

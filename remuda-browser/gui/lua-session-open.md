@@ -307,3 +307,26 @@ split creation or TUI document creation. Minimum sizes, explicit review
 layouts and manual resizing take precedence. The interactive CLI may show
 a connection or version hint in its setup menu. It never chooses an option
 or confirms installation on behalf of the user.
+
+### Navigation defaults
+
+The bundled workspace-v1.lua contains the ordinary navigation rules. Override
+them with REMUDA_BROWSER_NAVIGATION_LUA or use the shared file. Each event
+accepts only its two commands. Invalid choices keep native behavior.
+
+| Event | Boolean fact | Commands |
+| --- | --- | --- |
+| threads.open | unread_only | threads.unread, threads.all |
+| schedule.saved | all | schedule.session, schedule.all |
+| document.closed | has_next | document.previous, document.next |
+| drive.uploaded | expanded | drive.keep, drive.expand |
+| cluster.failed | saved | cluster.list, cluster.edit |
+| attachment.failed | has_others | attachment.error, attachment.guide |
+| reply.selected | group | reply.focus, reply.stay |
+| node.open | remote | node.keep_sidebar, node.dismiss_sidebar |
+
+The GUI owns thread filters, scoped schedule lists, document tabs, composer
+focus and node overlays. Only a failed connection to the still-selected saved
+mobile profile can offer its edit form. No changes are saved by this event.
+Drive expansion is shared with the cluster TUI. Keeping the expansion state
+still refreshes the directory. Reply focus never changes the recipient.

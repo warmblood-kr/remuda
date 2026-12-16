@@ -1993,6 +1993,11 @@ impl LocalGui {
     pub(super) fn select_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_review();
         self.schedules.clear();
+        self.threads_view.unread_only =
+            remuda::workspace::presentation_policy::Navigation::Threads {
+                unread_only: self.threads_view.unread_only,
+            }
+            .choose();
         self.conversation.threads_visible = true;
         self.conversation.archive_visible = false;
         self.node_details_requested = false;
@@ -2694,10 +2699,16 @@ impl LocalGui {
             });
             state.group = None;
             state.notice = None;
-            state
-                .editor
-                .update(cx, |editor, cx| editor.focus(window, cx));
-            self.platform.request_keyboard(window);
+            if (remuda::workspace::presentation_policy::Navigation::Reply {
+                group: group::can_reply_all(message),
+            })
+            .choose()
+            {
+                state
+                    .editor
+                    .update(cx, |editor, cx| editor.focus(window, cx));
+                self.platform.request_keyboard(window);
+            }
             cx.notify();
         }
     }

@@ -32,5 +32,17 @@ if state then
     end
     return
 end
+-- Existing defaults expressed as presentation decisions.
+if e == "threads.open" then return event.unread_only and "threads.unread" or "threads.all" end
+if e == "schedule.saved" then return event.all and "schedule.all" or "schedule.session" end
+if e == "document.closed" then return event.has_next and "document.next" or "document.previous" end
+if e == "drive.uploaded" then return "drive.expand" end
+if e == "cluster.failed" then return "cluster.list" end
+if e == "attachment.failed" then return "attachment.error" end
+if e == "reply.selected" then return "reply.focus" end
+if e == "node.open" then return "node.dismiss_sidebar" end
+if e == "alert.open" then return "alert.terminal" end
+if e == "line.failed" then return "line.native" end
+if e == "session.ended" then return "session.keep_snapshot" end
 -- Session and Drive selection retain the native preference.
 return "default"

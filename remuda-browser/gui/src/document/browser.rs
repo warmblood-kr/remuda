@@ -446,7 +446,15 @@ impl Drive {
                     }
                 }
                 (DriveAction::Upload { directory, .. }, Ok(DriveResult::Uploaded)) => {
-                    self.expanded.extend(directory);
+                    if let Some(folder) = directory {
+                        if (remuda::workspace::presentation_policy::Navigation::Uploaded {
+                            expanded: self.expanded.contains(&folder),
+                        })
+                        .choose()
+                        {
+                            self.expanded.insert(folder);
+                        }
+                    }
                     self.refresh();
                 }
                 (action, Ok(DriveResult::Document(mut document))) => {
@@ -1436,7 +1444,15 @@ impl Browser {
             self.active = Content::Terminal;
             self.focus.focus(window, cx);
         } else {
-            self.document_index = self.document_index.min(self.document_tabs.len() - 1);
+            let previous = remuda::workspace::presentation_policy::Navigation::CloseTab {
+                has_next: index < self.document_tabs.len(),
+            }
+            .choose();
+            self.document_index = if previous {
+                index.saturating_sub(1)
+            } else {
+                index.min(self.document_tabs.len() - 1)
+            };
             self.document_tab_scroll.scroll_to_item(self.document_index);
             self.document_focus.focus(window, cx);
         }

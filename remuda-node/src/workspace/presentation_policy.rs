@@ -26,6 +26,97 @@ impl ModeHistory {
     }
 }
 
+/// Choices only change presentation. No path, node address, draft or recipient
+/// is included in the event. Native code supplies the legal destinations.
+#[derive(Clone, Copy)]
+pub enum Navigation {
+    Threads { unread_only: bool },
+    ScheduleSaved { all: bool },
+    CloseTab { has_next: bool },
+    Uploaded { expanded: bool },
+    ConnectFailed,
+    AttachmentFailed { has_others: bool },
+    Reply { group: bool },
+    Node { remote: bool },
+}
+
+impl Navigation {
+    pub fn choose(self) -> bool {
+        self.choose_with(&Policy::from_variable("REMUDA_BROWSER_NAVIGATION_LUA"))
+    }
+    fn choose_with(self, policy: &Policy) -> bool {
+        let (event, key, value, yes, no, native) = match self {
+            Self::Threads { unread_only } => (
+                "threads.open",
+                "unread_only",
+                unread_only,
+                "threads.unread",
+                "threads.all",
+                unread_only,
+            ),
+            Self::ScheduleSaved { all } => (
+                "schedule.saved",
+                "all",
+                all,
+                "schedule.all",
+                "schedule.session",
+                all,
+            ),
+            Self::CloseTab { has_next } => (
+                "document.closed",
+                "has_next",
+                has_next,
+                "document.previous",
+                "document.next",
+                false,
+            ),
+            Self::Uploaded { expanded } => (
+                "drive.uploaded",
+                "expanded",
+                expanded,
+                "drive.expand",
+                "drive.keep",
+                true,
+            ),
+            Self::ConnectFailed => (
+                "cluster.failed",
+                "saved",
+                true,
+                "cluster.edit",
+                "cluster.list",
+                false,
+            ),
+            Self::AttachmentFailed { has_others } => (
+                "attachment.failed",
+                "has_others",
+                has_others,
+                "attachment.guide",
+                "attachment.error",
+                false,
+            ),
+            Self::Reply { group } => (
+                "reply.selected",
+                "group",
+                group,
+                "reply.focus",
+                "reply.stay",
+                true,
+            ),
+            Self::Node { remote } => (
+                "node.open",
+                "remote",
+                remote,
+                "node.keep_sidebar",
+                "node.dismiss_sidebar",
+                false,
+            ),
+        };
+        policy
+            .choice(event, (key, value), &[], &[(yes, true), (no, false)])
+            .unwrap_or(native)
+    }
+}
+
 /// The native caller has resolved a session eligible for Conversation.
 pub struct SessionOpen {
     pub compact: bool,
@@ -1073,6 +1164,33 @@ impl Drop for TestPolicyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_decisions_are_scoped_and_keep_native_fallbacks() {
+        use Navigation::*;
+        let file = TestPolicyFile::new("navigation");
+        let policy = Policy::new(Some(file.0.clone()));
+        for (decision, command, native) in [
+            (Threads { unread_only: false }, "threads.unread", false),
+            (ScheduleSaved { all: true }, "schedule.session", true),
+            (CloseTab { has_next: true }, "document.previous", false),
+            (Uploaded { expanded: false }, "drive.keep", true),
+            (ConnectFailed, "cluster.edit", false),
+            (
+                AttachmentFailed { has_others: true },
+                "attachment.guide",
+                false,
+            ),
+            (Reply { group: true }, "reply.stay", true),
+            (Node { remote: true }, "node.keep_sidebar", false),
+        ] {
+            assert_eq!(decision.choose_with(&Policy(PolicySource::Bundled)), native);
+            std::fs::write(&file.0, format!("return '{command}'")).unwrap();
+            assert_ne!(decision.choose_with(&policy), native);
+            std::fs::write(&file.0, "return 'session.open_chat'").unwrap();
+            assert_eq!(decision.choose_with(&policy), native);
+        }
+    }
 
     #[test]
     fn layout_and_setup_accept_only_their_own_choices() {
