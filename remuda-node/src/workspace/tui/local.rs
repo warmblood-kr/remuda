@@ -3767,6 +3767,86 @@ impl NodeEndpoint<'_> {
     }
 }
 
+fn refresh_conversation<P: SessionPort + ?Sized>(
+    path: &P,
+    ui: &mut Ui,
+    chat: &mut conversation::Conversations,
+    held: &mut Option<(String, P::Keys)>,
+    painted: &mut String,
+    cadence: &mut RefreshCadence<Instant>,
+    review: &mut super::cluster::ReviewPane,
+) -> std::io::Result<()> {
+    let Some(target) = chat.active().cloned() else {
+        return Ok(());
+    };
+    ui.node_stale = path.staleness().filter(|age| *age > STALE_AFTER);
+    if !cadence.take(Instant::now(), TICK, false) || observe_node_catalog(path, ui).is_ok() {
+        reconcile_list_selection(path, ui, held, Some(&target.name), Some(&target.instance));
+        if ui.conversation_target().as_ref() == Some(&target) && chat.supports(&target) {
+            let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+            if let Some(frame) = review.local_frame(chat, cols, rows) {
+                if frame != *painted {
+                    let mut stdout = std::io::stdout().lock();
+                    stdout.write_all(b"\x1b[H\x1b[2J")?;
+                    stdout.write_all(frame.as_bytes())?;
+                    stdout.flush()?;
+                    *painted = frame;
+                }
+                return Ok(());
+            }
+        }
+    }
+    review.clear();
+    chat.deactivate();
+    ui.notice = Some("Conversation unavailable. Select a current session.".into());
+    painted.clear();
+    Ok(())
+}
+
+fn conversation_input(
+    endpoint: NodeEndpoint<'_>,
+    conversations: &mut conversation::Conversations,
+    review: &mut super::cluster::ReviewPane,
+    file_loading: &Arc<AtomicBool>,
+    event: Event,
+    ui: &Ui,
+    painted: &mut String,
+) -> bool {
+    let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+    if review.handle(&event, width, height) {
+        return false;
+    }
+    if let NodeEndpoint::Daemon(root) = endpoint {
+        if review.open_link(
+            conversations,
+            &event,
+            width,
+            file_loading,
+            &tui_documents::TerminalConnection::Daemon(root.to_owned()),
+        ) {
+            return false;
+        }
+    }
+    match conversations.event(event, &ui.keymap) {
+        Some(conversation::Exit::Quit) => return true,
+        Some(conversation::Exit::Terminal) => {
+            review.clear();
+            conversations.deactivate();
+            painted.clear();
+        }
+        None => {}
+    }
+    false
+}
+
+fn input_tick(focus: Focus) -> Duration {
+    if focus == Focus::Session {
+        TICK_TYPING
+    } else {
+        TICK
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_node_port<P: SessionPort + ?Sized>(
     endpoint: NodeEndpoint<'_>,
@@ -3802,6 +3882,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
     ui.node_header_label = remote
         .as_ref()
         .map_or(ui.node_header_label, |_| "Remote node");
+    let mut review = super::cluster::ReviewPane::new();
+    let file_loading = Arc::new(AtomicBool::new(false));
+    let mut chat_cadence = RefreshCadence::immediate();
     let mut conversations = conversation::Conversations::new(endpoint.inbox(remote.is_none()));
     ui.inbox_available = conversations.is_available();
     let mut painted = String::new();
@@ -3831,13 +3914,24 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let (mut cols, mut rows) = (80u16, 24u16);
 
     loop {
-        force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
-        let tick = if ui.focus == Focus::Session {
-            TICK_TYPING
+        if conversations.active().is_some() {
+            refresh_conversation(
+                path,
+                &mut ui,
+                &mut conversations,
+                &mut held,
+                &mut painted,
+                &mut chat_cadence,
+                &mut review,
+            )?;
+            force_refresh = true;
         } else {
-            TICK
-        };
-        if refresh_cadence.take(Instant::now(), tick, force_refresh) {
+            force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
+        }
+        let tick = input_tick(ui.focus);
+        if conversations.active().is_none()
+            && refresh_cadence.take(Instant::now(), tick, force_refresh)
+        {
             force_refresh = false;
             let status_visible = ui.node_status_visible();
             endpoint.update_status(&mut ui.node_status, status_visible, remote.as_deref());
@@ -3884,13 +3978,29 @@ fn run_node_port<P: SessionPort + ?Sized>(
             force_refresh = true;
         }
 
-        if !crossterm::event::poll(tick)? {
+        if !crossterm::event::poll(
+            conversations
+                .active()
+                .map_or(tick, |_| Duration::from_millis(60)),
+        )? {
             continue;
         }
-        // Reset before every read: a stale `true` from a prior iteration
-        // must never leak into an unrelated tick.
         selection_moved = false;
         let event = crossterm::event::read()?;
+        if conversations.active().is_some() {
+            if conversation_input(
+                endpoint,
+                &mut conversations,
+                &mut review,
+                &file_loading,
+                event,
+                &ui,
+                &mut painted,
+            ) {
+                return Ok(false);
+            }
+            continue;
+        }
         if documents
             .as_mut()
             .is_some_and(|documents| documents.event(&event, rows.saturating_sub(1), &mut painted))
@@ -3998,12 +4108,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             Action::Conversation(target) => {
                 held = None;
                 paste_capture.set(true)?;
-                if matches!(
-                    conversations.open(target, &ui.keymap)?,
-                    conversation::Exit::Quit
-                ) {
-                    return Ok(false);
-                }
+                conversations.activate_supported(target);
                 painted.clear();
             }
             Action::Restart if !path.restartable() => {

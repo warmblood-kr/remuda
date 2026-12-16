@@ -6,17 +6,15 @@ use crate::terminal::{
     text::strip_terminal_controls,
 };
 use crate::workspace::inbox::{Failure, Inbox, Message, Page, PageMove, Reply, Request, Selection};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{
     collections::HashMap,
-    io::{self, Write},
     sync::{mpsc, Arc},
     time::{Duration, Instant},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const POLL: Duration = Duration::from_millis(60);
 const REFRESH: Duration = Duration::from_secs(4);
 
 pub(super) struct Conversations {
@@ -53,6 +51,12 @@ impl Conversations {
             .is_some_and(|inbox| inbox.supports(target))
     }
 
+    pub(super) fn activate_supported(&mut self, target: Selection) {
+        if self.supports(&target) {
+            self.activate(target);
+        }
+    }
+
     pub(super) fn activate(&mut self, target: Selection) {
         self.panels.entry(target.clone()).or_default();
         self.active = Some((target, Instant::now()));
@@ -67,11 +71,15 @@ impl Conversations {
     }
 
     pub(super) fn frame(&mut self, width: u16, height: u16) -> Option<String> {
+        self.panel_frame(width, height, true)
+    }
+
+    pub(super) fn panel_frame(&mut self, width: u16, height: u16, tree: bool) -> Option<String> {
         let (target, refresh_at) = self.active.as_mut()?;
         let inbox = self.inbox.as_ref()?;
         let panel = self.panels.get_mut(target)?;
         panel.tick(target, inbox, refresh_at);
-        Some(panel.render(target, width, height, true))
+        Some(panel.render(target, width, height, tree))
     }
 
     pub(super) fn event(&mut self, event: Event, keymap: &Snapshot) -> Option<Exit> {
@@ -107,16 +115,6 @@ impl Conversations {
                 panel.notice = message;
             }
         }
-    }
-
-    pub(super) fn open(&mut self, target: Selection, keymap: &Snapshot) -> io::Result<Exit> {
-        let Some(inbox) = self.inbox.as_ref().filter(|inbox| inbox.supports(&target)) else {
-            return Ok(Exit::Terminal);
-        };
-        self.panels
-            .entry(target.clone())
-            .or_default()
-            .run(&target, inbox, keymap)
     }
 }
 
@@ -155,36 +153,6 @@ pub(super) enum Exit {
 }
 
 impl Conversation {
-    /// The parent already owns the alternate screen and mouse/paste handling.
-    /// Only this loop reads events while the Inbox is on screen.
-    fn run(
-        &mut self,
-        target: &Selection,
-        inbox: &Arc<dyn Inbox>,
-        keymap: &Snapshot,
-    ) -> io::Result<Exit> {
-        let mut previous = String::new();
-        let mut refresh_at = Instant::now();
-        let mut stdout = io::stdout();
-        loop {
-            self.tick(target, inbox, &mut refresh_at);
-            let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-            let frame = self.render(target, width, height, false);
-            if frame != previous {
-                stdout.write_all(b"\x1b[H\x1b[2J")?;
-                stdout.write_all(frame.as_bytes())?;
-                stdout.flush()?;
-                previous = frame;
-            }
-            if !event::poll(POLL)? {
-                continue;
-            }
-            if let Some(exit) = self.event(event::read()?, target, inbox, keymap, &mut refresh_at) {
-                return Ok(exit);
-            }
-        }
-    }
-
     fn tick(&mut self, target: &Selection, inbox: &Arc<dyn Inbox>, refresh_at: &mut Instant) {
         self.finish_request();
         if self.mode == Mode::Messages && Instant::now() >= *refresh_at && self.pending.is_none() {
@@ -494,7 +462,7 @@ impl Conversation {
             });
         }
         lines.resize(body + 1, String::new());
-        let document_help = (workspace && self.mode == Mode::Reading)
+        let document_help = (self.mode == Mode::Reading)
             .then(|| {
                 let links = crate::document::links::in_message(&self.opened.as_ref()?.text);
                 let uri = links.get(self.link_index)?;

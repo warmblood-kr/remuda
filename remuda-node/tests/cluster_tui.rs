@@ -133,6 +133,10 @@ struct TuiPty {
 #[cfg(unix)]
 impl TuiPty {
     fn start(runtime: &std::path::Path) -> Self {
+        Self::with_route(runtime, &["cluster", "remote"])
+    }
+
+    fn with_route(runtime: &std::path::Path, route: &[&str]) -> Self {
         use std::io::Read;
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
@@ -143,7 +147,9 @@ impl TuiPty {
             })
             .unwrap();
         let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
-        command.args(["-s", "cluster-tree", "cluster", "remote"]);
+        command.args(["-s", "cluster-tree"]);
+        command.args(route);
+        command.env("REMUDA_NO_TUI_INSTALL_PROMPT", "1");
         command.env("REMUDA_RUNTIME_DIR", runtime);
         command.env("HOME", runtime.join("home"));
         command.env("XDG_CONFIG_HOME", runtime.join("config"));
@@ -238,6 +244,13 @@ fn conversation_switches_inside_the_live_cluster_workspace() {
     )
     .unwrap();
     assert!(matches!(response, Response::Value(name) if name == "workspace-agent"));
+    let mut local = TuiPty::with_route(&daemon.runtime, &[]);
+    local.wait_for("workspace-agent", Duration::from_secs(5));
+    local.writer.write_all(b"\x1b[18~").unwrap();
+    local.wait_for("Conversation · workspace-agent", Duration::from_secs(5));
+    local.writer.write_all(b"\x1b[18~").unwrap();
+    local.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
+    drop(local);
     let mut tui = TuiPty::start(&daemon.runtime);
     tui.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
     tui.writer.write_all(b"\x1b[18~").unwrap(); // F7
