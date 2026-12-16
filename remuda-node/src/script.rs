@@ -39,6 +39,35 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Compile the same private modules for daemon images and keymap snapshots.
+/// No filesystem lookup, package cache or public loader is needed. Give each
+/// chunk its own source name so errors point to the owning Lua file.
+pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
+    let bundle = lua.create_table()?;
+    macro_rules! module {
+        ($name:literal, $path:literal) => {
+            bundle.set(
+                $name,
+                lua.load(include_str!($path))
+                    .set_name(concat!("@remuda/", $path))
+                    .into_function()?,
+            )?
+        };
+    }
+    module!("expect", "script/terminal/expect.lua");
+    module!("handles", "script/workspace/handles.lua");
+    module!("mcp", "script/tools/mcp.lua");
+    module!("input", "script/terminal/input.lua");
+    module!("session_list", "script/presentation/session_list.lua");
+    module!("registry_formats", "script/tools/registry_formats.lua");
+    module!("requirements", "script/cli/requirements.lua");
+    module!("builtins", "script/tools/builtins.lua");
+    module!("process", "script/runtime/process.lua");
+    lua.load(include_str!("tools.lua"))
+        .set_name("@remuda/tools.lua")
+        .call::<()>(bundle)
+}
+
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
@@ -2642,7 +2671,7 @@ fn parse_process_environment(
 /// `remuda.process`'s Rust half — split out of `bindings` to stay under its
 /// line cap.
 // `remuda.process` itself (the validated, Lua-facing spec-table word) lives
-// in `tools.lua` and calls `_process_spawn` here; `kill` and `processes` are
+// in `script/runtime/process.lua` and calls `_process_spawn` here; `kill` and `processes` are
 // plain Rust words with nothing to validate.
 fn process_bindings(
     lua: &Lua,

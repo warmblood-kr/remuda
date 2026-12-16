@@ -192,7 +192,7 @@ pub struct Ui {
     /// The daemon endpoint is gone; retain the cached session list for context.
     daemon_gone: Option<String>,
     consecutive_transport_failures: u8,
-    /// The "*sessions*" buffer's rendered rows (`tools.lua`'s
+    /// The "*sessions*" buffer's rendered rows (`script/presentation/session_list.lua`'s
     /// `remuda._refresh_sessions_buffer`).  Lua owns its presentation; Rust
     /// only adds the per-viewer cursor and maps rows back to sessions.
     sessions_text: Vec<String>,
@@ -4592,7 +4592,7 @@ fn record_daemon_probe_failure<P: SessionPort + ?Sized>(
 }
 
 /// The "*sessions*" buffer's content, refreshed at WIDTH and fetched in one
-/// `Eval` round trip (`tools.lua`'s `remuda._refresh_sessions_buffer`, then
+/// `Eval` round trip (`script/presentation/session_list.lua`'s `remuda._refresh_sessions_buffer`, then
 /// `remuda.buffer.new("*sessions*"):get()`).
 fn sessions_buffer_lines<P: SessionPort + ?Sized>(
     path: &P,
@@ -5426,7 +5426,7 @@ mod peer_view_fit_acceptance {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("../../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         lua.globals().set("compact", compact).unwrap();
         let view: mlua::Table = lua.load(r#"
             remuda.session_order = function(rows) return {{name='한글', depth=1}} end
@@ -6113,7 +6113,7 @@ mod peer_view_fit_acceptance {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("../../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         let view: mlua::Table = lua
             .load(
                 r#"

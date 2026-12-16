@@ -534,11 +534,7 @@ impl Image {
                     .and_then(|()| install_execution_guards(&lua, budget.clone()))
                     // The tool frame loads after bindings and guard helpers,
                     // before any caller can access it.
-                    .and_then(|()| {
-                        lua.load(include_str!("../tools.lua"))
-                            .set_name("@remuda/tools.lua")
-                            .exec()
-                    })
+                    .and_then(|()| crate::script::install_tools(&lua))
                     .and_then(|()| remove_execution_guard_helpers(&lua))
                     .and_then(|()| script::hide_module_activator(&lua))
                     .and_then(|()| capture_print(&lua, Rc::clone(&printed)))
@@ -1679,8 +1675,36 @@ mod tests {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         lua
+    }
+
+    #[test]
+    fn bundled_modules_load_without_a_package_loader_and_keep_source_names() {
+        let lua = Lua::new();
+        let globals = lua.globals();
+        for name in ["require", "package", "dofile", "loadfile"] {
+            globals.set(name, mlua::Value::Nil).unwrap();
+        }
+        let api = lua.create_table().unwrap();
+        api.set("_registry", lua.create_table().unwrap()).unwrap();
+        globals.set("remuda", api.clone()).unwrap();
+        crate::script::install_tools(&lua).unwrap();
+
+        for (word, source) in [
+            ("expect", "@remuda/script/terminal/expect.lua"),
+            ("input_line_empty", "@remuda/script/terminal/input.lua"),
+            (
+                "_render_sessions_snapshot",
+                "@remuda/script/presentation/session_list.lua",
+            ),
+            ("_call", "@remuda/script/tools/mcp.lua"),
+        ] {
+            let function: mlua::Function = api.get(word).unwrap();
+            assert_eq!(function.info().source.as_deref(), Some(source));
+        }
+        assert!(!globals.contains_key("bundle").unwrap());
+        assert!(!api.contains_key("bundle").unwrap());
     }
 
     #[test]
