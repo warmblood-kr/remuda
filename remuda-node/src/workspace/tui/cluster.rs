@@ -180,6 +180,7 @@ pub fn cluster_tree_has_sessions(
 }
 
 pub struct ClusterUi {
+    layout_hints: crate::workspace::presentation_policy::LayoutHints,
     file_link_hits: bool,
     node: String,
     local_targets: Vec<String>,
@@ -563,6 +564,8 @@ impl ClusterUi {
         input_sender: InputSender,
     ) -> Self {
         Self {
+            layout_hints: crate::workspace::presentation_policy::Policy::layout()
+                .layout_hints(false),
             node: node.into(),
             local_targets: vec![node.into()],
             local_fingerprint: None,
@@ -1629,7 +1632,10 @@ impl ClusterUi {
 
     fn tree_width(&self, width: usize, now: Duration) -> usize {
         if self.drive.as_ref().is_some_and(|sidebar| sidebar.visible) {
-            return 28;
+            return usize::from(self.layout_hints.drive_sidebar_cols.unwrap_or(28)).min(width / 2);
+        }
+        if let Some(cols) = self.layout_hints.sidebar_cols {
+            return usize::from(cols).min(width / 2);
         }
 
         let wanted = self
@@ -6397,6 +6403,42 @@ mod tests {
         let mut ui = ClusterUi::new(node, sessions, at);
         ui.set_keymap(crate::terminal::keybindings::test_snapshot(""));
         ui
+    }
+
+    #[test]
+    fn lua_layout_preserves_terminal_space_and_preview_minimums() {
+        let mut ui = make_ui("studio", sessions(), Duration::ZERO);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/layout_fields.lua");
+        ui.layout_hints =
+            crate::workspace::presentation_policy::Policy::new(Some(path)).layout_hints(false);
+        assert_eq!(ui.tree_width(100, Duration::ZERO), 37);
+        assert_eq!(ui.tree_width(60, Duration::ZERO), 30);
+        let mut drive = super::drive::Sidebar::new(
+            super::tui_documents::TerminalConnection::Daemon(Default::default()),
+        );
+        drive.visible = true;
+        ui.drive = Some(drive);
+        assert_eq!(ui.tree_width(100, Duration::ZERO), 32);
+        let mut preview =
+            super::DocumentPreview::load("test".into(), None, Default::default(), || Ok(vec![]))
+                .unwrap();
+        preview.terminal_percent = ui.layout_hints.terminal_percent;
+        assert!(matches!(
+            preview.layout(&ui, 200, Duration::ZERO),
+            super::PreviewLayout::Split {
+                document_cols: 74,
+                ..
+            }
+        ));
+        preview.terminal_percent = Some(99);
+        assert!(matches!(
+            preview.layout(&ui, 200, Duration::ZERO),
+            super::PreviewLayout::Split {
+                document_cols: 28,
+                ..
+            }
+        ));
     }
 
     #[test]

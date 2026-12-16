@@ -14,6 +14,7 @@ files["remuda-node/src/script/execution_guards.lua"] = {
 files["remuda-node/src/workspace/controllers"] = { read_globals = {"event", "state", "resume", "wide"} }
 files["remuda-browser/gui/resume-reply.lua"] = { read_globals = {"event", "state"} }
 files["remuda-node/tests"] = { globals = {"remuda"} }
+files["remuda-node/tests/fixtures/layout_fields.lua"] = { read_globals = {"event"} }
 files["remuda-node/tests/fixtures/deferred.lua"] = { read_globals = {"event", "state"} }
 files["remuda-node/tests/fixtures/cli_parse"] = { globals = {"dump", "spec"} }
 files["remuda-node/tests/fixtures/db"] = { read_globals = {"open", "victim"} }

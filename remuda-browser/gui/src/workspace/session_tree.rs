@@ -1194,7 +1194,7 @@ impl LocalGui {
                         }));
                 }
                 div()
-                    .pl(px(20. + depth.min(8) as f32 * 12.))
+                    .pl(px(20. + depth.min(8) as f32 * self.tree_indent_px))
                     .child(item)
                     .into_any_element()
             }
@@ -1282,7 +1282,7 @@ impl Render for LocalGui {
         self.sidebar_menu_focus
             .get_or_insert_with(|| cx.focus_handle());
         let touch_dividers = self.platform.touch_dividers;
-        let sidebar_divider = if touch_dividers { 20. } else { 5. };
+        let sidebar_divider = self.sidebar_divider_px;
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
         let live = self.live.is_some();
         let tree_peer = self
@@ -1945,7 +1945,7 @@ impl Render for LocalGui {
                         .h_full()
                         .bg(rgb(sidebar_theme().divider))
                         .when(touch_dividers, |divider| divider.relative().child(
-                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(sidebar_theme().handle))
+                            div().absolute().left(px((sidebar_divider - 2.) / 2.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(sidebar_theme().handle))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .when(touch_dividers, |divider| {

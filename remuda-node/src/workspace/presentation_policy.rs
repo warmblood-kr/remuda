@@ -770,6 +770,63 @@ impl ReviewScript {
     }
 }
 
+/// Initial geometry only. Views still enforce viewport and interaction limits.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutHints {
+    pub terminal_percent: Option<u8>,
+    pub sidebar_px: Option<u16>,
+    pub tree_indent_px: Option<u8>,
+    pub divider_px: Option<u8>,
+    pub sidebar_divider_px: Option<u8>,
+    pub sidebar_cols: Option<u8>,
+    pub drive_sidebar_cols: Option<u8>,
+}
+
+impl LayoutHints {
+    fn decode(value: Value, touch: bool) -> Self {
+        let table = match value {
+            Value::Table(table) => table,
+            Value::String(preset) => {
+                return Self {
+                    terminal_percent: match preset.as_bytes().as_ref() {
+                        b"layout.equal" => Some(50),
+                        b"layout.read" => Some(40),
+                        b"layout.work" => Some(60),
+                        _ => None,
+                    },
+                    ..Self::default()
+                }
+            }
+            _ => return Self::default(),
+        };
+        fn integer<T: TryFrom<i64>>(
+            table: &mlua::Table,
+            key: &str,
+            min: i64,
+            max: i64,
+        ) -> Option<T> {
+            match table.raw_get::<Value>(key).ok()? {
+                Value::Integer(n) if (min..=max).contains(&n) => T::try_from(n).ok(),
+                _ => None,
+            }
+        }
+        Self {
+            terminal_percent: integer(&table, "terminal_percent", 1, 99),
+            sidebar_px: integer(&table, "sidebar_px", 208, 4096),
+            tree_indent_px: integer(&table, "tree_indent_px", 0, 24),
+            divider_px: integer(&table, "divider_px", if touch { 20 } else { 5 }, 48),
+            sidebar_divider_px: integer(
+                &table,
+                "sidebar_divider_px",
+                if touch { 20 } else { 5 },
+                48,
+            ),
+            sidebar_cols: integer(&table, "sidebar_cols", 24, 255),
+            drive_sidebar_cols: integer(&table, "drive_sidebar_cols", 24, 255),
+        }
+    }
+}
+
 /// A process-local Lua choice for an explicit workspace presentation action.
 #[derive(PartialEq, Eq)]
 pub struct Policy(PolicySource);
@@ -869,18 +926,18 @@ impl Policy {
         Self::from_variable("REMUDA_BROWSER_LAYOUT_LUA")
     }
 
-    /// Initial proportions only. Native minimums and user resizing always win.
+    pub fn layout_hints(&self, touch: bool) -> LayoutHints {
+        self.source()
+            .and_then(|source| {
+                execute(&source, "layout.open", "touch", touch, |value| {
+                    LayoutHints::decode(value, touch)
+                })
+            })
+            .unwrap_or_default()
+    }
+
     pub fn terminal_percent(&self, touch: bool) -> Option<u8> {
-        self.choice(
-            "layout.open",
-            ("touch", touch),
-            &[],
-            &[
-                ("layout.equal", 50),
-                ("layout.read", 40),
-                ("layout.work", 60),
-            ],
-        )
+        self.layout_hints(touch).terminal_percent
     }
 
     pub fn startup_hint(&self, missing: bool, stopped: bool) -> Option<&'static str> {
@@ -1268,6 +1325,47 @@ mod tests {
             std::fs::write(&file.0, "return 'session.open_chat'").unwrap();
             assert_eq!(decision.choose_with(&policy), native);
         }
+    }
+
+    #[test]
+    fn layout_fields_are_independent_bounded_integers() {
+        let file = TestPolicyFile::new("layout-fields");
+        let policy = Policy::new(Some(file.0.clone()));
+        std::fs::write(
+            &file.0,
+            include_str!("../../tests/fixtures/layout_fields.lua"),
+        )
+        .unwrap();
+        assert_eq!(
+            policy.layout_hints(false),
+            LayoutHints {
+                terminal_percent: Some(63),
+                sidebar_px: Some(310),
+                tree_indent_px: Some(0),
+                divider_px: Some(11),
+                sidebar_divider_px: Some(24),
+                sidebar_cols: Some(37),
+                drive_sidebar_cols: Some(32),
+            }
+        );
+        let touch = policy.layout_hints(true);
+        assert_eq!(touch.terminal_percent, Some(55));
+        assert_eq!(touch.divider_px, None);
+        assert_eq!(touch.sidebar_divider_px, Some(24));
+        std::fs::write(&file.0, "return {terminal_percent=99, sidebar_px='310', tree_indent_px=-1, divider_px=49, sidebar_cols=256, drive_sidebar_cols=24.5}").unwrap();
+        assert_eq!(
+            policy.layout_hints(false),
+            LayoutHints {
+                terminal_percent: Some(99),
+                ..LayoutHints::default()
+            }
+        );
+        for bad in ["0", "100", "-1", "55.5", "'55'", "true", "0/0", "1/0", "{}"] {
+            std::fs::write(&file.0, format!("return {{terminal_percent={bad}}}")).unwrap();
+            assert_eq!(policy.terminal_percent(false), None);
+        }
+        assert_eq!(Policy::bundled().layout_hints(true).divider_px, Some(20));
+        assert_eq!(Policy::bundled().terminal_percent(false), None);
     }
 
     #[test]

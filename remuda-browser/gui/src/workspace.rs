@@ -151,6 +151,8 @@ struct LocalGui {
     attention_only: bool,
     show_help: bool,
     sidebar_width: f32,
+    tree_indent_px: f32,
+    sidebar_divider_px: f32,
     resize_start: Option<(f32, f32)>,
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
@@ -245,8 +247,9 @@ impl LocalGui {
         node_operations: Option<Arc<dyn NodeOperations>>,
     ) -> Self {
         let (preview_sender, preview_results) = mpsc::channel();
-        let view_preferences = remuda::workspace::presentation_policy::Policy::layout()
-            .view_preferences(platform.touch_dividers);
+        let policy = remuda::workspace::presentation_policy::Policy::layout();
+        let view_preferences = policy.view_preferences(platform.touch_dividers);
+        let hints = policy.layout_hints(platform.touch_dividers);
         Self {
             view_preferences,
             _refresh_task: None,
@@ -260,14 +263,25 @@ impl LocalGui {
             search: None,
             attention_only: false,
             show_help: false,
-            sidebar_width: if view_preferences.compact_sidebar {
-                222.
-            } else {
-                266.
-            },
+            sidebar_width: f32::from(hints.sidebar_px.unwrap_or(
+                if view_preferences.compact_sidebar {
+                    222
+                } else {
+                    266
+                },
+            )),
+            tree_indent_px: f32::from(hints.tree_indent_px.unwrap_or(12)),
+            sidebar_divider_px: f32::from(
+                hints
+                    .sidebar_divider_px
+                    .unwrap_or(if platform.touch_dividers { 20 } else { 5 }),
+            ),
             resize_start: None,
             sidebar_touch_resize: false,
-            document_split: document_split::DocumentSplit::new(platform.touch_dividers),
+            document_split: document_split::DocumentSplit::with_hints(
+                platform.touch_dividers,
+                hints,
+            ),
             conversation: conversation::WorkspaceConversation::unavailable(),
             alert_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_ALERT_LUA",
