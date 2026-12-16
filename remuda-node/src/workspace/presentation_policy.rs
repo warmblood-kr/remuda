@@ -30,7 +30,7 @@ pub struct ReviewPresentation(Option<Vec<u8>>);
 impl ReviewPresentation {
     pub fn ready(&self) -> ReviewLayout {
         if self.0.as_ref().is_some_and(|source| {
-            evaluate(source, "ready", true, |result| {
+            evaluate(source, "review.ready", "ready", true, |result| {
                 result == b"review.document_only"
             }) == Some(true)
         }) {
@@ -50,7 +50,14 @@ impl Policy {
     }
 
     pub fn from_variable(name: &str) -> Self {
-        Self::new(std::env::var_os(name).map(PathBuf::from))
+        Self::resolve(std::env::var_os(name).map(PathBuf::from), || {
+            std::env::var_os("REMUDA_WORKSPACE_LUA").map(PathBuf::from)
+        })
+    }
+
+    fn resolve(specific: Option<PathBuf>, shared: impl FnOnce() -> Option<PathBuf>) -> Self {
+        // Explicit per-action overrides retain their old fallback even when invalid.
+        Self::new(specific.or_else(shared))
     }
 
     pub fn configured(&self) -> bool {
@@ -66,19 +73,31 @@ impl Policy {
     }
 
     pub fn select(&self, key: &str, value: bool, action: &[u8]) -> bool {
+        let kind = match action {
+            b"session.open_chat" => "session.open",
+            b"document.focus" => "drive.open",
+            b"notification.session_chat" => "notification.open",
+            _ => return false,
+        };
         self.source()
-            .and_then(|source| evaluate(&source, key, value, |result| result == action))
+            .and_then(|source| evaluate(&source, kind, key, value, |result| result == action))
             .unwrap_or(false)
     }
 
     /// The caller has validated the current target and wide-screen capability.
     pub fn begin_review(&self) -> Option<ReviewPresentation> {
         let source = self.source()?;
-        let compose = evaluate(&source, "wide", true, |result| match result {
-            b"review.compose" => Some(true),
-            b"review.side_by_side" => Some(false),
-            _ => None,
-        })??;
+        let compose = evaluate(
+            &source,
+            "review.begin",
+            "wide",
+            true,
+            |result| match result {
+                b"review.compose" => Some(true),
+                b"review.side_by_side" => Some(false),
+                _ => None,
+            },
+        )??;
         Some(ReviewPresentation(compose.then_some(source)))
     }
 
@@ -99,6 +118,7 @@ impl Policy {
 
 fn evaluate<T>(
     source: &[u8],
+    kind: &str,
     key: &str,
     value: bool,
     decode: impl FnOnce(&[u8]) -> T,
@@ -115,6 +135,10 @@ fn evaluate<T>(
     )
     .ok()?;
     let env = lua.create_table().ok()?;
+    let event = lua.create_table().ok()?;
+    event.set("kind", kind).ok()?;
+    event.set(key, value).ok()?;
+    env.set("event", event).ok()?;
     env.set(key, value).ok()?;
     let result: Value = lua
         .load(source)
@@ -149,6 +173,31 @@ impl Drop for TestPolicyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_controller_dispatches_only_the_current_event_and_respects_overrides() {
+        let file = TestPolicyFile::new("shared");
+        std::fs::write(&file.0, r#"
+            if event.kind == "session.open" and not event.compact then return "session.open_chat" end
+            if event.kind == "drive.open" then return "document.focus" end
+            if event.kind == "notification.open" then return "notification.session_chat" end
+            if event.kind == "review.begin" then return "review.compose" end
+            if event.kind == "review.ready" then return "review.document_only" end
+        "#).unwrap();
+        let policy = Policy::resolve(None, || Some(file.0.clone()));
+        assert_eq!(
+            policy.session_open(SessionOpen { compact: false }),
+            SessionOpenIntent::Conversation
+        );
+        assert!(policy.select("from_sidebar", true, b"document.focus"));
+        assert!(policy.select("compact", true, b"notification.session_chat"));
+        assert_eq!(
+            policy.begin_review().unwrap().ready(),
+            ReviewLayout::DocumentOnly
+        );
+        let disabled = Policy::resolve(Some("relative".into()), || panic!("override ignored"));
+        assert!(!disabled.configured());
+    }
 
     #[test]
     fn review_completion_uses_the_captured_script_and_native_split_fallback() {
