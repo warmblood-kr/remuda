@@ -6,7 +6,10 @@ use crate::document::delivery::{self, DocumentRequest, DocumentSource, Outcome, 
 use crate::drive::chunk::DriveReadError;
 use crate::drive::listing::DriveListing;
 use crossterm::event::KeyCode;
-use remuda_client_core::document::wire::read_workspace;
+use remuda_client_core::{
+    document::wire::{read_workspace, read_workspace_evidence},
+    terminal_links::DriveLink,
+};
 use remuda_core::protocol::{Request, WorkspaceDocumentOp};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -203,12 +206,20 @@ impl TerminalConnection {
         })
     }
 
-    pub(crate) fn read_drive(&self, uri: &str) -> Result<Vec<u8>, DriveReadError> {
+    pub(crate) fn read_drive(&self, link: &DriveLink) -> Result<Vec<u8>, DriveReadError> {
+        let uri = link.uri();
+        let expected = link.evidence.as_ref();
         match self {
-            Self::Daemon(_) => crate::cluster::operator::browser::read_local_drive(uri),
-            Self::Ssh { .. } => read_workspace(uri, MAX_TEXT_BYTES, |operation| {
-                self.workspace(None, operation)
-            }),
+            Self::Daemon(_) => crate::cluster::operator::browser::read_local_drive_evidence(
+                &uri,
+                MAX_TEXT_BYTES,
+                expected,
+            ),
+            Self::Ssh { .. } => {
+                read_workspace_evidence(&uri, MAX_TEXT_BYTES, expected, |operation| {
+                    self.workspace(None, operation)
+                })
+            }
         }
     }
 

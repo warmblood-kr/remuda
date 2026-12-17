@@ -10,7 +10,7 @@ use crate::drive::{
     store::{VfsError, VfsErrorKind, VfsIndex, VfsStore, MAX_BLOB_BYTES},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use remuda_client_core::drive_chunk::Transfer;
+use remuda_client_core::drive_chunk::{EvidenceDigest, Transfer};
 use remuda_core::drive::{validate_path, VfsUri};
 use serde::Deserialize;
 use std::{fs::File, io, path::PathBuf, sync::Mutex, time::Instant};
@@ -414,12 +414,23 @@ pub fn read_local_drive(uri: &str) -> Result<Vec<u8>, DriveReadError> {
 }
 
 pub fn read_local_drive_bounded(uri: &str, max_bytes: u64) -> Result<Vec<u8>, DriveReadError> {
+    read_local_drive_evidence(uri, max_bytes, None)
+}
+
+pub fn read_local_drive_evidence(
+    uri: &str,
+    max_bytes: u64,
+    expected: Option<&EvidenceDigest>,
+) -> Result<Vec<u8>, DriveReadError> {
     let path = local_path(uri).ok_or(DriveReadError::Denied)?;
     let store = VfsStore::open_default().map_err(|_| DriveReadError::Unavailable)?;
     let index = store
         .load_index()
         .map_err(|_| DriveReadError::Unavailable)?;
     let entry = index.live(&path).ok_or(DriveReadError::Unavailable)?;
+    if let Some(expected) = expected {
+        expected.check(&entry.sha256)?;
+    }
     if entry.size > max_bytes {
         return Err(DriveReadError::TooLarge);
     }
@@ -457,7 +468,16 @@ impl Client {
     }
 
     pub fn read_file_bounded(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, DriveReadError> {
-        read_file_using_limit(uri, max_bytes, |operation| self.send(operation))
+        self.read_file_evidence(uri, max_bytes, None)
+    }
+
+    pub fn read_file_evidence(
+        &self,
+        uri: &str,
+        max_bytes: u64,
+        expected: Option<&EvidenceDigest>,
+    ) -> Result<Vec<u8>, DriveReadError> {
+        read_file_evidence(uri, max_bytes, expected, |operation| self.send(operation))
     }
 }
 
@@ -471,6 +491,15 @@ pub(in crate::cluster) fn read_file_using(
 pub(in crate::cluster) fn read_file_using_limit(
     uri: &str,
     max_bytes: u64,
+    send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_file_evidence(uri, max_bytes, None, send)
+}
+
+pub(in crate::cluster) fn read_file_evidence(
+    uri: &str,
+    max_bytes: u64,
+    expected: Option<&EvidenceDigest>,
     mut send: impl FnMut(&Operation) -> Result<Reply, super::ClientError>,
 ) -> Result<Vec<u8>, DriveReadError> {
     let deadline = Instant::now() + DOCUMENT_READ_TIMEOUT;
@@ -490,7 +519,11 @@ pub(in crate::cluster) fn read_file_using_limit(
                 let reply = send(&Operation::Read { uri: uri.into() });
                 return match reply {
                     Ok(Reply::Document(document)) if document.len() as u64 <= max_bytes => {
-                        Ok(document.into_bytes())
+                        let bytes = document.into_bytes();
+                        if let Some(expected) = expected {
+                            expected.check_bytes(&bytes)?;
+                        }
+                        Ok(bytes)
                     }
                     Ok(Reply::Document(_)) => Err(DriveReadError::TooLarge),
                     other => Err(read_error(other)),
@@ -502,7 +535,7 @@ pub(in crate::cluster) fn read_file_using_limit(
             return Err(DriveReadError::TooLarge);
         }
         if state.accept(chunk)? {
-            return Ok(state.into_bytes());
+            return state.take_verified(expected);
         }
     }
 }
