@@ -6,6 +6,7 @@ const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
 const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
 const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
 const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
+const MODE_NO_AUTOWRAP: u8 = 0b0010_0000;
 
 /// The xterm mouse handling mode currently in use.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
@@ -212,9 +213,12 @@ impl Screen {
     /// [`input_mode_formatted`](Self::input_mode_formatted).
     #[must_use]
     pub fn state_formatted(&self) -> Vec<u8> {
-        let mut contents = vec![];
+        let mut contents = b"\x1b[?7h".to_vec();
         self.write_contents_formatted(&mut contents);
         self.write_input_mode_formatted(&mut contents);
+        if self.mode(MODE_NO_AUTOWRAP) {
+            contents.extend_from_slice(b"\x1b[?7l");
+        }
         contents
     }
 
@@ -225,8 +229,15 @@ impl Screen {
     #[must_use]
     pub fn state_diff(&self, prev: &Self) -> Vec<u8> {
         let mut contents = vec![];
+        // Formatted rows use ordinary wrapping to re-create wrapped lines.
+        if prev.mode(MODE_NO_AUTOWRAP) {
+            contents.extend_from_slice(b"\x1b[?7h");
+        }
         self.write_contents_diff(&mut contents, prev);
         self.write_input_mode_diff(&mut contents, prev);
+        if self.mode(MODE_NO_AUTOWRAP) {
+            contents.extend_from_slice(b"\x1b[?7l");
+        }
         contents
     }
 
@@ -677,6 +688,12 @@ impl Screen {
             // width() can only return 0, 1, or 2
             .unwrap();
 
+        let autowrap = !self.mode(MODE_NO_AUTOWRAP);
+        // A glyph that cannot fit needs no partial cell in the grid.
+        if width > size.cols || (!autowrap && width == 2 && pos.col == size.cols - 1) {
+            return;
+        }
+
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a
         // character wraps because there was only one column left in the
@@ -701,7 +718,9 @@ impl Screen {
                 wrap = true;
             }
         }
-        self.grid_mut().col_wrap(width, wrap);
+        if autowrap {
+            self.grid_mut().col_wrap(width, wrap);
+        }
         let pos = self.grid().pos();
 
         if width == 0 {
@@ -899,6 +918,9 @@ impl Screen {
                 next_cell.set_wide_continuation(true);
                 self.grid_mut().col_inc(1);
             }
+            if !autowrap {
+                self.grid_mut().col_inc_clamp(0);
+            }
         }
     }
 
@@ -1086,6 +1108,7 @@ impl Screen {
             match param {
                 [1] => self.set_mode(MODE_APPLICATION_CURSOR),
                 [6] => self.grid_mut().set_origin_mode(true),
+                [7] => self.clear_mode(MODE_NO_AUTOWRAP),
                 [9] => self.set_mouse_mode(MouseProtocolMode::Press),
                 [25] => self.clear_mode(MODE_HIDE_CURSOR),
                 [47] => self.enter_alternate_grid(),
@@ -1119,6 +1142,10 @@ impl Screen {
             match param {
                 [1] => self.clear_mode(MODE_APPLICATION_CURSOR),
                 [6] => self.grid_mut().set_origin_mode(false),
+                [7] => {
+                    self.set_mode(MODE_NO_AUTOWRAP);
+                    self.grid_mut().col_inc_clamp(0);
+                }
                 [9] => self.clear_mouse_mode(MouseProtocolMode::Press),
                 [25] => self.set_mode(MODE_HIDE_CURSOR),
                 [47] => {

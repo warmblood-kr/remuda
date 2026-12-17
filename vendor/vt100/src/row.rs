@@ -71,8 +71,12 @@ impl Row {
     }
 
     pub fn resize(&mut self, len: u16, cell: crate::Cell) {
-        self.cells.resize(usize::from(len), cell);
-        self.wrapped = false;
+        if len < self.cols() {
+            self.truncate(len);
+        } else if len > self.cols() {
+            self.cells.resize(usize::from(len), cell);
+            self.wrapped = false;
+        }
     }
 
     pub fn wrap(&mut self, wrap: bool) {

@@ -110,15 +110,11 @@ impl Status {
     }
 }
 fn status(view: &View) -> Result<Status, String> {
-    let ((unsupported, query_overflow), eof, fault) =
-        view.health().map_err(|_| "view_unavailable")?;
-    // Observe EOF before generation: final output was stored before EOF Release.
-    let end = if eof {
-        view.output_end()
-    } else {
-        OutputEnd::Open
-    };
-    let generation = view.status().map_err(|_| "view_unavailable")?.0;
+    // Observe EOF first: final output was stored before EOF Release. Sample
+    // parser health and generation together under its lock.
+    let end = view.output_end();
+    let (generation, (unsupported, query_overflow), fault) =
+        view.watch_health().map_err(|_| "view_unavailable")?;
     Ok(Status {
         generation,
         end,
