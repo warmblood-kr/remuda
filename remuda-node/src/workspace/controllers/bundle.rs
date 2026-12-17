@@ -19,6 +19,7 @@ fn read_module(dir: &Path, name: &str) -> io::Result<String> {
 
 macro_rules! workspace {
     ($root:literal, $($file:literal),+ $(,)?) => {
+        #[cfg(any(test, not(feature = "workspace-dist")))]
         macro_rules! prefix {
             () => {
                 concat!(
@@ -30,6 +31,7 @@ macro_rules! workspace {
             };
         }
 
+        #[cfg(any(test, not(feature = "workspace-dist")))]
         pub(super) const BUNDLED: &str = concat!(prefix!(), "})\n");
 
         pub(super) fn external(dir: &Path) -> io::Result<String> {
@@ -64,4 +66,32 @@ workspace!(
 pub(super) fn with_rules(rules: &str) -> String {
     let body = prefix!();
     format!("{body}function(...)\nlocal _, transitions, move = ...\n{rules}\nend,\n}})\n")
+}
+
+// Installed controllers are an immutable snapshot for this process. Never
+// resolve them from the current working directory or a user's Lua search path.
+#[cfg(all(feature = "workspace-dist", not(test)))]
+pub(super) fn installed() -> Result<&'static str, String> {
+    use std::sync::OnceLock;
+    static SOURCE: OnceLock<Result<String, String>> = OnceLock::new();
+    SOURCE
+        .get_or_init(|| {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let root = exe
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("missing installation root")?;
+            let dir = root.join("share/remuda/workspace");
+            let build =
+                read_module(&dir, "BUILD").map_err(|e| format!("{}: {e}", dir.display()))?;
+            if build.trim_end() != crate::distribution::BUILD_VERSION {
+                return Err("controller and executable build IDs differ".into());
+            }
+            let source = external(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            super::execute(source.as_bytes(), "layout.open", "touch", false, |_| ())
+                .ok_or("cannot evaluate workspace controllers")?;
+            Ok(source)
+        })
+        .as_deref()
+        .map_err(Clone::clone)
 }
