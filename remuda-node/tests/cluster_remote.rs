@@ -10568,6 +10568,192 @@ fn assert_native_cluster_conversation(
 }
 
 #[test]
+#[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // Follow one paired review through the full outage and recovery.
+fn paired_review_keeps_inbox_and_evidence_independent() {
+    use remuda::drive::store::{sha256_hex, VfsStore, MAX_BLOB_BYTES};
+    use remuda_client_core::drive_chunk::{DriveReadError, EvidenceDigest};
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let gateway = Node::start("review-gateway");
+    gateway.start_named_session("terminal-proof", "sleep 120");
+    let mut writer = Node::start("review-writer");
+    admit_pair(&gateway, &writer);
+    let gateway_listener = Listener::start(&gateway);
+    let writer_listener = Listener::start(&writer);
+    register_endpoint(&gateway, &writer, writer_listener.address);
+    register_endpoint(&writer, &gateway, gateway_listener.address);
+    install_butler_mod(&gateway, &repo);
+    eval_node(&gateway, "remuda._butler_argv={'sh','-c','sleep 120'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+
+    publish_peer_review(&writer, PEER_REVIEW_LINK, PEER_REVIEW_BODY);
+    let (client, client_key) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let (legacy, _) = redeem_browser_invite(&gateway, gateway_listener.address, "--client");
+    let instance = client
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.issuer)
+        .unwrap()
+        .sessions
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let hash = sha256_hex(PEER_REVIEW_BODY.as_bytes());
+    let expected = EvidenceDigest::parse(&hash).unwrap();
+    let decision =
+        format!("Remuda-Decision: {PEER_REVIEW_LINK}?sha256={hash}#review\n\nAccepted v3.");
+    let home = client.inbox_home();
+    let sent = client
+        .inbox_request(
+            home,
+            &InboxOp::Send {
+                node: None,
+                session: "butler".into(),
+                instance_id: instance,
+                subject: Some("Fixture decision".into()),
+                text: decision.clone(),
+            },
+            Some("review-peer-outage"),
+        )
+        .unwrap();
+    let Response::Value(sent) = sent else {
+        panic!("unexpected send: {sent:?}");
+    };
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    let open = InboxOp::Open {
+        message_id: sent["message_id"].as_str().unwrap().into(),
+    };
+    let inbox = || {
+        matches!(client.inbox_request(home, &open, None),
+        Ok(Response::Value(value)) if serde_json::from_str::<serde_json::Value>(&value)
+            .unwrap()["text"] == decision)
+    };
+    wait_for(
+        "the decision can be read on the gateway",
+        Duration::from_secs(15),
+        inbox,
+    );
+    assert!(matches!(legacy.inbox_request(home, &open, None),
+        Ok(Response::Error(reason)) if reason.contains("access denied")));
+
+    assert_eq!(
+        legacy
+            .read_drive_evidence(PEER_REVIEW_LINK, MAX_BLOB_BYTES, Some(&expected))
+            .unwrap(),
+        PEER_REVIEW_BODY.as_bytes()
+    );
+    let evidence = || client.read_drive_evidence(PEER_REVIEW_LINK, MAX_BLOB_BYTES, Some(&expected));
+    let store = VfsStore::open_at(&gateway.state.join("remuda/cluster/vfs")).unwrap();
+    let copy = store.blob_path(&hash).unwrap();
+    writer.stop_daemon();
+    assert!(TcpStream::connect(writer_listener.address).is_err());
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes()); // warm read
+    fs::remove_file(&copy).unwrap(); // remove only the isolated cache
+    assert_paired_drive_error(evidence(), DriveReadError::Unavailable);
+    assert!(inbox());
+    assert!(client
+        .list()
+        .unwrap()
+        .iter()
+        .any(|row| row.issuer && row.sessions.is_some()));
+
+    writer.restart_daemon();
+    writer_listener.restart(&writer);
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes()); // cold retry
+    assert!(copy.is_file());
+
+    let terminal_live = || {
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row.sessions)
+            .flatten()
+            .any(|session| session.name == "terminal-proof")
+    };
+    assert!(terminal_live());
+    eval_node(&gateway, "remuda.session.close('terminal-proof')");
+    wait_for(
+        "only the fixture terminal stops",
+        Duration::from_secs(10),
+        || !terminal_live(),
+    );
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes());
+    assert!(inbox());
+
+    // The underlying bytes still exist at the gateway during both operations.
+    // An old digest never supplies a new address or bypasses its permissions.
+    let newer = "Unreviewed replacement at the same address";
+    publish_peer_review(&writer, PEER_REVIEW_LINK, newer);
+    assert_paired_drive_error(evidence(), DriveReadError::EvidenceMismatch);
+    assert_eq!(store.read_blob(&hash).unwrap(), PEER_REVIEW_BODY.as_bytes());
+    let removed = writer
+        .command()
+        .args(["vfs", "rm", PEER_REVIEW_LINK])
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{removed:?}");
+    wait_for(
+        "gateway receives the evidence tombstone",
+        Duration::from_secs(15),
+        || {
+            evidence().is_err_and(|error| {
+                error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<DriveReadError>())
+                    == Some(&DriveReadError::Unavailable)
+            })
+        },
+    );
+    assert_eq!(store.read_blob(&hash).unwrap(), PEER_REVIEW_BODY.as_bytes());
+    assert!(inbox());
+
+    store.collect_garbage_older_than(Duration::ZERO).unwrap();
+    assert!(!copy.exists(), "unreferenced evidence can be collected");
+    let separate_release = "remuda:///review/retained/report-3.md";
+    publish_peer_review(&writer, separate_release, PEER_REVIEW_BODY);
+    assert_eq!(
+        client
+            .read_drive_evidence(separate_release, MAX_BLOB_BYTES, Some(&expected))
+            .unwrap(),
+        PEER_REVIEW_BODY.as_bytes()
+    );
+    let revoked = gateway
+        .command()
+        .args([
+            "cluster",
+            "revoke-operator",
+            &encoding::encode_base64(&client_key),
+        ])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert_paired_drive_error(
+        client.read_drive_evidence(separate_release, MAX_BLOB_BYTES, Some(&expected)),
+        DriveReadError::Denied,
+    );
+}
+
+fn assert_paired_drive_error(
+    result: std::io::Result<Vec<u8>>,
+    expected: remuda_client_core::drive_chunk::DriveReadError,
+) {
+    let error = result.expect_err("the paired reader should reject this document read");
+    assert_eq!(
+        error.get_ref().and_then(
+            |inner| inner.downcast_ref::<remuda_client_core::drive_chunk::DriveReadError>()
+        ),
+        Some(&expected),
+        "{error}"
+    );
+}
+
+#[test]
 #[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
 fn workspace_schedules_follow_the_selected_node_with_same_aliases() {
     use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};

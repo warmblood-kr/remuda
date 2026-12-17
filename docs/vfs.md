@@ -91,8 +91,12 @@ remuda drive publish site remuda:///design --release 2026-11-04
   A release with no `COMPLETE` is unfinished: its files are there, but the
   release is not. `--pointer` also writes `PREFIX/CURRENT` with the release
   name after the marker, so a viewer has one stable path to open.
-- A name that already has files is refused, so a release is not overwritten.
-  That check is cooperative: a partitioned node can hide a release from it.
+- `publish` refuses a name that already has files. That check is cooperative:
+  a partitioned node can hide a release from it. An authorized `put` or `rm`
+  can still replace or remove a file at that path. Use a distinct release path
+  for each review and keep that path live for as long as the evidence is
+  needed. A recorded digest cannot recover bytes from a replaced or removed
+  path, and unreferenced copies can be collected.
 - `--dry-run` prints the plan and writes nothing.
 - A source file that changes between the plan and the upload aborts the run
   rather than publishing a mix; open files and quit your editor first. Unix

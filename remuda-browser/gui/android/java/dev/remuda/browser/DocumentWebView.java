@@ -3,8 +3,9 @@ package dev.remuda.browser;
 import android.app.Activity;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
+import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
@@ -12,7 +13,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.FrameLayout;
+import android.widget.PopupWindow;
 
 import java.io.ByteArrayInputStream;
 import java.util.HashMap;
@@ -22,6 +23,9 @@ import java.util.Map;
 final class DocumentWebView extends WebView {
     private final long id;
     private final String page;
+    private final View anchor;
+    private final PopupWindow surface;
+    private final int[] screenPosition = new int[2];
     private final Map<String, String> headers = new HashMap<>();
     private boolean failed;
 
@@ -30,12 +34,20 @@ final class DocumentWebView extends WebView {
         super(activity);
         this.id = id;
         this.page = page;
+        anchor = activity.getWindow().getDecorView();
+        // NativeActivity gives its window surface to GPUI. Use a child window
+        // so Android can composite the WebView over that surface.
+        surface = new PopupWindow(this, 0, 0, false);
+        surface.setAnimationStyle(0);
+        surface.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
+        if (Build.VERSION.SDK_INT >= 29) {
+            surface.setIsLaidOutInScreen(true);
+        }
         headers.put("Content-Security-Policy", policy);
         headers.put("X-Content-Type-Options", "nosniff");
         headers.put("Cache-Control", "no-store");
         headers.put("X-DNS-Prefetch-Control", "off");
         headers.put("Referrer-Policy", "no-referrer");
-        setVisibility(View.GONE);
         setBackgroundColor(Color.TRANSPARENT);
         getSettings().setAllowFileAccess(false);
         getSettings().setAllowContentAccess(false);
@@ -96,24 +108,37 @@ final class DocumentWebView extends WebView {
 
     private static native void nativeDiagramResult(long id, String result);
 
-    void open(Activity activity) {
-        activity.addContentView(this, new FrameLayout.LayoutParams(0, 0));
+    void open() {
         loadUrl(page);
     }
 
     void frame(float x, float y, float width, float height) {
         float density = getResources().getDisplayMetrics().density;
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                Math.round(width * density), Math.round(height * density));
-        params.leftMargin = Math.round(x * density);
-        params.topMargin = Math.round(y * density);
-        setLayoutParams(params);
-        setVisibility(View.VISIBLE);
+        int left = Math.round(x * density);
+        int top = Math.round(y * density);
+        if (Build.VERSION.SDK_INT >= 29) {
+            anchor.getLocationOnScreen(screenPosition);
+            left += screenPosition[0];
+            top += screenPosition[1];
+        }
+        int pixelWidth = Math.round(width * density);
+        int pixelHeight = Math.round(height * density);
+        if (surface.isShowing()) {
+            surface.update(left, top, pixelWidth, pixelHeight);
+        } else {
+            surface.setWidth(pixelWidth);
+            surface.setHeight(pixelHeight);
+            surface.showAtLocation(anchor, Gravity.LEFT | Gravity.TOP, left, top);
+        }
+    }
+
+    void hide() {
+        surface.dismiss();
     }
 
     void close() {
+        hide();
         stopLoading();
-        if (getParent() instanceof ViewGroup) ((ViewGroup) getParent()).removeView(this);
         destroy();
     }
 

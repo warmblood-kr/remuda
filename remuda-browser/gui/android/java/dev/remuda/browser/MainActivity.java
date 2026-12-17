@@ -246,7 +246,7 @@ public final class MainActivity extends GpuiInputActivity {
             DocumentWebView view = new DocumentWebView(
                     this, id, url, policy, interactions, diagram, externalAssets);
             documents.put(id, view);
-            view.open(this);
+            view.open();
         });
     }
 
@@ -255,7 +255,7 @@ public final class MainActivity extends GpuiInputActivity {
     }
 
     public void hideDocument(long id) {
-        withDocument(id, view -> view.setVisibility(View.GONE));
+        withDocument(id, DocumentWebView::hide);
     }
 
     public void printDocument(long id, String title) {

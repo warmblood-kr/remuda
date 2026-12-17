@@ -258,7 +258,7 @@ fn wrap(body: &str) -> String {
         r#"<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{{color-scheme:light dark}}body{{font:16px/1.55 system-ui,sans-serif;margin:clamp(12px,4vw,42px);overflow-wrap:anywhere}}
+:root{{color-scheme:light dark;background:Canvas;color:CanvasText}}body{{font:16px/1.55 system-ui,sans-serif;margin:clamp(12px,4vw,42px);overflow-wrap:anywhere}}
 table{{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;margin:1em 0}}
 th,td{{border:1px solid color-mix(in srgb, currentColor 28%, transparent);padding:.35em .65em;text-align:start}}
 th,pre,code{{background:color-mix(in srgb,currentColor 8%,transparent)}}
