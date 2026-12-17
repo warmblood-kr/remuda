@@ -46,6 +46,7 @@ bench = false
 # so it cannot creep back onto the shared path.
 
 [features]
+workspace-dist = []
 http-test-support = []
 installer-probe-experimental = []
 

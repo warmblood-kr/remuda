@@ -4,7 +4,44 @@ use std::{fs::File, io::Read, path::PathBuf};
 
 #[path = "controllers/bundle.rs"]
 mod bundle;
+#[cfg(test)]
 use bundle::BUNDLED;
+
+#[cfg(any(test, not(feature = "workspace-dist")))]
+fn builtin() -> &'static str {
+    bundle::BUNDLED
+}
+
+#[cfg(all(feature = "workspace-dist", not(test)))]
+fn builtin() -> &'static str {
+    bundle::installed().unwrap_or_default()
+}
+
+/// Called before either Browser starts. Standalone executables need no resources.
+pub fn check_workspace_installation() -> Result<(), String> {
+    #[cfg(all(feature = "workspace-dist", not(test)))]
+    {
+        bundle::installed()?;
+        if std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new("--internal-workspace-check"))
+        {
+            let policy = Policy::bundled();
+            let route = policy.notification(false, &policy);
+            if !route.thread_ready() {
+                return Err("workspace failed to open notification".into());
+            }
+            route.loaded(false, None);
+            println!(
+                "{} tree_indent_px={:?} back_to_list={}",
+                crate::distribution::BUILD_VERSION,
+                policy.layout_hints(false).tree_indent_px,
+                route.back_to_list()
+            );
+            std::process::exit(0);
+        }
+    }
+    Ok(())
+}
 
 const MAX_SOURCE_BYTES: u64 = 16 * 1024;
 const MAX_LUA_BYTES: usize = 256 * 1024;
@@ -722,8 +759,8 @@ impl ReviewScript {
                 Some("review.confirm") => ReviewStart::Confirm(self),
                 Some("native") => ReviewStart::Native,
                 Some(_) => ReviewStart::Cancel,
-                None if self.0.source.as_ref() != BUNDLED.as_bytes() => {
-                    Self::new(BUNDLED.as_bytes().to_vec()).start(wide)
+                None if self.0.source.as_ref() != builtin().as_bytes() => {
+                    Self::new(builtin().as_bytes().to_vec()).start(wide)
                 }
                 None => ReviewStart::Cancel,
             };
@@ -836,6 +873,7 @@ enum PolicySource {
     Disabled,
     Bundled,
     File(PathBuf),
+    Directory(PathBuf),
 }
 
 impl Policy {
@@ -852,9 +890,18 @@ impl Policy {
     }
 
     pub fn from_variable(name: &str) -> Self {
-        Self::resolve(std::env::var_os(name).map(PathBuf::from), || {
+        let policy = Self::resolve(std::env::var_os(name).map(PathBuf::from), || {
             std::env::var_os("REMUDA_WORKSPACE_LUA").map(PathBuf::from)
-        })
+        });
+        if policy == Self::bundled() {
+            if let Some(dir) = std::env::var_os("REMUDA_WORKSPACE_LUA_DIR")
+                .map(PathBuf::from)
+                .filter(|d| d.is_absolute())
+            {
+                return Self(PolicySource::Directory(dir));
+            }
+        }
+        policy
     }
 
     fn resolve(specific: Option<PathBuf>, shared: impl FnOnce() -> Option<PathBuf>) -> Self {
@@ -1089,7 +1136,7 @@ impl Policy {
                 &["open_thread", "confirm_thread", "open_overview"],
             );
             let Some(command) = command else {
-                if source != BUNDLED.as_bytes() {
+                if source != builtin().as_bytes() {
                     let bundled = Self::bundled();
                     return bundled
                         .notification(compact, if self == review { &bundled } else { review });
@@ -1141,9 +1188,16 @@ impl Policy {
 
     fn source(&self) -> Option<Vec<u8>> {
         let path = match &self.0 {
+            PolicySource::Directory(dir) => {
+                return Some(
+                    bundle::external(dir)
+                        .map(String::into_bytes)
+                        .unwrap_or_else(|_| builtin().as_bytes().to_vec()),
+                )
+            }
             PolicySource::File(path) => path,
             PolicySource::Disabled => return None,
-            PolicySource::Bundled => return Some(BUNDLED.as_bytes().to_vec()),
+            PolicySource::Bundled => return Some(builtin().as_bytes().to_vec()),
         };
         if !path.metadata().ok()?.is_file() {
             return None;
