@@ -304,6 +304,14 @@ impl Hosting {
         (inventory, in_temp(&self.socket_root))
     }
 
+    pub(crate) fn inline_host(&self, name: &str, instance: &str) -> Option<Arc<HostSession>> {
+        let hosts = self.hosts(false).ok().flatten()?;
+        let open = hosts.open.lock().unwrap_or_else(|error| error.into_inner());
+        open.get(name)
+            .filter(|host| host.matches_instance(instance))
+            .cloned()
+    }
+
     pub(crate) fn inventory_path(&self) -> io::Result<PathBuf> {
         let root = self.state_root()?;
         Ok(root.canonicalize().unwrap_or(root).join("inventory"))

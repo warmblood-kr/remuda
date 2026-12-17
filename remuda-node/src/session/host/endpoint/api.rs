@@ -14,6 +14,7 @@ pub(crate) const SCOPED_BIRTH: &str = "scoped-host-publisher-v1";
 pub(crate) const HUMAN_INPUT: &str = "human-input-v1";
 /// Inspect carries Session activity; absent on older hosts, never read as zero.
 pub(crate) const ACTIVITY: &str = "activity-v1";
+pub(crate) const INLINE_ADMISSION: &str = "inline-admission-v1";
 /// `ViewportDeep` is understood: a viewport reaching the host's full history
 /// ([`crate::session::host::terminal::prepare::HISTORY_ROWS`]). A plain `Viewport` keeps answering
 /// within [`crate::session::host::terminal::prepare::LEGACY_HISTORY_ROWS`], which older daemons check.
@@ -140,6 +141,15 @@ pub(crate) struct Activity {
     pub closing: bool,
     pub mouse: remuda_core::session::agent::MouseState,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InlineInput {
+    pub attempt: [u8; 16],
+    pub text: String,
+    pub settle_ms: u64,
+    pub human_idle_ms: u64,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub(crate) enum Request {
@@ -154,6 +164,15 @@ pub(crate) enum Request {
         client: [u8; 16],
         sequence: u64,
         act: InputAct,
+    },
+    PrepareInline {
+        input: InlineInput,
+    },
+    CommitInline {
+        expires_ms: u64,
+    },
+    RecoverInline {
+        attempt: [u8; 16],
     },
     Recover {
         client: [u8; 16],
@@ -277,6 +296,7 @@ pub(crate) enum Response {
         epoch: u64,
     },
     Admitted,
+    InlineRefused,
     Outcome {
         state: OutcomeState,
         completion: Option<Completion>,

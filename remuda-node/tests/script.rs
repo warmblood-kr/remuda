@@ -458,7 +458,8 @@ fn the_bound_surface_is_exactly_the_protocols() {
         local process_words = {{}}
         for key in pairs(remuda.process) do process_words[#process_words + 1] = key end
         table.sort(process_words)
-        assert(table.concat(process_words, ",") == "run", "process namespace surface must be exactly run")
+        assert(table.concat(process_words, ",") == "exit_event_has_id,run", "unexpected process namespace surface")
+        assert(remuda.process.exit_event_has_id == true, "process exit event IDs are supported")
         "#
     );
 

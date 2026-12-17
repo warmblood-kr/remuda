@@ -67,6 +67,18 @@ impl Clock for SystemClock {
     }
 }
 
+/// Comparable between the daemon and a local session host.
+#[cfg(unix)]
+pub(crate) fn monotonic_millis() -> std::io::Result<u64> {
+    let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: clock_gettime writes a timespec to the supplied pointer on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, time.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let time = unsafe { time.assume_init() };
+    Ok((time.tv_sec as u64).saturating_mul(1000) + time.tv_nsec as u64 / 1_000_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -76,24 +76,29 @@ impl Connector {
     }
 
     fn handle(&self, line: &str) -> Option<String> {
-        handle_protocol(line, "remuda-butler", tools, |id, params| {
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let result = self.call(params["name"].as_str(), args);
-            ok_reply(
-                id,
-                match result {
-                    Ok(value) => {
-                        let mut result = tool_text(&value.to_string());
-                        result["structuredContent"] = value;
-                        result
-                    }
-                    Err(error) => tool_error(&error),
-                },
-            )
-        })
+        handle_protocol(
+            line,
+            "remuda-butler",
+            || Ok(tools()),
+            |id, params| {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = self.call(params["name"].as_str(), args);
+                ok_reply(
+                    id,
+                    match result {
+                        Ok(value) => {
+                            let mut result = tool_text(&value.to_string());
+                            result["structuredContent"] = value;
+                            result
+                        }
+                        Err(error) => tool_error(&error),
+                    },
+                )
+            },
+        )
     }
 
     fn call(&self, name: Option<&str>, args: Value) -> Result<Value, String> {

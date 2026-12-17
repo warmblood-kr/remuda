@@ -19,13 +19,16 @@
 pub(crate) mod cluster;
 pub(crate) mod db;
 pub(crate) mod drive;
+mod filesystem;
 mod http;
 pub mod image;
 mod inbox;
+mod inline_input;
 pub mod json;
 pub mod mcp;
 pub mod packages;
 pub mod tick;
+mod work;
 
 use crate::connection::local as client;
 use crate::session::service::SessionService;
@@ -46,6 +49,8 @@ pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
     "_call",
     "_caller_live",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_codex_config_launcher",
     #[cfg(target_os = "macos")]
     "_codex_inline_body_bytes",
     #[cfg(target_os = "macos")]
@@ -67,6 +72,10 @@ pub const BINDINGS: &[&str] = &[
     "_function_source",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "_inline_agent_helper",
+    #[cfg(unix)]
+    "_inline_input_prepare",
+    #[cfg(unix)]
+    "_inline_input_recover",
     "_input_instance_bound_version",
     "_input_key_if_instance",
     "_input_submit",
@@ -181,6 +190,12 @@ pub const BINDINGS: &[&str] = &[
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_codex_config_launcher",
+        "Absolute path to the CLI paired with this daemon that supports forwarding Codex configuration overrides.",
+        "_codex_config_launcher -> path | nil",
+    ),
     #[cfg(target_os = "macos")]
     (
         "_codex_inline_body_bytes",
@@ -222,6 +237,18 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_inline_agent_helper",
         "Absolute CLI executable path for native inline input and health probes.",
         "_inline_agent_helper -> path | nil",
+    ),
+    #[cfg(unix)]
+    (
+        "_inline_input_prepare",
+        "Prepare a host-bound automatic input attempt off the Lua loop. The owner must revalidate its durable approval before ticket:commit(). Poll for the outcome or cancel before admission.",
+        "_inline_input_prepare(name, expected_instance, attempt_hex, text, human_idle_ms) -> ticket",
+    ),
+    #[cfg(unix)]
+    (
+        "_inline_input_recover",
+        "Observe a previously admitted host-bound attempt by its original token. The returned ticket cannot submit input.",
+        "_inline_input_recover(name, expected_instance, attempt_hex) -> ticket",
     ),
     (
         "_input_instance_bound_version",
@@ -657,6 +684,16 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_process_killpg(id) -> nil",
     ),
     (
+        "daemon.cached_metrics",
+        "Read the local background resource sample without running a command or probing the filesystem. Includes age_ms, CPU percent and memory/disk bytes when known.",
+        "daemon.cached_metrics() -> table | nil",
+    ),
+    (
+        "fs.read_regular_async",
+        "Start a bounded read of an absolute regular file without following a final symlink. Returns a ticket whose poll() returns done, bytes, reason. The file is opened on a worker.",
+        "fs.read_regular_async(path, max_bytes) -> ticket | nil, reason",
+    ),
+    (
         "processes",
         "List the ids of every process started with `remuda.process` that is still running.",
         "processes() -> {id...}",
@@ -684,6 +721,46 @@ fn registry_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     crate::script::db::register(lua, table)?;
     fs_bindings(lua, table)?;
     table.set("_registry", registry)
+}
+
+fn cached_metrics_binding(
+    lua: &Lua,
+    table: &Table,
+    _sessions: &SessionService,
+) -> mlua::Result<()> {
+    let daemon: Table = table.get("daemon")?;
+    #[cfg(unix)]
+    let hosts = Arc::clone(_sessions.hosts());
+    let read = move || {
+        #[cfg(unix)]
+        let host_storage = {
+            let hosts = Arc::clone(&hosts);
+            move || hosts.temporary_storage()
+        };
+        #[cfg(not(unix))]
+        let host_storage = || (None, None);
+        crate::daemon::status::metrics(host_storage)
+    };
+    daemon.set(
+        "cached_metrics",
+        lua.create_function(move |lua, ()| {
+            let Some(sample) = read() else {
+                return Ok(None);
+            };
+            let usage = |capacity: remuda_core::protocol::ResourceUsage| -> mlua::Result<Table> {
+                let value = lua.create_table()?;
+                value.set("used_bytes", capacity.used_bytes)?;
+                value.set("total_bytes", capacity.total_bytes)?;
+                Ok(value)
+            };
+            let value = lua.create_table()?;
+            value.set("age_ms", sample.age_ms)?;
+            value.set("cpu_percent", sample.cpu_percent)?;
+            value.set("memory", sample.memory.map(usage).transpose()?)?;
+            value.set("system_disk", sample.system_disk.map(usage).transpose()?)?;
+            Ok(Some(value))
+        })?,
+    )
 }
 
 fn daemon_bindings(lua: &Lua) -> mlua::Result<Table> {
@@ -1318,6 +1395,9 @@ fn native_inline_capabilities(table: &Table) -> mlua::Result<()> {
         .filter(|_| executable.is_absolute() && executable.is_file())
     {
         table.set("_inline_agent_helper", path)?;
+        // The CLI shipped with this daemon forwards Codex -c values.
+        // Pair the capability with the actual launcher, independent of PATH.
+        table.set("_codex_config_launcher", path)?;
         table.set("_opencode_inline_version", 1)?;
         #[cfg(target_os = "macos")]
         {
@@ -1375,7 +1455,7 @@ pub(crate) fn bindings(
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    session_list_binding(lua, &table, sessions, image.clone())?;
+    session_list_binding(lua, &table, Arc::clone(&sessions), image.clone())?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1401,6 +1481,7 @@ pub(crate) fn bindings(
     )?;
 
     input_bindings(lua, &table, input_registry)?;
+    inline_input::install(lua, &table, &sessions)?;
 
     // Named keys, in Emacs's `kbd` notation. An unknown name is raised, not
     // quietly encoded as an empty burst — a script that presses nothing and
@@ -1480,6 +1561,7 @@ pub(crate) fn bindings(
     tick_bindings(lua, &table, counters.clone())?;
     request_count_bindings(lua, &table, counters)?;
     registry_bindings(lua, &table)?;
+    cached_metrics_binding(lua, &table, &sessions)?;
     fs_lock_binding(lua, &table, socket)?;
     process_bindings(lua, &table, image)?;
 
@@ -2428,6 +2510,7 @@ fn fs_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
             })
         })?,
     )?;
+    filesystem::install(lua, &fs)?;
     table.set("fs", fs)
 }
 

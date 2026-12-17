@@ -253,6 +253,32 @@ impl Client {
     ) -> io::Result<Self> {
         Self::open_with_capabilities(path, Role::Human, expected, &[])
     }
+    pub fn open_inline(
+        path: &Path,
+        role: Role,
+        expected: crate::session::host::endpoint::api::Identity,
+    ) -> io::Result<Self> {
+        use crate::session::host::endpoint::api::{INLINE_ADMISSION, WRITER_FENCE};
+        Self::open_with_capabilities(path, role, expected, &[INLINE_ADMISSION, WRITER_FENCE])
+    }
+    pub fn commit_inline(&mut self) -> io::Result<Response> {
+        use crate::platform::clock::monotonic_millis;
+        use std::time::{Duration, Instant};
+        const BUDGET: Duration = Duration::from_millis(75);
+        let expires_ms = monotonic_millis()?.saturating_add(BUDGET.as_millis() as u64);
+        let until = Instant::now() + BUDGET;
+        let request = Request::CommitInline { expires_ms };
+        let bytes = serde_json::to_vec(&request).map_err(invalid)?;
+        let result = self.channel.send_until(&bytes, until).and_then(|()| {
+            serde_json::from_slice(&self.channel.receive_until(until)?).map_err(invalid)
+        });
+        if result.is_err() {
+            // A lost reply must not let Lua advance to a revocation while the
+            // host can still admit its preceding authorization.
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
+        result
+    }
     fn open_with_capabilities(
         path: &Path,
         role: Role,
