@@ -393,7 +393,7 @@ fn async_read_remains_available_during_writer_contention_and_batches_rollback() 
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let result: (bool, Value, Option<String>) =
-                lua.load(&format!("return {name}:poll()")).eval().unwrap();
+                lua.load(format!("return {name}:poll()")).eval().unwrap();
             if result.0 {
                 break (result.1, result.2);
             }
