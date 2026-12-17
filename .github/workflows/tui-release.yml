@@ -3,6 +3,9 @@ name: tui-release
 on:
   pull_request:
     paths:
+      - 'scripts/package-workspace.sh'
+      - 'scripts/check-workspace-dist.sh'
+      - 'remuda-node/src/workspace/controllers/**'
       - '.github/workflows/tui-release.yml'
       - 'remuda-browser/tui/**'
   push:
@@ -11,6 +14,8 @@ on:
     paths:
       - '.github/workflows/tui-release.yml'
       - 'scripts/browser-release-index.jq'
+      - 'scripts/package-workspace.sh'
+      - 'scripts/check-workspace-dist.sh'
       - '.cargo/**'
       - 'Cargo.toml'
       - 'remuda-core/**'
@@ -133,6 +138,14 @@ jobs:
           fi
           mkdir tui-dist
           cp "$executable" "tui-dist/remuda-tui-$TARGET$SUFFIX"
+          # Keep the single-file updater compatible. Publish the full directory
+          # alongside it under the same release tag and build ID.
+          cargo build --release --locked --manifest-path remuda-browser/tui/Cargo.toml --bin remuda-tui --target "$TARGET" --features remuda/workspace-dist
+          archive="tui-dist/remuda-tui-$TARGET.tar.gz"
+          scripts/package-workspace.sh "$executable" "$REMUDA_VERSION+$REMUDA_BUILD" "$archive"
+          if [ "$TARGET" != aarch64-linux-android ]; then
+            scripts/check-workspace-dist.sh "$archive" "$executable" "$REMUDA_VERSION+$REMUDA_BUILD"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: tui-release-${{ matrix.target }}
@@ -173,7 +186,9 @@ jobs:
             if [[ "$target" == *-windows-* ]]; then suffix=.exe; fi
             file="tui-dist/remuda-tui-$target$suffix"
             test -s "$file"
-            assets+=("$file")
+            archive="tui-dist/remuda-tui-$target.tar.gz"
+            test -s "$archive"
+            assets+=("$file" "$archive")
             sha=$(sha256sum -- "$file")
             jq --arg target "$target" --arg version "$VERSION" --arg build "$BUILD" \
               --arg sha "${sha%% *}" '.[$target] = {version:$version, build:$build, sha256:$sha}' \

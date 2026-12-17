@@ -23,9 +23,55 @@ return "default"
 Only eligible native actions dispatch these events. Each accepts only its own
 results. A pending Review keeps its original script until completion.
 
+## Editing the built-in modules
+
+For development, start the existing GUI or TUI with an absolute directory.
+
+```sh
+export REMUDA_WORKSPACE_LUA_DIR="$PWD/remuda-node/src/workspace/controllers"
+```
+
+Edit the Lua sources and repeat an action. For example, change
+`tree_indent_px` in `workspace.lua` and reopen the workspace, or change
+`restore_origin` to `show_list` in `conversation.lua` and open a new notification.
+An open route retains its snapshot. The directory is read per decision, so
+finish saving related files before trying a change. Per-action overrides
+and `REMUDA_WORKSPACE_LUA` take precedence. Missing or oversized modules
+fall back to the built-in set. The same restricted VM runs both versions.
+
+## Portable Browser distribution
+
+Each Browser release also builds a `.tar.gz` for the same target and build.
+Extract the complete directory and keep `bin/` and `share/remuda/workspace/`
+together. Replace or roll back the whole directory as a unit. The single-file
+updater still uses the standalone executable with embedded defaults.
+
+The portable host reads the seven modules once at startup from its own
+installation. It rejects missing files, incompatible BUILD values and failed
+initial Lua evaluation. BUILD checks compatibility only. Verify the release
+asset digest before extracting and use a trusted installation directory.
+The daemon's Lua tools, execution guards and terminal keybindings are unchanged.
+
+To build a local distribution from the repository root on a Unix host,
+use a fixed build ID for the host and its resources.
+
+```sh
+export REMUDA_VERSION=0.1.0 REMUDA_BUILD=local
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --manifest-path remuda-browser/tui/Cargo.toml --features remuda/workspace-dist
+app="$CARGO_TARGET_DIR/debug/remuda-tui"
+scripts/package-workspace.sh "$app" "$REMUDA_VERSION+$REMUDA_BUILD" tui.tar.gz
+tar -xzf tui.tar.gz
+remuda-tui/bin/remuda-tui --internal-workspace-check
+```
+
+For desktop GUI use `gui` and `remuda-gui` in place of `tui` and `remuda-tui`.
+After a Lua-only edit repeat the packaging and extraction steps with the
+same host. New host APIs or event fields require a Rust build.
+
 ## Stateful workflows
 
-Copy the bundled file to the absolute path selected by `REMUDA_WORKSPACE_LUA`.
+For a single-file override, put the complete script at the path selected by `REMUDA_WORKSPACE_LUA`.
 Keep the first two lines exactly as shown.
 
 ```lua
