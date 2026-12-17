@@ -190,6 +190,65 @@ fn ack(client: &mut Client, captured: &Captured) -> Response {
 }
 
 #[test]
+fn parser_loss_refuses_partial_frames_for_attached_and_reconnecting_viewers() {
+    let fixture = Fixture::new();
+    let pid = fixture.host.child_pid();
+    let mut attached = fixture.viewer();
+    let previous = begin(&mut attached);
+    read(&mut attached, &previous);
+    ack(&mut attached, &previous);
+
+    fixture.host.view.invalidate_fixture();
+    let loss = fixture.generation();
+    fixture.send("partial");
+    eventually(|| (fixture.generation() > loss).then_some(()));
+    let watch = attached
+        .request(&Request::WatchAfter {
+            generation: previous.generation,
+            timeout_ms: 100,
+        })
+        .unwrap();
+    assert!(matches!(
+        watch,
+        Response::ViewState {
+            state: ViewState::Degraded,
+            ..
+        }
+    ));
+
+    let mut reconnecting = fixture.viewer();
+    for client in [&mut attached, &mut reconnecting] {
+        eventually(|| {
+            match client
+                .request(&Request::Viewport { scrollback: 0 })
+                .unwrap()
+            {
+                Response::Error { code } if code == "snapshot_budget_busy" => None,
+                Response::Error { code } if code == "terminal_needs_redraw" => Some(()),
+                response => panic!("invalid viewport response during parser loss: {response:?}"),
+            }
+        });
+    }
+
+    let partial = fixture.generation();
+    fixture.send("redraw");
+    eventually(|| {
+        (fixture.generation() > partial && fixture.host.view.viewport(0).is_ok()).then_some(())
+    });
+    let frame = begin(&mut attached);
+    let frame = read(&mut attached, &frame);
+    let reconnect = begin(&mut reconnecting);
+    let reconnect = read(&mut reconnecting, &reconnect);
+    assert_eq!(frame.cells, reconnect.cells);
+    assert_eq!(frame.cursor, reconnect.cursor);
+    assert_eq!(frame.modes, reconnect.modes);
+    assert_eq!(frame.cells[23][77].text, "界");
+    assert_eq!((frame.cursor.row, frame.cursor.col), (23, 79));
+    assert!(frame.modes.mouse.bracketed_paste && frame.modes.alternate_screen);
+    assert_eq!(fixture.host.child_pid(), pid);
+}
+
+#[test]
 fn historical_frame_remains_coherent_and_ack_reports_newer_output_resync() {
     let fixture = Fixture::new();
     let mut client = fixture.viewer();
@@ -531,7 +590,12 @@ fn typed_view_child_fixture() {
             if command == b"continuous" {
                 continuous(&mut input, &mut output, &root);
             } else {
-                output.write_all(b"\x1b[32mnew output\x1b[0m\r\n").unwrap();
+                let frame = match command.as_slice() {
+                    b"partial" => "\x1b[2J\x1b[Hpartial",
+                    b"redraw" => "\x1bc\x1b[?1049h\x1b[?2004h\x1b[24;78H界",
+                    _ => "\x1b[32mnew output\x1b[0m\r\n",
+                };
+                output.write_all(frame.as_bytes()).unwrap();
                 output.flush().unwrap();
             }
             command.clear();

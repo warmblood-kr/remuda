@@ -449,14 +449,34 @@ const DSR_REPLY_RETRY_LIMIT: usize = 50;
 const DSR_REPLY_RETRY_DELAY: Duration = Duration::from_millis(10);
 const SCROLLBACK_ROWS: usize = 10_000;
 const SCROLLBACK_PROBE_CHUNK: usize = 512;
+pub(crate) use remuda_core::session::agent::SCREEN_NEEDS_REDRAW;
+
+pub(crate) fn trace_terminal(phase: &str, (rows, cols): (u16, u16), generation: u64) {
+    if std::env::var_os("REMUDA_PTY_TRACE").is_some() {
+        eprintln!("remuda pty: {phase} grid={cols}x{rows} generation={generation}");
+    }
+}
+
+pub(crate) fn require_screen(needs_redraw: bool) -> Result<()> {
+    if needs_redraw {
+        return Err(io(SCREEN_NEEDS_REDRAW));
+    }
+    Ok(())
+}
 /// vt100 callbacks that retain only the bounded typed status.
 #[derive(Default)]
 struct StatusCallbacks {
     tracker: Tracker,
+    needs_redraw: bool,
     replies: std::collections::VecDeque<Vec<u8>>,
 }
 
 impl vt100::Callbacks for StatusCallbacks {
+    fn reset(&mut self, _: &mut vt100::Screen) {
+        self.needs_redraw = false;
+        self.tracker = Tracker::default();
+    }
+
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         if params == [b"7501".as_slice(), b"?".as_slice()] {
             self.push_reply(b"\x1b]7501;?\x1b\\".to_vec());
@@ -719,9 +739,12 @@ fn process_reader_chunk(
     match screen.lock() {
         Ok(mut parser) => {
             let size = parser.screen().size();
-            guard_parser(&mut parser, "output", size, |parser| {
-                process_output(parser, bytes, scrollback_total)
-            });
+            let was_degraded = parser.callbacks().needs_redraw;
+            if !guard_parser(&mut parser, "output", size, |parser| {
+                process_output(parser, bytes, scrollback_total);
+            }) {
+                scrollback_total.store(0, Ordering::Relaxed);
+            }
             let mut replies = Vec::new();
             while let Some(reply) = parser.callbacks_mut().take_control_reply() {
                 replies.extend_from_slice(&reply);
@@ -729,7 +752,10 @@ fn process_reader_chunk(
             if !replies.is_empty() {
                 enqueue_reply(pending_cursor_replies, replies, "terminal control");
             }
-            output_version.fetch_add(1, Ordering::SeqCst);
+            let generation = output_version.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            if was_degraded && !parser.callbacks().needs_redraw {
+                trace_terminal("parser_recovered_from_ris", size, generation);
+            }
         }
         // Poisoned: the grid can no longer be trusted.
         Err(_) => return false,
@@ -737,41 +763,63 @@ fn process_reader_chunk(
     true
 }
 
-/// Resize the parsed grid to match the pty.
-fn resize_screen<CB: vt100::Callbacks + Default>(
-    screen: &Mutex<vt100::Parser<CB>>,
+/// Parse and resize share this boundary. A redraw produced by the resize
+/// ioctl cannot enter the old grid. The kernel does not tag queued PTY bytes
+/// with a size; read chunks admitted after this boundary use the new grid.
+fn resize_pty_and_screen(
+    screen: &Mutex<vt100::Parser<StatusCallbacks>>,
     size: Size,
+    scrollback_total: &AtomicUsize,
+    output_version: &AtomicU64,
+    resize_pty: impl FnOnce(PtySize) -> Result<()>,
 ) -> Result<()> {
     let mut parser = screen.lock().map_err(|_| io("screen lock poisoned"))?;
     let (rows, cols) = (size.rows(), size.cols());
-    guard_parser(&mut parser, "resize", (rows, cols), |parser| {
+    if let Err(error) = resize_pty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }) {
+        trace_terminal(
+            "resize_refused",
+            (rows, cols),
+            output_version.load(Ordering::SeqCst),
+        );
+        return Err(error);
+    }
+    if !guard_parser(&mut parser, "resize", (rows, cols), |parser| {
         parser.screen_mut().set_size(rows, cols);
-    });
+    }) {
+        scrollback_total.store(0, Ordering::Relaxed);
+    }
+    let generation = output_version.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    trace_terminal("resize_committed", (rows, cols), generation);
     Ok(())
 }
 
-/// vt100 can panic on ordinary output (a wide glyph cut by a resize). Log it and
-/// start a blank grid at `size` rather than poison the screen lock; the child
-/// repaints.
-fn guard_parser<CB: vt100::Callbacks + Default, T>(
-    parser: &mut vt100::Parser<CB>,
+/// A damaged parser is still usable for ingest and terminal control replies,
+/// but only a child-issued RIS defines a fresh screen and mode baseline.
+fn guard_parser(
+    parser: &mut vt100::Parser<StatusCallbacks>,
     what: &str,
     (rows, cols): (u16, u16),
-    run: impl FnOnce(&mut vt100::Parser<CB>) -> T,
-) -> Option<T> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(parser))) {
-        Ok(value) => Some(value),
-        Err(payload) => {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|message| (*message).to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".into());
-            eprintln!("remuda pty: terminal parser panicked on {what}; screen reset: {message}");
-            *parser = vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK_ROWS, CB::default());
-            None
-        }
+    run: impl FnOnce(&mut vt100::Parser<StatusCallbacks>),
+) -> bool {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(parser))).is_ok() {
+        return true;
     }
+    eprintln!("remuda pty: terminal parser reset during {what} at {cols}x{rows}");
+    *parser = vt100::Parser::new_with_callbacks(
+        rows,
+        cols,
+        SCROLLBACK_ROWS,
+        StatusCallbacks {
+            needs_redraw: true,
+            ..StatusCallbacks::default()
+        },
+    );
+    false
 }
 
 /// Process bounded chunks while a temporary nonzero scroll offset counts
@@ -947,6 +995,7 @@ impl AgentProcess for PtyAgent {
 
     fn screen_text(&mut self) -> Result<String> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
+        require_screen(parser.callbacks().needs_redraw)?;
         Ok(parser.screen().contents())
     }
 
@@ -955,6 +1004,7 @@ impl AgentProcess for PtyAgent {
     /// modes, which a just-attached terminal needs even if the child is idle.
     fn screen_bytes(&mut self) -> Result<Vec<u8>> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
+        require_screen(parser.callbacks().needs_redraw)?;
         Ok(parser.screen().state_formatted())
     }
 
@@ -1001,11 +1051,13 @@ impl AgentProcess for PtyAgent {
     /// it — this is the path that actually keeps colour. See docs/steps/020, 023.
     fn screen_cells(&mut self) -> Result<Vec<Vec<StyledCell>>> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
+        require_screen(parser.callbacks().needs_redraw)?;
         Ok(styled_cells(parser.screen(), self.size))
     }
 
     fn screen_cells_at(&mut self, scrollback: usize) -> Result<Vec<Vec<StyledCell>>> {
         let mut parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
+        require_screen(parser.callbacks().needs_redraw)?;
         Ok(with_scrollback(parser.screen_mut(), scrollback, |screen| {
             styled_cells(screen, self.size)
         }))
@@ -1029,6 +1081,7 @@ impl AgentProcess for PtyAgent {
 
     fn row_wrapped_at(&mut self, scrollback: usize) -> Result<Vec<bool>> {
         let mut parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
+        require_screen(parser.callbacks().needs_redraw)?;
         Ok(with_scrollback(parser.screen_mut(), scrollback, |screen| {
             (0..self.size.rows())
                 .map(|row| screen.row_wrapped(row))
@@ -1070,6 +1123,7 @@ impl AgentProcess for PtyAgent {
 
     fn cursor(&mut self) -> Result<Cursor> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
+        require_screen(parser.callbacks().needs_redraw)?;
         let screen = parser.screen();
         let (row, col) = display_cursor(screen);
         Ok(Cursor {
@@ -1123,19 +1177,21 @@ impl AgentProcess for PtyAgent {
     }
 
     fn resize(&mut self, size: Size) -> Result<()> {
-        self.master
-            .as_ref()
-            .ok_or(AgentError::Exited)?
-            .resize(PtySize {
-                rows: size.rows(),
-                cols: size.cols(),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(io)?;
-        resize_screen(&self.screen, size)?;
-        self.output_version.fetch_add(1, Ordering::SeqCst);
+        let master = self.master.as_ref().ok_or(AgentError::Exited)?;
+        resize_pty_and_screen(
+            &self.screen,
+            size,
+            &self.scrollback_total,
+            &self.output_version,
+            |geometry| master.resize(geometry).map_err(io),
+        )?;
         self.size = size;
+        if let Ok(mut watchers) = self.watchers.lock() {
+            watchers.retain(|watcher| match watcher {
+                Watcher::Bytes(_) => true,
+                Watcher::Wake(signal) => signal.wake(),
+            });
+        }
         Ok(())
     }
 
@@ -1752,37 +1808,134 @@ mod input_writer_tests {
         assert!(!writer.is_busy());
     }
 
-    /// vt100 0.16.2 panics when a wide glyph cut in half by a narrower resize
-    /// is overwritten. That panic used to poison the screen lock, so every later
-    /// call on the session failed with "screen lock poisoned".
     #[test]
-    fn parser_panic_resets_the_grid_instead_of_poisoning_the_screen_lock() {
-        let (pending, _replies) = sync_channel(1);
+    fn resize_orders_output_and_leaves_the_grid_unchanged_on_ioctl_failure() {
+        let old = Size::for_pane(80, 24);
+        let narrow = Size::for_pane(79, 24);
         let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-            24,
-            80,
+            old.rows(),
+            old.cols(),
             SCROLLBACK_ROWS,
             StatusCallbacks::default(),
         )));
-        let scrollback_total = AtomicUsize::new(0);
-        let output_version = AtomicU64::new(0);
-        let feed = |bytes: &[u8]| {
-            process_reader_chunk(
-                bytes,
-                &screen,
-                &scrollback_total,
-                &output_version,
-                &pending.clone(),
-            )
-        };
-        assert!(feed("\x1b[1;79H가".as_bytes()));
-        resize_screen(&screen, Size::for_pane(79, 24)).unwrap();
-        assert!(feed(b"\x1b[1;79Hx"), "the reader must keep running");
-        assert!(feed(b"\x1b[1;1Hafter"));
+        let version = AtomicU64::new(0);
+        let total = AtomicUsize::new(0);
+        let (reply, _replies) = sync_channel(1);
+        assert!(process_reader_chunk(
+            "\x1b[?1049h\x1b[24;79H界".as_bytes(),
+            &screen,
+            &total,
+            &version,
+            &reply
+        ));
+        let before = version.load(Ordering::SeqCst);
+        assert!(
+            resize_pty_and_screen(&screen, narrow, &total, &version, |_| Err(io("test ioctl")))
+                .is_err()
+        );
+        assert_eq!(version.load(Ordering::SeqCst), before);
+        assert!(screen
+            .lock()
+            .unwrap()
+            .screen()
+            .cell(23, 79)
+            .unwrap()
+            .is_wide_continuation());
 
-        let parser = screen.lock().expect("screen lock must not be poisoned");
-        assert_eq!(parser.screen().size(), (24, 79));
-        assert!(parser.screen().contents().starts_with("after"));
+        std::thread::scope(|scope| {
+            let (child_sized, redraw) = sync_channel(0);
+            let (reader_arrived, wait) = sync_channel(0);
+            let screen = &screen;
+            let total = &total;
+            let version = &version;
+            let reply = &reply;
+            let reader = scope.spawn(move || {
+                redraw.recv().unwrap();
+                assert!(matches!(
+                    screen.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                reader_arrived.send(()).unwrap();
+                // Old columns may already be queued ahead of the child's
+                // width-dependent redraw. The last explicit repaint wins.
+                assert!(process_reader_chunk(
+                    "\x1b[24;80Ho\x1b[24;1H\x1b[2K\x1b[24;78H界".as_bytes(),
+                    screen,
+                    total,
+                    version,
+                    reply
+                ));
+            });
+            resize_pty_and_screen(screen, narrow, total, version, |size| {
+                assert_eq!(size.cols, 79);
+                child_sized.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+            reader.join().unwrap();
+        });
+        let snapshot = capture_snapshot(&screen, narrow, &total, &version, 0).unwrap();
+        assert_eq!(snapshot.output_version, Some(before + 2));
+        assert_eq!(snapshot.snapshot.cells[23][77].text, "界");
+        assert!(snapshot.snapshot.cells[23][78].text.is_empty());
+        assert_eq!(
+            (snapshot.snapshot.cursor.row, snapshot.snapshot.cursor.col),
+            (23, 78)
+        );
+
+        resize_pty_and_screen(&screen, old, &total, &version, |_| Ok(())).unwrap();
+        assert!(process_reader_chunk(
+            "\x1b[24;1H\x1b[2K\x1b[24;79H界\x1b[?1049l".as_bytes(),
+            &screen,
+            &total,
+            &version,
+            &reply
+        ));
+        let snapshot = capture_snapshot(&screen, old, &total, &version, 0).unwrap();
+        assert_eq!(snapshot.snapshot.cells[23].len(), 80);
+        assert_eq!(snapshot.snapshot.cells[23][78].text, " ");
+        assert_eq!(
+            (snapshot.snapshot.cursor.row, snapshot.snapshot.cursor.col),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn parser_panic_refuses_partial_screen_until_child_resets_terminal() {
+        let (pending, _replies) = sync_channel(1);
+        let size = Size::for_pane(80, 24);
+        let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+            size.rows(),
+            size.cols(),
+            SCROLLBACK_ROWS,
+            StatusCallbacks::default(),
+        )));
+        let total = AtomicUsize::new(0);
+        let version = AtomicU64::new(0);
+        let capture = || capture_snapshot(&screen, size, &total, &version, 0);
+        let feed = |bytes: &[u8]| {
+            assert!(process_reader_chunk(
+                bytes, &screen, &total, &version, &pending
+            ));
+        };
+        feed(b"before");
+        assert!(capture().is_ok());
+        let mut parser = screen.lock().unwrap();
+        assert!(!guard_parser(&mut parser, "test", (24, 80), |_| panic!(
+            "injected parser fault"
+        )));
+        drop(parser);
+        feed(b"\x1b[2J\x1b[Hpartial");
+        assert!(
+            matches!(capture(), Err(AgentError::Io(message)) if message == SCREEN_NEEDS_REDRAW)
+        );
+        feed(b"\x1b");
+        assert!(capture().is_err());
+        feed(b"c\x1b[?2004h\x1b[24;78Hok");
+        let snapshot = capture().unwrap().snapshot;
+        assert_eq!(snapshot.cells[23][77].text, "o");
+        assert_eq!((snapshot.cursor.row, snapshot.cursor.col), (23, 79));
     }
 
     #[test]
@@ -2078,14 +2231,15 @@ pub(crate) fn signal_name(_: i32) -> Option<String> {
     None
 }
 
-fn capture_snapshot<CB: vt100::Callbacks + Default>(
-    screen: &Arc<Mutex<vt100::Parser<CB>>>,
+fn capture_snapshot(
+    screen: &Mutex<vt100::Parser<StatusCallbacks>>,
     size: Size,
     scrollback_total: &AtomicUsize,
     output_version: &AtomicU64,
     scrollback: usize,
 ) -> Result<VersionedSnapshot> {
     let mut parser = screen.lock().map_err(|_| io("screen lock poisoned"))?;
+    require_screen(parser.callbacks().needs_redraw)?;
     let screen = parser.screen_mut();
     let previous = screen.scrollback();
     screen.set_scrollback(usize::MAX);

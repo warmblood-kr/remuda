@@ -686,7 +686,7 @@ impl Connection {
                 .host
                 .view
                 .viewport(usize::from(offset))
-                .map_err(|_| "capture_unavailable")?;
+                .map_err(capture_error)?;
             if !self.deep {
                 view = view.within_legacy_history();
             }
@@ -702,12 +702,8 @@ impl Connection {
             .map_err(|_| "typed_capture_budget_or_bounds")?;
             Ok((view.generation, bytes, view.rows, view.cols))
         } else {
-            let (generation, bytes, (rows, cols)) = self
-                .server
-                .host
-                .view
-                .capture()
-                .map_err(|_| "capture_unavailable")?;
+            let (generation, bytes, (rows, cols)) =
+                self.server.host.view.capture().map_err(capture_error)?;
             if bytes.len() > MAX_SNAPSHOT {
                 return Err("snapshot_byte_limit".into());
             }
@@ -772,3 +768,14 @@ mod human_wire_tests;
 #[cfg(test)]
 #[path = "writer_fence_tests.rs"]
 mod writer_fence_tests;
+
+fn capture_error(error: remuda_core::session::agent::AgentError) -> &'static str {
+    match error {
+        remuda_core::session::agent::AgentError::Io(message)
+            if message == crate::session::pty::SCREEN_NEEDS_REDRAW =>
+        {
+            "terminal_needs_redraw"
+        }
+        _ => "capture_unavailable",
+    }
+}

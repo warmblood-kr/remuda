@@ -2,6 +2,7 @@
 use crate::session::host::terminal::strings::Strings;
 use crate::session::host::terminal::viewport::{Modes, RenderingProfile, Viewport};
 use crate::session::program_status::Tracker;
+use crate::session::pty::trace_terminal;
 use remuda_core::session::agent::{
     Cursor, MouseEncoding, MouseMode, MouseState, VersionedSnapshot,
 };
@@ -21,8 +22,14 @@ struct Queries {
     replies: VecDeque<Vec<u8>>,
     overflow: u64,
     status: Tracker,
+    needs_redraw: bool,
 }
 impl vt100::Callbacks for Queries {
+    fn reset(&mut self, _: &mut vt100::Screen) {
+        self.needs_redraw = false;
+        self.status = Tracker::default();
+    }
+
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         if params == [b"7501".as_slice(), b"?".as_slice()] {
             self.push_reply(b"\x1b]7501;?\x1b\\".to_vec());
@@ -95,6 +102,7 @@ impl Terminal {
             .ok_or("terminal generation exhausted")?;
         let count = bytes.len().min(PARSE_BUDGET);
         let (rows, cols) = self.parser.screen().size();
+        let was_degraded = self.needs_redraw();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.strings.feed(&bytes[..count], |bytes| {
                 crate::session::pty::process_output(
@@ -105,11 +113,10 @@ impl Terminal {
             });
         }));
         if result.is_err() {
-            eprintln!("remuda session host: terminal parser panicked; screen reset");
-            self.parser =
-                vt100::Parser::new_with_callbacks(rows, cols, self.history, Queries::default());
-            self.strings = Strings::default();
-            self.scrollback_total.store(0, Ordering::Relaxed);
+            eprintln!("remuda session host: parser reset during output grid={cols}x{rows} generation={next}");
+            self.invalidate(rows, cols);
+        } else if was_degraded && !self.needs_redraw() {
+            trace_terminal("host_parser_recovered_from_ris", (rows, cols), next);
         }
         self.generation = next;
         Ok(count)
@@ -127,14 +134,28 @@ impl Terminal {
         }))
         .is_err()
         {
-            eprintln!("remuda session host: terminal resize panicked; screen reset");
-            self.parser =
-                vt100::Parser::new_with_callbacks(rows, cols, self.history, Queries::default());
-            self.strings = Strings::default();
-            self.scrollback_total.store(0, Ordering::Relaxed);
+            eprintln!("remuda session host: parser reset during resize grid={cols}x{rows} generation={next}");
+            self.invalidate(rows, cols);
         }
         self.generation = next;
+        trace_terminal("host_resize_committed", (rows, cols), next);
         Ok(())
+    }
+    fn invalidate(&mut self, rows: u16, cols: u16) {
+        self.parser = vt100::Parser::new_with_callbacks(
+            rows,
+            cols,
+            self.history,
+            Queries {
+                needs_redraw: true,
+                ..Queries::default()
+            },
+        );
+        self.strings = Strings::default();
+        self.scrollback_total.store(0, Ordering::Relaxed);
+    }
+    pub fn needs_redraw(&self) -> bool {
+        self.parser.callbacks().needs_redraw
     }
     pub fn snapshot(&mut self, scrollback: usize) -> VersionedSnapshot {
         let viewport = self.viewport(scrollback);
@@ -188,6 +209,12 @@ impl Terminal {
     }
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+    #[cfg(test)]
+    pub fn invalidate_fixture(&mut self) {
+        let (rows, cols) = self.screen().size();
+        self.invalidate(rows, cols);
+        self.generation += 1;
     }
     #[cfg(test)]
     pub fn generation_fixture(&mut self, generation: u64) {
@@ -253,13 +280,112 @@ mod tests {
         }
     }
     #[test]
-    fn wide_glyph_resize_does_not_kill_host_terminal() {
+    fn fixed_width_bottom_row_replacement_and_reattach() {
         let mut terminal = Terminal::new(24, 80, 10).unwrap();
-        feed(&mut terminal, "\x1b[1;79H가".as_bytes());
+        feed(
+            &mut terminal,
+            b"primary\x1b[?1049h\x1b[1;1Hsentinel\x1b[?2004h",
+        );
+        let lines = ["X".repeat(79), format!("{}界", "X".repeat(78))];
+        for line in lines.iter().cycle().take(6) {
+            feed(&mut terminal, b"\x1b[24;1H\x1b[2K");
+            feed(&mut terminal, line.as_bytes());
+            assert_eq!(
+                terminal.screen().contents().lines().next(),
+                Some("sentinel")
+            );
+            let viewport = terminal.viewport(0);
+            let mut attached = vt100::Parser::new(24, 80, 0);
+            attached.process(&terminal.screen().state_formatted());
+            assert_eq!(attached.screen().contents(), terminal.screen().contents());
+            assert_eq!(
+                attached.screen().cursor_position(),
+                terminal.screen().cursor_position()
+            );
+            assert_eq!(
+                attached.screen().bracketed_paste(),
+                viewport.modes.mouse.bracketed_paste
+            );
+            feed(&mut terminal, b"\r\x1b[2Kshort");
+            assert_eq!(terminal.screen().contents().lines().last(), Some("short"));
+            assert_eq!(terminal.screen().cursor_position(), (23, 5));
+        }
+        feed(&mut terminal, b"\x1b[?1049l");
+        assert_eq!(terminal.screen().contents(), "primary");
+        assert_eq!(terminal.screen().cursor_position(), (0, 7));
+    }
+
+    #[test]
+    fn fixed_width_no_wrap_bottom_row_overwrites_the_margin() {
+        let mut terminal = Terminal::new(24, 80, 10).unwrap();
+        feed(&mut terminal, b"\x1b[?1049h\x1b[1;1Hsentinel\x1b[?7l");
+        for suffix in ["7", "89", "abc"] {
+            feed(&mut terminal, b"\x1b[24;1H\x1b[2K");
+            feed(&mut terminal, "X".repeat(78).as_bytes());
+            feed(&mut terminal, suffix.as_bytes());
+            assert_eq!(
+                terminal.screen().contents().lines().next(),
+                Some("sentinel"),
+                "suffix {suffix}"
+            );
+            assert_eq!(
+                terminal
+                    .screen()
+                    .contents()
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .chars()
+                    .last(),
+                suffix.chars().last()
+            );
+            let mut attached = vt100::Parser::new(24, 80, 0);
+            attached.process(&terminal.screen().state_formatted());
+            feed(&mut terminal, b"z");
+            attached.process(b"z");
+            assert_eq!(
+                terminal.screen().contents().lines().next(),
+                Some("sentinel")
+            );
+            assert_eq!(attached.screen().contents(), terminal.screen().contents());
+            feed(&mut terminal, b"\r\x1b[2Kshort");
+            assert_eq!(terminal.screen().contents().lines().last(), Some("short"));
+        }
+    }
+
+    #[test]
+    fn cutting_an_edge_glyph_on_resize_keeps_the_rest_of_the_grid() {
+        let mut terminal = Terminal::new(24, 80, 10).unwrap();
+        feed(&mut terminal, "before\x1b[?2004h\x1b[1;79H가".as_bytes());
         terminal.resize(24, 79).unwrap();
+        assert!(!terminal.screen().cell(0, 78).unwrap().is_wide());
         feed(&mut terminal, b"\x1b[1;79Hx");
-        feed(&mut terminal, b"\x1b[1;1Hafter");
-        assert!(terminal.screen().contents().starts_with("after"));
+        assert_eq!(terminal.screen().cell(0, 78).unwrap().contents(), "x");
+        assert!(terminal.screen().contents().starts_with("before"));
+        assert!(terminal.screen().bracketed_paste());
+        assert!(!terminal.needs_redraw());
+    }
+
+    #[test]
+    fn partial_repaint_and_resize_do_not_certify_a_lost_baseline() {
+        let mut terminal = Terminal::new(24, 80, 10).unwrap();
+        feed(&mut terminal, b"previous\x1b[?2004h");
+        terminal.invalidate(24, 80);
+        feed(&mut terminal, b"\x1b[2J\x1b[Hpartial");
+        assert!(terminal.needs_redraw());
+        terminal.resize(24, 79).unwrap();
+        assert!(terminal.needs_redraw());
+        // RIS is recognized by the parser, not by scanning bytes in an OSC.
+        feed(&mut terminal, b"\x1b]52;c;data\x18");
+        assert!(terminal.needs_redraw());
+        feed(&mut terminal, b"\x1b");
+        assert!(terminal.needs_redraw());
+        feed(&mut terminal, b"c\x1b[?2004h\x1b[24;72Hrestored");
+        assert!(!terminal.needs_redraw());
+        let frame = terminal.viewport(0);
+        assert_eq!(frame.cells[23][71].text, "r");
+        assert_eq!((frame.cursor.row, frame.cursor.col), (23, 78));
+        assert!(frame.modes.mouse.bracketed_paste);
     }
 
     #[test]

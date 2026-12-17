@@ -268,6 +268,9 @@ pub enum AgentError {
     Io(String),
 }
 
+/// Stable diagnostic shared by legacy screen captures and modern viewers.
+pub const SCREEN_NEEDS_REDRAW: &str = "Terminal screen needs a redraw";
+
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

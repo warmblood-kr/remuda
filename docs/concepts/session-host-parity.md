@@ -42,3 +42,25 @@ cache sweep. Mitigations, all required together:
 - the program has been idle (no output) for that whole time.
 
 Not done: ending users' programs is the owner's call.
+
+## Terminal redraw and recovery
+
+The PTY resize and parser grid resize share one boundary. A redraw caused by
+the resize cannot be parsed against the earlier grid. PTY output has no
+geometry tags, so bytes already buffered when the boundary is crossed are
+interpreted at the new size. An explicit redraw from the child can replace
+that intermediate state. If the OS rejects a resize, the previous grid and
+generation remain active.
+
+When a parser panics, Remuda can keep ingesting output while it reports
+**Terminal screen needs a redraw**. A clear-screen sequence or a change to one
+row cannot restore missing terminal modes or the hidden alternate buffer. A
+child-issued RIS (Reset to Initial State, ESC c) establishes a complete new
+baseline. Existing host-backed terminal attaches display a redraw notice and
+repaint the screen after recovery. A reconnecting snapshot viewer sees the
+same recovery requirement. Remuda keeps the child running and sends no
+recovery keystrokes. An application whose own redraw does not reset the
+terminal may continue to require a redraw.
+
+Setting `REMUDA_PTY_TRACE` in a test daemon or session host enables metadata
+about resize and recovery, including grid dimensions and generation.

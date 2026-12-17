@@ -1,6 +1,8 @@
 //! Isolated Unix host backend. Windows backend is a separate required gate.
 use crate::session::host::terminal::prepare::Terminal;
-use crate::session::pty::{PtyInputWriter, SharedWriter, PTY_WRITE_TIMEOUT};
+use crate::session::pty::{
+    require_screen, trace_terminal, PtyInputWriter, SharedWriter, PTY_WRITE_TIMEOUT,
+};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use remuda_core::session::agent::{
     AgentError, AgentProcess, AgentWriter, Cursor, ExitInfo, MouseEncoding, MouseMode, MouseState,
@@ -41,7 +43,9 @@ impl View {
         &self,
         offset: usize,
     ) -> Result<crate::session::host::terminal::viewport::Viewport> {
-        Ok(self.terminal.lock().map_err(io)?.viewport(offset))
+        let mut terminal = self.terminal.lock().map_err(io)?;
+        require_screen(terminal.needs_redraw())?;
+        Ok(terminal.viewport(offset))
     }
     pub fn subscribe(&self) -> Result<OutputWakeup> {
         let mut wakes = self.wakes.lock().map_err(io)?;
@@ -62,6 +66,7 @@ impl View {
     }
     pub fn capture(&self) -> Result<(u64, Vec<u8>, (u16, u16))> {
         let terminal = self.terminal.lock().map_err(io)?;
+        require_screen(terminal.needs_redraw())?;
         Ok((
             terminal.generation(),
             terminal.screen().state_formatted(),
@@ -84,11 +89,29 @@ impl View {
             .then(|| self.drained.load(Ordering::Acquire))
     }
     pub fn health(&self) -> Result<((u64, u64), bool, bool)> {
+        let terminal = self.terminal.lock().map_err(io)?;
         Ok((
-            self.terminal.lock().map_err(io)?.health(),
+            terminal.health(),
             self.eof.load(Ordering::Acquire),
             self.fault.load(Ordering::Acquire),
         ))
+    }
+    pub fn watch_health(&self) -> Result<(u64, (u64, u64), bool)> {
+        let terminal = self.terminal.lock().map_err(io)?;
+        Ok((
+            terminal.generation(),
+            terminal.health(),
+            terminal.needs_redraw() || self.fault.load(Ordering::Acquire),
+        ))
+    }
+
+    #[cfg(test)]
+    pub fn invalidate_fixture(&self) {
+        let mut terminal = self.terminal.lock().unwrap();
+        terminal.invalidate_fixture();
+        self.version.store(terminal.generation(), Ordering::Release);
+        drop(terminal);
+        self.wakes.lock().unwrap().retain(OutputSignal::wake);
     }
 }
 impl HostChild {
@@ -181,10 +204,8 @@ impl HostChild {
         self.eof.load(Ordering::Acquire)
     }
     pub fn health(&self) -> ((u64, u64), bool) {
-        (
-            self.terminal.lock().unwrap().health(),
-            self.fault.load(Ordering::Acquire),
-        )
+        let terminal = self.terminal.lock().unwrap();
+        (terminal.health(), self.fault.load(Ordering::Acquire))
     }
 }
 struct Reader {
@@ -274,16 +295,22 @@ impl AgentProcess for HostChild {
         Some(self.writer.clone())
     }
     fn screen_text(&mut self) -> Result<String> {
-        Ok(self.terminal.lock().map_err(io)?.screen().contents())
+        let terminal = self.terminal.lock().map_err(io)?;
+        require_screen(terminal.needs_redraw())?;
+        Ok(terminal.screen().contents())
     }
     fn screen_bytes(&mut self) -> Result<Vec<u8>> {
-        Ok(self.terminal.lock().map_err(io)?.screen().state_formatted())
+        let terminal = self.terminal.lock().map_err(io)?;
+        require_screen(terminal.needs_redraw())?;
+        Ok(terminal.screen().state_formatted())
     }
     fn screen_cells(&mut self) -> Result<Vec<Vec<StyledCell>>> {
-        Ok(self.terminal.lock().map_err(io)?.snapshot(0).snapshot.cells)
+        Ok(self.screen_snapshot_at(0)?.snapshot.cells)
     }
     fn screen_snapshot_at(&mut self, scrollback: usize) -> Result<VersionedSnapshot> {
-        Ok(self.terminal.lock().map_err(io)?.snapshot(scrollback))
+        let mut terminal = self.terminal.lock().map_err(io)?;
+        require_screen(terminal.needs_redraw())?;
+        Ok(terminal.snapshot(scrollback))
     }
     fn mouse_tracking(&mut self) -> bool {
         self.mouse_state().mode != MouseMode::None
@@ -311,6 +338,7 @@ impl AgentProcess for HostChild {
     }
     fn cursor(&mut self) -> Result<Cursor> {
         let terminal = self.terminal.lock().map_err(io)?;
+        require_screen(terminal.needs_redraw())?;
         let screen = terminal.screen();
         let (row, col) = crate::session::pty::display_cursor(screen);
         Ok(Cursor {
@@ -351,7 +379,11 @@ impl AgentProcess for HostChild {
             return Err(io(error));
         }
         if let Err(error) = self.master.resize(pty_size(size)) {
-            self.fault.store(true, Ordering::Release);
+            trace_terminal(
+                "host_resize_refused",
+                (size.rows(), size.cols()),
+                terminal.generation(),
+            );
             return Err(io(error));
         }
         terminal.resize(size.rows(), size.cols()).map_err(io)?;

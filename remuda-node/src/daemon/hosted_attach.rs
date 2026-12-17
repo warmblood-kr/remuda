@@ -9,7 +9,8 @@ use crate::connection::ipc::{self, Stream, TryClone};
 use crate::terminal::output::render_styled_row;
 use remuda_core::protocol::Response;
 use remuda_core::session::agent::{
-    Cursor, MouseEncoding, MouseMode, ScreenSnapshot, StyledCell, TerminalModes,
+    AgentError, Cursor, MouseEncoding, MouseMode, ScreenSnapshot, StyledCell, TerminalModes,
+    VersionedSnapshot, SCREEN_NEEDS_REDRAW,
 };
 use remuda_core::session::operations::{
     Error, Lifecycle, SessionAttachment, SessionHandle, Unavailable,
@@ -44,7 +45,8 @@ pub(super) fn serve(
     tracked: bool,
 ) -> std::io::Result<()> {
     let first = match handle.snapshot(0) {
-        Ok(first) => first,
+        Ok(first) => Some(first),
+        Err(error) if needs_redraw(&error) => None,
         Err(error) => return super::reply(&stream, &Response::error(error.to_string())),
     };
     let attachment = match handle.attach() {
@@ -99,56 +101,94 @@ fn must_stop(
             .is_ok_and(|observation| observation.lifecycle == Lifecycle::Running)
 }
 
-/// The output side: repaint on every new generation until the viewer leaves,
-/// is taken over, or the session stops running.
+fn needs_redraw(error: &Error) -> bool {
+    matches!(error, Error::Agent(AgentError::Io(message)) if message == SCREEN_NEEDS_REDRAW)
+}
+
+/// The output side: keep the last confirmed frame visible during parser
+/// recovery and establish a full baseline again when a capture succeeds.
 fn paint(
     out: &mut Stream,
     handle: &SessionHandle,
     attachment: Option<&SessionAttachment<'_>>,
-    first: remuda_core::session::agent::VersionedSnapshot,
+    mut shown: Option<VersionedSnapshot>,
     viewer: &Viewer,
 ) -> std::io::Result<()> {
-    out.write_all(&modes(None, first.modes))?;
-    out.write_all(&frame(None, &first.snapshot))?;
+    let mut degraded = shown.is_none();
+    if let Some(first) = &shown {
+        out.write_all(&modes(None, first.modes))?;
+        out.write_all(&frame(None, &first.snapshot))?;
+    } else {
+        out.write_all(&redraw_notice(None))?;
+    }
     out.flush()?;
-    let mut shown = first;
     let mut noticed = false;
     while !viewer.gone.load(Ordering::SeqCst) {
-        // Checked before every wait and every paint, so continuous output can
-        // never delay the takeover notice or this viewer's EOF.
         if displaced(attachment) {
             return finish_takeover(out);
         }
-        if attachment.is_none() && !noticed && viewer.typed.load(Ordering::SeqCst) {
-            noticed = true;
-            out.write_all(&notice(&shown.snapshot))?;
-            out.flush()?;
-            // Forget the bottom row so the next frame paints over the notice.
-            if let Some(row) = shown.snapshot.cells.last_mut() {
-                row.clear();
+        if let Some(last) = &mut shown {
+            if !degraded && attachment.is_none() && !noticed && viewer.typed.load(Ordering::SeqCst)
+            {
+                noticed = true;
+                out.write_all(&notice(&last.snapshot))?;
+                out.flush()?;
+                // Forget the bottom row so the next frame paints over the notice.
+                if let Some(row) = last.snapshot.cells.last_mut() {
+                    row.clear();
+                }
             }
         }
-        let since = shown.output_version.unwrap_or(0);
+        let since = shown
+            .as_ref()
+            .and_then(|last| last.output_version)
+            .unwrap_or(0);
         let started = Instant::now();
-        let next = handle
-            .wait_after(since, WATCH)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        if next.output_version.unwrap_or(0) > since {
-            out.write_all(&modes(shown.modes, next.modes))?;
-            out.write_all(&frame(Some(&shown.snapshot), &next.snapshot))?;
-            out.flush()?;
-            shown = next;
-            std::thread::sleep(MIN_FRAME_GAP.saturating_sub(started.elapsed()));
-            continue;
+        let next = if degraded {
+            handle.snapshot(0)
+        } else {
+            handle.wait_after(since, WATCH)
+        };
+        match next {
+            Ok(next) if degraded || next.output_version.unwrap_or(0) > since => {
+                let before = shown
+                    .as_ref()
+                    .filter(|_| !degraded)
+                    .map(|last| &last.snapshot);
+                out.write_all(&modes(
+                    shown.as_ref().and_then(|last| last.modes),
+                    next.modes,
+                ))?;
+                out.write_all(&frame(before, &next.snapshot))?;
+                out.flush()?;
+                shown = Some(next);
+                degraded = false;
+                std::thread::sleep(MIN_FRAME_GAP.saturating_sub(started.elapsed()));
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) if needs_redraw(&error) => {
+                if !degraded {
+                    out.write_all(&redraw_notice(shown.as_ref().map(|last| &last.snapshot)))?;
+                    out.flush()?;
+                    degraded = true;
+                }
+                std::thread::sleep(WATCH.saturating_sub(started.elapsed()));
+            }
+            Err(error) => return Err(std::io::Error::other(error.to_string())),
         }
-        let running = handle
-            .inspect()
-            .is_ok_and(|observation| observation.lifecycle == Lifecycle::Running);
-        if !running || viewer.input_failed.load(Ordering::SeqCst) {
+        if must_stop(handle, attachment, viewer) {
             break;
         }
     }
     Ok(())
+}
+
+fn redraw_notice(screen: Option<&ScreenSnapshot>) -> Vec<u8> {
+    if let Some(screen) = screen {
+        return overlay(screen, SCREEN_NEEDS_REDRAW);
+    }
+    format!("\r\n[remuda] {SCREEN_NEEDS_REDRAW}\r\n").into_bytes()
 }
 
 fn displaced(attachment: Option<&SessionAttachment<'_>>) -> bool {
@@ -225,9 +265,13 @@ pub(super) fn frame(before: Option<&ScreenSnapshot>, after: &ScreenSnapshot) -> 
 /// The notice on the bottom row, inverse video. The next frame repaints
 /// that row, so pass the frame to [`frame`] as changed by clearing `before`.
 pub(super) fn notice(screen: &ScreenSnapshot) -> Vec<u8> {
+    overlay(screen, READ_ONLY_NOTICE)
+}
+
+fn overlay(screen: &ScreenSnapshot, message: &str) -> Vec<u8> {
     let row = screen.cells.len().max(1);
     let width = screen.cells.first().map_or(80, Vec::len);
-    let text: String = READ_ONLY_NOTICE.chars().take(width).collect();
+    let text: String = message.chars().take(width).collect();
     let mut out = format!("\x1b[?2026h\x1b[{row};1H\x1b[0m\x1b[7m{text}\x1b[0m\x1b[K");
     place_cursor(&mut out, screen.cursor);
     out.push_str("\x1b[?2026l");
@@ -362,6 +406,45 @@ mod tests {
         assert!(!painted.contains("\x1b[1;1H"));
         assert!(painted.contains("\x1b[2;1H\x1b[0mxy"));
         assert!(painted.contains("\x1b[2;3H"));
+    }
+
+    #[test]
+    fn bottom_row_updates_replay_with_a_wide_cell_and_clear_after_recovery() {
+        let mut parser = vt100::Parser::new(24, 80, 0);
+        parser.process(b"\x1b[?1049h\x1b[1;1Hanchor\x1b[?7l");
+        let mut viewer = vt100::Parser::new(24, 80, 0);
+        let mut before = None;
+        for line in [
+            "n".repeat(79),
+            format!("{}界", "n".repeat(78)),
+            "n".repeat(81),
+            "short".into(),
+        ] {
+            parser.process(b"\x1b[24;1H\x1b[2K");
+            parser.process(line.as_bytes());
+            let cells = crate::session::pty::styled_cells_in(parser.screen(), 24, 80);
+            let (row, col) = crate::session::pty::display_cursor(parser.screen());
+            let next = ScreenSnapshot {
+                cells,
+                wrapped: vec![false; 24],
+                cursor: Cursor {
+                    row,
+                    col,
+                    visible: true,
+                },
+                scrollback_len: 0,
+                scrollback_total: 0,
+            };
+            viewer.process(&frame(before.as_ref(), &next));
+            assert_eq!(crate::session::pty::styled_cells_in(viewer.screen(), 24, 80), next.cells);
+            assert_eq!(viewer.screen().cursor_position(), (row, col));
+            before = Some(next);
+        }
+        let next = before.unwrap();
+        viewer.process(&redraw_notice(Some(&next)));
+        assert!(viewer.screen().contents().contains(SCREEN_NEEDS_REDRAW));
+        viewer.process(&frame(None, &next));
+        assert_eq!(crate::session::pty::styled_cells_in(viewer.screen(), 24, 80), next.cells);
     }
 
     #[test]
