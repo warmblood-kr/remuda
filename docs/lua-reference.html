@@ -49,6 +49,8 @@
 <p><code>contributions(point) -&gt; {{id, owner, entry}...}</code> — A point's entries as {id, owner, entry} rows, entry a shallow copy, by entry.order then id.</p>
 <h2 id="daemon">daemon</h2>
 <p><code>table</code> — Facts about the daemon this Lua image runs in.</p>
+<h2 id="daemon.cached_metrics">daemon.cached_metrics</h2>
+<p><code>daemon.cached_metrics() -&gt; table | nil</code> — Read the local background resource sample without running a command or probing the filesystem. Includes age_ms, CPU percent and memory/disk bytes when known.</p>
 <h2 id="daemon.reloaded_from">daemon.reloaded_from</h2>
 <p><code>daemon.reloaded_from() -&gt; pid | nil</code> — The pid of the daemon this one took over from in a <span class="title-ref">remuda reload</span>, or nil when it started fresh. That daemon may still be finishing its last requests for up to 10 s. A core without it lacks the field, so test remuda.daemon.reloaded_from first.</p>
 <h2 id="daemon.socket_publication">daemon.socket_publication</h2>
@@ -93,6 +95,8 @@
 <p><code>fs.lock(path) -&gt; handle | nil, 'held', info | nil, error</code> — Take an exclusive, non-blocking OS advisory lock on the file at an absolute path the caller chooses; it is held until handle:release() or until this daemon exits, and the same path returns the same handle. The lock file is created owner-only, stays empty and is not opened through a symlink. The owner's line (session, pid, since) is kept in PATH.info and returned as info when another process holds the lock: it is message text only, never decide on it. Any other failure returns nil, error. It guards against accidents, such as a second daemon of the same user; it is not a security boundary: a hostile process of that user can delete the lock file while it is held, and a second owner can then lock a new file there.</p>
 <h2 id="fs.mkdir_new">fs.mkdir_new</h2>
 <p><code>fs.mkdir_new(path) -&gt; true | nil, 'exists' | nil, error</code> — Create one new directory without creating parents or trusting an existing path.</p>
+<h2 id="fs.read_regular_async">fs.read_regular_async</h2>
+<p><code>fs.read_regular_async(path, max_bytes) -&gt; ticket | nil, reason</code> — Start a bounded read of an absolute regular file without following a final symlink. Returns a ticket whose poll() returns done, bytes, reason. The file is opened on a worker.</p>
 <h2 id="fs.realpath">fs.realpath</h2>
 <p><code>fs.realpath(path) -&gt; path | nil, reason</code> — Resolve a path to the absolute path of what it names, following every symlink and removing '.' and '..'; the file or directory must exist. Pass an absolute path: a relative one is resolved against the daemon's working directory. On Windows the answer is a verbatim path: a prefix of two backslashes, a question mark and one backslash, then the drive (C:) or, for a network path, UNC and the server and share; a junction is followed like a symlink. Returns nil and a reason: 'not_found' (nothing there, or a link whose target is gone), or one starting with 'denied: ' or 'unavailable: '. An empty or non-string path raises a Lua error. The answer is true when it is made: a link changed afterwards is not seen.</p>
 <h2 id="fs.write_atomic">fs.write_atomic</h2>

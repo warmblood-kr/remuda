@@ -580,3 +580,60 @@ fn policy_commit_unknown_can_mean_either_old_or_new_value() {
         &owner.index().unwrap().entries["synthetic"]
     ));
 }
+
+#[test]
+fn an_admitted_act_is_observed_without_waiting_for_the_controller_lease() {
+    let fixture = Fixture::new();
+    let owner = fixture.owner();
+    let endpoint = fixture.root.join("host");
+    let key = owner
+        .reserve(fixture.target(), [3; 16], [4; 16], 1, act(1))
+        .unwrap();
+    assert!(matches!(
+        owner
+            .resume(fixture.target(), key.clone(), &endpoint)
+            .unwrap(),
+        Progress::Pending
+    ));
+    assert_eq!(
+        owner.index().unwrap().entries["synthetic"]
+            .pending
+            .as_ref()
+            .unwrap()
+            .phase,
+        InputPhase::Admitted
+    );
+    eventually(|| {
+        (fixture.effects()
+            == "once
+")
+        .then_some(())
+    });
+    let mut controller = Client::open_recovering(&endpoint, fixture.target().identity).unwrap();
+    eventually(|| {
+        matches!(
+            controller.acquire(owner.writer()),
+            Ok(Response::Granted { .. })
+        )
+        .then_some(())
+    });
+    let completion = eventually(|| {
+        match owner
+            .resume(fixture.target(), key.clone(), &endpoint)
+            .unwrap()
+        {
+            Progress::Complete(result) => Some(result),
+            Progress::Pending => None,
+            _ => panic!("observing an admitted act requires no controller lease"),
+        }
+    });
+    assert_eq!(
+        completion.delivery,
+        crate::session::host::operations::result::Delivery::Written
+    );
+    assert_eq!(
+        fixture.effects(),
+        "once
+"
+    );
+}

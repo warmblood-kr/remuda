@@ -19,6 +19,7 @@
 pub(crate) mod cluster;
 pub(crate) mod db;
 pub(crate) mod drive;
+mod filesystem;
 mod http;
 pub mod image;
 mod inbox;
@@ -26,6 +27,7 @@ pub mod json;
 pub mod mcp;
 pub mod packages;
 pub mod tick;
+mod work;
 
 use crate::connection::local as client;
 use crate::session::service::SessionService;
@@ -699,6 +701,16 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_process_killpg(id) -> nil",
     ),
     (
+        "daemon.cached_metrics",
+        "Read the local background resource sample without running a command or probing the filesystem. Includes age_ms, CPU percent and memory/disk bytes when known.",
+        "daemon.cached_metrics() -> table | nil",
+    ),
+    (
+        "fs.read_regular_async",
+        "Start a bounded read of an absolute regular file without following a final symlink. Returns a ticket whose poll() returns done, bytes, reason. The file is opened on a worker.",
+        "fs.read_regular_async(path, max_bytes) -> ticket | nil, reason",
+    ),
+    (
         "processes",
         "List the ids of every process started with `remuda.process` that is still running.",
         "processes() -> {id...}",
@@ -726,6 +738,46 @@ fn registry_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     crate::script::db::register(lua, table)?;
     fs_bindings(lua, table)?;
     table.set("_registry", registry)
+}
+
+fn cached_metrics_binding(
+    lua: &Lua,
+    table: &Table,
+    _sessions: &SessionService,
+) -> mlua::Result<()> {
+    let daemon: Table = table.get("daemon")?;
+    #[cfg(unix)]
+    let hosts = Arc::clone(_sessions.hosts());
+    let read = move || {
+        #[cfg(unix)]
+        let host_storage = {
+            let hosts = Arc::clone(&hosts);
+            move || hosts.temporary_storage()
+        };
+        #[cfg(not(unix))]
+        let host_storage = || (None, None);
+        crate::daemon::status::metrics(host_storage)
+    };
+    daemon.set(
+        "cached_metrics",
+        lua.create_function(move |lua, ()| {
+            let Some(sample) = read() else {
+                return Ok(None);
+            };
+            let usage = |capacity: remuda_core::protocol::ResourceUsage| -> mlua::Result<Table> {
+                let value = lua.create_table()?;
+                value.set("used_bytes", capacity.used_bytes)?;
+                value.set("total_bytes", capacity.total_bytes)?;
+                Ok(value)
+            };
+            let value = lua.create_table()?;
+            value.set("age_ms", sample.age_ms)?;
+            value.set("cpu_percent", sample.cpu_percent)?;
+            value.set("memory", sample.memory.map(usage).transpose()?)?;
+            value.set("system_disk", sample.system_disk.map(usage).transpose()?)?;
+            Ok(Some(value))
+        })?,
+    )
 }
 
 fn daemon_bindings(lua: &Lua) -> mlua::Result<Table> {
@@ -1417,7 +1469,7 @@ pub(crate) fn bindings(
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    session_list_binding(lua, &table, sessions, image.clone())?;
+    session_list_binding(lua, &table, Arc::clone(&sessions), image.clone())?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1522,6 +1574,7 @@ pub(crate) fn bindings(
     tick_bindings(lua, &table, counters.clone())?;
     request_count_bindings(lua, &table, counters)?;
     registry_bindings(lua, &table)?;
+    cached_metrics_binding(lua, &table, &sessions)?;
     fs_lock_binding(lua, &table, socket)?;
     process_bindings(lua, &table, image)?;
 
@@ -2470,6 +2523,7 @@ fn fs_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
             })
         })?,
     )?;
+    filesystem::install(lua, &fs)?;
     table.set("fs", fs)
 }
 
