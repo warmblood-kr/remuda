@@ -811,12 +811,10 @@ impl Conversation {
             ),
             String::new(),
         ];
-        let mut body = message.text.lines();
         if decisions::evidence(message).is_some() {
             rows.push(plain_row("Decision · evidence recorded", width));
-            body.next();
         }
-        for line in body {
+        for line in decisions::body(message).lines() {
             rows.extend(plain_lines(line, width));
         }
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));

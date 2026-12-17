@@ -72,7 +72,12 @@ pub fn decoded_path<'a>(segments: impl Iterator<Item = &'a str>) -> Option<Strin
 
 impl Target {
     pub fn parse(uri: &str) -> Option<Self> {
-        if uri.len() > 2048 || uri.contains(';') || uri.chars().any(char::is_control) {
+        let max_len = if uri.starts_with("remuda://") {
+            4096
+        } else {
+            2048
+        };
+        if uri.len() > max_len || uri.contains(';') || uri.chars().any(char::is_control) {
             return None;
         }
         if uri.starts_with("remuda://") {
@@ -83,8 +88,9 @@ impl Target {
                 Some((address, digest)) => (address, Some(EvidenceDigest::parse(digest)?)),
                 None => (address, None),
             };
-            let mut document = VfsUri::parse(address).ok()?;
-            document.path = decoded_path(document.path.split('/'))?;
+            let (cluster, path) = address.strip_prefix("remuda://")?.split_once('/')?;
+            let path = decoded_path(path.split('/'))?;
+            let document = VfsUri::parse(&VfsUri::format(cluster, &path)).ok()?;
             return Some(Self::Drive(DriveLink {
                 document,
                 fragment: fragment.map(str::to_owned),
@@ -158,6 +164,22 @@ mod tests {
             "remuda:///file.html?sha256={digest}?sha256={digest}"
         ))
         .is_none());
+    }
+
+    #[test]
+    fn copied_evidence_can_address_a_long_encoded_drive_path() {
+        let component = "한".repeat(80);
+        let document = VfsUri::parse(&format!(
+            "remuda:///{component}/{component}/{component}/{component}.md"
+        ))
+        .unwrap();
+        let link = DriveLink {
+            document,
+            fragment: None,
+            evidence: EvidenceDigest::parse(&"a".repeat(64)),
+        };
+        assert!(link.share_uri().len() > 2048);
+        assert_eq!(Target::parse(&link.share_uri()), Some(Target::Drive(link)));
     }
 
     #[test]

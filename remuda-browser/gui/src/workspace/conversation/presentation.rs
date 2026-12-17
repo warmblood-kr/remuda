@@ -4,6 +4,7 @@ use super::{
 };
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
+use remuda::document::decisions;
 
 use gpui::{
     div, prelude::*, px, relative, rgb, Context, Div, Entity, FontWeight, SharedString, Stateful,
@@ -221,7 +222,7 @@ pub(super) fn remove_links(text: &str, links: &[String]) -> String {
 
 pub(super) fn excerpt(message: &inbox::Message) -> String {
     let links = remuda::document::links::in_message(&message.text);
-    let text = remove_links(&message.text, &links);
+    let text = remove_links(decisions::body(message), &links);
     let snippet = text
         .split_whitespace()
         .take(20)
@@ -279,7 +280,10 @@ pub(super) fn thread_messages(
                                         messages.iter().find(|entry| entry.message_id == parent)
                                     })
                                     .map(|parent| {
-                                        parent.text.chars().take(100).collect::<String>()
+                                        decisions::body(parent)
+                                            .chars()
+                                            .take(100)
+                                            .collect::<String>()
                                     });
                                 let received = messages.iter().find(|item| {
                                     item.receipt_of.as_deref() == Some(message.message_id.as_str())
@@ -301,15 +305,11 @@ pub(super) fn thread_messages(
                                         .map(|(_, reveal)| reveal.clone())
                                 };
                                 let review_targets = gui.review_targets(message);
-                                let decision =
-                                    remuda::document::decisions::evidence(message).is_some();
-                                let text = if decision && !review_targets.is_empty() {
-                                    message
-                                        .text
-                                        .split_once('\n')
-                                        .map_or("", |(_, body)| body.trim_start())
-                                } else {
+                                let decision = decisions::evidence(message).is_some();
+                                let text = if decision && review_targets.is_empty() {
                                     &message.text
+                                } else {
+                                    decisions::body(message)
                                 };
                                 let block = message_block()
                                     .id(selector.clone())
@@ -428,10 +428,8 @@ pub(super) fn thread_messages(
                                                         .map(str::to_owned),
                                                     id: action.thread_id.clone(),
                                                 };
-                                                let label = action
-                                                    .text
+                                                let label = decisions::body(action)
                                                     .lines()
-                                                    .skip(1)
                                                     .map(str::trim)
                                                     .find(|line| !line.is_empty())
                                                     .unwrap_or("Open reply");

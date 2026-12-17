@@ -15,6 +15,17 @@ pub fn evidence(message: &Message) -> Option<&str> {
     }
 }
 
+/// Present the human text beneath an explicit review annotation.
+pub fn body(message: &Message) -> &str {
+    if evidence(message).is_some() || first_line(message) == Some(NEXT_ACTION) {
+        return message
+            .text
+            .split_once('\n')
+            .map_or("", |(_, body)| body.trim_start());
+    }
+    &message.text
+}
+
 pub fn links(message: &Message) -> Vec<String> {
     evidence(message).map_or_else(
         || super::links::in_message(&message.text),
@@ -71,6 +82,7 @@ fn only_visible_direct_annotated_replies_are_actions() {
     let cited = evidence(&decision).unwrap();
     assert!(cited.ends_with("#findings"));
     assert_eq!(links(&decision), [cited]);
+    assert_eq!(body(&decision), "Accepted v3.");
     let forwarded = message(
         "forward",
         "v3",
@@ -98,5 +110,6 @@ fn only_visible_direct_annotated_replies_are_actions() {
         .map(|(_, message)| message.message_id.as_str())
         .collect();
     assert_eq!(ids, ["next"]);
+    assert_eq!(body(&actions[0]), "Publish v3.");
     assert!(next_actions(&decision, &actions[1..]).next().is_none());
 }
