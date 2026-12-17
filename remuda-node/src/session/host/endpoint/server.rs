@@ -340,45 +340,9 @@ impl Connection {
                 sequence,
                 act,
             } => self.input(client, sequence, act),
-            Request::PrepareInline { input } => {
-                let fence = self.controller()?;
-                self.inline = None;
-                self.inline = Some(
-                    self.server
-                        .host
-                        .prepare_inline(fence, input)
-                        .map_err(control_error)?,
-                );
-                Ok(Response::Ok)
-            }
-            Request::CommitInline { expires_ms } => {
-                let fence = self.controller()?;
-                let prepared = self.inline.take().ok_or("inline_not_prepared")?;
-                if self.server.publication.as_ref().is_some_and(|gate| {
-                    !gate.inline_allowed(&self.server.host.identity(), self.writer)
-                }) {
-                    return Ok(Response::InlineRefused);
-                }
-                match self.server.host.admit_inline(fence, prepared, expires_ms) {
-                    Ok(Admission::Started(token)) => self.start_act(token),
-                    Ok(Admission::Existing(state)) => Ok(Response::Outcome {
-                        state: state.into(),
-                        completion: None,
-                    }),
-                    Err(_) => Ok(Response::InlineRefused),
-                }
-            }
-            Request::RecoverInline { attempt } => {
-                let (state, completion) = self
-                    .server
-                    .host
-                    .recover_inline(attempt)
-                    .map_err(control_error)?;
-                Ok(Response::Outcome {
-                    state: state.into(),
-                    completion,
-                })
-            }
+            request @ (Request::PrepareInline { .. }
+            | Request::CommitInline { .. }
+            | Request::RecoverInline { .. }) => self.inline_request(request),
             Request::Recover {
                 client,
                 sequence,
@@ -428,6 +392,51 @@ impl Connection {
             request => self.human_request(request),
         }
     }
+    fn inline_request(&mut self, request: Request) -> Result<Response, String> {
+        match request {
+            Request::PrepareInline { input } => {
+                let fence = self.controller()?;
+                self.inline = None;
+                self.inline = Some(
+                    self.server
+                        .host
+                        .prepare_inline(fence, input)
+                        .map_err(control_error)?,
+                );
+                Ok(Response::Ok)
+            }
+            Request::CommitInline { expires_ms } => {
+                let fence = self.controller()?;
+                let prepared = self.inline.take().ok_or("inline_not_prepared")?;
+                if self.server.publication.as_ref().is_some_and(|gate| {
+                    !gate.inline_allowed(&self.server.host.identity(), self.writer)
+                }) {
+                    return Ok(Response::InlineRefused);
+                }
+                match self.server.host.admit_inline(fence, prepared, expires_ms) {
+                    Ok(Admission::Started(token)) => self.start_act(token),
+                    Ok(Admission::Existing(state)) => Ok(Response::Outcome {
+                        state: state.into(),
+                        completion: None,
+                    }),
+                    Err(_) => Ok(Response::InlineRefused),
+                }
+            }
+            Request::RecoverInline { attempt } => {
+                let (state, completion) = self
+                    .server
+                    .host
+                    .recover_inline(attempt)
+                    .map_err(control_error)?;
+                Ok(Response::Outcome {
+                    state: state.into(),
+                    completion,
+                })
+            }
+            _ => unreachable!("inline request routed by try_handle"),
+        }
+    }
+
     fn acquire(
         &mut self,
         writer: Option<crate::session::host::endpoint::api::Writer>,

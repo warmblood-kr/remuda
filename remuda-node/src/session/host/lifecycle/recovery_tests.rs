@@ -638,36 +638,40 @@ fn an_admitted_act_is_observed_without_waiting_for_the_controller_lease() {
     );
 }
 
-#[test]
-fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
-    use crate::platform::clock::monotonic_millis;
-    use crate::session::host::endpoint::api::InlineInput;
-
-    let fixture = Fixture::new();
-    let owner = fixture.owner();
-    let endpoint = fixture.root.join("host");
-    let mut controller = Client::open_recovering(&endpoint, fixture.target().identity).unwrap();
-    assert!(matches!(
-        controller.acquire(owner.writer()).unwrap(),
-        Response::Granted { .. }
-    ));
-    let request = |byte| Request::PrepareInline {
-        input: InlineInput {
+fn inline_request(byte: u8) -> Request {
+    Request::PrepareInline {
+        input: crate::session::host::endpoint::api::InlineInput {
             attempt: [byte; 16],
             text: "once".into(),
             settle_ms: 10,
             human_idle_ms: 5,
         },
-    };
-    let read = |byte| Request::RecoverInline {
-        attempt: [byte; 16],
-    };
-    let commit = || Request::CommitInline {
-        expires_ms: monotonic_millis().unwrap() + 100,
-    };
+    }
+}
 
+fn inline_commit() -> Request {
+    Request::CommitInline {
+        expires_ms: crate::platform::clock::monotonic_millis().unwrap() + 100,
+    }
+}
+
+fn inline_controller(fixture: &Fixture) -> Client {
+    let mut controller =
+        Client::open_recovering(&fixture.root.join("host"), fixture.target().identity).unwrap();
     assert!(matches!(
-        controller.request(&request(1)).unwrap(),
+        controller.acquire(fixture.owner().writer()).unwrap(),
+        Response::Granted { .. }
+    ));
+    controller
+}
+
+#[test]
+fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
+    let fixture = Fixture::new();
+    let endpoint = fixture.root.join("host");
+    let mut controller = inline_controller(&fixture);
+    assert!(matches!(
+        controller.request(&inline_request(1)).unwrap(),
         Response::Ok
     ));
     assert!(fixture.effects().is_empty());
@@ -678,7 +682,9 @@ fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
         Response::InlineRefused
     ));
     assert!(matches!(
-        controller.request(&read(1)).unwrap(),
+        controller
+            .request(&Request::RecoverInline { attempt: [1; 16] })
+            .unwrap(),
         Response::Outcome {
             state: OutcomeState::Forgotten,
             ..
@@ -686,7 +692,7 @@ fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
     ));
 
     assert!(matches!(
-        controller.request(&request(2)).unwrap(),
+        controller.request(&inline_request(2)).unwrap(),
         Response::Ok
     ));
     let mut human = Client::open_human(&endpoint, fixture.target().identity).unwrap();
@@ -699,33 +705,49 @@ fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
         .unwrap();
     assert_eq!(fixture.host.inspect().unwrap().human.unwrap().high_water, 1);
     assert!(matches!(
-        controller.request(&commit()).unwrap(),
+        controller.request(&inline_commit()).unwrap(),
         Response::InlineRefused
     ));
     assert!(fixture.effects().is_empty());
     drop(human);
     eventually(|| (!fixture.host.inspect().unwrap().activity.unwrap().attached).then_some(()));
+}
 
+#[test]
+fn admitted_inline_input_is_observed_and_never_applied_twice() {
+    let fixture = Fixture::new();
+    let owner = fixture.owner();
+    let endpoint = fixture.root.join("host");
+    let mut controller = Client::open_recovering(&endpoint, fixture.target().identity).unwrap();
     assert!(matches!(
-        controller.request(&request(3)).unwrap(),
+        controller.acquire(owner.writer()).unwrap(),
+        Response::Granted { .. }
+    ));
+    assert!(matches!(
+        controller.request(&inline_request(3)).unwrap(),
         Response::Ok
     ));
     assert!(matches!(
-        controller.request(&commit()).unwrap(),
+        controller.request(&inline_commit()).unwrap(),
         Response::Admitted
     ));
     drop(controller);
     let mut observer = Client::open_observer(&endpoint, fixture.target().identity).unwrap();
-    eventually(|| match observer.request(&read(3)).unwrap() {
-        Response::Outcome {
-            state: OutcomeState::Complete,
-            completion: Some(result),
-        } => Some(result),
-        Response::Outcome {
-            state: OutcomeState::Pending,
-            ..
-        } => None,
-        _ => panic!("an admitted inline attempt must remain observable"),
+    eventually(|| {
+        match observer
+            .request(&Request::RecoverInline { attempt: [3; 16] })
+            .unwrap()
+        {
+            Response::Outcome {
+                state: OutcomeState::Complete,
+                completion: Some(result),
+            } => Some(result),
+            Response::Outcome {
+                state: OutcomeState::Pending,
+                ..
+            } => None,
+            _ => panic!("an admitted inline attempt must remain observable"),
+        }
     });
     eventually(|| {
         (fixture.effects()
@@ -738,9 +760,12 @@ fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
         next.acquire(owner.writer()).unwrap(),
         Response::Granted { .. }
     ));
-    assert!(matches!(next.request(&request(3)).unwrap(), Response::Ok));
     assert!(matches!(
-        next.request(&commit()).unwrap(),
+        next.request(&inline_request(3)).unwrap(),
+        Response::Ok
+    ));
+    assert!(matches!(
+        next.request(&inline_commit()).unwrap(),
         Response::Outcome {
             state: OutcomeState::Forgotten,
             ..
