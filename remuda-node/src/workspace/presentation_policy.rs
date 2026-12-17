@@ -508,8 +508,8 @@ impl ReviewPresentation {
         if flow.header() != Some(b"-- controller:2") {
             return None;
         }
-        let parent = flow.parent.as_deref()?;
         flow.step(exit.kind(), "finished", true, &["review.restore_origin"])?;
+        let parent = flow.parent.as_deref()?;
         Some(DraftController(parent.clone(), Some(exit)))
     }
 

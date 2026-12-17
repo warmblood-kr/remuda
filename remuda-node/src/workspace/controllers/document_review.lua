@@ -2,7 +2,7 @@
 local _, transitions, move = ...
 local read = move("fetching", "review.read")
 local restore = move("done", "review.restore_origin")
-transitions.idle["review.begin"] = wide and read or move("done", "native")
+transitions.idle["review.begin"] = read
 transitions.confirming = {
     ["review.confirmed"] = read,
     ["review.cancelled"] = restore,

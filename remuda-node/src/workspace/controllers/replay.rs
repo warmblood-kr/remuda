@@ -241,12 +241,28 @@ fn review_round_trip_and_interrupted_reads() {
 }
 
 #[test]
-fn narrow_review_and_reply_eligibility_are_native_constraints() {
-    let policy = Policy::bundled();
-    assert!(matches!(
-        policy.start_review(None, false),
-        ReviewStart::Native
-    ));
+fn narrow_direct_review_runs_the_same_lifecycle() {
+    let modern = with_rules("");
+    for source in [BUNDLED, modern.as_str()] {
+        let ReviewStart::Read(review) = ReviewScript::new(source.as_bytes().to_vec()).start(false)
+        else {
+            panic!("expected the shared review to open in a narrow window");
+        };
+        assert_eq!(review.ready(), ReviewLayout::FocusDocument);
+        TRACE.set(Some(Vec::new()));
+        // A manually opened review has no parent controller to resume.
+        for _ in 0..2 {
+            assert!(review.return_controller(ReviewExit::Closed).is_none());
+            assert!(!review.resume_draft(ReviewExit::Closed));
+        }
+        let decisions = TRACE.take().unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].command, "review.restore_origin");
+    }
+}
+
+#[test]
+fn reply_eligibility_remains_a_native_constraint() {
     let script =
         with_rules(r#"transitions.loading["message.loaded"] = move("reading", "focus_draft")"#);
     let file = TestPolicyFile::new("eligibility");

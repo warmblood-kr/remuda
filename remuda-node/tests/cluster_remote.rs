@@ -10286,6 +10286,34 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
     assert!(read(&sender, "inbox").contains(message_id));
 }
 
+const PEER_REVIEW_LINK: &str = "remuda:///review/releases/report-3/report.md";
+const PEER_REVIEW_BODY: &str = "Evidence from revision three.";
+const PEER_REVIEW_REPLY: &str = "원격 세션 회신";
+const PEER_REVIEW_DECISION: &str = "Accepted. Next: open the PR.";
+
+fn publish_peer_review(node: &Node, uri: &str, body: &str) {
+    let file = node.root.join("review.txt");
+    fs::write(&file, body).unwrap();
+    let result = node
+        .command()
+        .args(["vfs", "put"])
+        .arg(file)
+        .args([uri, "--replicas", "2", "--min-copies", "2"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+fn assert_peer_review_copy(node: &Node) {
+    let result = node
+        .command()
+        .args(["vfs", "get", PEER_REVIEW_LINK, "--local"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, PEER_REVIEW_BODY.as_bytes());
+}
+
 #[test]
 #[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // Exercise the user's entire two-node round trip.
@@ -10315,6 +10343,8 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
         let started = node.command().args(["-e", &boot]).output().unwrap();
         assert!(started.status.success(), "{started:?}");
     };
+    publish_peer_review(&agent, PEER_REVIEW_LINK, PEER_REVIEW_BODY);
+    assert_peer_review_copy(&owner);
     boot(&owner, "sleep 100");
     let agent_cli = format!(r#"'{}' -s '{}' butler"#, agent.binary.display(), agent.name);
     let script = format!(
@@ -10324,7 +10354,7 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
                 'probe '*)
                     mid="${{action#probe }}"
                     {agent_cli} inbox "$mid" > '{}/opened' 2>&1
-                    {agent_cli} reply "$mid" '원격 세션 회신' > '{}/replied' 2>&1
+                    {agent_cli} reply "$mid" '{PEER_REVIEW_REPLY}' > '{}/replied' 2>&1
                     printf '%s' "$?" > '{}/reply.code'
                     ;;
                 tui-terminal-probe) printf 'PEER_INBOX_TERMINAL_ACK\n' ;;
@@ -10405,6 +10435,18 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
         Duration::from_secs(15),
         Duration::from_millis(100)
     ));
+    let decide = serde_json::json!({
+        "kind": "reply", "node": node, "session": "butler", "instance_id": instance,
+        "message_id": reply_id, "request_id": "f5-review-decision",
+        "text": format!("{PEER_REVIEW_DECISION}\n\n{PEER_REVIEW_LINK}"),
+    });
+    let decision = run(&owner, &decide);
+    let decision_id = decision["message_id"].as_str().unwrap();
+    wait_for("peer accepts the decision", Duration::from_secs(15), || {
+        let status = run(&owner, &decide);
+        assert_eq!(status["message_id"], decision_id);
+        status["delivery"] == "accepted"
+    });
     let assert_thread = |owner: &Node| {
         let socket = remuda::daemon::socket_path_in(&owner.runtime, &owner.name);
         let response = remuda::connection::local::request(
@@ -10422,15 +10464,28 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
         };
         let page: serde_json::Value = serde_json::from_str(&page).unwrap();
         let messages = page["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 2, "{page}");
+        assert_eq!(messages.len(), 3, "{page}");
         assert_eq!(messages[0]["message_id"], original);
         assert_eq!(messages[1]["message_id"], reply_id);
         assert_eq!(messages[1]["thread_id"], original);
         assert_eq!(messages[1]["in_reply_to"], original);
-        assert_eq!(messages[1]["text"], "원격 세션 회신");
+        assert_eq!(messages[1]["text"], PEER_REVIEW_REPLY);
+        assert_eq!(messages[2]["message_id"], decision_id);
+        assert_eq!(messages[2]["in_reply_to"], reply_id);
+        assert_eq!(messages[2]["thread_id"], original);
+        assert_eq!(messages[2]["text"], decide["text"]);
     };
     assert_thread(&owner);
+    publish_peer_review(
+        &agent,
+        "remuda:///review/releases/report-4/report.md",
+        "The newer report must stay separate from the reviewed copy.",
+    );
+    owner.stop_daemon();
+    assert!(TcpStream::connect(owner_listener.address).is_err());
     owner.restart_daemon();
+    owner_listener.restart(&owner);
+    assert_peer_review_copy(&owner);
     let loaded = owner.command().args(["-e", "remuda._butler_argv={'sh','-c','sleep 100'}; remuda._butler_skip_relay=true; remuda.exec('butler')"]).output().unwrap();
     assert!(loaded.status.success(), "{loaded:?}");
     assert_thread(&owner);
@@ -10464,8 +10519,15 @@ fn assert_native_cluster_conversation(
     tui.writer.write_all(b"\x1b[18~").unwrap();
     tui.wait_for(&format!("Conversation · butler · {node}"), timeout);
     tui.wait_for("Re: 같은 대화", timeout);
-    tui.writer.write_all(b"\x1b[B\r").unwrap();
-    tui.wait_for("원격 세션 회신", timeout);
+    tui.writer.write_all(b"\x1b[B\x1b[B\r").unwrap();
+    tui.wait_for(PEER_REVIEW_DECISION, timeout);
+    tui.writer.write_all(b"d").unwrap();
+    tui.wait_for(PEER_REVIEW_BODY, timeout);
+    tui.writer.write_all(b"\x1b").unwrap();
+    wait_for("return to the cited message", timeout, || {
+        let screen = tui.screen_text();
+        screen.contains(PEER_REVIEW_DECISION) && !screen.contains(PEER_REVIEW_BODY)
+    });
     tui.writer.write_all(b"\x1b").unwrap();
     tui.wait_for("m compose", timeout);
     tui.writer.write_all(b"m").unwrap();
