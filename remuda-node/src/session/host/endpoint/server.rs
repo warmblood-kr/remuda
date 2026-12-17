@@ -21,6 +21,7 @@ const CAPS: &[&str] = &[
     "controller-epoch-v1",
     "paged-screen-v1",
     crate::session::host::endpoint::api::RETAINED_LEDGER,
+    crate::session::host::endpoint::api::INLINE_ADMISSION,
     crate::session::host::endpoint::api::TYPED_VIEW,
     crate::session::host::endpoint::api::HUMAN_INPUT,
     crate::session::host::endpoint::api::ACTIVITY,
@@ -188,7 +189,9 @@ impl Server {
             id: ConnectionId(u128::from_be_bytes(random)),
             role: open.role,
             fence: None,
+            writer: None,
             snapshot: None,
+            inline: None,
             stop_after_reply: false,
             latest: None,
             deep: false,
@@ -255,7 +258,9 @@ struct Connection {
     id: ConnectionId,
     role: Role,
     fence: Option<Fence>,
+    writer: Option<crate::session::host::endpoint::api::Writer>,
     snapshot: Option<Snapshot>,
+    inline: Option<crate::session::host::lifecycle::owned::InlinePrepared>,
     stop_after_reply: bool,
     latest: Option<crate::session::host::terminal::latest::Latest>,
     /// The last viewport asked for the host's full history (`ViewportDeep`).
@@ -300,6 +305,8 @@ impl Connection {
                 Request::Acquire
                     | Request::AcquireWriter { .. }
                     | Request::Input { .. }
+                    | Request::PrepareInline { .. }
+                    | Request::CommitInline { .. }
                     | Request::Resize { .. }
                     | Request::Refresh
                     | Request::Close
@@ -324,6 +331,8 @@ impl Connection {
                 let fence = self.controller()?;
                 self.server.host.release(fence).map_err(control_error)?;
                 self.fence = None;
+                self.writer = None;
+                self.inline = None;
                 Ok(Response::Ok)
             }
             Request::Input {
@@ -331,6 +340,9 @@ impl Connection {
                 sequence,
                 act,
             } => self.input(client, sequence, act),
+            request @ (Request::PrepareInline { .. }
+            | Request::CommitInline { .. }
+            | Request::RecoverInline { .. }) => self.inline_request(request),
             Request::Recover {
                 client,
                 sequence,
@@ -380,6 +392,51 @@ impl Connection {
             request => self.human_request(request),
         }
     }
+    fn inline_request(&mut self, request: Request) -> Result<Response, String> {
+        match request {
+            Request::PrepareInline { input } => {
+                let fence = self.controller()?;
+                self.inline = None;
+                self.inline = Some(
+                    self.server
+                        .host
+                        .prepare_inline(fence, input)
+                        .map_err(control_error)?,
+                );
+                Ok(Response::Ok)
+            }
+            Request::CommitInline { expires_ms } => {
+                let fence = self.controller()?;
+                let prepared = self.inline.take().ok_or("inline_not_prepared")?;
+                if self.server.publication.as_ref().is_some_and(|gate| {
+                    !gate.inline_allowed(&self.server.host.identity(), self.writer)
+                }) {
+                    return Ok(Response::InlineRefused);
+                }
+                match self.server.host.admit_inline(fence, prepared, expires_ms) {
+                    Ok(Admission::Started(token)) => self.start_act(token),
+                    Ok(Admission::Existing(state)) => Ok(Response::Outcome {
+                        state: state.into(),
+                        completion: None,
+                    }),
+                    Err(_) => Ok(Response::InlineRefused),
+                }
+            }
+            Request::RecoverInline { attempt } => {
+                let (state, completion) = self
+                    .server
+                    .host
+                    .recover_inline(attempt)
+                    .map_err(control_error)?;
+                Ok(Response::Outcome {
+                    state: state.into(),
+                    completion,
+                })
+            }
+            _ => unreachable!("inline request routed by try_handle"),
+        }
+    }
+
     fn acquire(
         &mut self,
         writer: Option<crate::session::host::endpoint::api::Writer>,
@@ -392,6 +449,7 @@ impl Connection {
             .acquire_writer(self.id, writer)
             .map_err(control_error)?;
         self.fence = Some(fence);
+        self.writer = writer;
         Ok(Response::Granted { epoch: fence.epoch })
     }
     fn human(&self) -> Result<(), String> {
@@ -517,6 +575,9 @@ impl Connection {
         act: crate::session::host::endpoint::wire::InputAct,
     ) -> Result<Response, String> {
         let fence = self.controller()?;
+        if client == crate::session::host::lifecycle::owned::INLINE_CLIENT {
+            return Err("inline_requires_prepared_admission".into());
+        }
         match self
             .server
             .host
@@ -534,24 +595,28 @@ impl Connection {
                     completion,
                 })
             }
-            Admission::Started(token) => {
-                let host = self.server.host.clone();
-                if std::thread::Builder::new()
-                    .name("session-host-act".into())
-                    .spawn(move || {
-                        let _ = host.execute(token);
-                    })
-                    .is_err()
-                {
-                    self.server
-                        .host
-                        .reject_unstarted(token)
-                        .map_err(control_error)?;
-                    return Err("act_worker_unavailable_rejected_before_start".into());
-                }
-                Ok(Response::Admitted)
-            }
+            Admission::Started(token) => self.start_act(token),
         }
+    }
+    fn start_act(
+        &self,
+        token: crate::session::host::operations::control::ActId,
+    ) -> Result<Response, String> {
+        let host = self.server.host.clone();
+        if std::thread::Builder::new()
+            .name("session-host-act".into())
+            .spawn(move || {
+                let _ = host.execute(token);
+            })
+            .is_err()
+        {
+            self.server
+                .host
+                .reject_unstarted(token)
+                .map_err(control_error)?;
+            return Err("act_worker_unavailable_rejected_before_start".into());
+        }
+        Ok(Response::Admitted)
     }
     fn terminal_request(&mut self, request: Request) -> Result<Response, String> {
         match request {

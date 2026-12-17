@@ -159,16 +159,19 @@ impl<T: LocalIo> Channel<T> {
         })
     }
     pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let result = self.send_inner(bytes);
+        self.send_until(bytes, Instant::now() + self.budget)
+    }
+    pub fn send_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<()> {
+        let result = self.send_inner(bytes, until);
         if result.is_err() {
             self.io.take();
             self.noise.take();
         }
         result
     }
-    fn send_inner(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn send_inner(&mut self, bytes: &[u8], until: Instant) -> io::Result<()> {
         let io = self.io.as_mut().ok_or_else(closed)?;
-        io.until = Instant::now() + self.budget;
+        io.until = until;
         if bytes.is_empty() || bytes.len() > PAYLOAD {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -186,16 +189,19 @@ impl<T: LocalIo> Channel<T> {
         io.flush()
     }
     pub fn receive(&mut self) -> io::Result<Vec<u8>> {
-        let result = self.receive_inner();
+        self.receive_until(Instant::now() + self.budget)
+    }
+    pub fn receive_until(&mut self, until: Instant) -> io::Result<Vec<u8>> {
+        let result = self.receive_inner(until);
         if result.is_err() {
             self.io.take();
             self.noise.take();
         }
         result
     }
-    fn receive_inner(&mut self) -> io::Result<Vec<u8>> {
+    fn receive_inner(&mut self, until: Instant) -> io::Result<Vec<u8>> {
         let io = self.io.as_mut().ok_or_else(closed)?;
-        io.until = Instant::now() + self.budget;
+        io.until = until;
         let encrypted = read_frame(io, CIPHER_FRAME)?;
         let mut bytes = vec![0; encrypted.len()];
         let count = self

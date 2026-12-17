@@ -410,7 +410,7 @@ impl PendingReplies {
     }
 
     /// As [`Self::shutdown`], after `remuda reload` handed the socket over:
-    /// the waiting caller is told to ask again, which reaches the new daemon.
+    /// the waiting caller is told that the dispatched command's result is unknown.
     pub fn reloaded(&self) {
         self.stop(RELOADED);
     }
@@ -418,7 +418,7 @@ impl PendingReplies {
     fn stop_message(&self) -> &'static str {
         match self.0.stopping.load(Ordering::SeqCst) {
             RELOADED => {
-                "daemon reloaded into a new build; this reply was lost, run the command again"
+                "daemon reloaded into a new build; the dispatched command's outcome is unknown"
             }
             _ => "daemon stopping",
         }

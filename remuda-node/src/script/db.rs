@@ -30,17 +30,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod work;
+
 /// Per-handle limits. Defaults, overridable per `open` up to `CEILING`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub max_bytes: u64,
     pub timeout_ms: u64,
+    pub busy_timeout_ms: u64,
     pub max_rows: usize,
 }
 
 pub const DEFAULT_LIMITS: Limits = Limits {
     max_bytes: 64 * 1024 * 1024,
     timeout_ms: 1_000,
+    busy_timeout_ms: crate::platform::sqlite::BUSY_TIMEOUT.as_millis() as u64,
     max_rows: 10_000,
 };
 
@@ -48,6 +52,7 @@ pub const DEFAULT_LIMITS: Limits = Limits {
 pub const CEILING: Limits = Limits {
     max_bytes: 1024 * 1024 * 1024,
     timeout_ms: 10_000,
+    busy_timeout_ms: DEFAULT_LIMITS.busy_timeout_ms,
     max_rows: 100_000,
 };
 
@@ -211,6 +216,9 @@ fn limits_from(opts: Option<&Table>) -> mlua::Result<Limits> {
     if let Some(value) = field("timeout_ms", CEILING.timeout_ms)? {
         limits.timeout_ms = value;
     }
+    if let Some(value) = field("busy_timeout_ms", CEILING.busy_timeout_ms)? {
+        limits.busy_timeout_ms = value;
+    }
     if let Some(value) = field("max_rows", CEILING.max_rows as u64)? {
         limits.max_rows = value as usize;
     }
@@ -222,6 +230,7 @@ pub struct Db {
     conn: RefCell<Option<Connection>>,
     deadline: Arc<Mutex<Option<Instant>>>,
     limits: Limits,
+    location: PathBuf,
 }
 
 fn open_db(
@@ -232,33 +241,15 @@ fn open_db(
     must_exist: bool,
 ) -> Result<Db, String> {
     let file = format!("{name}.db");
-    let mut conn = if must_exist {
-        crate::platform::sqlite::open_existing(dir, &file)
-    } else {
-        crate::platform::sqlite::open(dir, &file)
-    }
-    .map_err(|e| format!("io: {e}"))?;
-    let page_size: i64 = conn
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .map_err(reason)?;
-    let pages = (limits.max_bytes / page_size.max(1) as u64).max(1);
-    let _: i64 = conn
-        .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| {
-            row.get(0)
-        })
-        .map_err(reason)?;
-    let deadline = Arc::new(Mutex::new(None::<Instant>));
-    let watched = Arc::clone(&deadline);
-    conn.progress_handler(
-        1_000,
-        Some(move || {
-            watched
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some_and(|deadline| Instant::now() >= deadline)
-        }),
+    let mut conn = crate::platform::sqlite::open_with_busy_timeout(
+        dir,
+        &file,
+        !must_exist,
+        Duration::from_millis(limits.busy_timeout_ms),
     )
-    .map_err(reason)?;
+    .map_err(|e| format!("io: {e}"))?;
+    configure_page_limit(&conn, limits.max_bytes)?;
+    let deadline = install_statement_deadline(&mut conn)?;
     // Migrations get the ceiling's time; the size limit is the handle's.
     *deadline
         .lock()
@@ -274,7 +265,40 @@ fn open_db(
         conn: RefCell::new(Some(conn)),
         deadline,
         limits,
+        location: dir.join(file),
     })
+}
+
+fn configure_page_limit(conn: &Connection, bytes: u64) -> Result<(), String> {
+    let page_size: i64 = conn
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .map_err(reason)?;
+    let pages = bytes / (page_size as u64).max(1);
+    conn.query_row(
+        &format!("PRAGMA max_page_count = {}", pages.max(1)),
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map_err(reason)?;
+    Ok(())
+}
+
+fn install_statement_deadline(
+    conn: &mut Connection,
+) -> Result<Arc<Mutex<Option<Instant>>>, String> {
+    let deadline = Arc::new(Mutex::new(None::<Instant>));
+    let watched = Arc::clone(&deadline);
+    conn.progress_handler(
+        1_000,
+        Some(move || {
+            watched
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        }),
+    )
+    .map_err(reason)?;
+    Ok(deadline)
 }
 
 fn migration_reason(error: String, limits: Limits) -> String {
@@ -356,28 +380,8 @@ impl Db {
     }
 
     fn query(&self, lua: &Lua, sql: &str, params: Vec<SqlValue>) -> Result<Table, String> {
-        let max_rows = self.limits.max_rows;
-        let rows = self.with_conn(|conn| {
-            let mut statement = conn.prepare(sql).map_err(reason)?;
-            let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
-            let mut cursor = statement
-                .query(rusqlite::params_from_iter(params))
-                .map_err(reason)?;
-            let mut out = Vec::new();
-            while let Some(row) = cursor.next().map_err(reason)? {
-                if out.len() == max_rows {
-                    return Err(format!(
-                        "too_many_rows: the query returned more than {max_rows} rows"
-                    ));
-                }
-                let mut values = Vec::with_capacity(names.len());
-                for index in 0..names.len() {
-                    values.push(row.get::<_, SqlValue>(index).map_err(reason)?);
-                }
-                out.push(values);
-            }
-            Ok((names, out))
-        })?;
+        let rows =
+            self.with_conn(|conn| query_rows(conn, sql, params, self.limits.max_rows, None))?;
         rows_table(lua, rows).map_err(|error| format!("lua: {error}"))
     }
 
@@ -393,7 +397,49 @@ impl Db {
     }
 }
 
-fn rows_table(lua: &Lua, (names, rows): (Vec<String>, Vec<Vec<SqlValue>>)) -> mlua::Result<Table> {
+type QueryRows = (Vec<String>, Vec<Vec<SqlValue>>);
+
+fn query_rows(
+    conn: &Connection,
+    sql: &str,
+    params: Vec<SqlValue>,
+    max_rows: usize,
+    mut budget: Option<usize>,
+) -> Result<QueryRows, String> {
+    let mut statement = conn.prepare(sql).map_err(reason)?;
+    let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
+    let mut cursor = statement
+        .query(rusqlite::params_from_iter(params))
+        .map_err(reason)?;
+    let mut out = Vec::new();
+    while let Some(row) = cursor.next().map_err(reason)? {
+        if out.len() == max_rows {
+            return Err(format!(
+                "too_many_rows: the query returned more than {max_rows} rows"
+            ));
+        }
+        let mut values = Vec::with_capacity(names.len());
+        for index in 0..names.len() {
+            let value = row.get_ref(index).map_err(reason)?;
+            if let Some(bytes) = budget.as_mut() {
+                use rusqlite::types::ValueRef;
+                let size = match value {
+                    ValueRef::Text(text) => text.len(),
+                    ValueRef::Blob(data) => data.len(),
+                    _ => 8,
+                };
+                *bytes = bytes
+                    .checked_sub(size + 16)
+                    .ok_or("too_large: SQLite result exceeds the work limit")?;
+            }
+            values.push(row.get::<_, SqlValue>(index).map_err(reason)?);
+        }
+        out.push(values);
+    }
+    Ok((names, out))
+}
+
+fn rows_table(lua: &Lua, (names, rows): QueryRows) -> mlua::Result<Table> {
     let out = lua.create_table_with_capacity(rows.len(), 0)?;
     for (position, values) in rows.into_iter().enumerate() {
         let row = lua.create_table_with_capacity(0, names.len())?;
@@ -449,6 +495,7 @@ fn reason(error: rusqlite::Error) -> String {
     match error.sqlite_error_code() {
         Some(ErrorCode::OperationInterrupted) => "interrupted".into(),
         Some(ErrorCode::DiskFull) => "full".into(),
+        Some(ErrorCode::DatabaseBusy) => format!("busy: {error}"),
         Some(ErrorCode::AuthorizationForStatementDenied) => {
             format!("denied: {error} (ATTACH, DETACH and most PRAGMAs are not allowed)")
         }
@@ -465,6 +512,7 @@ fn answer<T: mlua::IntoLua>(lua: &Lua, result: Result<T, String>) -> mlua::Resul
 
 impl UserData for Db {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        work::add_methods(methods);
         methods.add_method(
             "query",
             |lua, this, (sql, params): (String, Option<Table>)| {
@@ -491,6 +539,7 @@ impl UserData for Db {
             let table = lua.create_table()?;
             table.set("max_bytes", this.limits.max_bytes)?;
             table.set("timeout_ms", this.limits.timeout_ms)?;
+            table.set("busy_timeout_ms", this.limits.busy_timeout_ms)?;
             table.set("max_rows", this.limits.max_rows)?;
             Ok(table)
         });

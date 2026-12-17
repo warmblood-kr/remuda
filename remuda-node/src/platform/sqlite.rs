@@ -26,24 +26,30 @@ const SIDE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 /// Open (creating if needed) `dir/file_name` in WAL mode with private files.
 /// `file_name` is a plain name such as `index.db`, never a path.
 pub fn open(dir: &Path, file_name: &str) -> io::Result<Connection> {
-    open_mode(dir, file_name, true)
+    open_with_busy_timeout(dir, file_name, true, BUSY_TIMEOUT)
 }
 
 /// Open an existing `dir/file_name` without creating the main database file.
 /// Sidecars may be created; a missing main file is an error, never an empty
 /// database.
 pub fn open_existing(dir: &Path, file_name: &str) -> io::Result<Connection> {
-    open_mode(dir, file_name, false)
+    open_with_busy_timeout(dir, file_name, false, BUSY_TIMEOUT)
 }
 
-fn open_mode(dir: &Path, file_name: &str, create: bool) -> io::Result<Connection> {
-    open_mode_with(dir, file_name, create, |_| Ok(()))
+pub(crate) fn open_with_busy_timeout(
+    dir: &Path,
+    file_name: &str,
+    create: bool,
+    busy_timeout: Duration,
+) -> io::Result<Connection> {
+    open_mode_with(dir, file_name, create, busy_timeout, |_| Ok(()))
 }
 
 fn open_mode_with<F>(
     dir: &Path,
     file_name: &str,
     create: bool,
+    busy_timeout: Duration,
     before_final_secure: F,
 ) -> io::Result<Connection>
 where
@@ -79,7 +85,7 @@ where
     // Check/open is not atomic: no-CREATE stops recreating a missing file, not
     // a symlink swapped in between; see docs/lua.md for the boundary.
     let conn = connect(&path)?;
-    configure(&conn)?;
+    configure(&conn, busy_timeout)?;
     before_final_secure(&path)?;
     if create {
         secure_files(&path)?;
@@ -133,8 +139,8 @@ fn connect(path: &Path) -> io::Result<Connection> {
     Connection::open_with_flags(path, flags).map_err(sql_error)
 }
 
-fn configure(conn: &Connection) -> io::Result<()> {
-    conn.busy_timeout(BUSY_TIMEOUT).map_err(sql_error)?;
+fn configure(conn: &Connection, busy_timeout: Duration) -> io::Result<()> {
+    conn.busy_timeout(busy_timeout).map_err(sql_error)?;
     persist_wal(conn)?;
     let mode: String = conn
         .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
@@ -423,7 +429,7 @@ mod tests {
         let dir = tmp.0.join("db");
         drop(open(&dir, "index.db").unwrap());
         let path = dir.join("index.db");
-        let error = open_mode_with(&dir, "index.db", false, |path| {
+        let error = open_mode_with(&dir, "index.db", false, BUSY_TIMEOUT, |path| {
             std::fs::remove_file(path)?;
             Ok(())
         })

@@ -17,6 +17,9 @@ use remuda_core::{InputSubmitOutcome, Session};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod inline;
+pub(crate) use inline::{InlinePrepared, INLINE_CLIENT};
+
 pub(crate) struct Owned {
     session: Arc<Session>,
     incarnation: [u8; 16],
@@ -24,6 +27,7 @@ pub(crate) struct Owned {
     pub view: View,
     writer: Arc<dyn AgentWriter>,
     coordinator: Mutex<Coordinator>,
+    inline: Mutex<inline::InlineLedger>,
     // Current human core guard; taken only under the coordinator lock.
     human: Mutex<Option<Arc<OwnedAttached>>>,
 }
@@ -96,6 +100,7 @@ impl Owned {
             view,
             writer,
             coordinator: Mutex::new(Coordinator::new(incarnation)),
+            inline: Mutex::new(inline::InlineLedger::default()),
             human: Mutex::new(None),
         })
     }

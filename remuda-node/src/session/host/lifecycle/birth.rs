@@ -59,6 +59,22 @@ impl Gate {
             PublicationStatus::Ready | PublicationStatus::Complete
         )
     }
+    pub fn inline_allowed(
+        &self,
+        identity: &Identity,
+        writer: Option<crate::session::host::endpoint::api::Writer>,
+    ) -> bool {
+        use crate::session::host::lifecycle::recovery::{remote_input_disabled, CLOSING};
+        self.effects_allowed()
+            && self.store.read().is_ok_and(|index| {
+                writer == Some(index.fence().writer())
+                    && index.entries.values().any(|entry| {
+                        &entry.identity == identity
+                            && !entry.metadata.contains_key(CLOSING)
+                            && !remote_input_disabled(entry)
+                    })
+            })
+    }
     /// One store read outside every host lock; the terminal fact is monotonic.
     pub fn settle(&self, identity: &Identity) -> Result<Settled, &'static str> {
         let index = self

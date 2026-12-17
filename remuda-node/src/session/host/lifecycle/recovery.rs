@@ -161,17 +161,24 @@ impl Owner {
         let Ok(mut peer) = Client::open_recovering(endpoint, target.identity.clone()) else {
             return Ok(Progress::Unavailable);
         };
-        // Prior connections and the entire admitted act must drain first. This
-        // physical lease is independent of the durable controller writer fence.
-        match peer.acquire(self.writer()) {
-            Ok(Response::Granted { .. }) => {}
-            // A live host still running an admitted act (or another holder).
-            Ok(Response::Error { code }) if code == "controller_busy" => return Ok(Progress::Busy),
-            // A newer daemon reached this host first; this owner may not write.
-            Ok(Response::Error { code }) if code == "superseded_writer" => {
-                return Err(Error::Data(model::Error::StaleFence))
+        // A durably admitted act only needs observation. No controller lease
+        // or input dispatch is needed to recover that act's original result.
+        let was_admitted = pending.phase == InputPhase::Admitted;
+        if !was_admitted {
+            // Prior connections and the entire admitted act must drain first. This
+            // physical lease is independent of the durable controller writer fence.
+            match peer.acquire(self.writer()) {
+                Ok(Response::Granted { .. }) => {}
+                // A live host still running an admitted act (or another holder).
+                Ok(Response::Error { code }) if code == "controller_busy" => {
+                    return Ok(Progress::Busy)
+                }
+                // A newer daemon reached this host first; this owner may not write.
+                Ok(Response::Error { code }) if code == "superseded_writer" => {
+                    return Err(Error::Data(model::Error::StaleFence))
+                }
+                _ => return Ok(Progress::Unavailable),
             }
-            _ => return Ok(Progress::Unavailable),
         }
         let request = Request::Recover {
             client: key.client,
@@ -182,7 +189,18 @@ impl Owner {
             Ok(response) => response,
             Err(_) => return Ok(Progress::Unavailable),
         };
-        self.reconcile(target, key, pending, peer, response)
+        if !was_admitted
+            && matches!(
+                response,
+                Response::Outcome {
+                    state: OutcomeState::New,
+                    completion: None
+                }
+            )
+        {
+            return self.admit_reserved(target, key, pending.act, &mut peer);
+        }
+        self.observe_outcome(target, key, response)
     }
     pub fn index(&self) -> Result<model::Index, Error> {
         self.store.read()
@@ -448,12 +466,37 @@ impl Owner {
         };
         self.commit(target, InputMutation::Consume { key, checkpoint })
     }
-    fn reconcile(
+    /// This is the only resolver branch that may submit bytes to the host.
+    fn admit_reserved(
         &self,
         target: Target,
         key: Key,
-        pending: model::Pending,
-        mut peer: Client,
+        act: InputAct,
+        peer: &mut Client,
+    ) -> Result<Progress, Error> {
+        let response = peer.request(&Request::Input {
+            client: key.client,
+            sequence: key.sequence,
+            act,
+        });
+        #[cfg(test)]
+        if matches!(response, Ok(Response::Admitted)) {
+            tests::cut(2);
+            tests::cut(3);
+        }
+        let phase = if matches!(response, Ok(Response::Admitted)) {
+            InputPhase::Admitted
+        } else {
+            InputPhase::Indeterminate
+        };
+        self.commit(target, InputMutation::Observe { key, phase })?;
+        Ok(Progress::Pending)
+    }
+
+    fn observe_outcome(
+        &self,
+        target: Target,
+        key: Key,
         response: Response,
     ) -> Result<Progress, Error> {
         match response {
@@ -470,31 +513,6 @@ impl Owner {
                     },
                 )?;
                 Ok(Progress::Complete(completion))
-            }
-            Response::Outcome {
-                state: OutcomeState::New,
-                completion: None,
-            } if pending.phase != InputPhase::Admitted => {
-                // The authenticated same-incarnation host ledger says never
-                // admitted, while this connection holds its exclusive lease.
-                // Never allocate a new client/sequence or rebuild the payload.
-                let response = peer.request(&Request::Input {
-                    client: key.client,
-                    sequence: key.sequence,
-                    act: pending.act,
-                });
-                #[cfg(test)]
-                if matches!(response, Ok(Response::Admitted)) {
-                    tests::cut(2);
-                    tests::cut(3);
-                }
-                let phase = if matches!(response, Ok(Response::Admitted)) {
-                    InputPhase::Admitted
-                } else {
-                    InputPhase::Indeterminate
-                };
-                self.commit(target, InputMutation::Observe { key, phase })?;
-                Ok(Progress::Pending)
             }
             Response::Outcome {
                 state: OutcomeState::Pending,

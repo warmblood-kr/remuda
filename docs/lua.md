@@ -294,7 +294,12 @@ mistakes that would stall or bloat the daemon, not against hostile code:
 |---|---|---|---|
 | `max_bytes`, database size | 64 MiB | 1 GiB | `too_large: ...` |
 | `timeout_ms`, per statement | 1000 | 10000 | `timeout: ...` |
+| `busy_timeout_ms`, per SQLite lock wait | 5000 | 5000 | `busy: ...` |
 | `max_rows`, per query | 10000 | 100000 | `too_many_rows: ...` |
+
+The busy timeout limits SQLite's lock handler separately from the statement progress
+handler. It applies before connection setup and does not interrupt filesystem I/O.
+Query `db.capabilities().busy_timeout_ms` before depending on the option across cores.
 
 `ATTACH`, `DETACH` (and so `VACUUM INTO`) and PRAGMAs outside a short list
 (`user_version`, `table_info`, `index_list`, `integrity_check`, and a few
@@ -871,3 +876,19 @@ session; there is no exclusive resize ownership or size restoration.
 
 Very small panes may leave a child TUI unusable even though the requested
 terminal geometry matches the viewport; one cell is the minimum resize size.
+
+### MCP dispatch boundaries
+
+Dynamic MCP calls and registry listing pass through the daemon's single Lua
+queue. The MCP dispatch budget is eight seconds for queue admission and the
+initial Lua result. An expired queued job is cancelled before Lua runs it. A
+job that has already entered Lua may have performed effects. Remuda reports
+the outcome as unknown when its result is lost and does not replay the call.
+
+A Lua handler that returns a pending handle keeps its declared completion
+deadline. MCP uses the same completion channel and cancellation as the CLI.
+The bridge's stdio loop is serial. Use a fresh bridge's ping to check framing
+and follow it with `tools/list` and a harmless dynamic tool call to check the
+registry and Lua. `REMUDA_MCP_TRACE=1` adds metadata-only trace events on both
+sides of the local socket. Use it in the bridge and the daemon to correlate
+each stage by its internal request number.

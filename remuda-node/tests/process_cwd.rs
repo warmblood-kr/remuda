@@ -145,6 +145,39 @@ fn process_run_starts_the_child_in_cwd() {
 }
 
 #[test]
+#[cfg(unix)]
+fn async_process_with_early_stdout_eof_can_still_be_cancelled() {
+    let node = Node::start("cancel-after-eof");
+    let ready = node.work.join("closed-stdout");
+    let id = node.eval(&format!(
+        r#"
+        remuda.on("fixture-exit", function(_, id) fixture_exit = id end)
+        return remuda.process{{
+          argv = {{ "/bin/sh", "-c", 'exec 1>&-; touch "$1"; exec /bin/sleep 8', "fixture", {} }},
+          on_line = "fixture-line", on_exit = "fixture-exit"
+        }}
+        "#,
+        lua_string(&ready)
+    ));
+    let until = Instant::now() + Duration::from_secs(3);
+    while !ready.exists() {
+        assert!(Instant::now() < until, "fixture did not close stdout");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let before = Instant::now();
+    node.eval(&format!("remuda.kill({id})"));
+    assert!(before.elapsed() < Duration::from_secs(1));
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node.eval("return fixture_exit") == id {
+            break;
+        }
+        assert!(Instant::now() < until, "no exit event for process {id}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn process_run_refuses_a_bad_cwd_in_one_line_without_the_path() {
     let node = Node::start("refuse");
     let argv = list_argv();

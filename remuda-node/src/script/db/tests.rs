@@ -338,3 +338,108 @@ fn the_default_still_creates_a_missing_database() {
     );
     assert!(scratch.0.join("butler/fresh.db").is_file());
 }
+
+#[test]
+fn lua_database_lock_timeout_is_independent_of_statement_timeout() {
+    let scratch = Scratch::new();
+    let lua = lua_at(&scratch.0);
+    run(
+        &lua,
+        r#"
+        db = assert(open("butler", "inbox", {busy_timeout_ms = 50, timeout_ms = 200}))
+        assert(db:limits().busy_timeout_ms == 50)
+        assert(db:exec("CREATE TABLE messages (value INTEGER)") == 0)
+        return "ready"
+        "#,
+    );
+    let dir = scratch.0.join("butler");
+    let writer = crate::platform::sqlite::open_existing(&dir, "inbox.db").unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let started = Instant::now();
+    let answer = run(
+        &lua,
+        r#"
+        local changed, err = db:exec("INSERT INTO messages VALUES (1)")
+        assert(changed == nil)
+        assert(#assert(db:query("SELECT value FROM messages")) == 0)
+        return err
+        "#,
+    );
+    assert!(answer.starts_with("busy:"), "{answer}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        run(
+            &lua,
+            r#"return tostring(assert(db:exec("INSERT INTO messages VALUES (1)")))"#,
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn async_read_remains_available_during_writer_contention_and_batches_rollback() {
+    let scratch = Scratch::new();
+    let lua = lua_at(&scratch.0);
+    run(
+        &lua,
+        r#"
+        db = assert(open("butler", "work", {busy_timeout_ms = 100}))
+        assert(db:batch("CREATE TABLE messages (value INTEGER)"))
+        assert(db:exec("INSERT INTO messages VALUES (1)") == 1)
+        return "ready"
+        "#,
+    );
+    let writer =
+        crate::platform::sqlite::open_existing(&scratch.0.join("butler"), "work.db").unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    lua.load(
+        r#"
+        read = assert(db:query_async("SELECT value FROM messages"))
+        write = assert(db:transaction_async({{sql="INSERT INTO messages VALUES (2)"}}))
+        "#,
+    )
+    .exec()
+    .unwrap();
+    let wait = |name| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result: (bool, Value, Option<String>) =
+                lua.load(format!("return {name}:poll()")).eval().unwrap();
+            if result.0 {
+                break (result.1, result.2);
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let (rows, err) = wait("read");
+    assert!(err.is_none(), "{err:?}");
+    let first: Table = rows.as_table().unwrap().get(1).unwrap();
+    assert_eq!(first.get::<i64>("value").unwrap(), 1);
+    let (_, err) = wait("write");
+    assert!(err.unwrap().starts_with("busy:"));
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    lua.load(
+        r#"
+        batch = assert(db:transaction_async({
+            {sql = "INSERT INTO messages VALUES (3)"},
+            {sql = "COMMIT"},
+        }))
+        "#,
+    )
+    .exec()
+    .unwrap();
+    let (_, err) = wait("batch");
+    assert!(err.unwrap().starts_with("denied:"));
+    assert_eq!(
+        run(
+            &lua,
+            r#"return tostring(#assert(db:query("SELECT value FROM messages")))"#
+        ),
+        "1"
+    );
+}
