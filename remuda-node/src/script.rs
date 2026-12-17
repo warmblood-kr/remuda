@@ -91,6 +91,8 @@ pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
     "_call",
     "_caller_live",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_codex_config_launcher",
     #[cfg(target_os = "macos")]
     "_codex_inline_body_bytes",
     #[cfg(target_os = "macos")]
@@ -1429,6 +1431,9 @@ fn native_inline_capabilities(table: &Table) -> mlua::Result<()> {
         .filter(|_| executable.is_absolute() && executable.is_file())
     {
         table.set("_inline_agent_helper", path)?;
+        // The CLI shipped with this daemon forwards Codex -c values.
+        // Pair the capability with the actual launcher, independent of PATH.
+        table.set("_codex_config_launcher", path)?;
         table.set("_opencode_inline_version", 1)?;
         #[cfg(target_os = "macos")]
         {
