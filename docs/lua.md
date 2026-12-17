@@ -871,3 +871,19 @@ session; there is no exclusive resize ownership or size restoration.
 
 Very small panes may leave a child TUI unusable even though the requested
 terminal geometry matches the viewport; one cell is the minimum resize size.
+
+### MCP dispatch boundaries
+
+Dynamic MCP calls and registry listing pass through the daemon's single Lua
+queue. The MCP dispatch budget is eight seconds for queue admission and the
+initial Lua result. An expired queued job is cancelled before Lua runs it. A
+job that has already entered Lua may have performed effects. Remuda reports
+the outcome as unknown when its result is lost and does not replay the call.
+
+A Lua handler that returns a pending handle keeps its declared completion
+deadline. MCP uses the same completion channel and cancellation as the CLI.
+The bridge's stdio loop is serial. Use a fresh bridge's ping to check framing
+and follow it with `tools/list` and a harmless dynamic tool call to check the
+registry and Lua. `REMUDA_MCP_TRACE=1` adds metadata-only trace events on both
+sides of the local socket. Use it in the bridge and the daemon to correlate
+each stage by its internal request number.

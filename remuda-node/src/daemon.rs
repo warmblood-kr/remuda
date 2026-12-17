@@ -2833,7 +2833,13 @@ fn handle_eval(
 ) -> std::io::Result<()> {
     match image.eval_request(code, name, caller) {
         Ok(value) => match image.pending_replies().pending_id(&value) {
-            Some(id) => deferred_reply(stream, reader, image, id),
+            Some(id) => deferred_reply(
+                stream,
+                reader,
+                image,
+                id,
+                crate::script::mcp::dispatch::Trace::from_chunk(name),
+            ),
             None if value.len() > crate::connection::reply_limit::MAX_REPLY_BYTES => reply(
                 &stream,
                 &Response::error(format!(
@@ -3155,6 +3161,7 @@ fn deferred_reply(
     reader: BufReader<Stream>,
     image: &Image,
     id: u64,
+    trace: Option<crate::script::mcp::dispatch::Trace>,
 ) -> std::io::Result<()> {
     let reader = std::cell::RefCell::new(reader);
     #[cfg(unix)]
@@ -3302,6 +3309,9 @@ fn deferred_reply(
     let _ = stream.set_nonblocking(false);
     match result {
         Ok(result) => {
+            if let Some(trace) = trace {
+                trace.event("deferred_settled");
+            }
             let response = match result.completion {
                 Ok(crate::daemon::pending::Completion::Result(result)) => {
                     Some(Response::CommandResult {
@@ -3318,6 +3328,10 @@ fn deferred_reply(
                     Some(Response::error(error))
                 }
                 Err(error) if error == "client disconnected" => None,
+                Err(error) if trace.is_some() => Some(Response::error(format!(
+                    "{}: {error}",
+                    crate::script::mcp::dispatch::OUTCOME_UNKNOWN
+                ))),
                 Err(error) => Some(Response::error(error)),
             };
             let sent = response.map_or(Ok(()), |response| reply(&stream, &response));

@@ -17,6 +17,7 @@
 
 use crate::connection::reply_limit::MAX_REPLY_BYTES;
 use crate::script;
+use crate::script::mcp::dispatch::{Dispatch, Trace, DISPATCH_BUDGET, NOT_DISPATCHED};
 use crate::session::service::{ExitReason, SessionExit, SessionService};
 use mlua::debug::Debug;
 use mlua::{HookTriggers, Lua, Thread, VmState};
@@ -248,6 +249,7 @@ enum JobKind {
         name: Option<String>,
         allow_pending: bool,
         caller: CallerContext,
+        dispatch: Option<Arc<Dispatch>>,
     },
     Inbox {
         request: InboxRequest,
@@ -560,7 +562,11 @@ impl Image {
                         // an error: `remuda -e` can be Ctrl-C'd mid-evaluation,
                         // and the work still ran.
                         if let Some(reply) = job.reply {
-                            let _ = reply.send(answer);
+                            if let Err(std::sync::mpsc::SendError(Ok(value))) = reply.send(answer) {
+                                if let Some(id) = handle.pending.pending_id(&value) {
+                                    handle.pending.abandon(id);
+                                }
+                            }
                         }
                         if !stop_image {
                             #[cfg(test)]
@@ -607,6 +613,7 @@ impl Image {
                     name: name.map(str::to_string),
                     allow_pending: false,
                     caller: CallerContext::default(),
+                    dispatch: None,
                 },
                 reply: Some(reply),
             })
@@ -864,6 +871,10 @@ impl Image {
         name: Option<&str>,
         caller: CallerContext,
     ) -> Result<String, String> {
+        let dispatch = Trace::from_chunk(name).map(|trace| {
+            trace.event("lua_queued");
+            Arc::new(Dispatch::new(trace, Instant::now() + DISPATCH_BUDGET))
+        });
         let (reply, answer) = channel();
         self.jobs
             .send(Job {
@@ -872,10 +883,23 @@ impl Image {
                     name: name.map(str::to_string),
                     allow_pending: true,
                     caller,
+                    dispatch: dispatch.clone(),
                 },
                 reply: Some(reply),
             })
-            .map_err(|_| "the image is not running".to_string())?;
+            .map_err(|_| {
+                if let Some(dispatch) = &dispatch {
+                    dispatch.timeout().into()
+                } else {
+                    "the image is not running".to_string()
+                }
+            })?;
+        if let Some(dispatch) = dispatch {
+            return match answer.recv_timeout(dispatch.remaining()) {
+                Ok(result) => result,
+                Err(_) => Err(dispatch.timeout().to_string()),
+            };
+        }
         answer
             .recv()
             .map_err(|_| "the image stopped without answering".to_string())?
@@ -1023,7 +1047,11 @@ fn process_job(
                 name,
                 allow_pending,
                 caller: request_caller,
+                dispatch,
             } => {
+                if dispatch.as_ref().is_some_and(|dispatch| !dispatch.begin()) {
+                    return Err(NOT_DISPATCHED.into());
+                }
                 *caller.borrow_mut() = request_caller.clone();
                 handle.pending.begin_eval();
                 let answer = budget
@@ -1039,6 +1067,18 @@ fn process_job(
                     .as_ref()
                     .ok()
                     .and_then(|value| handle.pending.pending_id(value));
+                if let Some(dispatch) = dispatch {
+                    dispatch.trace.event(if pending_id.is_some() {
+                        "lua_deferred"
+                    } else {
+                        "lua_return"
+                    });
+                    if dispatch.remaining().is_zero() {
+                        *caller.borrow_mut() = CallerContext::default();
+                        handle.pending.finish_eval(None);
+                        return Err(dispatch.timeout().into());
+                    }
+                }
                 // Keep daemon-derived process identity scoped to this one Eval;
                 // schedules, module lifecycle hooks, and native jobs stay unknown.
                 *caller.borrow_mut() = CallerContext::default();
@@ -2143,6 +2183,7 @@ mod tests {
                     name: None,
                     allow_pending: true,
                     caller,
+                    dispatch: None,
                 },
                 reply: Some(reply),
             })

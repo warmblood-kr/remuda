@@ -733,6 +733,116 @@ fn the_real_binary_completes_a_handshake_over_stdio() {
     }
 }
 
+#[test]
+#[cfg(unix)]
+fn observe_native_liveness_and_bound_mcp_dispatch_when_the_lua_queue_stalls() {
+    let dir = scratch("mcp-dispatch-deadline");
+    let path = daemon::socket_path_in(&dir, "default");
+    let _daemon = daemon_at(&path);
+    let marker = dir.join("blocking-started");
+    let _ = std::fs::remove_file(&marker);
+    let install = format!(
+        r#"
+        probe_calls = 0
+        remuda.tool{{name='diagnostic_probe', about='Observe healthy synthetic MCP dispatch.', run=function()
+          probe_calls = probe_calls + 1
+          return tostring(probe_calls)
+        end}}
+        remuda.tool{{name='diagnostic_block', about='Block the test interpreter in a synthetic subprocess.', run=function()
+          local fd = assert(io.open({marker:?}, 'w')); fd:close()
+          remuda.process.run{{argv={{'/bin/sleep', '11'}}, timeout=12}}
+          return 'completed after the dispatch budget'
+        end}}
+        "#
+    );
+    assert!(matches!(
+        client::request(
+            &path,
+            &Request::Eval {
+                code: install,
+                name: None
+            }
+        ),
+        Ok(Response::Value(_))
+    ));
+    assert!(listed(&path).contains(&"diagnostic_probe".to_string()));
+
+    std::thread::scope(|scope| {
+        let active = scope.spawn(|| call(&path, "diagnostic_block", json!({})));
+        let entered_until = Instant::now() + Duration::from_secs(3);
+        while !marker.exists() {
+            assert!(Instant::now() < entered_until, "fixture never entered Lua");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        let queued = scope.spawn(|| call(&path, "diagnostic_probe", json!({})));
+        let registry = scope.spawn(|| {
+            ask(
+                &path,
+                json!({"jsonrpc":"2.0", "id":2, "method":"tools/list"}),
+            )
+        });
+
+        assert!(matches!(
+            client::request(&path, &Request::List),
+            Ok(Response::Sessions(_))
+        ));
+        let created = client::request(
+            &path,
+            &Request::New {
+                name: Some("native-during-lua-stall".into()),
+                command: vec!["/bin/sleep".into(), "15".into()],
+                size: Size::new(80, 24),
+                cwd: None,
+                env: None,
+            },
+        )
+        .unwrap();
+        assert!(!matches!(created, Response::Error(_)), "{created:?}");
+
+        let mut fresh = Command::new(env!("CARGO_BIN_EXE_remuda"))
+            .arg("mcp")
+            .env("REMUDA_RUNTIME_DIR", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            fresh.stdin.take().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":3,"method":"ping"})
+        )
+        .unwrap();
+        let output = fresh.wait_with_output().unwrap();
+        let pong: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(pong["id"], 3);
+        assert!(pong["result"].is_object());
+
+        let active = active.join().unwrap();
+        let queued = queued.join().unwrap();
+        let registry = registry.join().unwrap();
+        assert_eq!(
+            active["result"]["structuredContent"]["delivery"], "uncertain",
+            "{active}"
+        );
+        assert_eq!(
+            queued["result"]["structuredContent"]["delivery"], "not_dispatched",
+            "{queued}"
+        );
+        assert!(registry["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("registry unavailable"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    });
+    let recovered = call(&path, "diagnostic_probe", json!({}));
+    assert_eq!(
+        text_of(&recovered),
+        "1",
+        "the timed-out queued call must never run"
+    );
+}
+
 /// The keys `Request::New` actually carries on the wire, minus the one field
 /// that is server-computed rather than caller-supplied.
 fn wire_new_fields() -> BTreeSet<String> {

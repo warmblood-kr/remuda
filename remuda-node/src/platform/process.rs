@@ -1252,7 +1252,11 @@ impl Processes {
         command
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(if on_line.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null());
         if let Some(dir) = &cwd {
             command.current_dir(dir);
@@ -1262,7 +1266,7 @@ impl Processes {
         // from outliving this daemon — see child_guard.rs.
         child_guard::harden(&mut command);
         let mut child = command.spawn().map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take().expect("stdout was piped");
+        let stdout = child.stdout.take();
 
         let state = Arc::new(ProcessState {
             lines: Mutex::new(VecDeque::new()),
@@ -1340,7 +1344,7 @@ impl Processes {
             if let Some(event) = &state.on_exit {
                 let remuda: mlua::Table = lua.globals().get("remuda")?;
                 let emit: mlua::Function = remuda.get("emit")?;
-                let _ = emit.call::<()>((event.as_str(), code));
+                let _ = emit.call::<()>((event.as_str(), code, id));
             }
         }
 
@@ -1403,9 +1407,11 @@ impl Processes {
 // and forces one more flag transition, so whichever drain job runs last is
 // guaranteed to see both "empty" and "finished" together and fire the exit
 // event exactly once.
-fn read_lines(id: u64, state: Arc<ProcessState>, image: Image, stdout: ChildStdout) {
-    let reader = std::io::BufReader::new(stdout);
-    for line in reader.lines() {
+fn read_lines(id: u64, state: Arc<ProcessState>, image: Image, stdout: Option<ChildStdout>) {
+    for line in stdout
+        .into_iter()
+        .flat_map(|pipe| std::io::BufReader::new(pipe).lines())
+    {
         let Ok(line) = line else { break };
 
         let mut lines = state.lines.lock().unwrap();
@@ -1421,9 +1427,23 @@ fn read_lines(id: u64, state: Arc<ProcessState>, image: Image, stdout: ChildStdo
         }
     }
 
-    let status = {
+    // EOF can precede child exit. A deadline callback must still be able to
+    // lock this child and cancel it while the reader waits.
+    let status = loop {
         let mut child = state.child.lock().unwrap();
-        child.as_mut().and_then(|c| c.wait().ok())
+        let status = child.as_mut().map(Child::try_wait);
+        match status {
+            Some(Ok(None)) => {
+                drop(child);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Some(Ok(Some(exit))) => {
+                // A subsequent cancellation must not signal a reaped PID.
+                child.take();
+                break Some(exit);
+            }
+            _ => break None,
+        }
     };
     *state.exit_code.lock().unwrap() = status.and_then(|s| s.code());
     state.finished.store(true, Ordering::SeqCst);
