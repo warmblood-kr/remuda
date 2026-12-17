@@ -324,3 +324,43 @@ fn the_default_still_creates_a_missing_database() {
     );
     assert!(scratch.0.join("butler/fresh.db").is_file());
 }
+
+#[test]
+fn lua_database_lock_timeout_is_independent_of_statement_timeout() {
+    let scratch = Scratch::new();
+    let lua = lua_at(&scratch.0);
+    run(
+        &lua,
+        r#"
+        db = assert(open("butler", "inbox", {busy_timeout_ms = 50, timeout_ms = 200}))
+        assert(db:limits().busy_timeout_ms == 50)
+        assert(db:exec("CREATE TABLE messages (value INTEGER)") == 0)
+        return "ready"
+        "#,
+    );
+    let dir = scratch.0.join("butler");
+    let writer = crate::platform::sqlite::open_existing(&dir, "inbox.db").unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let started = Instant::now();
+    let answer = run(
+        &lua,
+        r#"
+        local changed, err = db:exec("INSERT INTO messages VALUES (1)")
+        assert(changed == nil)
+        assert(#assert(db:query("SELECT value FROM messages")) == 0)
+        return err
+        "#,
+    );
+    assert!(answer.starts_with("busy:"), "{answer}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        run(
+            &lua,
+            r#"return tostring(assert(db:exec("INSERT INTO messages VALUES (1)")))"#,
+        ),
+        "1"
+    );
+}

@@ -294,7 +294,12 @@ mistakes that would stall or bloat the daemon, not against hostile code:
 |---|---|---|---|
 | `max_bytes`, database size | 64 MiB | 1 GiB | `too_large: ...` |
 | `timeout_ms`, per statement | 1000 | 10000 | `timeout: ...` |
+| `busy_timeout_ms`, per SQLite lock wait | 5000 | 5000 | `busy: ...` |
 | `max_rows`, per query | 10000 | 100000 | `too_many_rows: ...` |
+
+The busy timeout limits SQLite's lock handler separately from the statement progress
+handler. It applies before connection setup and does not interrupt filesystem I/O.
+Query `db.capabilities().busy_timeout_ms` before depending on the option across cores.
 
 `ATTACH`, `DETACH` (and so `VACUUM INTO`) and PRAGMAs outside a short list
 (`user_version`, `table_info`, `index_list`, `integrity_check`, and a few
