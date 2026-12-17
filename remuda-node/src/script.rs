@@ -190,6 +190,12 @@ pub const BINDINGS: &[&str] = &[
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_codex_config_launcher",
+        "Absolute path to the CLI paired with this daemon that supports forwarding Codex configuration overrides.",
+        "_codex_config_launcher -> path | nil",
+    ),
     #[cfg(target_os = "macos")]
     (
         "_codex_inline_body_bytes",
