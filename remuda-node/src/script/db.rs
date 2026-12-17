@@ -35,12 +35,14 @@ use std::time::{Duration, Instant};
 pub struct Limits {
     pub max_bytes: u64,
     pub timeout_ms: u64,
+    pub busy_timeout_ms: u64,
     pub max_rows: usize,
 }
 
 pub const DEFAULT_LIMITS: Limits = Limits {
     max_bytes: 64 * 1024 * 1024,
     timeout_ms: 1_000,
+    busy_timeout_ms: crate::platform::sqlite::BUSY_TIMEOUT.as_millis() as u64,
     max_rows: 10_000,
 };
 
@@ -48,6 +50,7 @@ pub const DEFAULT_LIMITS: Limits = Limits {
 pub const CEILING: Limits = Limits {
     max_bytes: 1024 * 1024 * 1024,
     timeout_ms: 10_000,
+    busy_timeout_ms: DEFAULT_LIMITS.busy_timeout_ms,
     max_rows: 100_000,
 };
 
@@ -211,6 +214,9 @@ fn limits_from(opts: Option<&Table>) -> mlua::Result<Limits> {
     if let Some(value) = field("timeout_ms", CEILING.timeout_ms)? {
         limits.timeout_ms = value;
     }
+    if let Some(value) = field("busy_timeout_ms", CEILING.busy_timeout_ms)? {
+        limits.busy_timeout_ms = value;
+    }
     if let Some(value) = field("max_rows", CEILING.max_rows as u64)? {
         limits.max_rows = value as usize;
     }
@@ -232,11 +238,12 @@ fn open_db(
     must_exist: bool,
 ) -> Result<Db, String> {
     let file = format!("{name}.db");
-    let mut conn = if must_exist {
-        crate::platform::sqlite::open_existing(dir, &file)
-    } else {
-        crate::platform::sqlite::open(dir, &file)
-    }
+    let mut conn = crate::platform::sqlite::open_with_busy_timeout(
+        dir,
+        &file,
+        !must_exist,
+        Duration::from_millis(limits.busy_timeout_ms),
+    )
     .map_err(|e| format!("io: {e}"))?;
     let page_size: i64 = conn
         .query_row("PRAGMA page_size", [], |row| row.get(0))
@@ -449,6 +456,7 @@ fn reason(error: rusqlite::Error) -> String {
     match error.sqlite_error_code() {
         Some(ErrorCode::OperationInterrupted) => "interrupted".into(),
         Some(ErrorCode::DiskFull) => "full".into(),
+        Some(ErrorCode::DatabaseBusy) => format!("busy: {error}"),
         Some(ErrorCode::AuthorizationForStatementDenied) => {
             format!("denied: {error} (ATTACH, DETACH and most PRAGMAs are not allowed)")
         }
@@ -491,6 +499,7 @@ impl UserData for Db {
             let table = lua.create_table()?;
             table.set("max_bytes", this.limits.max_bytes)?;
             table.set("timeout_ms", this.limits.timeout_ms)?;
+            table.set("busy_timeout_ms", this.limits.busy_timeout_ms)?;
             table.set("max_rows", this.limits.max_rows)?;
             Ok(table)
         });
