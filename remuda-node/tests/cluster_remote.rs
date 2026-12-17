@@ -10577,6 +10577,7 @@ fn paired_review_keeps_inbox_and_evidence_independent() {
 
     let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
     let gateway = Node::start("review-gateway");
+    gateway.start_named_session("terminal-proof", "sleep 120");
     let mut writer = Node::start("review-writer");
     admit_pair(&gateway, &writer);
     let gateway_listener = Listener::start(&gateway);
@@ -10665,6 +10666,25 @@ fn paired_review_keeps_inbox_and_evidence_independent() {
     writer_listener.restart(&writer);
     assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes()); // cold retry
     assert!(copy.is_file());
+
+    let terminal_live = || {
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row.sessions)
+            .flatten()
+            .any(|session| session.name == "terminal-proof")
+    };
+    assert!(terminal_live());
+    eval_node(&gateway, "remuda.session.close('terminal-proof')");
+    wait_for(
+        "only the fixture terminal stops",
+        Duration::from_secs(10),
+        || !terminal_live(),
+    );
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes());
+    assert!(inbox());
 
     // The underlying bytes still exist at the gateway during both operations.
     // An old digest never supplies a new address or bypasses its permissions.
