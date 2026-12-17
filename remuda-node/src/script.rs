@@ -23,6 +23,7 @@ mod filesystem;
 mod http;
 pub mod image;
 mod inbox;
+mod inline_input;
 pub mod json;
 pub mod mcp;
 pub mod packages;
@@ -111,6 +112,10 @@ pub const BINDINGS: &[&str] = &[
     "_function_source",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "_inline_agent_helper",
+    #[cfg(unix)]
+    "_inline_input_prepare",
+    #[cfg(unix)]
+    "_inline_input_recover",
     "_input_instance_bound_version",
     "_input_key_if_instance",
     "_input_submit",
@@ -266,6 +271,18 @@ const WORDS: &[(&str, &str, &str)] = &[
         "_inline_agent_helper",
         "Absolute CLI executable path for native inline input and health probes.",
         "_inline_agent_helper -> path | nil",
+    ),
+    #[cfg(unix)]
+    (
+        "_inline_input_prepare",
+        "Prepare a host-bound automatic input attempt off the Lua loop. The owner must revalidate its durable approval before ticket:commit(). Poll for the outcome or cancel before admission.",
+        "_inline_input_prepare(name, expected_instance, attempt_hex, text, human_idle_ms) -> ticket",
+    ),
+    #[cfg(unix)]
+    (
+        "_inline_input_recover",
+        "Observe a previously admitted host-bound attempt by its original token. The returned ticket cannot submit input.",
+        "_inline_input_recover(name, expected_instance, attempt_hex) -> ticket",
     ),
     (
         "_input_instance_bound_version",
@@ -1495,6 +1512,7 @@ pub(crate) fn bindings(
     )?;
 
     input_bindings(lua, &table, input_registry)?;
+    inline_input::install(lua, &table, &sessions)?;
 
     // Named keys, in Emacs's `kbd` notation. An unknown name is raised, not
     // quietly encoded as an empty burst — a script that presses nothing and
