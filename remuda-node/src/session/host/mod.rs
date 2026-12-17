@@ -9,7 +9,7 @@ mod terminal;
 
 /// A host's answer to a reclaim, for the daemon's reload rollback.
 #[cfg(unix)]
-pub(crate) use endpoint::remote::Announced;
+pub(crate) use endpoint::remote::{inline, Announced};
 #[cfg(unix)]
 pub(crate) use lifecycle::hosted;
 #[cfg(windows)]

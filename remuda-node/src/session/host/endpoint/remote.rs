@@ -54,6 +54,9 @@ pub(crate) enum Announced {
     Unreachable(String),
 }
 
+#[path = "remote_inline.rs"]
+pub(crate) mod inline;
+
 pub(crate) struct HostSession {
     owner: Arc<Owner>,
     name: String,
