@@ -1,4 +1,22 @@
-// One recipe for both include_str! and development snapshots read from disk.
+// One recipe for standalone binaries, installed resources and development snapshots.
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
+fn read_module(dir: &Path, name: &str) -> io::Result<String> {
+    let path = dir.join(name);
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, name.to_owned()));
+    }
+    let mut body = String::new();
+    fs::File::open(path)?
+        .take(super::MAX_SOURCE_BYTES + 1)
+        .read_to_string(&mut body)?;
+    Ok(body)
+}
+
 macro_rules! workspace {
     ($root:literal, $($file:literal),+ $(,)?) => {
         macro_rules! prefix {
@@ -14,29 +32,20 @@ macro_rules! workspace {
 
         pub(super) const BUNDLED: &str = concat!(prefix!(), "})\n");
 
-        #[cfg(test)]
-        pub(super) fn external(dir: &std::path::Path) -> String {
-            use std::io::Read;
-            let read = |name: &str| {
-                let path = dir.join(name);
-                let file = std::fs::File::open(&path)
-                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                assert!(file.metadata().unwrap().is_file());
-                let mut body = String::new();
-                file.take(super::MAX_SOURCE_BYTES + 1).read_to_string(&mut body).unwrap();
-                body
-            };
+        pub(super) fn external(dir: &Path) -> io::Result<String> {
             let mut body = String::from("-- remuda-workspace:1\n-- controller:1\nreturn (function(...)\n");
-            body.push_str(&read($root));
+            body.push_str(&read_module(dir, $root)?);
             body.push_str("\nend)({\n");
             for file in [$($file),+] {
                 body.push_str("function(...)\n");
-                body.push_str(&read(file));
+                body.push_str(&read_module(dir, file)?);
                 body.push_str("\nend,\n");
             }
             body.push_str("})\n");
-            assert!(body.len() as u64 <= super::MAX_SOURCE_BYTES, "workspace exceeds 16 KiB");
-            body
+            if body.len() as u64 > super::MAX_SOURCE_BYTES {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "workspace exceeds 16 KiB"));
+            }
+            Ok(body)
         }
     };
 }

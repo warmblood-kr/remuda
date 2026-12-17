@@ -836,6 +836,7 @@ enum PolicySource {
     Disabled,
     Bundled,
     File(PathBuf),
+    Directory(PathBuf),
 }
 
 impl Policy {
@@ -852,9 +853,18 @@ impl Policy {
     }
 
     pub fn from_variable(name: &str) -> Self {
-        Self::resolve(std::env::var_os(name).map(PathBuf::from), || {
+        let policy = Self::resolve(std::env::var_os(name).map(PathBuf::from), || {
             std::env::var_os("REMUDA_WORKSPACE_LUA").map(PathBuf::from)
-        })
+        });
+        if policy == Self::bundled() {
+            if let Some(dir) = std::env::var_os("REMUDA_WORKSPACE_LUA_DIR")
+                .map(PathBuf::from)
+                .filter(|d| d.is_absolute())
+            {
+                return Self(PolicySource::Directory(dir));
+            }
+        }
+        policy
     }
 
     fn resolve(specific: Option<PathBuf>, shared: impl FnOnce() -> Option<PathBuf>) -> Self {
@@ -1141,6 +1151,13 @@ impl Policy {
 
     fn source(&self) -> Option<Vec<u8>> {
         let path = match &self.0 {
+            PolicySource::Directory(dir) => {
+                return Some(
+                    bundle::external(dir)
+                        .map(String::into_bytes)
+                        .unwrap_or_else(|_| BUNDLED.as_bytes().to_vec()),
+                )
+            }
             PolicySource::File(path) => path,
             PolicySource::Disabled => return None,
             PolicySource::Bundled => return Some(BUNDLED.as_bytes().to_vec()),

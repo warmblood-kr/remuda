@@ -213,7 +213,7 @@ fn wrong_expectation_does_not_change_the_decision() {
 #[test]
 fn disk_and_embedded_workspaces_match() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/workspace/controllers");
-    assert_eq!(bundle::external(&dir), BUNDLED);
+    assert_eq!(bundle::external(&dir).unwrap(), BUNDLED);
     replay(BUNDLED.as_bytes(), &serde_json::from_str(CASE).unwrap());
 }
 
@@ -224,7 +224,7 @@ fn external_workspace() {
     let dir = PathBuf::from(std::env::var_os("REMUDA_REPLAY_DIR").unwrap());
     let path = PathBuf::from(std::env::var_os("REMUDA_REPLAY_CASE").unwrap());
     let case: Scenario = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let source = bundle::external(&dir);
+    let source = bundle::external(&dir).unwrap();
     println!("external {:x} {}", Sha256::digest(&source), case.id);
     replay(source.as_bytes(), &case);
     println!("REPLAY_OK {}", case.steps.len());
@@ -290,4 +290,46 @@ fn duplicate_close_cannot_return_to_the_parent_twice() {
             .collect::<Vec<_>>(),
         ["review.closed", "review.returned"]
     );
+}
+
+#[test]
+fn directory_edits_affect_new_decisions_and_preserve_the_open_route() {
+    use std::fs;
+    let dir = TestPolicyFile::new("workspace-dir");
+    fs::create_dir(&dir.0).unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/workspace/controllers");
+    for entry in fs::read_dir(source).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension().is_some_and(|ext| ext == "lua") {
+            fs::copy(&file, dir.0.join(file.file_name().unwrap())).unwrap();
+        }
+    }
+    let policy = Policy(PolicySource::Directory(dir.0.clone()));
+    let open = || {
+        let route = policy.notification(false, &policy);
+        assert!(route.thread_ready());
+        route.loaded(false, None);
+        route
+    };
+    let original = open();
+    let edit = |name: &str, from: &str, to: &str| {
+        let path = dir.0.join(name);
+        fs::write(&path, fs::read_to_string(&path).unwrap().replace(from, to)).unwrap();
+    };
+    edit("conversation.lua", "restore_origin", "show_list");
+    edit(
+        "workspace.lua",
+        "tree_indent_px = 12",
+        "tree_indent_px = 17",
+    );
+    assert_eq!(policy.layout_hints(false).tree_indent_px, Some(17));
+    assert!(!original.back_to_list());
+    assert!(open().back_to_list());
+
+    let file = dir.0.join("session.lua");
+    fs::write(&file, vec![b' '; MAX_SOURCE_BYTES as usize]).unwrap();
+    assert!(bundle::external(&dir.0).is_err());
+    fs::remove_file(file).unwrap();
+    assert_eq!(policy.source().unwrap(), BUNDLED.as_bytes());
+    fs::remove_dir_all(&dir.0).unwrap();
 }
