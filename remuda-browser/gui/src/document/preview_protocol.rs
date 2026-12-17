@@ -77,7 +77,12 @@ pub(crate) fn read(
             };
             let mime =
                 web::asset_type(&link.document.path).filter(|mime| mime.starts_with("image/"))?;
-            return read_asset(asset, mime, &link.uri());
+            let uri = if link.evidence.is_some() {
+                link.share_uri()
+            } else {
+                link.uri()
+            };
+            return read_asset(asset, mime, &uri);
         }
         let (mime, bytes) = page.response(url);
         return Some((mime, bytes.to_vec()));
@@ -89,6 +94,24 @@ pub(crate) fn read(
 fn read_asset(asset: &ReadAsset, mime: &'static str, uri: &str) -> Option<(&'static str, Vec<u8>)> {
     let bytes = asset(uri)?;
     (bytes.len() as u64 <= MAX_BLOB_BYTES).then_some((mime, bytes))
+}
+
+#[cfg(test)]
+#[test]
+fn native_inline_evidence_keeps_its_digest() {
+    let origin = Origin::new("remuda:///index.md", "remuda-preview", true).unwrap();
+    let reference = format!("remuda:///chart.png?sha256={}", "f".repeat(64));
+    let page = web::prepare("index.md", format!("![Chart]({reference})").as_bytes()).unwrap();
+    let url = origin
+        .https_url()
+        .unwrap()
+        .join("?remuda-inline-image=0")
+        .unwrap();
+    let read_image: ReadAsset = Arc::new(move |uri| {
+        assert_eq!(uri, reference);
+        None
+    });
+    assert!(read(&origin, url.as_str(), &page, &read_image).is_none());
 }
 
 #[cfg(test)]
