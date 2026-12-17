@@ -325,7 +325,11 @@ fn call(
         },
     };
 
-    match client::request(socket, &request) {
+    submit_call(socket, id, &request, trace)
+}
+
+fn submit_call(socket: &Path, id: Value, request: &Request, trace: dispatch::Trace) -> String {
+    match client::request(socket, request) {
         Err(e) if matches!(request, Request::Eval { .. }) => {
             trace.event("transport_error");
             ok_reply(
@@ -410,20 +414,7 @@ fn call_response(id: Value, response: Response) -> String {
             exit_code,
             stdout_base64,
             stderr_base64,
-        } => {
-            let stdout = crate::cluster::identity::encoding::decode_base64(&stdout_base64)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
-            let stderr = crate::cluster::identity::encoding::decode_base64(&stderr_base64)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
-            if exit_code == 0 {
-                ok_reply(id, tool_text(&stdout))
-            } else {
-                let message = if stderr.is_empty() { &stdout } else { &stderr };
-                ok_reply(id, tool_error(message))
-            }
-        }
+        } => command_result(id, exit_code, &stdout_base64, &stderr_base64),
         Response::Ok => ok_reply(id, tool_text("ok")),
         Response::AttachStarted { .. } | Response::AttachStatus { .. } => {
             ok_reply(id, tool_error("attach responses are not exposed over MCP"))
@@ -468,6 +459,22 @@ fn call_response(id: Value, response: Response) -> String {
             tool_error("line prompts are not supported by MCP tool calls"),
         ),
     }
+}
+
+fn command_result(id: Value, exit_code: u8, stdout: &str, stderr: &str) -> String {
+    fn decoded(bytes: &str) -> String {
+        crate::cluster::identity::encoding::decode_base64(bytes)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    }
+
+    let stdout = decoded(stdout);
+    if exit_code == 0 {
+        return ok_reply(id, tool_text(&stdout));
+    }
+    let stderr = decoded(stderr);
+    let message = if stderr.is_empty() { &stdout } else { &stderr };
+    ok_reply(id, tool_error(message))
 }
 
 fn input_error_reply(id: Value, message: &str) -> String {
