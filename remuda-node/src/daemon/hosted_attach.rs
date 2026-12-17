@@ -436,7 +436,10 @@ mod tests {
                 scrollback_total: 0,
             };
             viewer.process(&frame(before.as_ref(), &next));
-            assert_eq!(crate::session::pty::styled_cells_in(viewer.screen(), 24, 80), next.cells);
+            assert_eq!(
+                crate::session::pty::styled_cells_in(viewer.screen(), 24, 80),
+                next.cells
+            );
             assert_eq!(viewer.screen().cursor_position(), (row, col));
             before = Some(next);
         }
@@ -444,7 +447,10 @@ mod tests {
         viewer.process(&redraw_notice(Some(&next)));
         assert!(viewer.screen().contents().contains(SCREEN_NEEDS_REDRAW));
         viewer.process(&frame(None, &next));
-        assert_eq!(crate::session::pty::styled_cells_in(viewer.screen(), 24, 80), next.cells);
+        assert_eq!(
+            crate::session::pty::styled_cells_in(viewer.screen(), 24, 80),
+            next.cells
+        );
     }
 
     #[test]

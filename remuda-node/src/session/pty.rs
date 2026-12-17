@@ -752,7 +752,9 @@ fn process_reader_chunk(
             if !replies.is_empty() {
                 enqueue_reply(pending_cursor_replies, replies, "terminal control");
             }
-            let generation = output_version.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let generation = output_version
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
             if was_degraded && !parser.callbacks().needs_redraw {
                 trace_terminal("parser_recovered_from_ris", size, generation);
             }
@@ -793,7 +795,9 @@ fn resize_pty_and_screen(
     }) {
         scrollback_total.store(0, Ordering::Relaxed);
     }
-    let generation = output_version.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let generation = output_version
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
     trace_terminal("resize_committed", (rows, cols), generation);
     Ok(())
 }
