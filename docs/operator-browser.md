@@ -131,6 +131,27 @@ A local terminal accepts images through the terminal editor's paste action.
 For a remote session from Open Remuda on a cluster node, the paste creates a
 Drive link and adds it to the same line draft.
 
+## Review the evidence behind a decision
+
+Open the reviewed Drive file in Browser and select **Copy decision evidence**
+in the document tab bar. Paste the copied line at the start of an Inbox
+message or reply, then add the decision beneath it. The line records the
+Drive URI and the SHA-256 of the original bytes you opened. If the document
+has an anchor, add it after the digest as `#anchor`.
+
+Select **Review evidence** in the conversation or press `d` on the open
+message in TUI. The reader checks the recorded revision before presenting the
+document. If the bytes have changed, the original decision remains readable.
+Use **Back** or Esc to return to the decision. Ordinary Drive links continue
+to open the current file. The digest covers the document bytes. Separately
+loaded assets have their own Drive permissions and revisions.
+
+To identify a follow-up, reply directly to the decision with
+`Remuda-Next-Action` on the first line and the action below it. Browser lists
+visible next actions on the decision. In TUI, press `a` for a single visible
+action or select the relevant reply in the thread. Inbox and Drive access are
+checked independently.
+
 ## Shared workspace architecture
 
 A cluster node and a paired Browser client are two entry points to the same

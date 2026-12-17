@@ -1,5 +1,6 @@
 //! Terminal representation of the shared workspace Inbox.
 
+use crate::document::decisions;
 use crate::terminal::{
     input::composer::{ComposerAction, LineComposer},
     keybindings::Snapshot,
@@ -124,7 +125,7 @@ impl Conversations {
             .opened
             .as_ref()
             .filter(|_| panel.mode == Mode::Reading)?;
-        let uri = crate::document::links::in_message(&message.text)
+        let uri = decisions::links(message)
             .into_iter()
             .nth(panel.link_index)?;
         Some(DocumentLink {
@@ -472,7 +473,7 @@ impl Conversation {
         }
         match self.mode {
             Mode::Messages => self.list_key(key, inbox, target),
-            Mode::Reading => self.reading_key(key),
+            Mode::Reading => self.reading_key(key, inbox, target),
             Mode::Composing => self.compose_key(key, keymap, inbox, target),
         }
         None
@@ -546,7 +547,14 @@ impl Conversation {
         }
     }
 
-    fn reading_key(&mut self, key: KeyEvent) {
+    fn next_action(&self) -> Option<(usize, &Message)> {
+        let mut actions =
+            decisions::next_actions(self.opened.as_ref()?, &self.page.as_ref()?.messages);
+        let action = actions.next()?;
+        actions.next().is_none().then_some(action)
+    }
+
+    fn reading_key(&mut self, key: KeyEvent, inbox: &Arc<dyn Inbox>, target: &Selection) {
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
@@ -555,12 +563,20 @@ impl Conversation {
                 self.link_index = self.link_index.saturating_sub(1);
             }
             KeyCode::Char(']') if key.modifiers.is_empty() => {
-                let count = self.opened.as_ref().map_or(0, |message| {
-                    crate::document::links::in_message(&message.text).len()
-                });
+                let count = self
+                    .opened
+                    .as_ref()
+                    .map_or(0, |message| decisions::links(message).len());
                 self.link_index = (self.link_index + 1).min(count.saturating_sub(1));
             }
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
+            KeyCode::Char('a') if key.modifiers.is_empty() && self.pending.is_none() => {
+                if let Some((index, action)) = self.next_action() {
+                    let open = Request::Open(action.message_id.clone());
+                    self.selected = index;
+                    self.start(inbox, target, open);
+                }
+            }
             KeyCode::Char('r') => self.start_reply(),
             _ => {}
         }
@@ -705,13 +721,28 @@ impl Conversation {
         lines.resize(body + 1, String::new());
         let document_help = (self.mode == Mode::Reading)
             .then(|| {
-                let links = crate::document::links::in_message(&self.opened.as_ref()?.text);
+                let message = self.opened.as_ref()?;
+                let links = decisions::links(message);
                 let uri = links.get(self.link_index)?;
+                use remuda_client_core::terminal_links::Target;
+                let Target::Drive(link) = Target::parse(uri)? else {
+                    return None;
+                };
+                let kind = if link.evidence.is_some() {
+                    "evidence"
+                } else {
+                    "document (unverified)"
+                };
+                let next = if self.next_action().is_some() {
+                    " · a next action"
+                } else {
+                    ""
+                };
                 Some(format!(
-                    "d open document {}/{} · [ ] select · {}",
+                    "d open {kind} {}/{} · [ ] select{next} · {}",
                     self.link_index + 1,
                     links.len(),
-                    crate::workspace::tui::documents::filename(uri),
+                    crate::workspace::tui::documents::filename(&link.document.path),
                 ))
             })
             .flatten();
@@ -780,7 +811,10 @@ impl Conversation {
             ),
             String::new(),
         ];
-        for line in message.text.lines() {
+        if decisions::evidence(message).is_some() {
+            rows.push(plain_row("Decision · evidence recorded", width));
+        }
+        for line in decisions::body(message).lines() {
             rows.extend(plain_lines(line, width));
         }
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));

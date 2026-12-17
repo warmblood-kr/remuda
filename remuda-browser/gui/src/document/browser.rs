@@ -1,8 +1,8 @@
 use crate::theme::{sidebar_theme, theme};
 use crate::workspace::session::Selection;
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent,
-    PathPromptOptions, Window,
+    div, prelude::*, px, rgb, AnyElement, App, Bounds, ClipboardItem, Context, FocusHandle,
+    KeyDownEvent, PathPromptOptions, Window,
 };
 #[cfg(any(test, not(target_os = "android")))]
 use gpui::{WindowBounds, WindowOptions};
@@ -2463,6 +2463,26 @@ impl Browser {
         cx.notify();
     }
 
+    fn copy_review_evidence(&self, cx: &mut App) {
+        let Some(tab) = self.document_tab() else {
+            return;
+        };
+        let Ok(document) = remuda_core::drive::VfsUri::parse(&tab.document.uri) else {
+            return;
+        };
+        let evidence = EvidenceDigest::parse(&tab.document.revision);
+        let link = DriveLink {
+            document,
+            fragment: None,
+            evidence,
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(format!(
+            "{}{}\n\n",
+            remuda::document::decisions::DECISION,
+            link.share_uri(),
+        )));
+    }
+
     fn document_tab_bar(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
         let count = self.document_tabs.len();
         let tabs = Tabs::new("document-tabs")
@@ -2625,6 +2645,20 @@ impl Browser {
                     ),
             )
             .children(print)
+            .when(
+                self.document_tab()
+                    .is_some_and(|tab| tab.document.uri.starts_with("remuda://")),
+                |bar| {
+                    bar.child(
+                        icon_button(
+                            "copy-review-evidence",
+                            IconName::Link,
+                            "Copy decision evidence",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_review_evidence(cx))),
+                    )
+                },
+            )
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
                     .disabled(self.download_pending)

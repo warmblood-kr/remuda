@@ -335,6 +335,7 @@ struct Timeline {
     activated_at: Option<Instant>,
     notification_request: Option<ScopedRequest>,
     notification_scroll: Rc<Cell<bool>>,
+    review_anchor: Option<(String, Rc<Cell<bool>>)>,
     next_refresh: Instant,
     next_recent_refresh: Instant,
 }
@@ -1306,9 +1307,14 @@ impl Timeline {
             activated_at: None,
             notification_request: None,
             notification_scroll: Rc::new(Cell::new(false)),
+            review_anchor: None,
             next_refresh: Instant::now(),
             next_recent_refresh: Instant::now() + Duration::from_secs(16),
         }
+    }
+
+    fn reveal_review_message(&mut self, id: String) {
+        self.review_anchor = Some((id, Rc::new(Cell::new(true))));
     }
 
     fn insert_notification_message(&mut self, message: &Message) {
@@ -1716,6 +1722,46 @@ impl LocalGui {
         true
     }
 
+    fn open_review_action(
+        &mut self,
+        owner: &ThreadKey,
+        decision_id: &str,
+        action_id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation_owner().as_ref() != Some(&ConversationOwner::Thread(owner.clone())) {
+            return;
+        }
+        let Some(state) = self.conversation_state_mut() else {
+            return;
+        };
+        let Some(page) = &state.timeline.page else {
+            return;
+        };
+        let Some(decision) = page
+            .messages
+            .iter()
+            .find(|row| row.message_id == decision_id)
+        else {
+            return;
+        };
+        let Some(source) = remuda::document::decisions::next_actions(decision, &page.messages)
+            .find(|(_, message)| message.message_id == action_id)
+            .and_then(|(_, message)| message.source.clone())
+        else {
+            return;
+        };
+        state.timeline.reveal_review_message(action_id.to_owned());
+        self.conversation_action_at(
+            Request::Open(action_id.to_owned()),
+            Some(source),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
     fn review_targets(&self, message: &inbox::Message) -> Vec<ReviewTarget> {
         if !self.conversation.review_policy.configured() || self.documents.is_none() {
             return Vec::new();
@@ -1727,7 +1773,7 @@ impl LocalGui {
         ) else {
             return Vec::new();
         };
-        remuda::document::links::in_message(&message.text)
+        remuda::document::decisions::links(message)
             .into_iter()
             .map(|uri| ReviewTarget {
                 origin: origin.clone(),
@@ -1753,15 +1799,14 @@ impl LocalGui {
                     page.messages.iter().any(|message| {
                         message.message_id == target.message
                             && message.storage_node() == Some(target.mailbox.as_str())
-                            && remuda::document::links::in_message(&message.text)
-                                .contains(&target.uri)
+                            && remuda::document::decisions::links(message).contains(&target.uri)
                     })
                 })
             })
     }
 
     fn review_exit(
-        &self,
+        &mut self,
         target: &ReviewTarget,
         presentation: &ReviewPresentation,
         exit: ReviewExit,
@@ -1770,6 +1815,9 @@ impl LocalGui {
     ) {
         if !self.review_target_current(target, window) {
             return;
+        }
+        if let Some(state) = self.conversation_state_mut() {
+            state.timeline.reveal_review_message(target.message.clone());
         }
         if let Some(controller) = presentation.return_controller(exit) {
             let Some(state) = self.conversation_state() else {
