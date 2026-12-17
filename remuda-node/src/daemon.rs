@@ -38,7 +38,7 @@ pub use remuda_core::protocol::ListenerStatus;
 use remuda_core::protocol::{
     collapse_runs, sanitize_secret_prompt_text, ListenerOp, Request, Response, StyledScreen,
 };
-use remuda_core::session::agent::Result as AgentResult;
+use remuda_core::session::agent::{AgentError, Result as AgentResult, SCREEN_NEEDS_REDRAW};
 use remuda_core::{Clock, Registry, Session, Size};
 use std::collections::HashMap;
 #[cfg(windows)]
@@ -4694,6 +4694,12 @@ fn attach(
             &Response::error(format!("no such session: {name}")),
         );
     };
+    let painted = session.screen_bytes();
+    if matches!(&painted, Err(AgentError::Io(message)) if message == SCREEN_NEEDS_REDRAW) {
+        // A raw-output subscriber needs a trustworthy initial screen. Refuse
+        // before taking over the existing viewer or subscribing to partial bytes.
+        return reply(&stream, &Response::error(SCREEN_NEEDS_REDRAW));
+    }
     let held = match session.attach() {
         Ok(held) => held,
         Err(error) => return reply(&stream, &Response::error(error.to_string())),
@@ -4705,7 +4711,7 @@ fn attach(
     } else {
         Response::Ok
     };
-    let mut out = attach_output(&stream, &acknowledgement, &held)?;
+    let mut out = attach_output(&stream, &acknowledgement, painted.ok().as_deref())?;
 
     // The socket reader and PTY writer are separate pumps. The bounded handoff
     // preserves buffers under backpressure; ordinary EOF closes the channel so
@@ -4871,7 +4877,7 @@ fn spawn_attach_input_pumps<'scope, 'env, 'session>(
 fn attach_output(
     stream: &Stream,
     acknowledgement: &Response,
-    held: &remuda_core::session::Attached<'_>,
+    painted: Option<&[u8]>,
 ) -> std::io::Result<Stream> {
     // A client can detach immediately after sending input. A failed response
     // write must not discard those bytes before the input pump starts.
@@ -4880,10 +4886,10 @@ fn attach_output(
     // Paint what is already on screen before streaming anything new, or the
     // viewer sees a blank terminal until the program next redraws.
     let mut out = stream.try_clone()?;
-    if let Ok(painted) = held.screen_bytes() {
+    if let Some(painted) = painted {
         // The initial paint is best-effort for the same reason as the
         // acknowledgement: output failure does not make queued input unsafe.
-        let _ = out.write_all(&painted).and_then(|()| out.flush());
+        let _ = out.write_all(painted).and_then(|()| out.flush());
     }
     Ok(out)
 }
@@ -6553,6 +6559,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_in_process_screen_reports_redraw_before_taking_over_the_existing_view() {
+        use remuda_core::session::agent::{AgentProcess, Cursor, Result as AgentResult};
+        use std::io::{BufRead, BufReader};
+        use std::os::fd::{AsFd, AsRawFd};
+
+        struct LostScreen;
+        impl AgentProcess for LostScreen {
+            fn write(&mut self, _: &[u8]) -> AgentResult<()> {
+                panic!("a refused attach must not write to the agent");
+            }
+            fn screen_text(&mut self) -> AgentResult<String> {
+                Err(AgentError::Io(super::SCREEN_NEEDS_REDRAW.into()))
+            }
+            fn cursor(&mut self) -> AgentResult<Cursor> {
+                unreachable!()
+            }
+            fn is_alive(&mut self) -> bool {
+                true
+            }
+            fn terminate(&mut self) -> AgentResult<()> {
+                Ok(())
+            }
+            fn size(&self) -> super::Size {
+                super::Size::default()
+            }
+        }
+
+        let dir = socket_test_dir("attach-lost-screen");
+        let path = dir.join("attach.sock");
+        let listener = super::ipc::listen(&path).unwrap();
+        let client = super::ipc::connect(&path).unwrap();
+        let super::Stream::UdSocket(client_socket) = &client;
+        nix::sys::socket::shutdown(
+            client_socket.as_fd().as_raw_fd(),
+            nix::sys::socket::Shutdown::Write,
+        )
+        .unwrap();
+        let stream = listener.accept().unwrap();
+        let reader = BufReader::new(super::TryClone::try_clone(&stream).unwrap());
+        let registry = super::Registry::new();
+        let session = registry
+            .register(super::Session::new(
+                "lost",
+                Box::new(LostScreen),
+                Arc::new(super::SystemClock::new()),
+            ))
+            .unwrap();
+        let attached = session.attach().unwrap();
+
+        super::attach(stream, reader, &registry, "lost", true).unwrap();
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        let response: Response = serde_json::from_str(&line).unwrap();
+        assert!(matches!(response, Response::Error(error) if error == super::SCREEN_NEEDS_REDRAW));
+        assert!(!attached.is_displaced());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "macos")]

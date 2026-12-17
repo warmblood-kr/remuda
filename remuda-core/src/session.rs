@@ -1747,6 +1747,14 @@ impl Session {
         agent.screen_text()
     }
 
+    /// Serialize the current screen for a new terminal viewer.
+    pub fn screen_bytes(&self) -> Result<Vec<u8>> {
+        self.agent
+            .lock()
+            .map_err(|_| AgentError::Io("session lock poisoned".into()))?
+            .screen_bytes()
+    }
+
     pub fn mouse_tracking(&self) -> bool {
         self.agent
             .lock()
@@ -2233,12 +2241,7 @@ impl<S: Borrow<Session>> Attachment<S> {
     /// The screen as terminal bytes, for painting on attach. Without this a
     /// viewer sees nothing until the program happens to redraw.
     pub fn screen_bytes(&self) -> Result<Vec<u8>> {
-        let mut agent = self
-            .session()
-            .agent
-            .lock()
-            .map_err(|_| AgentError::Io("session lock poisoned".into()))?;
-        agent.screen_bytes()
+        self.session().screen_bytes()
     }
 
     /// Output as it arrives. `None` from a backend that cannot stream; the
