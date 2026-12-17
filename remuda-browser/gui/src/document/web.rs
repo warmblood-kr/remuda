@@ -613,6 +613,7 @@ impl Origin {
                         path,
                     },
                     fragment: url.fragment().map(str::to_owned),
+                    evidence: None,
                 })
             };
         }

@@ -4926,7 +4926,12 @@ impl DocumentPreview {
         size: Option<u64>,
         loading: Arc<AtomicBool>,
     ) -> Option<Self> {
-        let mut preview = Self::load_drive(connection, uri, size, loading)?;
+        let link = remuda_client_core::terminal_links::DriveLink {
+            document: remuda_core::drive::VfsUri::parse(&uri).ok()?,
+            fragment: None,
+            evidence: None,
+        };
+        let mut preview = Self::load_drive(connection, link, size, loading)?;
         preview.sidebar_intent = Some(
             crate::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_DRIVE_OPEN_LUA",
@@ -4938,23 +4943,19 @@ impl DocumentPreview {
 
     fn load_drive(
         connection: tui_documents::TerminalConnection,
-        uri: String,
+        link: remuda_client_core::terminal_links::DriveLink,
         size: Option<u64>,
         loading: Arc<AtomicBool>,
     ) -> Option<Self> {
         use tui_documents::MAX_TEXT_BYTES;
-        let title = tui_documents::filename(&uri);
+        let title = tui_documents::filename(&link.document.path);
         Self::load(title, None, loading, move || {
             if size.is_some_and(|size| size > MAX_TEXT_BYTES) {
                 return Err("Text preview is limited to 1 MiB.".into());
             }
-            let bytes = connection
-                .read_drive(&uri)
-                .map_err(|error| error.to_string())?;
-            if bytes.len() as u64 > MAX_TEXT_BYTES {
-                return Err("Text preview is limited to 1 MiB.".into());
-            }
-            Ok(bytes)
+            connection
+                .read_drive(&link)
+                .map_err(|error| error.to_string())
         })
     }
 
@@ -5668,9 +5669,13 @@ impl ReviewPane {
         document_connection: &tui_documents::TerminalConnection,
     ) -> bool {
         self.open_with(conversations, event, cols, |uri| {
+            use remuda_client_core::terminal_links::Target;
+            let Target::Drive(link) = Target::parse(uri)? else {
+                return None;
+            };
             DocumentPreview::load_drive(
                 document_connection.clone(),
-                uri.to_owned(),
+                link,
                 None,
                 file_loading.clone(),
             )

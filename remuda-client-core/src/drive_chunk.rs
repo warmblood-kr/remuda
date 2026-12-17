@@ -23,6 +23,7 @@ pub enum DriveReadError {
     Denied,
     Unavailable,
     Changed,
+    EvidenceMismatch,
     Transport,
     TimedOut,
     InvalidResponse,
@@ -35,6 +36,7 @@ impl fmt::Display for DriveReadError {
             Self::Denied => "Document access was denied",
             Self::Unavailable => "Document could not be read",
             Self::Changed => "Document changed while loading",
+            Self::EvidenceMismatch => "This Drive document no longer matches the review evidence",
             Self::Transport => "Could not reach the document service",
             Self::TimedOut => "Document read timed out",
             Self::InvalidResponse => "Document data failed verification",
@@ -45,11 +47,38 @@ impl fmt::Display for DriveReadError {
 
 impl std::error::Error for DriveReadError {}
 
+/// SHA-256 of the original bytes selected for review.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EvidenceDigest(String);
+
+impl EvidenceDigest {
+    pub fn parse(value: &str) -> Option<Self> {
+        validate_sha256(value).ok()?;
+        Some(Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn check(&self, revision: &str) -> Result<(), DriveReadError> {
+        (self.0 == revision)
+            .then_some(())
+            .ok_or(DriveReadError::EvidenceMismatch)
+    }
+
+    /// Use for older transports that return neither a revision nor chunks.
+    pub fn check_bytes(&self, bytes: &[u8]) -> Result<(), DriveReadError> {
+        self.check(&format!("{:x}", Sha256::digest(bytes)))
+    }
+}
+
 /// Assemble one pinned, bounded Drive object independent of its transport.
 #[derive(Default)]
 pub struct Transfer {
     descriptor: Option<(String, u64)>,
     bytes: Vec<u8>,
+    verified: bool,
 }
 
 impl Transfer {
@@ -65,6 +94,19 @@ impl Transfer {
 
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
+    }
+
+    pub fn take_verified(
+        self,
+        expected: Option<&EvidenceDigest>,
+    ) -> Result<Vec<u8>, DriveReadError> {
+        if !self.verified {
+            return Err(DriveReadError::InvalidResponse);
+        }
+        if let Some(expected) = expected {
+            expected.check(self.revision().ok_or(DriveReadError::InvalidResponse)?)?;
+        }
+        Ok(self.into_bytes())
     }
 
     pub fn accept(&mut self, chunk: DriveChunk) -> Result<bool, DriveReadError> {
@@ -94,6 +136,7 @@ impl Transfer {
         if format!("{:x}", Sha256::digest(&self.bytes)) != *revision {
             return Err(invalid);
         }
+        self.verified = true;
         Ok(true)
     }
 }
@@ -120,7 +163,17 @@ fn transfer_pins_revision_and_rejects_wrong_content_digest() {
     assert_eq!(transfer.revision(), Some(revision.as_str()));
     assert_eq!(transfer.offset(), CHUNK_BYTES as u64);
     assert!(transfer.accept(last.clone()).unwrap());
-    assert_eq!(transfer.into_bytes(), content);
+    let expected = EvidenceDigest::parse(&revision).unwrap();
+    assert_eq!(transfer.take_verified(Some(&expected)).unwrap(), content);
+
+    let mut transfer = Transfer::default();
+    assert!(!transfer.accept(first.clone()).unwrap());
+    assert!(transfer.accept(last.clone()).unwrap());
+    let earlier = EvidenceDigest::parse(&"a".repeat(64)).unwrap();
+    assert_eq!(
+        transfer.take_verified(Some(&earlier)),
+        Err(DriveReadError::EvidenceMismatch)
+    );
 
     let mut transfer = Transfer::default();
     assert!(!transfer.accept(first).unwrap());

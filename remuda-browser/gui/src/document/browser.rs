@@ -21,6 +21,7 @@ use remuda_client_core::document::{
     self as delivery, DocumentRequest, DocumentSource, Outcome, Receipt,
 };
 use remuda_client_core::drive_chunk::DriveReadError;
+use remuda_client_core::drive_chunk::EvidenceDigest;
 use remuda_client_core::drive_listing::{DriveEntry, DriveListing};
 use remuda_core::session::agent::AgentProcess;
 #[cfg(any(test, not(target_os = "android")))]
@@ -95,30 +96,43 @@ impl DriveSource {
     }
 
     fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
-        self.read_bounded(uri, remuda::drive::store::MAX_BLOB_BYTES)
+        self.read_evidence(uri, remuda::drive::store::MAX_BLOB_BYTES, None)
     }
 
-    fn read_bounded(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    fn read_link(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        let Some(Target::Drive(link)) = Target::parse(uri) else {
+            return Err("Invalid Drive link".into());
+        };
+        self.read_evidence(&link.uri(), max_bytes, link.evidence.as_ref())
+    }
+
+    fn read_evidence(
+        &self,
+        uri: &str,
+        max_bytes: u64,
+        expected: Option<&EvidenceDigest>,
+    ) -> Result<Vec<u8>, String> {
         match self {
             #[cfg(any(test, not(target_os = "android")))]
             Self::Workspace(connection) => {
-                remuda::cluster::operator::browser::read_workspace_document_bounded(
+                remuda_client_core::document::wire::read_workspace_evidence(
                     uri,
                     max_bytes,
+                    expected,
                     |op| connection.workspace_request(op),
                 )
             }
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => {
                 return drive
-                    .read_drive_bounded(uri, max_bytes)
+                    .read_drive_evidence(uri, max_bytes, expected)
                     .map_err(|error| error.to_string())
             }
-            Self::Remote(client) => client.read_file_bounded(uri, max_bytes),
+            Self::Remote(client) => client.read_file_evidence(uri, max_bytes, expected),
             #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
-            Self::Local => {
-                remuda::cluster::operator::browser::read_local_drive_bounded(uri, max_bytes)
-            }
+            Self::Local => remuda::cluster::operator::browser::read_local_drive_evidence(
+                uri, max_bytes, expected,
+            ),
         }
         .map_err(|error| error.to_string())
     }
@@ -200,6 +214,7 @@ enum DriveAction {
     Open {
         uri: String,
         fragment: Option<String>,
+        evidence: Option<EvidenceDigest>,
         from_sidebar: bool,
         drive_intent: DriveIntent,
         review: bool,
@@ -256,8 +271,22 @@ impl DriveAction {
             Self::Upload { path, directory } => source
                 .upload(&path, directory.as_deref())
                 .map(|_| DriveResult::Uploaded),
-            Self::Open { uri, .. } => {
-                read(|uri| source.read(uri), uri, None).map(DriveResult::document)
+            Self::Open { uri, evidence, .. } => {
+                let path = remuda_core::drive::VfsUri::parse(&uri)
+                    .map_err(|error| error.to_string())?
+                    .path;
+                let bytes = source.read_evidence(
+                    &uri,
+                    remuda::drive::store::MAX_BLOB_BYTES,
+                    evidence.as_ref(),
+                )?;
+                let revision = evidence.map_or_else(
+                    || remuda::drive::store::sha256_hex(&bytes),
+                    |digest| digest.as_str().to_owned(),
+                );
+                Ok(DriveResult::document(decode_document_at(
+                    &path, uri, bytes, None, revision,
+                )))
             }
             Self::OpenFile(url, origin) => read_linked_file(url, origin).map(DriveResult::document),
         }
@@ -1014,6 +1043,7 @@ impl Browser {
         assert!(drive.send(DriveAction::Open {
             uri: uri.clone(),
             fragment: None,
+            evidence: None,
             from_sidebar: true,
             drive_intent: DriveIntent::Native,
             review: false,
@@ -1584,6 +1614,7 @@ impl Browser {
         drive.send(DriveAction::Open {
             uri: link.uri(),
             fragment: link.fragment,
+            evidence: link.evidence,
             from_sidebar: false,
             drive_intent: DriveIntent::Native,
             review: true,
@@ -1595,7 +1626,7 @@ impl Browser {
             None => "This connection cannot read Drive documents.",
             Some(drive) if !drive.can_open() => "Two documents are already loading. Try again.",
             Some(_) => {
-                self.visit_document(link.uri(), link.fragment, false);
+                self.visit_document(link.uri(), link.fragment, false, link.evidence);
                 return;
             }
         };
@@ -1606,7 +1637,7 @@ impl Browser {
         const INLINE_BYTES: u64 = 4 * 1024 * 1024;
         let drive = self.access.drive_source()?;
         Some(Arc::new(move |uri| {
-            let bytes = drive.read_bounded(uri, INLINE_BYTES).ok()?;
+            let bytes = drive.read_link(uri, INLINE_BYTES).ok()?;
             browser_media::conversation_image(&bytes)
         }))
     }
@@ -1620,7 +1651,7 @@ impl Browser {
 
     fn visit(&mut self, uri: String, directory: bool, from_sidebar: bool) {
         if !directory {
-            self.visit_document(uri, None, from_sidebar);
+            self.visit_document(uri, None, from_sidebar, None);
             return;
         }
         if let Some(drive) = &mut self.drive {
@@ -1638,11 +1669,18 @@ impl Browser {
         }
     }
 
-    fn visit_document(&mut self, uri: String, fragment: Option<String>, from_sidebar: bool) {
+    fn visit_document(
+        &mut self,
+        uri: String,
+        fragment: Option<String>,
+        from_sidebar: bool,
+        evidence: Option<EvidenceDigest>,
+    ) {
         if let Some(drive) = &mut self.drive {
             if drive.send(DriveAction::Open {
                 uri: uri.clone(),
                 fragment,
+                evidence,
                 from_sidebar,
                 drive_intent: if from_sidebar {
                     self.drive_open_policy.drive_open()
@@ -2246,7 +2284,18 @@ impl Browser {
                                         )
                                     };
                                     let asset: native_document::ReadAsset = Arc::new(move |uri| {
-                                        from_drive.then(|| source.read(uri).ok()).flatten()
+                                        if !from_drive {
+                                            return None;
+                                        }
+                                        if uri.contains("?sha256=") {
+                                            return source
+                                                .read_link(
+                                                    uri,
+                                                    remuda::drive::store::MAX_BLOB_BYTES,
+                                                )
+                                                .ok();
+                                        }
+                                        source.read(uri).ok()
                                     });
                                     match native_document::Preview::open(
                                         window,
@@ -3418,12 +3467,22 @@ fn decode_document(
     bytes: Vec<u8>,
     request: Option<DocumentRequest>,
 ) -> Document {
+    let revision = remuda::drive::store::sha256_hex(&bytes);
+    decode_document_at(path, uri, bytes, request, revision)
+}
+
+fn decode_document_at(
+    path: &str,
+    uri: String,
+    bytes: Vec<u8>,
+    request: Option<DocumentRequest>,
+    revision: String,
+) -> Document {
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
     let media = browser_media::decode(path, &bytes).unwrap_or_else(|reason| {
         browser_media::Document::without_preview(document_filename(&uri), reason)
     });
-    let revision = remuda::drive::store::sha256_hex(&bytes);
     let original: Arc<[u8]> = Arc::from(bytes);
     Document {
         uri,
@@ -4048,7 +4107,7 @@ mod tests {
         view.update_in(cx, |browser, window, cx| {
             browser.drive_focus.focus(window, cx);
             std::fs::write(&policy, "return 'document.focus'").unwrap();
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (focused, _) = commands.try_recv().unwrap();
 
             std::fs::write(&policy, "return 'default'").unwrap();
@@ -4058,16 +4117,16 @@ mod tests {
             assert!(browser.split_requested());
 
             browser.drive_focus.focus(window, cx);
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (native, _) = commands.try_recv().unwrap();
             loaded.send((native, result())).unwrap();
             assert!(browser.tick(window, cx) == DriveOpen::Sidebar);
             assert!(browser.drive_focus.is_focused(window));
 
             std::fs::write(&policy, "return 'document.focus'").unwrap();
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (stale, _) = commands.try_recv().unwrap();
-            browser.visit_document(uri.into(), None, false);
+            browser.visit_document(uri.into(), None, false, None);
             let (newer, _) = commands.try_recv().unwrap();
             loaded.send((newer, Err("Read refused".into()))).unwrap();
             loaded.send((stale, result())).unwrap();
@@ -4079,7 +4138,7 @@ mod tests {
                 "if event.from_sidebar then return 'document.only' end",
             )
             .unwrap();
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (only, _) = commands.try_recv().unwrap();
             loaded.send((only, result())).unwrap();
             assert!(browser.tick(window, cx) == DriveOpen::FocusDocument);
@@ -4130,6 +4189,7 @@ mod tests {
             read(|_| Ok(b"# Example".to_vec()), uri, None).map(DriveResult::document)
         });
         let open = |name| DriveAction::Open {
+            evidence: None,
             uri: format!("remuda:///pilot/{name}.md"),
             fragment: None,
             from_sidebar: true,
