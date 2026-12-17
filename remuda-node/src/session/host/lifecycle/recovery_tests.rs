@@ -637,3 +637,118 @@ fn an_admitted_act_is_observed_without_waiting_for_the_controller_lease() {
 "
     );
 }
+
+#[test]
+fn inline_preparation_does_not_write_and_commit_is_ordered_with_human_input() {
+    use crate::platform::clock::monotonic_millis;
+    use crate::session::host::endpoint::api::InlineInput;
+
+    let fixture = Fixture::new();
+    let owner = fixture.owner();
+    let endpoint = fixture.root.join("host");
+    let mut controller = Client::open_recovering(&endpoint, fixture.target().identity).unwrap();
+    assert!(matches!(
+        controller.acquire(owner.writer()).unwrap(),
+        Response::Granted { .. }
+    ));
+    let request = |byte| Request::PrepareInline {
+        input: InlineInput {
+            attempt: [byte; 16],
+            text: "once".into(),
+            settle_ms: 10,
+            human_idle_ms: 5,
+        },
+    };
+    let read = |byte| Request::RecoverInline {
+        attempt: [byte; 16],
+    };
+    let commit = || Request::CommitInline {
+        expires_ms: monotonic_millis().unwrap() + 100,
+    };
+
+    assert!(matches!(
+        controller.request(&request(1)).unwrap(),
+        Response::Ok
+    ));
+    assert!(fixture.effects().is_empty());
+    assert!(matches!(
+        controller
+            .request(&Request::CommitInline { expires_ms: 0 })
+            .unwrap(),
+        Response::InlineRefused
+    ));
+    assert!(matches!(
+        controller.request(&read(1)).unwrap(),
+        Response::Outcome {
+            state: OutcomeState::Forgotten,
+            ..
+        }
+    ));
+
+    assert!(matches!(
+        controller.request(&request(2)).unwrap(),
+        Response::Ok
+    ));
+    let mut human = Client::open_human(&endpoint, fixture.target().identity).unwrap();
+    human
+        .request(&Request::HumanGrant {
+            request: [8; 16],
+            expected: 0,
+            recovery_secret: [9; 32],
+        })
+        .unwrap();
+    assert_eq!(fixture.host.inspect().unwrap().human.unwrap().high_water, 1);
+    assert!(matches!(
+        controller.request(&commit()).unwrap(),
+        Response::InlineRefused
+    ));
+    assert!(fixture.effects().is_empty());
+    drop(human);
+    eventually(|| (!fixture.host.inspect().unwrap().activity.unwrap().attached).then_some(()));
+
+    assert!(matches!(
+        controller.request(&request(3)).unwrap(),
+        Response::Ok
+    ));
+    assert!(matches!(
+        controller.request(&commit()).unwrap(),
+        Response::Admitted
+    ));
+    drop(controller);
+    let mut observer = Client::open_observer(&endpoint, fixture.target().identity).unwrap();
+    eventually(|| match observer.request(&read(3)).unwrap() {
+        Response::Outcome {
+            state: OutcomeState::Complete,
+            completion: Some(result),
+        } => Some(result),
+        Response::Outcome {
+            state: OutcomeState::Pending,
+            ..
+        } => None,
+        _ => panic!("an admitted inline attempt must remain observable"),
+    });
+    eventually(|| {
+        (fixture.effects()
+            == "once
+")
+        .then_some(())
+    });
+    let mut next = Client::open_recovering(&endpoint, fixture.target().identity).unwrap();
+    assert!(matches!(
+        next.acquire(owner.writer()).unwrap(),
+        Response::Granted { .. }
+    ));
+    assert!(matches!(next.request(&request(3)).unwrap(), Response::Ok));
+    assert!(matches!(
+        next.request(&commit()).unwrap(),
+        Response::Outcome {
+            state: OutcomeState::Forgotten,
+            ..
+        }
+    ));
+    assert_eq!(
+        fixture.effects(),
+        "once
+"
+    );
+}
