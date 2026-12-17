@@ -536,11 +536,7 @@ impl Image {
                     .and_then(|()| install_execution_guards(&lua, budget.clone()))
                     // The tool frame loads after bindings and guard helpers,
                     // before any caller can access it.
-                    .and_then(|()| {
-                        lua.load(include_str!("../tools.lua"))
-                            .set_name("@remuda/tools.lua")
-                            .exec()
-                    })
+                    .and_then(|()| install_tools(&lua))
                     .and_then(|()| remove_execution_guard_helpers(&lua))
                     .and_then(|()| script::hide_module_activator(&lua))
                     .and_then(|()| capture_print(&lua, Rc::clone(&printed)))
@@ -1268,6 +1264,12 @@ fn run_due_timers_at(
             timers.borrow_mut().finish_fire(fire.id, Instant::now());
         }
     }
+}
+
+fn install_tools(lua: &Lua) -> mlua::Result<()> {
+    lua.load(include_str!("../tools.lua"))
+        .set_name("@remuda/tools.lua")
+        .exec()
 }
 
 fn install_execution_guards(lua: &Lua, budget: LuaExecutionBudget) -> mlua::Result<()> {

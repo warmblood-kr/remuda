@@ -963,7 +963,12 @@ fn a_takeover_between_completion_and_ack_does_not_wedge_later_writes() {
         }
     }
 
-    let effects = fixture.effects();
+    // A successful host write precedes the child's record of consuming it.
+    let last = format!("b{}", writes - 1);
+    let effects = eventually("child recorded the last write", || {
+        let effects = fixture.effects();
+        effects.contains(&last).then_some(effects)
+    });
     let count = |line: &str| effects.iter().filter(|landed| *landed == line).count();
     assert_eq!(count("old"), 1, "old act replayed or lost: {effects:?}");
     for n in 0..writes {
