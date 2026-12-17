@@ -1957,16 +1957,18 @@ impl LocalGui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((id, review)) = self.conversation.displayed_review.take() {
-            if Some(id) == generation {
-                self.review_exit(
-                    &review.target,
-                    &review.presentation,
-                    ReviewExit::Closed,
-                    window,
-                    cx,
-                );
-            }
+        if let Some((_, review)) = self
+            .conversation
+            .displayed_review
+            .take_if(|(id, _)| Some(*id) == generation)
+        {
+            self.review_exit(
+                &review.target,
+                &review.presentation,
+                ReviewExit::Closed,
+                window,
+                cx,
+            );
         }
     }
 

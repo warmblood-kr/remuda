@@ -983,9 +983,15 @@ fn review_returns_to_the_bound_draft_then_the_terminal(cx: &mut TestAppContext) 
     exercise_review(cx, ReviewCase::Resume);
 }
 
+#[gpui::test]
+fn compact_review_uses_the_shared_route_and_keeps_the_current_return(cx: &mut TestAppContext) {
+    exercise_review(cx, ReviewCase::Compact);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReviewCase {
     CancelPending,
+    Compact,
     Resume,
     Confirm,
     SideBySide,
@@ -1013,7 +1019,10 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
     } else {
         "return 'review.side_by_side'"
     };
-    let bundled = matches!(case, ReviewCase::FocusDocument | ReviewCase::CancelPending);
+    let bundled = matches!(
+        case,
+        ReviewCase::FocusDocument | ReviewCase::CancelPending | ReviewCase::Compact
+    );
     let review_policy = || {
         use remuda::workspace::presentation_policy::Policy;
         if bundled {
@@ -1060,7 +1069,12 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
             Some(cx.new(|cx| crate::document::browser::Browser::with_review_fixture(focus, cx)));
         gui
     });
-    cx.simulate_resize(gpui::size(px(1300.), px(720.)));
+    let width = if case == ReviewCase::Compact {
+        580.
+    } else {
+        1300.
+    };
+    cx.simulate_resize(gpui::size(px(width), px(720.)));
     view.update_in(cx, |gui, window, cx| {
         gui.open_fixture_reply(source, window, cx);
     });
@@ -1108,7 +1122,24 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         // This Review belongs to the original notification, even after a live edit.
         std::fs::write(&policy, "return 'review.side_by_side'").unwrap();
     }
-    click(cx, "conversation-review-0");
+    if case == ReviewCase::Compact {
+        view.update_in(cx, |gui, window, cx| {
+            let message = state(gui)
+                .timeline
+                .page
+                .as_ref()
+                .unwrap()
+                .messages
+                .iter()
+                .find(|message| message.message_id == "older")
+                .unwrap();
+            let target = gui.review_targets(message).pop().unwrap();
+            gui.review_document(target, window, cx);
+            assert!(gui.conversation.pending_review.is_some());
+        });
+    } else {
+        click(cx, "conversation-review-0");
+    }
     if case == ReviewCase::Confirm {
         for answer in ["Cancel", "Open"] {
             assert!(cx.has_pending_prompt());
@@ -1141,9 +1172,13 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         let opened = view.update_in(cx, |gui, window, cx| {
             gui.tick(window, cx);
             let docs = gui.documents.as_ref().unwrap().read(cx);
-            docs.showing_document()
-                && docs.split_requested() != (case == ReviewCase::DocumentOnly)
-                && gui.showing_conversation(window)
+            if case == ReviewCase::Compact {
+                docs.showing_document() && gui.conversation.displayed_review.is_some()
+            } else {
+                docs.showing_document()
+                    && docs.split_requested() != (case == ReviewCase::DocumentOnly)
+                    && gui.showing_conversation(window)
+            }
         });
         if opened {
             break;
@@ -1234,6 +1269,27 @@ fn assert_review_return(
                 .read(cx)
                 .owns_document_focus(window, cx));
             assert!(gui.navigate_back(window, cx));
+        });
+        cx.run_until_parked();
+    }
+    if case == ReviewCase::Compact {
+        view.update_in(cx, |gui, window, cx| {
+            let generation = gui
+                .conversation
+                .displayed_review
+                .as_ref()
+                .map(|(id, _)| *id);
+            assert!(generation.is_some());
+            gui.return_from_review(None, window, cx);
+            assert_eq!(
+                gui.conversation
+                    .displayed_review
+                    .as_ref()
+                    .map(|(id, _)| *id),
+                generation
+            );
+            assert!(gui.navigate_back(window, cx));
+            assert!(gui.conversation.displayed_review.is_none());
         });
         cx.run_until_parked();
     }
