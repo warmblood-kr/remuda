@@ -1,7 +1,8 @@
 //! Bounded SQLite work with a worker-owned connection to the same mod database.
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use crate::script::work::Capacity;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 const MAX_READS: usize = 3;
 const MAX_WRITES: usize = 1;
@@ -9,31 +10,8 @@ const MAX_STATEMENTS: usize = 128;
 const MAX_PARAMS: usize = 128;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const WORK_BUDGET: Duration = Duration::from_secs(1);
-static READS: AtomicUsize = AtomicUsize::new(0);
-static WRITES: AtomicUsize = AtomicUsize::new(0);
-
-struct Slot(&'static AtomicUsize);
-
-impl Slot {
-    fn take(operation: &Operation) -> Option<Self> {
-        let (counter, limit) = match operation {
-            Operation::Query(_) => (&READS, MAX_READS),
-            Operation::Transaction(_) => (&WRITES, MAX_WRITES),
-        };
-        counter
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-                (active < limit).then_some(active + 1)
-            })
-            .ok()
-            .map(|_| Self(counter))
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
-}
+static READS: Capacity = Capacity::new(MAX_READS);
+static WRITES: Capacity = Capacity::new(MAX_WRITES);
 
 struct Statement {
     sql: String,
@@ -208,36 +186,26 @@ fn start(lua: &Lua, db: &Db, operation: Operation) -> mlua::Result<(Value, Optio
             Some("closed: this database handle was closed".into()),
         ));
     }
-    let Some(slot) = Slot::take(&operation) else {
-        return Ok((
-            Value::Nil,
-            Some("not_dispatched: SQLite workers are busy".into()),
-        ));
+    let capacity = match operation {
+        Operation::Query(_) => &READS,
+        Operation::Transaction(_) => &WRITES,
     };
-    let (sender, result) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
     let location = db.location.clone();
     let limits = db.limits;
-    let worker = std::thread::Builder::new()
-        .name("remuda-sqlite".into())
-        .spawn(move || {
-            let _slot = slot;
-            let result = run(&location, limits, operation, &worker_cancelled).map_err(|error| {
-                if error == "interrupted" {
-                    "timeout: SQLite statement ran too long".into()
-                } else {
-                    error
-                }
-            });
-            let _ = sender.send(result);
-        });
-    if let Err(error) = worker {
-        return Ok((
-            Value::Nil,
-            Some(format!("not_dispatched: SQLite worker: {error}")),
-        ));
-    }
+    let result = match capacity.run("remuda-sqlite", move || {
+        run(&location, limits, operation, &worker_cancelled).map_err(|error| {
+            if error == "interrupted" {
+                "timeout: SQLite statement ran too long".into()
+            } else {
+                error
+            }
+        })
+    }) {
+        Ok(result) => result,
+        Err(error) => return Ok((Value::Nil, Some(error))),
+    };
     Ok((
         Value::UserData(lua.create_userdata(Ticket { result, cancelled })?),
         None,

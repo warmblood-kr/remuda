@@ -38,34 +38,7 @@ impl SourceGrant {
     fn open(source: SourceFile) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Browser source file");
         let alias = local_path(&source.uri).ok_or_else(invalid)?;
-        if !source.path.is_absolute() || !std::fs::symlink_metadata(&source.path)?.is_file() {
-            return Err(invalid());
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        let file = options.open(&source.path)?;
-        if !file.metadata()?.is_file() {
-            return Err(invalid());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(invalid());
-            }
-        }
+        let file = crate::platform::fs::open_regular_read(&source.path)?;
         Ok(Self {
             alias,
             path: source.path,

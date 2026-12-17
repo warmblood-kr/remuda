@@ -126,6 +126,11 @@ daemon
 
 ``table`` — Facts about the daemon this Lua image runs in.
 
+daemon.cached_metrics
+---------------------
+
+``daemon.cached_metrics() -> table | nil`` — Read the local background resource sample without running a command or probing the filesystem. Includes age_ms, CPU percent and memory/disk bytes when known.
+
 daemon.reloaded_from
 --------------------
 
@@ -235,6 +240,11 @@ fs.mkdir_new
 ------------
 
 ``fs.mkdir_new(path) -> true | nil, 'exists' | nil, error`` — Create one new directory without creating parents or trusting an existing path.
+
+fs.read_regular_async
+---------------------
+
+``fs.read_regular_async(path, max_bytes) -> ticket | nil, reason`` — Start a bounded read of an absolute regular file without following a final symlink. Returns a ticket whose poll() returns done, bytes, reason. The file is opened on a worker.
 
 fs.realpath
 -----------
