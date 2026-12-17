@@ -800,23 +800,7 @@ fn observe_native_liveness_and_bound_mcp_dispatch_when_the_lua_queue_stalls() {
         .unwrap();
         assert!(!matches!(created, Response::Error(_)), "{created:?}");
 
-        let mut fresh = Command::new(env!("CARGO_BIN_EXE_remuda"))
-            .arg("mcp")
-            .env("REMUDA_RUNTIME_DIR", &dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(
-            fresh.stdin.take().unwrap(),
-            "{}",
-            json!({"jsonrpc":"2.0","id":3,"method":"ping"})
-        )
-        .unwrap();
-        let output = fresh.wait_with_output().unwrap();
-        let pong: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(pong["id"], 3);
-        assert!(pong["result"].is_object());
+        assert_fresh_bridge_responds_to_ping(&dir);
 
         let active = active.join().unwrap();
         let queued = queued.join().unwrap();
@@ -841,6 +825,27 @@ fn observe_native_liveness_and_bound_mcp_dispatch_when_the_lua_queue_stalls() {
         "1",
         "the timed-out queued call must never run"
     );
+}
+
+#[cfg(unix)]
+fn assert_fresh_bridge_responds_to_ping(dir: &std::path::Path) {
+    let mut fresh = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .arg("mcp")
+        .env("REMUDA_RUNTIME_DIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        fresh.stdin.take().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"})
+    )
+    .unwrap();
+    let output = fresh.wait_with_output().unwrap();
+    let pong: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(pong["id"], 3);
+    assert!(pong["result"].is_object());
 }
 
 /// The keys `Request::New` actually carries on the wire, minus the one field
