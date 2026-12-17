@@ -666,6 +666,75 @@ fn the_old_daemon_ends_its_pending_replies_and_lua_processes_like_a_stop() {
     wait_for(&path, "one", "AFTER-9");
 }
 
+#[test]
+fn mcp_effect_admitted_before_daemon_reload_returns_unknown_without_replay() {
+    use serde_json::{json, Value};
+    use std::io::Write;
+
+    let root = Root::new("mcp-effect");
+    let path = root.socket();
+    let mut old = Daemon::spawn(&root, true, &[]);
+    new_session(&path, "one");
+    let receipt = root.0.join("effect");
+    let code = format!(
+        "local file = assert(io.open({receipt:?}, 'a')); file:write('effect'); file:close(); \
+         return remuda.pending {{ timeout = 120 }}"
+    );
+    let mut bridge = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .args(["-s", "s", "mcp"])
+        .env("REMUDA_RUNTIME_DIR", &root.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        bridge.stdin.take().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":41,"method":"tools/call",
+            "params":{"name":"run_script","arguments":{"code":code}}}),
+    )
+    .unwrap();
+    let until = Instant::now() + PATIENCE;
+    while std::fs::read_to_string(&receipt).ok().as_deref() != Some("effect") {
+        assert!(Instant::now() < until, "MCP effect was never admitted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Drain the old image's current turn after the effect is written. The
+    // MCP call is now waiting for final settlement when cutover begins.
+    assert!(matches!(
+        request(
+            &path,
+            &Request::Eval {
+                code: "return true".into(),
+                name: None
+            }
+        ),
+        Response::Value(_)
+    ));
+    let reload = root.remuda(&["reload"]);
+    assert!(reload.status.success(), "{:?}", text(&reload));
+    let output = bridge.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).expect("one MCP reply");
+    assert_eq!(reply["id"], 41);
+    assert_eq!(
+        reply["result"]["structuredContent"]["delivery"],
+        "uncertain"
+    );
+    assert!(reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("daemon reloaded into a new build"));
+    assert!(old.exited());
+    assert_eq!(
+        send_line(&path, "one", "echo MCP-RELOAD-STILL-LIVE"),
+        Response::Ok
+    );
+    wait_for(&path, "one", "MCP-RELOAD-STILL-LIVE");
+    assert_eq!(std::fs::read_to_string(receipt).unwrap(), "effect");
+}
+
 /// `remuda.daemon.reloaded_from()` names the daemon this one took over
 /// from, so a mod can tell a reload from a fresh start.
 #[test]

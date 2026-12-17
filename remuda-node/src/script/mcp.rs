@@ -17,6 +17,7 @@
 //! shape of any message.
 
 pub mod butler;
+pub(crate) mod dispatch;
 
 use crate::connection::local as client;
 use remuda_core::protocol::{Request, Response};
@@ -61,9 +62,12 @@ pub fn serve_with_capability(socket: &Path, capability: Option<&str>) -> std::io
         }
         // A notification has no id and takes no reply. Answering one is a
         // protocol error, so `handle` returns None rather than an empty object.
-        if let Some(reply) = handle_with_capability(socket, &line, capability) {
+        let trace = dispatch::Trace::next();
+        trace.event("stdin_received");
+        if let Some(reply) = handle_frame(socket, &line, capability, trace) {
             writeln!(stdout, "{reply}")?;
             stdout.flush()?;
+            trace.event("stdout_written");
         }
     }
     Ok(())
@@ -83,18 +87,27 @@ pub fn handle_with_capability(
     line: &str,
     capability: Option<&str>,
 ) -> Option<String> {
+    handle_frame(socket, line, capability, dispatch::Trace::next())
+}
+
+fn handle_frame(
+    socket: &Path,
+    line: &str,
+    capability: Option<&str>,
+    trace: dispatch::Trace,
+) -> Option<String> {
     handle_protocol(
         line,
         "remuda",
-        || descriptors(socket),
-        |id, params| call(socket, id, params, capability),
+        || descriptors(socket, trace),
+        |id, params| call(socket, id, params, capability, trace),
     )
 }
 
 fn handle_protocol(
     line: &str,
     service_name: &str,
-    describe: impl FnOnce() -> Vec<Value>,
+    describe: impl FnOnce() -> Result<Vec<Value>, String>,
     invoke: impl FnOnce(Value, &Value) -> String,
 ) -> Option<String> {
     let request: Value = match serde_json::from_str(line) {
@@ -124,7 +137,10 @@ fn handle_protocol(
                 "serverInfo": {"name": service_name, "version": crate::distribution::BUILD_VERSION},
             }),
         ),
-        "tools/list" => ok_reply(id, json!({"tools": describe()})),
+        "tools/list" => match describe() {
+            Ok(tools) => ok_reply(id, json!({"tools": tools})),
+            Err(error) => error_reply(id, -32603, &error),
+        },
         "tools/call" => invoke(id, &request["params"]),
         "ping" => ok_reply(id, json!({})),
         other => error_reply(id, -32601, &format!("method not found: {other}")),
@@ -211,7 +227,13 @@ fn nodes_arguments_supplied(args: &Value) -> bool {
 /// Run one tool call. Caution: a refusal must come back as `isError: true` with
 /// the daemon's own words, never as success with empty content — a model reads
 /// an empty screen as an idle session and narrates a story about it.
-fn call(socket: &Path, id: Value, params: &Value, capability: Option<&str>) -> String {
+fn call(
+    socket: &Path,
+    id: Value,
+    params: &Value,
+    capability: Option<&str>,
+    trace: dispatch::Trace,
+) -> String {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
     let text = |key: &str| {
@@ -284,7 +306,7 @@ fn call(socket: &Path, id: Value, params: &Value, capability: Option<&str>) -> S
         }
         "run_script" => Request::Eval {
             code: text("code"),
-            name: None,
+            name: Some(trace.chunk()),
         },
         // Anything the frame does not name is the image's to answer, including
         // "no such tool" — the registry is what knows, so it is what says so.
@@ -299,18 +321,47 @@ fn call(socket: &Path, id: Value, params: &Value, capability: Option<&str>) -> S
                         .unwrap_or(Value::Null)
                 ),
             ),
-            name: None,
+            name: Some(trace.chunk()),
         },
     };
 
-    match client::request(socket, &request) {
+    submit_call(socket, id, &request, trace)
+}
+
+fn submit_call(socket: &Path, id: Value, request: &Request, trace: dispatch::Trace) -> String {
+    match client::request(socket, request) {
+        Err(e) if matches!(request, Request::Eval { .. }) => {
+            trace.event("transport_error");
+            ok_reply(
+                id,
+                tool_uncertain(&format!("{}: {e}", dispatch::OUTCOME_UNKNOWN)),
+            )
+        }
         Err(e) => ok_reply(id, tool_error(&format!("{e}"))),
+        Ok(Response::Error(reason))
+            if matches!(request, Request::Eval { .. })
+                && reason == remuda_client_core::local::EMPTY_REPLY_ERROR =>
+        {
+            trace.event("transport_closed");
+            ok_reply(
+                id,
+                tool_uncertain(&format!("{}: {reason}", dispatch::OUTCOME_UNKNOWN)),
+            )
+        }
         Ok(response) => call_response(id, response),
     }
 }
 
 fn call_response(id: Value, response: Response) -> String {
     match response {
+        Response::Error(reason) if reason.starts_with(dispatch::OUTCOME_UNKNOWN) => {
+            ok_reply(id, tool_uncertain(&reason))
+        }
+        Response::Error(reason) if reason.starts_with(dispatch::NOT_DISPATCHED) => {
+            let mut result = tool_error(&reason);
+            result["structuredContent"] = json!({"delivery": "not_dispatched"});
+            ok_reply(id, result)
+        }
         Response::Error(reason) => {
             let reason = crate::script::image::typed_failure_message(&reason)
                 .map(|(_, message)| message.to_string())
@@ -363,20 +414,7 @@ fn call_response(id: Value, response: Response) -> String {
             exit_code,
             stdout_base64,
             stderr_base64,
-        } => {
-            let stdout = crate::cluster::identity::encoding::decode_base64(&stdout_base64)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
-            let stderr = crate::cluster::identity::encoding::decode_base64(&stderr_base64)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
-            if exit_code == 0 {
-                ok_reply(id, tool_text(&stdout))
-            } else {
-                let message = if stderr.is_empty() { &stdout } else { &stderr };
-                ok_reply(id, tool_error(message))
-            }
-        }
+        } => command_result(id, exit_code, &stdout_base64, &stderr_base64),
         Response::Ok => ok_reply(id, tool_text("ok")),
         Response::AttachStarted { .. } | Response::AttachStatus { .. } => {
             ok_reply(id, tool_error("attach responses are not exposed over MCP"))
@@ -423,6 +461,22 @@ fn call_response(id: Value, response: Response) -> String {
     }
 }
 
+fn command_result(id: Value, exit_code: u8, stdout: &str, stderr: &str) -> String {
+    fn decoded(bytes: &str) -> String {
+        crate::cluster::identity::encoding::decode_base64(bytes)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    }
+
+    let stdout = decoded(stdout);
+    if exit_code == 0 {
+        return ok_reply(id, tool_text(&stdout));
+    }
+    let stderr = decoded(stderr);
+    let message = if stderr.is_empty() { &stdout } else { &stderr };
+    ok_reply(id, tool_error(message))
+}
+
 fn input_error_reply(id: Value, message: &str) -> String {
     ok_reply(id, tool_error(message))
 }
@@ -466,29 +520,30 @@ fn sessions_text(sessions: Vec<remuda_core::SessionSummary>) -> Value {
 /// What `tools/list` returns: the frame's own, then the image's registry. A
 /// registered name that collides with `TOOLS` is dropped — the frame's dispatch
 /// would win anyway, and a listed tool that cannot be reached is worse.
-fn descriptors(socket: &Path) -> Vec<Value> {
+fn descriptors(socket: &Path, trace: dispatch::Trace) -> Result<Vec<Value>, String> {
     let mut all = frame();
-    for tool in registered(socket) {
-        let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
-        if !TOOLS.contains(&name) {
-            all.push(tool);
-        }
-    }
-    all
-}
-
-/// Whatever Lua has marked exported. An unreachable or broken image yields
-/// nothing rather than failing the listing: `tools/list` has no per-tool error
-/// channel, and the same failure is loud on the next `tools/call`, which does.
-fn registered(socket: &Path) -> Vec<Value> {
     let request = Request::Eval {
         code: "remuda._descriptors()".to_string(),
-        name: None,
+        name: Some(trace.chunk()),
     };
-    match client::request(socket, &request) {
-        Ok(Response::Value(json)) => serde_json::from_str(&json).unwrap_or_default(),
-        _ => Vec::new(),
-    }
+    let registered: Vec<Value> =
+        match client::request_with_timeout(socket, &request, std::time::Duration::from_secs(10)) {
+            Ok(Response::Value(json)) => serde_json::from_str(&json).map_err(|_| {
+                "the Remuda Lua tool registry returned invalid descriptors".to_string()
+            })?,
+            Ok(Response::Error(problem))
+                if problem.starts_with(dispatch::NOT_DISPATCHED)
+                    || problem.starts_with(dispatch::OUTCOME_UNKNOWN) =>
+            {
+                return Err(format!("Remuda Lua tool registry unavailable: {problem}"));
+            }
+            _ => return Err("Remuda Lua tool registry unavailable".to_string()),
+        };
+    all.extend(registered.into_iter().filter(|tool| {
+        let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+        !TOOLS.contains(&name)
+    }));
+    Ok(all)
 }
 
 /// The frame's own tools. Order follows `TOOLS`, which is sorted.
