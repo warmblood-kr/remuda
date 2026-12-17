@@ -73,6 +73,7 @@ impl Conversations {
         if let Some((target, _)) = self.active.take() {
             if let Some(panel) = self.panels.get_mut(&target) {
                 panel.confirming = None;
+                panel.leave_thread();
                 if panel
                     .pending
                     .as_ref()
@@ -171,12 +172,20 @@ struct Pending {
     result: mpsc::Receiver<Result<Reply, Failure>>,
 }
 
+struct Thread {
+    id: String,
+    session_page: Option<Page>,
+    session_cursors: Vec<Option<u64>>,
+    session_selection: usize,
+}
+
 #[derive(Default)]
 struct Conversation {
     mode: Mode,
     page: Option<Page>,
     cursors: Vec<Option<u64>>,
     selected: usize,
+    thread: Option<Thread>,
     opened: Option<Message>,
     scroll: usize,
     link_index: usize,
@@ -206,7 +215,7 @@ impl Conversation {
             self.start(
                 inbox,
                 target,
-                Request::Page(self.cursor(), PageMove::Current),
+                self.page_request(self.cursor(), PageMove::Current),
             );
             *refresh_at = Instant::now() + REFRESH;
         }
@@ -240,11 +249,47 @@ impl Conversation {
         self.page.as_ref()?.messages.get(self.selected)
     }
 
+    fn page_request(&self, after_seq: Option<u64>, movement: PageMove) -> Request {
+        match &self.thread {
+            Some(thread) => Request::Thread {
+                thread_id: thread.id.clone(),
+                after_seq,
+                movement,
+            },
+            None => Request::Page(after_seq, movement),
+        }
+    }
+
+    fn enter_thread(&mut self) -> Option<Request> {
+        let message = self.message()?;
+        let id = message.thread_id.clone();
+        self.thread = Some(Thread {
+            id,
+            session_page: self.page.take(),
+            session_cursors: std::mem::take(&mut self.cursors),
+            session_selection: std::mem::take(&mut self.selected),
+        });
+        Some(self.page_request(None, PageMove::Current))
+    }
+
+    fn leave_thread(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        self.page = thread.session_page;
+        self.cursors = thread.session_cursors;
+        self.selected = thread.session_selection;
+        self.mode = Mode::Messages;
+        self.pending = None;
+        self.route = None;
+        self.notice.clear();
+    }
+
     fn start(&mut self, inbox: &Arc<dyn Inbox>, target: &Selection, request: Request) {
         if self.pending.is_some() {
             return;
         }
-        if !matches!(request, Request::Page(_, _)) {
+        if request.page_movement().is_none() {
             self.notice.clear();
         }
         if let Request::Open(id) = &request {
@@ -332,6 +377,9 @@ impl Conversation {
                 self.scroll = 0;
                 self.link_index = 0;
                 self.mode = Mode::Reading;
+                if self.thread.is_some() {
+                    return;
+                }
                 if let Some(controller) = self.route.as_ref().and_then(|r| r.draft_controller()) {
                     self.resume_with(controller);
                 } else {
@@ -373,7 +421,7 @@ impl Conversation {
     }
 
     fn set_page(&mut self, request: Request, page: Page) {
-        let Request::Page(cursor, movement) = request else {
+        let Some((cursor, movement)) = request.page_movement() else {
             return;
         };
         let selected = match movement {
@@ -432,6 +480,10 @@ impl Conversation {
 
     fn back(&mut self) -> Option<Exit> {
         self.mode = match self.mode {
+            Mode::Messages if self.thread.is_some() => {
+                self.leave_thread();
+                return None;
+            }
             Mode::Messages => return Some(Exit::Terminal),
             Mode::Reading => {
                 if let Some(route) = self.route.take() {
@@ -460,19 +512,24 @@ impl Conversation {
             KeyCode::Enter => self
                 .message()
                 .map(|message| Request::Open(message.message_id.clone())),
+            KeyCode::Char('t')
+                if self.pending.is_none() && !self.unconfirmed && self.thread.is_none() =>
+            {
+                self.enter_thread()
+            }
             KeyCode::PageDown => self
                 .page
                 .as_ref()
                 .and_then(|page| page.next_after_seq)
-                .map(|cursor| Request::Page(Some(cursor), PageMove::Newer)),
+                .map(|cursor| self.page_request(Some(cursor), PageMove::Newer)),
             KeyCode::PageUp if !self.cursors.is_empty() => {
                 let previous = match self.cursors.as_slice() {
                     [.., previous, _] => *previous,
                     _ => None,
                 };
-                Some(Request::Page(previous, PageMove::Older))
+                Some(self.page_request(previous, PageMove::Older))
             }
-            KeyCode::Char('m') if self.pending.is_none() => {
+            KeyCode::Char('m') if self.pending.is_none() && self.thread.is_none() => {
                 self.mode = Mode::Composing;
                 self.notice.clear();
                 None
@@ -510,6 +567,9 @@ impl Conversation {
     }
 
     fn resume_with(&mut self, controller: DraftController) {
+        if self.thread.is_some() {
+            return;
+        }
         let Some(message) = self.opened.as_ref() else {
             return;
         };
@@ -549,6 +609,9 @@ impl Conversation {
     }
 
     fn start_reply(&mut self) {
+        if self.thread.is_some() {
+            return;
+        }
         if let Some(message) = self.opened.as_ref().filter(|m| m.can_reply()) {
             let parent = &message.message_id;
             if self.draft.text().is_empty()
@@ -597,7 +660,11 @@ impl Conversation {
     fn render(&mut self, target: &Selection, width: u16, height: u16, workspace: bool) -> String {
         let width = usize::from(width.max(1));
         let body = usize::from(height.saturating_sub(3));
-        let mut title = format!("Conversation · {}", target.name);
+        let mut title = if self.thread.is_some() {
+            format!("Thread · {}", target.name)
+        } else {
+            format!("Conversation · {}", target.name)
+        };
         if let Some(peer) = target.peer.as_deref() {
             title.push_str(" · ");
             title.push_str(&crate::cluster::membership::addressing::node_label(peer));
@@ -606,7 +673,13 @@ impl Conversation {
             Mode::Messages if self.unconfirmed => {
                 "↑↓ select · Enter open · c reviewed delivery · F7 terminal"
             }
-            Mode::Messages => "↑↓ select · Enter open · m compose · PgUp/PgDn pages · F7 terminal",
+            Mode::Messages if self.thread.is_some() => {
+                "↑↓ select · Enter open · PgUp/PgDn pages · Esc conversation"
+            }
+            Mode::Messages => {
+                "↑↓ select · Enter open · t thread · m compose · PgUp/PgDn pages · F7 terminal"
+            }
+            Mode::Reading if self.thread.is_some() => "↑↓ scroll · Esc thread · F7 terminal",
             Mode::Reading if self.opened.as_ref().is_some_and(Message::can_reply) => {
                 "↑↓ scroll · r reply · Esc messages · F7 terminal"
             }
@@ -666,7 +739,11 @@ impl Conversation {
         };
         if page.messages.is_empty() {
             return vec![plain_row(
-                "No messages. Press m to start a conversation.",
+                if self.thread.is_some() {
+                    "No messages in this thread."
+                } else {
+                    "No messages. Press m to start a conversation."
+                },
                 width,
             )];
         }
@@ -818,5 +895,53 @@ impl Conversations {
         }
         self.panels.get_mut(&target).unwrap().draft.clear();
         self.panels.get_mut(&target).unwrap().test_policy = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(thread: &str, message: &str, cursor: Option<u64>) -> Page {
+        serde_json::from_value(serde_json::json!({
+            "messages": [{
+                "message_id": message, "thread_id": thread, "subject": "Review",
+                "created_at": "2026-01-01", "text": "Reply",
+                "from": {"id": "alice", "host": "local", "alias": "alice", "session": "alice"},
+                "to": {"id": "operator", "host": "local", "alias": "operator", "session": "operator"},
+                "is_read": false
+            }],
+            "next_after_seq": cursor
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn thread_navigation_uses_its_own_pages_and_restores_the_session_list() {
+        let mut panel = Conversation {
+            page: Some(page("original", "reply-from-a", Some(9))),
+            cursors: vec![Some(6)],
+            ..Conversation::default()
+        };
+        let request = panel.enter_thread().unwrap();
+        assert!(
+            matches!(&request, Request::Thread { thread_id, after_seq: None, .. }
+            if thread_id == "original")
+        );
+        panel.set_page(request, page("original", "handoff-to-b", Some(18)));
+        let newer = panel.page_request(Some(18), PageMove::Newer);
+        assert!(
+            matches!(&newer, Request::Thread { thread_id, after_seq: Some(18), .. }
+            if thread_id == "original")
+        );
+        panel.set_page(newer, page("original", "result-from-b", None));
+        assert_eq!(panel.message().unwrap().message_id, "result-from-b");
+        assert_eq!(panel.cursor(), Some(18));
+        assert!(panel.back().is_none());
+        let restored = panel.message().unwrap();
+        assert_eq!(restored.message_id, "reply-from-a");
+        assert!(!restored.is_read);
+        assert_eq!(panel.cursor(), Some(6));
+        assert!(matches!(panel.back(), Some(Exit::Terminal)));
     }
 }
