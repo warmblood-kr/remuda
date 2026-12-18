@@ -135,6 +135,29 @@ struct Selection {
     previous: Option<Installed>,
 }
 
+/// Resolve managed, manually installed, and legacy bundled Browser executables.
+pub fn launch_path(exe: &Path, build: &str) -> Result<Option<PathBuf>, String> {
+    match selected(exe) {
+        Ok(Some(path)) => Ok(Some(path)),
+        selection => match manual(exe)? {
+            Some(path) => Ok(Some(path)),
+            None => {
+                selection?;
+                bundled(exe, build)
+            }
+        },
+    }
+}
+
+fn manual(exe: &Path) -> Result<Option<PathBuf>, String> {
+    let sibling = exe.with_file_name(EXECUTABLE);
+    match std::fs::symlink_metadata(&sibling) {
+        Ok(_) => Ok(Some(sibling)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot inspect {}: {e}", sibling.display())),
+    }
+}
+
 pub fn selected(cli: &Path) -> Result<Option<PathBuf>, String> {
     let selected = select(&GUI, &store(cli)?)?;
     #[cfg(target_os = "macos")]
@@ -538,4 +561,42 @@ fn verify_digest(
 
 fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
     super::download::https(url, max, Duration::from_secs(120), None)
+}
+
+#[cfg(all(test, unix))]
+mod launch_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn matching_build_rollback_and_invalid_keys() {
+        let root =
+            std::env::temp_dir().join(format!("remuda-managed-select-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let exe = root.join("remuda");
+        let path = |build| {
+            root.join(".remuda-gui/builds")
+                .join(format!("build-{build}/remuda-gui"))
+        };
+        for build in ["one", "two"] {
+            let file = path(build);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, build).unwrap();
+        }
+        for build in ["one", "two", "one"] {
+            assert_eq!(
+                launch_path(&exe, build).unwrap().unwrap(),
+                path(build).canonicalize().unwrap()
+            );
+        }
+        assert!(launch_path(&exe, "missing").unwrap().is_none());
+        for invalid in ["", "../escape", "/absolute", "white space", "é"] {
+            assert!(launch_path(&exe, invalid).is_err());
+        }
+        assert!(launch_path(&exe, &"a".repeat(201)).is_err());
+        let sibling = root.join("remuda-gui");
+        symlink(root.join("not-installed"), &sibling).unwrap();
+        assert_eq!(launch_path(&exe, "../escape").unwrap(), Some(sibling));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

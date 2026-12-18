@@ -1,6 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=windows/remuda-icon.rc");
-    println!("cargo:rerun-if-changed=assets/remuda.ico");
+    println!("cargo:rerun-if-changed=../../remuda-node/assets/remuda.ico");
     if matches!(
         std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
         Ok("ios" | "macos")

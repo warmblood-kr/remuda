@@ -259,10 +259,20 @@ terminal equivalent is `remuda upgrade --status`. The GUI follows its own
 release channel. Use `remuda app browser rollback` to activate the previous
 installed app.
 
-On macOS and Windows, select **Start tray at login** in Updates to register the
-tray for your next login. The tray highlights confirmed updates and opens the
-same Updates window. Choose **Remove tray login registration** in Updates
-before removing a manual installation.
+On macOS and Windows, run `remuda tray` to start the desktop tray. Its menu
+shows the Node and Browser actions available on this device. A Node-only
+desktop can check daemon status, start or stop the Node, update it, and copy a
+Browser pairing link. When Browser is installed, the same icon opens the local
+workspace, connects to a remote node, and manages Browser updates. Invitations
+can then also be shown as a QR code.
+
+**Quit Tray** removes the icon while the Node keeps serving its sessions.
+**Stop Node…** asks for confirmation before ending those sessions. A headless
+Node can run the daemon and session host as before.
+
+In the tray menu or Browser Updates, select **Start tray at login** to register
+the tray for your next login. Choose **Remove tray login registration** before
+uninstalling.
 
 Install the terminal workspace separately on macOS ARM64, Windows x64,
 Linux x64, or Termux ARM64 when a TUI release is available for your channel.
