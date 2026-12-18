@@ -214,6 +214,12 @@ pub enum Request {
         operation: crate::workspace::inbox::InboxOp,
         request_id: Option<String>,
     },
+    /// Scoped, same-node Butler MCP task inbox. Never relayed to a peer.
+    LocalButlerInbox {
+        workspace_id: Option<String>,
+        operation: crate::workspace::inbox::InboxOp,
+        request_id: Option<String>,
+    },
     /// Discover the local operator's provisioned destinations.
     LocalOperatorInboxRoutes,
     LocalOperatorInboxRoutesFor {

@@ -4,7 +4,7 @@ use super::{handle_protocol, ok_reply, tool_error, tool_text};
 use crate::connection::local;
 use remuda_core::{
     protocol::{Request, Response},
-    workspace::inbox::{InboxOp, InboxRoutes},
+    workspace::inbox::InboxOp,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -20,6 +20,7 @@ const SUBJECT: &str = "ChatGPT task";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Submission {
+    workspace_id: String,
     request_id: String,
     butler_instance: String,
     text: String,
@@ -28,6 +29,7 @@ struct Submission {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThreadQuery {
+    workspace_id: String,
     thread_id: String,
     before_seq: Option<u64>,
 }
@@ -35,6 +37,7 @@ struct ThreadQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FollowUp {
+    workspace_id: String,
     thread_id: String,
     request_id: String,
     butler_instance: String,
@@ -126,28 +129,22 @@ impl Connector {
         let instance = butler
             .filter(|row| row.alive && !row.unavailable)
             .and_then(|row| row.instance_id.as_deref());
-        let mailbox = self.local_home().is_ok()
-            && self
-                .mail(InboxOp::Archive {
-                    after_seq: Some(i64::MAX as u64),
-                    member_id: None,
-                    thread_id: None,
-                })
-                .is_ok();
+        let mailbox = self.mail(
+            None,
+            InboxOp::Archive {
+                after_seq: None,
+                member_id: None,
+                thread_id: None,
+            },
+            None,
+        );
         Ok(json!({
             "butler": if instance.is_some() { "available" } else { "unavailable" },
             "butler_instance": instance,
-            "operator_inbox": if mailbox { "ready" } else { "unavailable" },
-            "local_live_sessions": rows.iter().filter(|row| row.alive && !row.unavailable).count(),
+            "operator_inbox": if mailbox.is_ok() { "ready" } else { "unavailable" },
+            "workspace_id": mailbox.as_ref().ok().and_then(|value| value["workspace_id"].as_str()),
+            "inbox_diagnostic": mailbox.err(),
         }))
-    }
-
-    fn local_home(&self) -> Result<String, String> {
-        let value = self.request(Request::LocalOperatorInboxRoutes)?;
-        let routes: InboxRoutes = decode(value)?;
-        routes
-            .local_home
-            .ok_or_else(|| "connect the local Remuda node to its cluster first".into())
     }
 
     fn submit(&self, draft: Submission) -> Result<Value, String> {
@@ -159,46 +156,32 @@ impl Connector {
             subject: Some(SUBJECT.into()),
             text: draft.text,
         };
-        self.write(op, &draft.request_id)
+        self.write(op, &draft.workspace_id, &draft.request_id)
     }
 
     fn thread(&self, query: ThreadQuery) -> Result<Value, String> {
-        self.require_task_root(&query.thread_id)?;
-        let history = self.mail(InboxOp::History {
-            session: None,
-            instance_id: None,
-            node: None,
-            thread_id: Some(query.thread_id),
-            // An explicit backwards cursor reads history without marking it read.
-            before_seq: Some(query.before_seq.unwrap_or(i64::MAX as u64)),
-            after_seq: None,
-        })?;
-        let messages = history["messages"]
-            .as_array()
-            .ok_or("Butler returned invalid thread history")?;
-        let messages: Vec<_> = messages
-            .iter()
-            .filter(|message| message["receipt_of"].is_null())
-            .map(|message| {
-                json!({
-                    "message_id": message["message_id"],
-                    "author": message["from"]["session"],
-                    "created_at": message["created_at"],
-                    "text": message["text"],
-                })
-            })
-            .collect();
-        Ok(json!({"messages": messages, "previous_before_seq": history["previous_before_seq"]}))
+        self.mail(
+            Some(query.workspace_id),
+            InboxOp::History {
+                session: None,
+                instance_id: None,
+                node: None,
+                thread_id: Some(query.thread_id),
+                before_seq: query.before_seq,
+                after_seq: None,
+            },
+            None,
+        )
     }
 
     fn follow_up(&self, follow_up: FollowUp) -> Result<Value, String> {
         let draft = Submission {
+            workspace_id: follow_up.workspace_id,
             request_id: follow_up.request_id,
             butler_instance: follow_up.butler_instance,
             text: follow_up.text,
         };
         validate_submission(&draft)?;
-        self.require_task_root(&follow_up.thread_id)?;
         let op = InboxOp::Reply {
             session: BUTLER.into(),
             instance_id: draft.butler_instance,
@@ -206,52 +189,42 @@ impl Connector {
             message_id: follow_up.thread_id,
             text: draft.text,
         };
-        self.write(op, &draft.request_id)
+        self.write(op, &draft.workspace_id, &draft.request_id)
     }
 
-    fn require_task_root(&self, thread_id: &str) -> Result<(), String> {
-        if thread_id.len() != 26
-            || !thread_id
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        {
-            return Err("provide the Butler task's original message ID".into());
-        }
-        let archive = self.mail(InboxOp::Archive {
-            after_seq: None,
-            member_id: None,
-            thread_id: Some(thread_id.into()),
-        })?;
-        let message = &archive["messages"][0];
-        if message["message_id"].as_str() == Some(thread_id)
-            && message["subject"].as_str() == Some(SUBJECT)
-            && message["from"]["kind"].as_str() == Some("operator")
-            && message["from"]["host"].as_str() == Some("local")
-            && message["to"]["session"].as_str() == Some(BUTLER)
-        {
-            Ok(())
-        } else {
-            Err("this thread is outside the ChatGPT Butler task scope".into())
-        }
-    }
-
-    fn write(&self, operation: InboxOp, request_id: &str) -> Result<Value, String> {
-        let response = self.request(Request::LocalOperatorInboxAt {
-            destination: self.local_home()?,
+    fn write(
+        &self,
+        operation: InboxOp,
+        workspace: &str,
+        request_id: &str,
+    ) -> Result<Value, String> {
+        let response = self.mail(
+            Some(workspace.to_owned()),
             operation,
-            request_id: Some(format!("chatgpt_{request_id}")),
-        })?;
+            Some(format!("butler_mcp_{request_id}")),
+        )?;
         let id = response["message_id"]
             .as_str()
             .ok_or("Butler did not return a message ID")?;
         Ok(json!({"status":"accepted", "message_id":id, "request_id":request_id}))
     }
 
-    fn mail(&self, op: InboxOp) -> Result<Value, String> {
-        self.request(Request::LocalOperatorInbox(op))
+    fn mail(
+        &self,
+        workspace_id: Option<String>,
+        operation: InboxOp,
+        request_id: Option<String>,
+    ) -> Result<Value, String> {
+        self.request(Request::LocalButlerInbox {
+            workspace_id,
+            operation,
+            request_id,
+        })
     }
 
     fn request(&self, request: Request) -> Result<Value, String> {
+        let write =
+            matches!(&request, Request::LocalButlerInbox { operation, .. } if operation.is_write());
         match local::request_with_timeout(&self.socket, &request, TIMEOUT) {
             Ok(Response::Value(raw)) => serde_json::from_str(&raw)
                 .map_err(|_| "Butler returned an invalid inbox response".into()),
@@ -259,8 +232,15 @@ impl Connector {
                 Err("this request ID is already associated with different content".into()),
             Ok(Response::Error(error)) if error.contains("not the current registered Butler instance") =>
                 Err("that Butler instance is no longer current; fetch status before starting a new request".into()),
+            Ok(Response::Error(error)) if error.contains("the Butler workspace has changed") =>
+                Err("the pinned Butler workspace has changed; check the original connection".into()),
+            Ok(Response::Error(error)) if error.contains("outside the ChatGPT Butler task scope") =>
+                Err("this thread is outside the ChatGPT Butler task scope".into()),
+            Ok(Response::Error(error)) if error.contains("upgrade Butler") =>
+                Err("the scoped Butler task inbox is unavailable; upgrade Butler".into()),
             Ok(Response::Error(_)) => Err("the local Butler operator inbox did not accept the operation".into()),
-            Err(_) => Err("the local daemon did not confirm the operation; reuse the same request ID and arguments if retrying".into()),
+            Err(_) if write => Err("the local daemon did not confirm the operation; reuse the same request ID and arguments if retrying".into()),
+            Err(_) => Err("the local Butler inbox could not be reached; check the original connection".into()),
             _ => Err("the local Butler operator inbox is unavailable".into()),
         }
     }
@@ -296,6 +276,7 @@ fn validate_submission(draft: &Submission) -> Result<(), String> {
 }
 
 fn tools() -> Vec<Value> {
+    let workspace_id = json!({"type":"string","description":"Copy from workspace status. Keep it with the task and reuse it on reconnect and retry."});
     let request_id =
         json!({"type":"string","description":"Generate once per request. Reuse it on retries."});
     let instance = json!({"type":"string","description":"Copy from workspace status. Keep it unchanged on retries."});
@@ -304,20 +285,20 @@ fn tools() -> Vec<Value> {
     let thread_id = json!({"type":"string","description":"The original message_id returned when the task was accepted."});
     vec![
         descriptor("butler_workspace_status",
-            "Get Butler and inbox availability on this node. Use butler_instance when submitting a task.",
+            "Get Butler and inbox availability on this node. Keep the workspace_id and use the current butler_instance for new tasks.",
             json!({}), &[], true),
         descriptor("butler_submit_task",
             "Hand a request to the local Butler inbox. Accepted means stored, not started. Reuse every argument when retrying.",
-            json!({"request_id": request_id, "butler_instance": instance, "text": text}),
-            &["request_id", "butler_instance", "text"], false),
+            json!({"workspace_id": workspace_id, "request_id": request_id, "butler_instance": instance, "text": text}),
+            &["workspace_id", "request_id", "butler_instance", "text"], false),
         descriptor("butler_task_thread",
-            "Read a ChatGPT Butler task and its replies. Use previous_before_seq for an older page.",
-            json!({"thread_id": thread_id, "before_seq":{"type":"integer","minimum":1}}),
-            &["thread_id"], true),
+            "Read a ChatGPT Butler task and Butler's direct operator reports. Accepted is an inbox receipt. Use previous_before_seq for an older page.",
+            json!({"workspace_id": workspace_id, "thread_id": thread_id, "before_seq":{"type":"integer","minimum":1}}),
+            &["workspace_id", "thread_id"], true),
         descriptor("butler_follow_up",
             "Add a message to a ChatGPT Butler task thread. Reuse every argument when retrying.",
-            json!({"thread_id": thread_id, "request_id": request_id, "butler_instance": instance, "text": text}),
-            &["thread_id", "request_id", "butler_instance", "text"], false),
+            json!({"workspace_id": workspace_id, "thread_id": thread_id, "request_id": request_id, "butler_instance": instance, "text": text}),
+            &["workspace_id", "thread_id", "request_id", "butler_instance", "text"], false),
     ]
 }
 

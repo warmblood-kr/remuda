@@ -2704,6 +2704,36 @@ fn handle_request(
             let response = operation().unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &response)
         }
+        Request::LocalButlerInbox {
+            workspace_id,
+            operation,
+            request_id,
+        } => {
+            use crate::cluster::operator::inbox::butler_tunnel_workspace;
+            use remuda_core::workspace::inbox::InboxOp;
+            let caller = caller_context(&stream, registry, accepted);
+            let result = (|| {
+                if !matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+                    return Err("Butler tunnel requires the local operator".to_owned());
+                }
+                let (workspace, mailbox) = butler_tunnel_workspace()
+                    .map_err(|_| "the local Butler workspace is unavailable".to_owned())?;
+                let readiness = matches!(operation, InboxOp::Archive { .. });
+                if !readiness && workspace_id.as_deref() != Some(workspace.as_str()) {
+                    return Err("the Butler workspace has changed".to_owned());
+                }
+                let answer = image.tunnel_inbox(operation, mailbox, request_id)?;
+                if readiness {
+                    Ok(serde_json::json!({"workspace_id": workspace}).to_string())
+                } else {
+                    Ok(answer)
+                }
+            })();
+            reply(
+                &stream,
+                &result.map_or_else(Response::error, Response::Value),
+            )
+        }
         request @ (Request::LocalOperatorInboxRoutes
         | Request::LocalOperatorInboxRoutesFor { .. }) => {
             let caller = caller_context(&stream, registry, accepted);
