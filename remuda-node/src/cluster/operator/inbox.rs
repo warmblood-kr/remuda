@@ -12,6 +12,7 @@ use remuda_core::{
     workspace::inbox::{InboxOp, InboxRoutes},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{self, Read},
@@ -347,6 +348,14 @@ fn owner_mailbox() -> io::Result<Option<String>> {
 
 pub(crate) fn configured_owner_mailbox() -> io::Result<String> {
     owner_mailbox()?.ok_or_else(denied)
+}
+
+/// Bind a pilot to this node and its currently configured operator mailbox.
+pub(crate) fn butler_tunnel_workspace() -> io::Result<(String, String)> {
+    let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
+    let mailbox = configured_owner_mailbox()?;
+    let binding = format!("remuda-butler-mcp-v1:{}:{mailbox}", local.node_fp);
+    Ok((format!("{:x}", Sha256::digest(binding)), mailbox))
 }
 
 fn configured_or_provisioned_owner(

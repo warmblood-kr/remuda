@@ -16,8 +16,8 @@
 //! added, the pump must post a job to this loop, not run the callback itself.
 
 use crate::connection::reply_limit::MAX_REPLY_BYTES;
-use crate::script;
 use crate::script::mcp::dispatch::{Dispatch, Trace, DISPATCH_BUDGET, NOT_DISPATCHED};
+use crate::script::{self, inbox::ScopedInbox};
 use crate::session::service::{ExitReason, SessionExit, SessionService};
 use mlua::debug::Debug;
 use mlua::{HookTriggers, Lua, Thread, VmState};
@@ -227,15 +227,10 @@ struct Job {
     reply: Option<Sender<Result<String, String>>>,
 }
 
-struct PairedInbox {
-    mailbox: String,
-    request_id: Option<String>,
-}
-
 enum InboxRequest {
     Operator {
         operation: InboxOp,
-        paired: Option<PairedInbox>,
+        scope: Option<ScopedInbox>,
     },
     Peer {
         envelope: crate::cluster::inbox::PeerEnvelope,
@@ -931,9 +926,38 @@ impl Image {
         self.operator_inbox(
             operation,
             caller,
-            Some(PairedInbox {
+            Some(ScopedInbox::Paired {
                 mailbox,
                 request_id: request_id.map(str::to_owned),
+            }),
+        )
+    }
+
+    pub(crate) fn tunnel_inbox(
+        &self,
+        operation: InboxOp,
+        mailbox: String,
+        request_id: Option<String>,
+    ) -> Result<String, String> {
+        if !matches!(
+            operation,
+            InboxOp::Archive { .. }
+                | InboxOp::History { .. }
+                | InboxOp::Send { .. }
+                | InboxOp::Reply { .. }
+        ) {
+            return Err("invalid Butler tunnel operation".into());
+        }
+        script::inbox::validate_paired_id(&operation, request_id.as_deref())?;
+        self.operator_inbox(
+            operation,
+            CallerContext {
+                kind: CallerKind::PairedInbox,
+                ..CallerContext::default()
+            },
+            Some(ScopedInbox::ButlerTunnel {
+                mailbox,
+                request_id,
             }),
         )
     }
@@ -942,10 +966,10 @@ impl Image {
         &self,
         operation: InboxOp,
         caller: CallerContext,
-        paired: Option<PairedInbox>,
+        scope: Option<ScopedInbox>,
     ) -> Result<String, String> {
         script::inbox::validate(&operation)?;
-        self.submit_inbox(InboxRequest::Operator { operation, paired }, caller)
+        self.submit_inbox(InboxRequest::Operator { operation, scope }, caller)
     }
 
     pub(crate) fn peer_inbox(
@@ -1097,11 +1121,8 @@ fn process_job(
             } => {
                 *caller.borrow_mut() = request_caller.clone();
                 let result = budget.run(lua, || match request {
-                    InboxRequest::Operator { operation, paired } => {
-                        let context = paired
-                            .as_ref()
-                            .map(|p| (p.mailbox.as_str(), p.request_id.as_deref()));
-                        script::inbox::run(lua, operation, context)
+                    InboxRequest::Operator { operation, scope } => {
+                        script::inbox::run(lua, operation, scope.as_ref())
                     }
                     InboxRequest::Peer { envelope, source } => {
                         script::inbox::receive_peer(lua, envelope.json(), source)
