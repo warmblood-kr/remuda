@@ -1,7 +1,7 @@
 use super::events::Placement as NotificationPlacement;
 use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
-use crate::theme::{sidebar_theme, Theme};
+use crate::theme::{theme, Theme};
 use crate::widgets::FullName;
 use crate::workspace::STALE_HELPER;
 use cluster_status::Reachability;
@@ -354,7 +354,7 @@ impl LocalGui {
                     .w(px(28.))
                     .h(px(3.))
                     .rounded_full()
-                    .bg(rgb(sidebar_theme().handle)),
+                    .bg(rgb(theme().handle)),
             )
             .child(
                 gpui::canvas(
@@ -977,7 +977,7 @@ impl LocalGui {
                 .pl_8()
                 .py_1()
                 .text_xs()
-                .text_color(rgb(sidebar_theme().muted))
+                .text_color(rgb(theme().muted))
                 .child(notice)
                 .into_any_element(),
             Entry::Node(peer) => {
@@ -985,7 +985,7 @@ impl LocalGui {
                     || (self.primary_node_label(), "node-local".into()),
                     |(index, peer)| (display_label(&peer.label), format!("node-peer-{index}")),
                 );
-                let (status, color) = self.node_status_label(peer.map(|(_, p)| p), sidebar_theme());
+                let (status, color) = self.node_status_label(peer.map(|(_, p)| p), theme());
                 let fp = peer.map(|(_, peer)| peer.fingerprint.clone());
                 let expanded = self.is_expanded(fp.as_deref());
                 let filtering = self.attention_only
@@ -1011,12 +1011,12 @@ impl LocalGui {
                     .text_sm()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(sidebar_theme().hover)))
-                    .when(focused, |d| d.bg(rgb(sidebar_theme().focus)))
+                    .hover(|d| d.bg(rgb(theme().hover)))
+                    .when(focused, |d| d.bg(rgb(theme().focus)))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(sidebar_theme().subtle))
+                            .text_color(rgb(theme().subtle))
                             .child(if filtering {
                                 "·"
                             } else if expanded {
@@ -1066,11 +1066,11 @@ impl LocalGui {
                         && session.instance_id.as_deref() == Some(&s.instance)
                 });
                 let (status, dot) = if unavailable || session.unavailable {
-                    ("Unavailable", sidebar_theme().unavailable)
+                    ("Unavailable", theme().unavailable)
                 } else if session.alive {
-                    ("Running", sidebar_theme().running)
+                    ("Running", theme().running)
                 } else {
-                    ("Exited", sidebar_theme().danger)
+                    ("Exited", theme().danger)
                 };
                 let openable = session.alive && !session.unavailable && !unavailable;
                 let name = display_label(&session.name);
@@ -1112,7 +1112,7 @@ impl LocalGui {
                 let (status, dot) = match glyph.as_str() {
                     "🏇" => ("Working", dot),
                     "○" => ("Idle", dot),
-                    "!" if openable => ("Needs attention", sidebar_theme().danger),
+                    "!" if openable => ("Needs attention", theme().danger),
                     _ => (status, dot),
                 };
                 let full_name = if detail.is_empty() {
@@ -1133,8 +1133,8 @@ impl LocalGui {
                     .py_1()
                     .text_sm()
                     .rounded_sm()
-                    .when(focused && !selected, |d| d.bg(rgb(sidebar_theme().focus)))
-                    .when(selected, |d| d.bg(rgb(sidebar_theme().selected)))
+                    .when(focused && !selected, |d| d.bg(rgb(theme().focus)))
+                    .when(selected, |d| d.bg(rgb(theme().selected)))
                     .child(
                         div()
                             .flex_none()
@@ -1152,7 +1152,7 @@ impl LocalGui {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(sidebar_theme().muted))
+                                        .text_color(rgb(theme().muted))
                                         .child(detail),
                                 )
                             }),
@@ -1176,7 +1176,7 @@ impl LocalGui {
                 if openable {
                     item = item
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(sidebar_theme().hover)))
+                        .hover(|d| d.bg(rgb(theme().hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(focus) = &this.tree_focus {
                                 focus.focus(window, cx);
@@ -1354,8 +1354,8 @@ impl Render for LocalGui {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(sidebar_theme().browser_sidebar))
-            .text_color(rgb(sidebar_theme().fg))
+            .bg(rgb(theme().sidebar))
+            .text_color(rgb(theme().fg))
             .p_3()
             .w(px(panel_width))
             .h_full()
@@ -1695,7 +1695,7 @@ impl Render for LocalGui {
                             .gap_2()
                             .pb_2()
                             .child(
-                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, IconName::Monitor, sidebar_theme())
+                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, IconName::Monitor, theme())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.drive_selected = false;
                                         this.select_sessions_surface();
@@ -1705,7 +1705,7 @@ impl Render for LocalGui {
                             )
                             .when(self.conversation.has_inbox(), |tabs| {
                                 tabs.child(
-                                    tab("local-threads-tab", "Chat", showing_threads || showing_archive, IconName::MessagesSquare, sidebar_theme())
+                                    tab("local-threads-tab", "Chat", showing_threads || showing_archive, IconName::MessagesSquare, theme())
                                         .when_some(unread_threads, |tab, count| {
                                             tab.child(super::conversation::overview::unread_badge(count, true))
                                         })
@@ -1719,7 +1719,7 @@ impl Render for LocalGui {
                             })
                             .when(docs.is_some(), |tabs| {
                                 tabs.child(
-                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, sidebar_theme()).on_click(
+                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, theme()).on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.drive_selected = true;
                                             this.select_sessions_surface();
@@ -1765,7 +1765,7 @@ impl Render for LocalGui {
                                         d.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(sidebar_theme().subtle))
+                                                .text_color(rgb(theme().subtle))
                                                 .whitespace_nowrap()
                                                 .child(format!("{connected}/{total} online")),
                                         )
@@ -1798,7 +1798,7 @@ impl Render for LocalGui {
                             .pb_2()
                             .child(
                                 browser::icon_button("tree-find", IconName::Search, "Find a session")
-                                    .when(self.search.is_some(), |button| button.bg(rgb(sidebar_theme().selected)))
+                                    .when(self.search.is_some(), |button| button.bg(rgb(theme().selected)))
                                     .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         if this.search.is_some() {
@@ -1854,7 +1854,7 @@ impl Render for LocalGui {
                                 .debug_selector(|| "tree-query".into())
                                 .pb_2()
                                 .text_sm()
-                                .text_color(rgb(sidebar_theme().info))
+                                .text_color(rgb(theme().info))
                                 .child(if query.is_empty() {
                                     "Type a node or session name…".into()
                                 } else {
@@ -1886,7 +1886,7 @@ impl Render for LocalGui {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .text_sm()
-                                .text_color(rgb(sidebar_theme().muted))
+                                .text_color(rgb(theme().muted))
                                 .children(
                                     [
                                         "↑ ↓   Move",
@@ -1907,7 +1907,7 @@ impl Render for LocalGui {
                         d.child(crate::widgets::scroll_area(
                             &self.tree_scroll,
                             gpui_kit::base::ScrollbarMode::Scrolling,
-                            sidebar_theme(),
+                            theme(),
                             div()
                                 .id("node-tree")
                                 .debug_selector(|| "node-tree".into())
@@ -1943,9 +1943,9 @@ impl Render for LocalGui {
                         .w(px(sidebar_divider))
                         .flex_none()
                         .h_full()
-                        .bg(rgb(sidebar_theme().divider))
+                        .bg(rgb(theme().divider))
                         .when(touch_dividers, |divider| divider.relative().child(
-                            div().absolute().left(px((sidebar_divider - 2.) / 2.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(sidebar_theme().handle))
+                            div().absolute().left(px((sidebar_divider - 2.) / 2.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(theme().handle))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .when(touch_dividers, |divider| {
@@ -2433,20 +2433,20 @@ fn sidebar_toggle(id: &'static str, icon: IconName, label: &'static str, pressed
         .accessibility_label(label)
         .tooltip(move |_, cx| cx.new(|_| FullName(label.into())).into())
         .pressed(pressed)
-        .styles(|styles| styles.pressed(|style| style.bg(rgb(sidebar_theme().selected))))
+        .styles(|styles| styles.pressed(|style| style.bg(rgb(theme().selected))))
         .flex_none()
         .px_2()
         .py_1()
         .rounded_sm()
         .text_xs()
         .line_height(gpui::TextStyle::default().line_height)
-        .bg(rgb(sidebar_theme().surface))
-        .text_color(rgb(sidebar_theme().fg))
+        .bg(rgb(theme().surface))
+        .text_color(rgb(theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
+        .hover(|d| d.bg(rgb(theme().control_hover)))
         .focus_visible(|d| {
-            d.bg(rgb(sidebar_theme().control_hover))
-                .text_color(rgb(sidebar_theme().on_control))
+            d.bg(rgb(theme().control_hover))
+                .text_color(rgb(theme().on_control))
         })
         .child(icon)
 }

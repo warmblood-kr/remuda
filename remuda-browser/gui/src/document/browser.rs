@@ -1,4 +1,4 @@
-use crate::theme::{sidebar_theme, theme};
+use crate::theme::theme;
 use crate::workspace::session::Selection;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, Bounds, ClipboardItem, Context, FocusHandle,
@@ -1802,8 +1802,8 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(sidebar_theme().browser_sidebar))
-            .text_color(rgb(sidebar_theme().browser_sidebar_fg))
+            .bg(rgb(theme().sidebar))
+            .text_color(rgb(theme().fg))
             .text_sm()
             .child(switcher)
             .child(body)
@@ -1918,11 +1918,8 @@ impl Browser {
                     .rounded_sm()
                     .text_xs()
                     .cursor_pointer()
-                    .hover(|row| row.bg(rgb(sidebar_theme().control_hover)))
-                    .when(selected, |row| {
-                        row.bg(rgb(sidebar_theme().selected))
-                            .text_color(rgb(sidebar_theme().on_selected))
-                    })
+                    .hover(|row| row.bg(rgb(theme().control_hover)))
+                    .when(selected, |row| row.bg(rgb(theme().selected)))
                     .child(
                         div()
                             .w(px(13.))
@@ -1941,7 +1938,7 @@ impl Browser {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_color(rgb(sidebar_theme().muted))
+                                .text_color(rgb(theme().muted))
                                 .child(drive_file_size(size)),
                         )
                     })
@@ -2033,7 +2030,7 @@ impl Browser {
             .child(crate::widgets::scroll_area(
                 &self.drive_scroll,
                 ScrollbarMode::Always,
-                sidebar_theme(),
+                theme(),
                 entries,
             ))
             .into_any_element()

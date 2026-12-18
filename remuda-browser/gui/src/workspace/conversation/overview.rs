@@ -378,11 +378,7 @@ impl LocalGui {
                 window.on_next_frame(move |window, cx| focus.focus(window, cx));
             }
         }
-        let palette = if docked {
-            crate::theme::sidebar_theme()
-        } else {
-            theme()
-        };
+        let palette = theme();
         let failure = timeline
             .read_failure
             .as_ref()
