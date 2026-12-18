@@ -2520,6 +2520,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn session_sidebar_and_selected_row_follow_system_palette(app: &mut gpui::TestAppContext) {
+        let (_, cx) = app.add_window_view(|_, _| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            gui.catalog_state.pause_peer_worker();
+            gui.local_expanded = true;
+            gui.catalog_state.sessions.replace(vec![row("agent")]);
+            gui.select_session(None, gui.catalog_state.sessions[0].clone());
+            gui
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(650.)));
+
+        for (dark, expected) in [
+            (false, &crate::theme::LIGHT),
+            (true, &crate::theme::DARK),
+            (false, &crate::theme::LIGHT),
+        ] {
+            cx.update(|window, cx| {
+                crate::theme::set_system_dark(dark);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let sidebar = cx.debug_bounds("session-sidebar").unwrap();
+            let session = cx.debug_bounds("session-0").unwrap();
+            cx.update(|window, _| {
+                let quads = window.painted_quads();
+                let scale = window.scale_factor();
+                for (bounds, color) in [(sidebar, expected.sidebar), (session, expected.selected)] {
+                    assert!(
+                        quads.iter().any(|quad| {
+                            quad.bounds == bounds.scale(scale)
+                                && quad.background == rgb(color).into()
+                        }),
+                        "expected sidebar or row fill {color:06x} in {bounds:?}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
     #[cfg(not(target_os = "ios"))]
     fn sidebar_toggles_preserve_tree_shortcuts_and_focus(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
