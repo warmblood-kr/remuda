@@ -78,7 +78,7 @@ fn launch_gui(args: &[&str]) -> ExitCode {
         Ok(path) => path,
         Err(error) => return super::fail(format!("cannot locate Remuda Browser: {error}")),
     };
-    let executable = match super::gui_managed::choose(&cli, remuda::dist::BUILD_VERSION) {
+    let executable = match remuda::dist::browser::launch_path(&cli, remuda::dist::BUILD_VERSION) {
         Ok(Some(path)) => path,
         Ok(None) => {
             return super::fail("Remuda Browser GUI is missing. Run `remuda app browser install`.")
