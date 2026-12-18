@@ -31,7 +31,14 @@ to the renamed variable.
 
 The script fetches GPUI Mobile at revision
 `7548ebc4b24f00494af9976af8852c7163ded9ce` and applies a small compatibility
-patch to use GPUI 0.3.14, the same GPUI types as the other Remuda Browser
+patch to use GPUI 0.3.16, the same GPUI types as the other Remuda Browser
 builds. Upstream hosts the platform implementation and its Java IME, clipboard,
 and picker helpers. An existing checkout containing that revision can be
 passed as `REMUDA_GPUI_MOBILE_SOURCE` for an offline build with cached crates.
+
+The APK build also applies `gpui-base-0.13.0-wrap.patch` to the checksum-verified
+GPUI Kit crate. It reuses measured substring widths between edits, including
+Hangul IME updates in the chat composer. Font and tab-stop changes still reset
+the measurements. The APK initializes the platform fonts and bundled UI fonts
+before opening the workspace. Remove the patch when the pinned Kit release
+includes the fix.
