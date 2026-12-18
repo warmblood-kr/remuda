@@ -57,9 +57,6 @@ mod browser;
 mod butler_tunnel;
 #[path = "remuda/component_inventory.rs"]
 mod component_inventory;
-#[cfg(any(target_os = "macos", windows))]
-#[path = "remuda/gui_managed.rs"]
-mod gui_managed;
 #[path = "remuda/onboarding.rs"]
 mod onboarding;
 #[path = "remuda/private_dir.rs"]
@@ -343,58 +340,35 @@ fn gui_command(server: &str, args: &[&str]) -> ExitCode {
 
 fn tray_command(args: &[&str]) -> ExitCode {
     if matches!(args, ["-h" | "--help" | "help"]) {
-        println!("Usage: remuda tray\nStart the desktop Browser tray.");
+        println!("Usage: remuda tray\nStart the desktop tray for Remuda Node and Browser.");
         return ExitCode::SUCCESS;
-    }
-    if let Err(code) = ensure_no_args("tray", args) {
-        return code;
     }
     #[cfg(any(target_os = "macos", windows))]
     {
+        use remuda::workspace::desktop_tray;
         let cli = match std::env::current_exe() {
             Ok(path) => path,
             Err(error) => return fail(format!("cannot find installed Remuda: {error}")),
         };
-        let gui = match gui_managed::choose_tray(&cli, dist::BUILD_VERSION) {
-            Ok(Some(path)) => path,
-            Ok(None) => {
-                return fail(
-                    "Remuda tray requires the native Browser. Run remuda app browser install.",
-                )
+        let result = match args {
+            [] => desktop_tray::spawn(&cli),
+            ["--foreground"] => {
+                desktop_tray::run(Some(&cli), None).map_err(|error| error.to_string())
             }
-            Err(error) => return fail(error),
+            _ => return fail("Usage: remuda tray"),
         };
-        use std::process::{Command, Stdio};
-        let mut command = Command::new(gui);
-        command
-            .arg("--tray")
-            .env(dist::TRAY_CLI_ENV, cli)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: The child only calls the async-signal-safe setsid before exec.
-            unsafe {
-                command.pre_exec(|| {
-                    if libc::setsid() < 0 {
-                        Err(std::io::Error::last_os_error())
-                    } else {
-                        Ok(())
-                    }
-                });
-            }
-        }
-        #[cfg(windows)]
-        daemon::own_console(&mut command);
-        match command.spawn() {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(error) => fail(format!("cannot start Remuda tray: {error}")),
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(format!("tray: {error}")),
         }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
-    fail("remuda tray is supported on macOS and Windows")
+    {
+        if let Err(code) = ensure_no_args("tray", args) {
+            return code;
+        }
+        fail("the Remuda tray is available on macOS and Windows")
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -405,9 +379,9 @@ fn launch_gui() -> ExitCode {
         Ok(path) => path,
         Err(error) => return fail(format!("cannot locate remuda-gui: {error}")),
     };
-    let sibling = match gui_managed::choose(&executable, dist::BUILD_VERSION) {
+    let sibling = match dist::browser::launch_path(&executable, dist::BUILD_VERSION) {
         Ok(Some(path)) => path,
-        Ok(None) => executable.with_file_name(gui_managed::EXECUTABLE),
+        Ok(None) => executable.with_file_name(dist::browser::EXECUTABLE),
         Err(error) => return fail(format!("cannot locate managed GUI: {error}")),
     };
     let mut command = std::process::Command::new(&sibling);
@@ -1135,7 +1109,7 @@ remuda — a pty manager you can attach to
   remuda browser                 open the local GUI or choose a remote host
   remuda browser [USER@]HOST      open remote Remuda over SSH
   remuda browser --gui [HOST]    open the native Remuda client
-  remuda tray                    start the desktop Browser tray
+  remuda tray                    start the desktop tray for Node and Browser
   remuda daemon start            start the installed local daemon
   remuda daemon install|upgrade  install or update the daemon and session host
   remuda cluster remote [node[/session]] a node's session screen, or the cluster tree
@@ -1224,7 +1198,7 @@ Sessions and workspaces
   remuda browser [USER@]HOST     browse a remote host over SSH
   remuda browser                 open a local window or choose a remote host
   remuda browser --gui HOST      open a remote workspace in a window
-  remuda tray                    start the desktop Browser tray
+  remuda tray                    start the desktop tray for Node and Browser
 
 Local node and updates
   remuda doctor                  diagnose the daemon and host storage

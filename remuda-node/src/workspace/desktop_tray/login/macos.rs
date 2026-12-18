@@ -6,11 +6,11 @@ use std::{
 
 const LABEL: &str = "org.warmblood.remuda.tray";
 
-pub(in crate::platform::tray) fn status(cli: &Path) -> io::Result<bool> {
+pub fn status(cli: &Path) -> io::Result<bool> {
     registered(&path()?, &plist(cli)?)
 }
 
-pub(in crate::platform::tray) fn set(cli: &Path, enabled: bool) -> io::Result<()> {
+pub fn set(cli: &Path, enabled: bool) -> io::Result<()> {
     set_at(&path()?, &plist(cli)?, enabled)
 }
 
