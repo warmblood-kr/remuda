@@ -13,11 +13,11 @@ use windows_sys::{
 const KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ENTRY: *const u16 = w!("RemudaTray");
 
-pub(in crate::platform::tray) fn status(cli: &Path) -> io::Result<bool> {
+pub fn status(cli: &Path) -> io::Result<bool> {
     registered(&command(cli)?)
 }
 
-pub(in crate::platform::tray) fn set(cli: &Path, enabled: bool) -> io::Result<()> {
+pub fn set(cli: &Path, enabled: bool) -> io::Result<()> {
     let command = command(cli)?;
     let code = match (registered(&command)?, enabled) {
         // SAFETY: The key and value names are NUL terminated and command owns
