@@ -276,13 +276,7 @@ fn drive_round_trip(fixture: &TestWorkspace, read: &Path, write: &Path) {
     );
 }
 
-/// Use the public launcher with a local adapter fixture launching the real
-/// native workspace process. The HTTP/OAuth hop remains a separate check.
-#[test]
-fn publication_applies_policy_to_catalog_and_dispatch() {
-    let fixture = TestWorkspace::isolated();
-    let read = fixture.profile("read");
-    let write = fixture.profile("write");
+fn fixture_publisher(fixture: &TestWorkspace) -> PathBuf {
     let adapter = fixture.root.path().join("test-publisher");
     fs::write(
         &adapter,
@@ -293,6 +287,17 @@ exec "$4" -s "$6" mcp --workspace "$2"
     )
     .unwrap();
     fs::set_permissions(&adapter, fs::Permissions::from_mode(0o700)).unwrap();
+    adapter
+}
+
+/// Use the public launcher with a local adapter fixture launching the real
+/// native workspace process. The HTTP/OAuth hop remains a separate check.
+#[test]
+fn publication_applies_policy_to_catalog_and_dispatch() {
+    let fixture = TestWorkspace::isolated();
+    let read = fixture.profile("read");
+    let write = fixture.profile("write");
+    let adapter = fixture_publisher(&fixture);
 
     let invoke = |profile: &Path, flags: &[&str], method: &str, params: Value| {
         let mut child = fixture
