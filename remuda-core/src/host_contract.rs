@@ -141,6 +141,9 @@ mod tests {
         });
         let open: Open = serde_json::from_value(message.clone()).unwrap();
         assert_eq!(serde_json::to_value(open).unwrap(), message);
+        let mut unknown_role = message.clone();
+        unknown_role["role"] = json!("FutureRole");
+        assert!(serde_json::from_value::<Open>(unknown_role).is_err());
         message["unexpected"] = json!(true);
         assert!(serde_json::from_value::<Open>(message).is_err());
     }
