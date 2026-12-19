@@ -2,7 +2,7 @@
 
 use super::{DocumentRequest, Outcome, Receipt};
 use crate::{
-    drive_chunk::{DriveChunk, DriveReadError, Transfer, DOCUMENT_READ_TIMEOUT},
+    drive_chunk::{DriveChunk, DriveReadError, EvidenceDigest, Transfer, DOCUMENT_READ_TIMEOUT},
     drive_listing::DriveListing,
 };
 use remuda_core::drive::MAX_BLOB_BYTES;
@@ -97,6 +97,15 @@ pub fn finish(
 pub fn read_workspace(
     uri: &str,
     max_bytes: u64,
+    request: impl FnMut(WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> Result<Vec<u8>, DriveReadError> {
+    read_workspace_evidence(uri, max_bytes, None, request)
+}
+
+pub fn read_workspace_evidence(
+    uri: &str,
+    max_bytes: u64,
+    expected: Option<&EvidenceDigest>,
     mut request: impl FnMut(WorkspaceDocumentOp) -> io::Result<Reply>,
 ) -> Result<Vec<u8>, DriveReadError> {
     let deadline = Instant::now() + DOCUMENT_READ_TIMEOUT;
@@ -120,7 +129,7 @@ pub fn read_workspace(
             return Err(DriveReadError::TooLarge);
         }
         if transfer.accept(chunk)? {
-            return Ok(transfer.into_bytes());
+            return transfer.take_verified(expected);
         }
     }
     Err(DriveReadError::Transport)

@@ -193,6 +193,33 @@ mod secret_bytes_base64 {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct PreparedUpdateTarget {
+    pub candidate_id: String,
+    pub node_build: String,
+    pub butler_release: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PreparedUpdateOp {
+    Prepared,
+    Start {
+        id: String,
+        target: PreparedUpdateTarget,
+    },
+    Status {
+        id: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PreparedUpdateProgress {
+    Accepted,
+    Applying,
+    Applied,
+    Attention,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Request {
     /// Read-only resource usage for the node running this daemon.
     NodeStatus,
@@ -211,6 +238,12 @@ pub enum Request {
     /// Explicit mailbox destination for a local human operator.
     LocalOperatorInboxAt {
         destination: String,
+        operation: crate::workspace::inbox::InboxOp,
+        request_id: Option<String>,
+    },
+    /// Scoped, same-node Butler MCP task inbox. Never relayed to a peer.
+    LocalButlerInbox {
+        workspace_id: Option<String>,
         operation: crate::workspace::inbox::InboxOp,
         request_id: Option<String>,
     },
@@ -497,6 +530,15 @@ pub enum Request {
         binary: String,
         check: bool,
     },
+    /// Local-only handover that requires the Lua image to stop admitting work
+    /// at its readiness check. Older daemons reject this distinct request.
+    ReloadQuiescent {
+        binary: String,
+        check: bool,
+    },
+    /// An authenticated node may request a prepared update only when its
+    /// identity is explicitly granted rollout authority on the target.
+    ClusterPreparedUpdate(PreparedUpdateOp),
     /// How the daemon published its socket, as [`Response::Value`]: `staged`,
     /// or `legacy: <reason>` when it fell back or the operator chose it.
     SocketPublication,
@@ -721,6 +763,17 @@ pub enum BrowserDocumentOutcome {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Response {
+    PreparedUpdateCandidate(Option<PreparedUpdateTarget>),
+    PreparedUpdateStatus {
+        id: String,
+        progress: PreparedUpdateProgress,
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_node: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_butler: Option<String>,
+    },
+
     WorkspaceEvents(crate::workspace::events::Page),
     BrowserDocumentPublished {
         origin: BrowserDocumentOrigin,

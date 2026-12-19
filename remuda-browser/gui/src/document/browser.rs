@@ -1,8 +1,8 @@
-use crate::theme::{sidebar_theme, theme};
+use crate::theme::theme;
 use crate::workspace::session::Selection;
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent,
-    PathPromptOptions, Window,
+    div, prelude::*, px, rgb, AnyElement, App, Bounds, ClipboardItem, Context, FocusHandle,
+    KeyDownEvent, PathPromptOptions, Window,
 };
 #[cfg(any(test, not(target_os = "android")))]
 use gpui::{WindowBounds, WindowOptions};
@@ -12,7 +12,7 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
 use remuda::terminal::links::{DriveLink, Target};
-use remuda::workspace::presentation_policy::{ReviewLayout, ReviewPresentation};
+use remuda::workspace::presentation_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
 use remuda::PtyAgent;
@@ -21,6 +21,7 @@ use remuda_client_core::document::{
     self as delivery, DocumentRequest, DocumentSource, Outcome, Receipt,
 };
 use remuda_client_core::drive_chunk::DriveReadError;
+use remuda_client_core::drive_chunk::EvidenceDigest;
 use remuda_client_core::drive_listing::{DriveEntry, DriveListing};
 use remuda_core::session::agent::AgentProcess;
 #[cfg(any(test, not(target_os = "android")))]
@@ -95,30 +96,43 @@ impl DriveSource {
     }
 
     fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
-        self.read_bounded(uri, remuda::drive::store::MAX_BLOB_BYTES)
+        self.read_evidence(uri, remuda::drive::store::MAX_BLOB_BYTES, None)
     }
 
-    fn read_bounded(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    fn read_link(&self, uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        let Some(Target::Drive(link)) = Target::parse(uri) else {
+            return Err("Invalid Drive link".into());
+        };
+        self.read_evidence(&link.uri(), max_bytes, link.evidence.as_ref())
+    }
+
+    fn read_evidence(
+        &self,
+        uri: &str,
+        max_bytes: u64,
+        expected: Option<&EvidenceDigest>,
+    ) -> Result<Vec<u8>, String> {
         match self {
             #[cfg(any(test, not(target_os = "android")))]
             Self::Workspace(connection) => {
-                remuda::cluster::operator::browser::read_workspace_document_bounded(
+                remuda_client_core::document::wire::read_workspace_evidence(
                     uri,
                     max_bytes,
+                    expected,
                     |op| connection.workspace_request(op),
                 )
             }
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(drive) => {
                 return drive
-                    .read_drive_bounded(uri, max_bytes)
+                    .read_drive_evidence(uri, max_bytes, expected)
                     .map_err(|error| error.to_string())
             }
-            Self::Remote(client) => client.read_file_bounded(uri, max_bytes),
+            Self::Remote(client) => client.read_file_evidence(uri, max_bytes, expected),
             #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
-            Self::Local => {
-                remuda::cluster::operator::browser::read_local_drive_bounded(uri, max_bytes)
-            }
+            Self::Local => remuda::cluster::operator::browser::read_local_drive_evidence(
+                uri, max_bytes, expected,
+            ),
         }
         .map_err(|error| error.to_string())
     }
@@ -200,8 +214,9 @@ enum DriveAction {
     Open {
         uri: String,
         fragment: Option<String>,
+        evidence: Option<EvidenceDigest>,
         from_sidebar: bool,
-        focus_document: bool,
+        drive_intent: DriveIntent,
         review: bool,
     },
     OpenFile(url::Url, FileLinkOrigin),
@@ -221,9 +236,15 @@ struct RefreshDirectory {
 
 enum DriveResult {
     Directory(DriveListing, bool),
-    Document(Document),
+    Document(Box<Document>),
     Refreshed(HashMap<Option<String>, DriveListing>),
     Uploaded,
+}
+
+impl DriveResult {
+    fn document(document: Document) -> Self {
+        Self::Document(Box::new(document))
+    }
 }
 
 const CONCURRENT_DOCUMENT_OPENS: usize = 2;
@@ -250,10 +271,24 @@ impl DriveAction {
             Self::Upload { path, directory } => source
                 .upload(&path, directory.as_deref())
                 .map(|_| DriveResult::Uploaded),
-            Self::Open { uri, .. } => {
-                read(|uri| source.read(uri), uri, None).map(DriveResult::Document)
+            Self::Open { uri, evidence, .. } => {
+                let path = remuda_core::drive::VfsUri::parse(&uri)
+                    .map_err(|error| error.to_string())?
+                    .path;
+                let bytes = source.read_evidence(
+                    &uri,
+                    remuda::drive::store::MAX_BLOB_BYTES,
+                    evidence.as_ref(),
+                )?;
+                let revision = evidence.map_or_else(
+                    || remuda::drive::store::sha256_hex(&bytes),
+                    |digest| digest.as_str().to_owned(),
+                );
+                Ok(DriveResult::document(decode_document_at(
+                    &path, uri, bytes, None, revision,
+                )))
             }
-            Self::OpenFile(url, origin) => read_linked_file(url, origin).map(DriveResult::Document),
+            Self::OpenFile(url, origin) => read_linked_file(url, origin).map(DriveResult::document),
         }
     }
 }
@@ -302,10 +337,10 @@ impl DriveWorker {
 enum DriveUpdate {
     Changed,
     Document {
-        document: Document,
+        document: Box<Document>,
         foreground: bool,
         from_sidebar: bool,
-        focus_document: bool,
+        drive_intent: DriveIntent,
         review: bool,
     },
     OpenFailed(String),
@@ -446,28 +481,36 @@ impl Drive {
                     }
                 }
                 (DriveAction::Upload { directory, .. }, Ok(DriveResult::Uploaded)) => {
-                    self.expanded.extend(directory);
+                    if let Some(folder) = directory {
+                        if (remuda::workspace::presentation_policy::Navigation::Uploaded {
+                            expanded: self.expanded.contains(&folder),
+                        })
+                        .choose()
+                        {
+                            self.expanded.insert(folder);
+                        }
+                    }
                     self.refresh();
                 }
                 (action, Ok(DriveResult::Document(mut document))) => {
-                    let (from_sidebar, focus_document, review) = if let DriveAction::Open {
+                    let (from_sidebar, drive_intent, review) = if let DriveAction::Open {
                         fragment,
                         from_sidebar,
-                        focus_document,
+                        drive_intent,
                         review,
                         ..
                     } = action
                     {
                         document.fragment = fragment;
-                        (from_sidebar, focus_document, review)
+                        (from_sidebar, drive_intent, review)
                     } else {
-                        (false, false, false)
+                        (false, DriveIntent::Native, false)
                     };
                     return Some(DriveUpdate::Document {
                         document,
                         foreground,
                         from_sidebar,
-                        focus_document,
+                        drive_intent,
                         review,
                     });
                 }
@@ -722,6 +765,7 @@ pub(crate) enum DriveOpen {
     Sidebar,
     FocusDocument,
     Review,
+    ReviewChat,
     ReviewFailed(String),
 }
 
@@ -732,6 +776,7 @@ impl DriveOpen {
 }
 
 pub(crate) struct Browser {
+    confirm_web: bool,
     drive_open_policy: remuda::workspace::presentation_policy::Policy,
     _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
@@ -767,6 +812,7 @@ pub(crate) struct Browser {
     focus: FocusHandle,
     document_focus: FocusHandle,
     workspace_document_origin: Option<FocusHandle>,
+    pub(crate) review_split: Option<(bool, u8)>,
     drive_focus: FocusHandle,
     split: bool,
     maximized: Option<Content>,
@@ -899,11 +945,15 @@ impl Browser {
             panel_bounds: Default::default(),
             viewport: Default::default(),
             focus,
+            confirm_web: remuda::workspace::presentation_policy::Policy::layout()
+                .view_preferences(platform.touch_dividers)
+                .confirm_web,
             drive_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_DRIVE_OPEN_LUA",
             ),
             document_focus: cx.focus_handle(),
             workspace_document_origin: None,
+            review_split: None,
             drive_focus: cx.focus_handle(),
             split: false,
             maximized: None,
@@ -956,12 +1006,17 @@ impl Browser {
     }
 
     #[cfg(test)]
+    pub(crate) fn drive_request_count(&self) -> u64 {
+        self.drive.as_ref().unwrap().call
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_review_fixture(focus: FocusHandle, cx: &mut App) -> Self {
         let mut browser = Self::local(None, focus, cx);
         browser.drive = Some(Drive::with_reader(|action| match action {
             DriveAction::Open {
                 uri, review: true, ..
-            } => read(|_| Ok(b"# Review document".to_vec()), uri, None).map(DriveResult::Document),
+            } => read(|_| Ok(b"# Review document".to_vec()), uri, None).map(DriveResult::document),
             _ => Err("Unexpected test action".into()),
         }));
         browser
@@ -988,14 +1043,15 @@ impl Browser {
         assert!(drive.send(DriveAction::Open {
             uri: uri.clone(),
             fragment: None,
+            evidence: None,
             from_sidebar: true,
-            focus_document: false,
+            drive_intent: DriveIntent::Native,
             review: false,
         }));
         let (ticket, _) = commands.try_recv().unwrap();
         let document = read(|_| Ok(b"# Opened from Drive".to_vec()), uri, None).unwrap();
         loaded
-            .send((ticket, Ok(DriveResult::Document(document))))
+            .send((ticket, Ok(DriveResult::document(document))))
             .unwrap();
         browser.drive = Some(drive);
         browser
@@ -1025,6 +1081,9 @@ impl Browser {
     pub(crate) fn unseen_document(&self) -> bool {
         self.document_tabs.iter().any(DocumentTab::unseen)
     }
+    pub(crate) fn current_generation(&self) -> Option<u64> {
+        self.document_tab().map(|tab| tab.generation)
+    }
     fn document_tab(&self) -> Option<&DocumentTab> {
         self.document_tabs.get(self.document_index)
     }
@@ -1033,6 +1092,7 @@ impl Browser {
     }
     fn switch_document_tab(&mut self, index: usize, cx: &App) {
         if index != self.document_index {
+            self.review_split = None;
             self.hide_native_document(cx);
             self.document_index = index;
         }
@@ -1043,6 +1103,7 @@ impl Browser {
     }
     pub(crate) fn select_terminal(&mut self, cx: &App) {
         self.active = Content::Terminal;
+        self.review_split = None;
         self.maximized = None;
         self.hide_native_document(cx);
     }
@@ -1220,11 +1281,11 @@ impl Browser {
                     document,
                     foreground: true,
                     from_sidebar,
-                    focus_document,
+                    drive_intent,
                     review,
                 } => {
                     let drive_had_focus = self.drive_focus.is_focused(window);
-                    let focus_document = focus_document && drive_had_focus;
+                    let focus_document = drive_intent != DriveIntent::Native && drive_had_focus;
                     if from_sidebar {
                         opened_from_drive = if focus_document {
                             DriveOpen::FocusDocument
@@ -1236,22 +1297,45 @@ impl Browser {
                         self.maximized = None;
                         opened_from_drive = DriveOpen::Review;
                     }
-                    let review_document_only = review
-                        && review_presentation.is_some_and(|presentation| {
-                            presentation.ready() == ReviewLayout::DocumentOnly
-                        });
-                    self.open_document(document, true, window, cx);
-                    if review_document_only || self.maximized == Some(Content::Terminal) {
+                    let layout = review_presentation
+                        .filter(|_| review)
+                        .map(ReviewPresentation::ready);
+                    let (layout, split) = match layout {
+                        Some(ReviewLayout::Split {
+                            vertical,
+                            chat_percent,
+                            focus_chat,
+                        }) => (
+                            Some(if focus_chat {
+                                ReviewLayout::FocusConversation
+                            } else {
+                                ReviewLayout::FocusDocument
+                            }),
+                            Some((vertical, chat_percent)),
+                        ),
+                        other => (other, None),
+                    };
+                    if layout == Some(ReviewLayout::FocusConversation) {
+                        opened_from_drive = DriveOpen::ReviewChat;
+                    }
+                    self.open_document(*document, true, window, cx);
+                    self.review_split = split;
+                    if (focus_document
+                        && drive_intent == DriveIntent::DocumentOnly
+                        && self.maximized != Some(Content::Document))
+                        || layout == Some(ReviewLayout::DocumentOnly)
+                        || self.maximized == Some(Content::Terminal)
+                    {
                         self.toggle_pane(Content::Document, window, cx);
                     }
-                    if focus_document {
+                    if focus_document || layout == Some(ReviewLayout::FocusDocument) {
                         self.document_focus.focus(window, cx);
                     } else if drive_had_focus {
                         self.drive_focus.focus(window, cx);
                     }
                 }
                 DriveUpdate::Document { document, .. } => {
-                    self.store_document(document, false, window, cx);
+                    self.store_document(*document, false, window, cx);
                 }
                 DriveUpdate::OpenFailed(error) => self.show_file_error(error),
                 DriveUpdate::ReviewFailed(error) => {
@@ -1286,6 +1370,7 @@ impl Browser {
         cx: &mut App,
     ) {
         self.link_error = None;
+        self.review_split = None;
         self.split = true;
         self.store_document(document, true, window, cx);
         if focus {
@@ -1380,6 +1465,7 @@ impl Browser {
             return;
         }
         if index != self.document_index {
+            self.review_split = None;
             let closed = self.document_tabs.remove(index);
             closed.document.media.release_images(window);
             if index < self.document_index {
@@ -1398,7 +1484,15 @@ impl Browser {
             self.active = Content::Terminal;
             self.focus.focus(window, cx);
         } else {
-            self.document_index = self.document_index.min(self.document_tabs.len() - 1);
+            let previous = remuda::workspace::presentation_policy::Navigation::CloseTab {
+                has_next: index < self.document_tabs.len(),
+            }
+            .choose();
+            self.document_index = if previous {
+                index.saturating_sub(1)
+            } else {
+                index.min(self.document_tabs.len() - 1)
+            };
             self.document_tab_scroll.scroll_to_item(self.document_index);
             self.document_focus.focus(window, cx);
         }
@@ -1520,8 +1614,9 @@ impl Browser {
         drive.send(DriveAction::Open {
             uri: link.uri(),
             fragment: link.fragment,
+            evidence: link.evidence,
             from_sidebar: false,
-            focus_document: false,
+            drive_intent: DriveIntent::Native,
             review: true,
         })
     }
@@ -1531,7 +1626,7 @@ impl Browser {
             None => "This connection cannot read Drive documents.",
             Some(drive) if !drive.can_open() => "Two documents are already loading. Try again.",
             Some(_) => {
-                self.visit_document(link.uri(), link.fragment, false);
+                self.visit_document(link.uri(), link.fragment, false, link.evidence);
                 return;
             }
         };
@@ -1542,7 +1637,7 @@ impl Browser {
         const INLINE_BYTES: u64 = 4 * 1024 * 1024;
         let drive = self.access.drive_source()?;
         Some(Arc::new(move |uri| {
-            let bytes = drive.read_bounded(uri, INLINE_BYTES).ok()?;
+            let bytes = drive.read_link(uri, INLINE_BYTES).ok()?;
             browser_media::conversation_image(&bytes)
         }))
     }
@@ -1556,7 +1651,7 @@ impl Browser {
 
     fn visit(&mut self, uri: String, directory: bool, from_sidebar: bool) {
         if !directory {
-            self.visit_document(uri, None, from_sidebar);
+            self.visit_document(uri, None, from_sidebar, None);
             return;
         }
         if let Some(drive) = &mut self.drive {
@@ -1574,16 +1669,24 @@ impl Browser {
         }
     }
 
-    fn visit_document(&mut self, uri: String, fragment: Option<String>, from_sidebar: bool) {
+    fn visit_document(
+        &mut self,
+        uri: String,
+        fragment: Option<String>,
+        from_sidebar: bool,
+        evidence: Option<EvidenceDigest>,
+    ) {
         if let Some(drive) = &mut self.drive {
             if drive.send(DriveAction::Open {
                 uri: uri.clone(),
                 fragment,
+                evidence,
                 from_sidebar,
-                focus_document: from_sidebar
-                    && self
-                        .drive_open_policy
-                        .select("from_sidebar", true, b"document.focus"),
+                drive_intent: if from_sidebar {
+                    self.drive_open_policy.drive_open()
+                } else {
+                    DriveIntent::Native
+                },
                 review: false,
             }) {
                 drive.selected = Some(uri);
@@ -1699,8 +1802,8 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(sidebar_theme().browser_sidebar))
-            .text_color(rgb(sidebar_theme().browser_sidebar_fg))
+            .bg(rgb(theme().sidebar))
+            .text_color(rgb(theme().fg))
             .text_sm()
             .child(switcher)
             .child(body)
@@ -1815,11 +1918,8 @@ impl Browser {
                     .rounded_sm()
                     .text_xs()
                     .cursor_pointer()
-                    .hover(|row| row.bg(rgb(sidebar_theme().control_hover)))
-                    .when(selected, |row| {
-                        row.bg(rgb(sidebar_theme().selected))
-                            .text_color(rgb(sidebar_theme().on_selected))
-                    })
+                    .hover(|row| row.bg(rgb(theme().control_hover)))
+                    .when(selected, |row| row.bg(rgb(theme().selected)))
                     .child(
                         div()
                             .w(px(13.))
@@ -1838,7 +1938,7 @@ impl Browser {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_color(rgb(sidebar_theme().muted))
+                                .text_color(rgb(theme().muted))
                                 .child(drive_file_size(size)),
                         )
                     })
@@ -1930,7 +2030,7 @@ impl Browser {
             .child(crate::widgets::scroll_area(
                 &self.drive_scroll,
                 ScrollbarMode::Always,
-                sidebar_theme(),
+                theme(),
                 entries,
             ))
             .into_any_element()
@@ -1984,14 +2084,39 @@ impl Browser {
         selection: Option<&Selection>,
     ) -> terminal_view::LinkHandler {
         let selection = selection.cloned();
-        std::rc::Rc::new(move |uri, _, cx| match Target::parse(uri) {
+        std::rc::Rc::new(move |uri, window, cx| match Target::parse(uri) {
             Some(Target::Drive(link)) => {
                 let _ = browser.update(cx, |this, cx| {
                     this.open_drive_target(link);
                     cx.notify();
                 });
             }
-            Some(Target::Web(url)) => cx.open_url(url.as_str()),
+            Some(Target::Web(url)) => {
+                let Some(owner) = browser.upgrade() else {
+                    return;
+                };
+                if !owner.read(cx).confirm_web {
+                    cx.open_url(url.as_str());
+                    return;
+                }
+                let answer = window.prompt(
+                    gpui::PromptLevel::Info,
+                    "Open this link in your browser?",
+                    Some(url.as_str()),
+                    &[
+                        gpui::PromptButton::cancel("Cancel"),
+                        gpui::PromptButton::ok("Open"),
+                    ],
+                    cx,
+                );
+                let weak = browser.clone();
+                cx.spawn(async move |cx| {
+                    if answer.await.ok() == Some(1) && weak.upgrade().is_some() {
+                        cx.update(|cx| cx.open_url(url.as_str()));
+                    }
+                })
+                .detach();
+            }
             Some(Target::File(url)) => {
                 let _ = browser.update(cx, |this, cx| {
                     let origin = this.access.terminal_origin(selection.as_ref());
@@ -2156,7 +2281,18 @@ impl Browser {
                                         )
                                     };
                                     let asset: native_document::ReadAsset = Arc::new(move |uri| {
-                                        from_drive.then(|| source.read(uri).ok()).flatten()
+                                        if !from_drive {
+                                            return None;
+                                        }
+                                        if uri.contains("?sha256=") {
+                                            return source
+                                                .read_link(
+                                                    uri,
+                                                    remuda::drive::store::MAX_BLOB_BYTES,
+                                                )
+                                                .ok();
+                                        }
+                                        source.read(uri).ok()
                                     });
                                     match native_document::Preview::open(
                                         window,
@@ -2324,6 +2460,26 @@ impl Browser {
         cx.notify();
     }
 
+    fn copy_review_evidence(&self, cx: &mut App) {
+        let Some(tab) = self.document_tab() else {
+            return;
+        };
+        let Ok(document) = remuda_core::drive::VfsUri::parse(&tab.document.uri) else {
+            return;
+        };
+        let evidence = EvidenceDigest::parse(&tab.document.revision);
+        let link = DriveLink {
+            document,
+            fragment: None,
+            evidence,
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(format!(
+            "{}{}\n\n",
+            remuda::document::decisions::DECISION,
+            link.share_uri(),
+        )));
+    }
+
     fn document_tab_bar(&self, layout_controls: bool, cx: &mut Context<Self>) -> AnyElement {
         let count = self.document_tabs.len();
         let tabs = Tabs::new("document-tabs")
@@ -2486,6 +2642,20 @@ impl Browser {
                     ),
             )
             .children(print)
+            .when(
+                self.document_tab()
+                    .is_some_and(|tab| tab.document.uri.starts_with("remuda://")),
+                |bar| {
+                    bar.child(
+                        icon_button(
+                            "copy-review-evidence",
+                            IconName::Link,
+                            "Copy decision evidence",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_review_evidence(cx))),
+                    )
+                },
+            )
             .child(
                 icon_button("download-document", IconName::Download, "Download original")
                     .disabled(self.download_pending)
@@ -3249,7 +3419,7 @@ fn read_linked_file(url: url::Url, origin: FileLinkOrigin) -> Result<Document, S
         } => {
             use remuda_core::protocol::{Request, WorkspaceDocumentOp};
             let DeliveryConnection::Peer { via, .. } = connection else {
-                return Err(String::from("Document source is not connected.").into());
+                return Err(String::from("Document source is not connected."));
             };
             let bytes = remuda::cluster::operator::browser::read_session_file_using(
                 &session,
@@ -3328,12 +3498,22 @@ fn decode_document(
     bytes: Vec<u8>,
     request: Option<DocumentRequest>,
 ) -> Document {
+    let revision = remuda::drive::store::sha256_hex(&bytes);
+    decode_document_at(path, uri, bytes, request, revision)
+}
+
+fn decode_document_at(
+    path: &str,
+    uri: String,
+    bytes: Vec<u8>,
+    request: Option<DocumentRequest>,
+    revision: String,
+) -> Document {
     #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
     let web_page = web::prepare(path, &bytes).ok().map(Arc::new);
     let media = browser_media::decode(path, &bytes).unwrap_or_else(|reason| {
         browser_media::Document::without_preview(document_filename(&uri), reason)
     });
-    let revision = remuda::drive::store::sha256_hex(&bytes);
     let original: Arc<[u8]> = Arc::from(bytes);
     Document {
         uri,
@@ -3915,6 +4095,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn terminal_web_confirmation_can_cancel_without_leaving_the_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            let mut browser = Browser::local(None, focus, cx);
+            browser.confirm_web = true;
+            browser
+        });
+        let handler = Browser::terminal_link_handler(view.downgrade(), None);
+        cx.update(|window, app| handler("https://example.org/", window, app));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
     fn drive_open_policy_pins_focus_to_the_foreground_request(cx: &mut gpui::TestAppContext) {
         let path = tempfile::tempdir().unwrap();
         let policy = path.path().join("drive.lua");
@@ -3935,12 +4133,12 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1200.), px(650.)));
         let uri = "remuda:///fixture/document.md";
         let result =
-            || read(|_| Ok(b"# Document".to_vec()), uri.into(), None).map(DriveResult::Document);
+            || read(|_| Ok(b"# Document".to_vec()), uri.into(), None).map(DriveResult::document);
 
         view.update_in(cx, |browser, window, cx| {
             browser.drive_focus.focus(window, cx);
             std::fs::write(&policy, "return 'document.focus'").unwrap();
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (focused, _) = commands.try_recv().unwrap();
 
             std::fs::write(&policy, "return 'default'").unwrap();
@@ -3950,27 +4148,39 @@ mod tests {
             assert!(browser.split_requested());
 
             browser.drive_focus.focus(window, cx);
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (native, _) = commands.try_recv().unwrap();
             loaded.send((native, result())).unwrap();
             assert!(browser.tick(window, cx) == DriveOpen::Sidebar);
             assert!(browser.drive_focus.is_focused(window));
 
             std::fs::write(&policy, "return 'document.focus'").unwrap();
-            browser.visit_document(uri.into(), None, true);
+            browser.visit_document(uri.into(), None, true, None);
             let (stale, _) = commands.try_recv().unwrap();
-            browser.visit_document(uri.into(), None, false);
+            browser.visit_document(uri.into(), None, false, None);
             let (newer, _) = commands.try_recv().unwrap();
             loaded.send((newer, Err("Read refused".into()))).unwrap();
             loaded.send((stale, result())).unwrap();
             assert!(!browser.tick(window, cx).opened());
             assert!(browser.drive_focus.is_focused(window));
 
+            std::fs::write(
+                &policy,
+                "if event.from_sidebar then return 'document.only' end",
+            )
+            .unwrap();
+            browser.visit_document(uri.into(), None, true, None);
+            let (only, _) = commands.try_recv().unwrap();
+            loaded.send((only, result())).unwrap();
+            assert!(browser.tick(window, cx) == DriveOpen::FocusDocument);
+            assert!(browser.maximized == Some(Content::Document));
+            browser.toggle_pane(Content::Document, window, cx);
+            browser.drive_focus.focus(window, cx);
             let other = "remuda:///fixture/review.md";
             assert!(browser.open_review_link(other));
             let (review, _) = commands.try_recv().unwrap();
             let review_result = || {
-                read(|_| Ok(b"# Review".to_vec()), other.into(), None).map(DriveResult::Document)
+                read(|_| Ok(b"# Review".to_vec()), other.into(), None).map(DriveResult::document)
             };
             loaded.send((review, review_result())).unwrap();
             assert!(browser.tick_with_review(window, cx, None) == DriveOpen::None);
@@ -4007,13 +4217,14 @@ mod tests {
                 started.send(()).unwrap();
                 blocked.lock().unwrap().recv_timeout(timeout).unwrap();
             }
-            read(|_| Ok(b"# Example".to_vec()), uri, None).map(DriveResult::Document)
+            read(|_| Ok(b"# Example".to_vec()), uri, None).map(DriveResult::document)
         });
         let open = |name| DriveAction::Open {
+            evidence: None,
             uri: format!("remuda:///pilot/{name}.md"),
             fragment: None,
             from_sidebar: true,
-            focus_document: false,
+            drive_intent: DriveIntent::Native,
             review: false,
         };
         assert!(drive.send(open("slow")));
@@ -4268,9 +4479,11 @@ mod tests {
                 panel_bounds: Default::default(),
                 viewport: Default::default(),
                 focus,
+                confirm_web: false,
                 drive_open_policy: remuda::workspace::presentation_policy::Policy::new(None),
                 document_focus: cx.focus_handle(),
                 workspace_document_origin: None,
+                review_split: None,
                 drive_focus: cx.focus_handle(),
                 split: false,
                 maximized: None,
@@ -4370,7 +4583,7 @@ mod tests {
                 DriveAction::Open { ref uri, ref fragment, from_sidebar: false, .. }
                     if uri == &request.uri && fragment.as_deref() == Some("details")));
             send_drive_result
-                .send((id, Ok(DriveResult::Document(document(None)))))
+                .send((id, Ok(DriveResult::document(document(None)))))
                 .ok()
                 .unwrap();
             assert!(!browser.tick(window, cx).opened());
@@ -4712,7 +4925,7 @@ mod tests {
             let fast_document =
                 read(|_| Ok(b"# Fast document".to_vec()), fast.into(), None).unwrap();
             send_drive_result
-                .send((fast_id, Ok(DriveResult::Document(fast_document))))
+                .send((fast_id, Ok(DriveResult::document(fast_document))))
                 .unwrap();
             browser.tick(window, cx);
             assert_eq!(browser.document_tab().unwrap().document.uri, fast);
@@ -4721,7 +4934,7 @@ mod tests {
             let slow_document =
                 read(|_| Ok(b"# Slow document".to_vec()), slow.into(), None).unwrap();
             send_drive_result
-                .send((slow_id, Ok(DriveResult::Document(slow_document))))
+                .send((slow_id, Ok(DriveResult::document(slow_document))))
                 .unwrap();
             assert!(!browser.tick(window, cx).opened());
             assert_eq!(browser.document_tab().unwrap().document.uri, fast);

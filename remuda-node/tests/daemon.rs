@@ -2478,19 +2478,9 @@ fn final_session_output_is_notified_once_before_session_exit() {
     let _daemon = daemon_at(&path);
     eval(
         &path,
-        r#"
-            remuda._final_output_order = {}
-            remuda.on("session_output", function(name, details)
-                if name == "last-before-exit" then
-                    table.insert(remuda._final_output_order, "output:" .. tostring(details.version))
-                end
-            end, { group = "final-output-test", id = "output" })
-            remuda.on("session_exited", function(name)
-                if name == "last-before-exit" then
-                    table.insert(remuda._final_output_order, "exit")
-                end
-            end, { group = "final-output-test", id = "exit" })
-        "#,
+        include_str!(
+            "fixtures/daemon/final_session_output_is_notified_once_before_session_exit.lua"
+        ),
     );
 
     assert_eq!(
@@ -5306,30 +5296,7 @@ fn lua_timers_have_bounded_inputs_and_live_timer_count() {
     let _daemon = daemon_at(&path);
     let result = eval(
         &path,
-        r#"
-            local callback = function() end
-            local ok, err = pcall(remuda.after, 0.009, callback)
-            local message = tostring(err)
-            assert(not ok and message:find("0.01 and 86400", 1, true), message)
-            ok, err = pcall(remuda.every, 0.009, callback)
-            message = tostring(err)
-            assert(not ok and message:find("0.01 and 86400", 1, true), message)
-            ok, err = pcall(remuda.after, 86401, callback)
-            message = tostring(err)
-            assert(not ok and message:find("0.01 and 86400", 1, true), message)
-            ok, err = pcall(remuda.every, 86401, callback)
-            message = tostring(err)
-            assert(not ok and message:find("0.01 and 86400", 1, true), message)
-            local handles = {}
-            for index = 1, 1024 do
-              handles[index] = remuda.after(86400, callback)
-            end
-            ok, err = pcall(remuda.after, 86400, callback)
-            message = tostring(err)
-            assert(not ok and message:find("1024 live timers", 1, true), message)
-            for _, handle in ipairs(handles) do handle:cancel() end
-            return "caps-ok"
-        "#,
+        include_str!("fixtures/daemon/lua_timers_have_bounded_inputs_and_live_timer_count.lua"),
     );
     assert_eq!(result, "caps-ok");
 
@@ -5351,25 +5318,7 @@ fn lua_timers_have_bounded_inputs_and_live_timer_count() {
 fn interval_skips_missed_ticks_and_callback_errors_do_not_stop_timers() {
     let path = scratch("lua-timer-interval");
     let _daemon = daemon_at(&path);
-    eval(
-        &path,
-        r#"
-            remuda._timer_marks = {}
-            local handle
-            handle = remuda.every(0.02, function()
-              local marks = remuda._timer_marks
-              marks[#marks + 1] = remuda.clock()
-              if #marks == 1 then
-                local until_time = os.clock() + 0.06
-                while os.clock() < until_time do end
-              end
-              if #marks == 5 then handle:cancel() end
-            end)
-            remuda.after(0.01, function() error("expected timer callback failure") end)
-            remuda.after(0.02, function() remuda._timer_after_error = true end)
-            return "scheduled"
-        "#,
-    );
+    eval(&path, include_str!("fixtures/daemon/timer_intervals.lua"));
     let minimum_marks_deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let marks = read_count(&path, "return #remuda._timer_marks");
@@ -5384,17 +5333,7 @@ fn interval_skips_missed_ticks_and_callback_errors_do_not_stop_timers() {
     }
     let result = eval(
         &path,
-        r#"
-            local marks = remuda._timer_marks
-            assert(remuda._timer_after_error, "a callback error stopped later timers")
-            assert(#marks >= 3,
-              "interval did not continue: " .. #marks .. " [" .. table.concat(marks, ",") .. "]")
-            for index = 2, #marks do
-              assert(marks[index] - marks[index - 1] >= 15,
-                "interval burst-fired: " .. table.concat(marks, ","))
-            end
-            return #marks
-        "#,
+        include_str!("fixtures/daemon/check_timer_intervals.lua"),
     );
     assert!(
         result.parse::<usize>().unwrap() <= 5,
@@ -5810,19 +5749,9 @@ fn cancelling_one_same_label_schedule_leaves_the_other_firing() {
 
     eval(
         &path,
-        r#"
-            remuda.fired_a, remuda.fired_b = 0, 0
-            remuda.handle_a = remuda.schedule({
-              name = "dup",
-              every = 0.01,
-              run = function() remuda.fired_a = remuda.fired_a + 1 end,
-            })
-            remuda.handle_b = remuda.schedule({
-              name = "dup",
-              every = 0.01,
-              run = function() remuda.fired_b = remuda.fired_b + 1 end,
-            })
-        "#,
+        include_str!(
+            "fixtures/daemon/cancelling_one_same_label_schedule_leaves_the_other_firing.lua"
+        ),
     );
 
     let deadline = Instant::now() + PATIENCE;
@@ -6045,7 +5974,7 @@ fn schedule_fires_reads_zero_before_any_run_and_n_after_real_ticks() {
 fn mutating_the_returned_event_counts_table_does_not_change_internal_state() {
     // Both accessors must hand back a snapshot, the same guarantee
     // `remuda.emit`'s own hook snapshot already keeps for `remuda.hooks`
-    // (see tools.lua) — a caller mutating what it was handed must never
+    // (see script/events/hooks.lua) — a caller mutating what it was handed must never
     // reach back into the daemon's own counters.
     let path = scratch("counters-are-copies");
     let _daemon = daemon_at(&path);

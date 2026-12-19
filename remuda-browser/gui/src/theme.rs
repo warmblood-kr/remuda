@@ -29,10 +29,8 @@ pub(crate) struct Theme {
     pub border: u32,
     /// Selected row or active control.
     pub selected: u32,
-    /// Browser sidebar background.
-    pub browser_sidebar: u32,
-    /// Browser sidebar text.
-    pub browser_sidebar_fg: u32,
+    /// Workspace sidebar background.
+    pub sidebar: u32,
     /// Split divider at rest.
     pub split: u32,
     /// Divider grip and tree guide.
@@ -115,8 +113,7 @@ pub(crate) const DARK: Theme = Theme {
     control_hover: 0x343b46,
     border: 0x3b3b40,
     selected: 0x273342,
-    browser_sidebar: 0x1d2530,
-    browser_sidebar_fg: 0xefeff1,
+    sidebar: 0x1d2530,
     split: 0x34343a,
     handle: 0x495b70,
     accent: 0x91aac1,
@@ -172,8 +169,7 @@ pub(crate) const LIGHT: Theme = Theme {
     control_hover: 0xd3dde9,
     border: 0xc3ccd8,
     selected: 0xd6e4f4,
-    browser_sidebar: DARK.browser_sidebar,
-    browser_sidebar_fg: DARK.browser_sidebar_fg,
+    sidebar: 0xeaf0f6,
     split: 0xc6cfdb,
     handle: 0x8593a5,
     accent: 0x3a6ea5,
@@ -216,7 +212,6 @@ pub(crate) const LIGHT: Theme = Theme {
     doc_code: 0xe8edf1,
     doc_quote: 0xf1f4f7,
     doc_link: 0x235495,
-    ..DARK
 };
 
 /// Which palette the user asked for; `System` follows the OS appearance.
@@ -282,12 +277,6 @@ pub(crate) fn theme() -> &'static Theme {
     } else {
         &LIGHT
     }
-}
-
-/// Colors for the session and Browser sidebars, which stay dark in the light
-/// theme too: only the terminal and document side turns light.
-pub(crate) fn sidebar_theme() -> &'static Theme {
-    &DARK
 }
 
 pub(crate) fn preference() -> Preference {
@@ -407,6 +396,7 @@ mod tests {
         let backgrounds = [
             t.bg,
             t.panel,
+            t.sidebar,
             t.surface,
             t.hover,
             t.focus,
@@ -461,7 +451,7 @@ mod tests {
     fn dark_palette_preserves_legibility_and_terminal_ansi() {
         let t = &DARK;
         let text = [("foreground", t.fg), ("muted", t.muted), ("link", t.link)];
-        let surfaces = [t.bg, t.panel, t.surface, t.selected, t.browser_sidebar];
+        let surfaces = [t.bg, t.panel, t.surface, t.selected, t.sidebar];
         let mut pairs: Vec<_> = text
             .into_iter()
             .flat_map(|(name, value)| {
@@ -478,19 +468,6 @@ mod tests {
                 0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
                 0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
             ]
-        );
-    }
-
-    #[test]
-    fn sidebars_keep_the_dark_colors_in_the_light_theme() {
-        set_preference(Preference::Light);
-        assert_eq!(theme().bg, LIGHT.bg);
-        assert_eq!(sidebar_theme().panel, DARK.panel);
-        assert_eq!(sidebar_theme().fg, DARK.fg);
-        assert_eq!(sidebar_theme().selected, DARK.selected);
-        assert_eq!(
-            (LIGHT.browser_sidebar, LIGHT.browser_sidebar_fg),
-            (DARK.browser_sidebar, DARK.browser_sidebar_fg)
         );
     }
 
@@ -560,8 +537,11 @@ mod tests {
     fn preference_picks_the_palette_and_system_follows_the_os() {
         assert_eq!(preference(), Preference::System);
         assert_eq!(theme().bg, DARK.bg);
+        assert_eq!(theme().sidebar, DARK.sidebar);
         set_system_dark(false);
         assert_eq!(theme().bg, LIGHT.bg);
+        assert_eq!(theme().sidebar, LIGHT.sidebar);
+        assert_ne!(LIGHT.sidebar, DARK.sidebar);
         set_preference(Preference::Dark);
         assert_eq!(theme().bg, DARK.bg);
         set_preference(Preference::Light);

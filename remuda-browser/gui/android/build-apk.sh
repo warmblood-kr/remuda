@@ -46,8 +46,38 @@ backend="$stage/gpui-mobile"
 mkdir "$backend"
 git -C "$source_repo" archive "$revision" | tar -x -C "$backend"
 (cd "$backend" && git apply --unidiff-zero "$here/gpui-0.3.16.patch")
-toml_path=$(printf '%s' "$backend" | sed 's/\\/\\\\/g; s/"/\\"/g')
-printf '[patch.crates-io.gpui-pre-mobile]\npath = "%s"\n' "$toml_path" > "$stage/cargo-config.toml"
+# Apply the wrapping fix to the exact published Kit source used by this APK.
+kit_crate=gpui-base-0.13.0.crate
+kit_sha256=32a77e3d0a9fd6527d9616a1ede22460a8e7f94b5ce3b4873aa2c7aa2c823856
+kit_archive="$stage/$kit_crate"
+for cached in "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/*/"$kit_crate"; do
+    if [ -f "$cached" ]; then
+        kit_archive=$cached
+        break
+    fi
+done
+if [ ! -f "$kit_archive" ]; then
+    curl --fail --silent --show-error --location \
+        "https://static.crates.io/crates/gpui-base/$kit_crate" -o "$kit_archive"
+fi
+actual_sha256=$(shasum -a 256 < "$kit_archive")
+if [ "${actual_sha256%% *}" != "$kit_sha256" ]; then
+    echo "Checksum mismatch for $kit_crate" >&2
+    exit 1
+fi
+kit_base="$stage/gpui-base"
+mkdir "$kit_base"
+tar -xzf "$kit_archive" --strip-components=1 -C "$kit_base"
+(cd "$kit_base" && git apply "$here/gpui-base-0.13.0-wrap.patch")
+
+toml_path() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+cat > "$stage/cargo-config.toml" <<EOF
+[patch.crates-io]
+gpui-pre-mobile = { path = "$(toml_path "$backend")" }
+gpui-base = { path = "$(toml_path "$kit_base")" }
+EOF
 
 export CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android26-clang"
 export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
@@ -74,6 +104,7 @@ lib=libremuda_browser_android.so
     -o "$stage/payload/lib/arm64-v8a/$lib" "$target_dir/$target/debug/$lib"
 mkdir -p "$stage/payload/assets"
 cp "$backend/LICENSE-APACHE" "$stage/payload/assets/gpui-mobile-license.txt"
+cp "$kit_base/LICENSE-APACHE" "$stage/payload/assets/gpui-base-license.txt"
 cp "$here/../assets/NotoSans-OFL.txt" "$stage/payload/assets/NotoSans-OFL.txt"
 printf '%s\n' "$revision" > "$stage/payload/assets/gpui-mobile-revision.txt"
 (cd "$stage/payload" && zip -q -0 "$stage/unsigned.apk" classes.dex "lib/arm64-v8a/$lib" assets/*.txt)

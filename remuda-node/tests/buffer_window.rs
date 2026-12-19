@@ -1,7 +1,7 @@
-//! buffer and window: the two nouns `tools.lua` adds so an extension can hold
+//! buffer and window: the two nouns `script/workspace/handles.lua` adds so an extension can hold
 //! named text and a screen rectangle without reaching into `Registry`.
 //!
-//! Pure Lua state (see `tools.lua`'s own doc comment) — every claim here is
+//! Pure Lua state (see `script/workspace/handles.lua`'s own doc comment) — every claim here is
 //! checked the same way `remuda.tool`/`remuda.schedule` already are
 //! elsewhere: `Request::Eval` against a real daemon, never a Rust-side type.
 

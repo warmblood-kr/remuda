@@ -8,7 +8,7 @@ use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
 pub(in crate::workspace) struct ThreadsView {
-    unread_only: bool,
+    pub(super) unread_only: bool,
     focus: HashMap<ThreadKey, FocusHandle>,
     opened: Option<(ThreadKey, usize)>,
     restore_focus: bool,
@@ -179,7 +179,7 @@ impl LocalGui {
         let scroll = timeline.scroll.clone();
         let active = self.conversation.open_threads.get(&ThreadOrigin::Overview);
         let unread_only = self.threads_view.unread_only;
-        let topics: Vec<_> = timeline
+        let mut topics: Vec<_> = timeline
             .page
             .as_ref()
             .into_iter()
@@ -187,6 +187,9 @@ impl LocalGui {
             .rev()
             .filter(|topic| !unread_only || topic.unread > 0)
             .collect();
+        if self.view_preferences.unread_first {
+            topics.sort_by_key(|topic| topic.unread == 0);
+        }
         let selected = self.threads_view.opened.as_ref();
         let mut list = div()
             .id("workspace-thread-list")
@@ -375,11 +378,7 @@ impl LocalGui {
                 window.on_next_frame(move |window, cx| focus.focus(window, cx));
             }
         }
-        let palette = if docked {
-            crate::theme::sidebar_theme()
-        } else {
-            theme()
-        };
+        let palette = theme();
         let failure = timeline
             .read_failure
             .as_ref()

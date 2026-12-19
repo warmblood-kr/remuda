@@ -1,0 +1,11 @@
+local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
+local before = remuda.keymap_snapshot()
+assert(toggle().key == 'l')
+remuda.rebind('session.list.browse', 'session.toggle_list', 'M-l')
+local after = remuda.keymap_snapshot()
+assert(#after.rows == #before.rows)
+assert(toggle().key == 'M-l' and toggle().help == 'list')
+assert(after.generation > before.generation)
+remuda.unbind('session.list.browse', 'M-l')
+assert(#remuda.keymap_snapshot().rows == #before.rows - 1)
+assert(toggle() == nil)

@@ -138,6 +138,7 @@ enum TreeRow {
 }
 
 struct LocalGui {
+    view_preferences: remuda::workspace::presentation_policy::ViewPreferences,
     _refresh_task: Option<gpui::Task<()>>,
     platform: WorkspacePlatform,
     terminal: WorkspaceTerminal,
@@ -150,10 +151,13 @@ struct LocalGui {
     attention_only: bool,
     show_help: bool,
     sidebar_width: f32,
+    tree_indent_px: f32,
+    sidebar_divider_px: f32,
     resize_start: Option<(f32, f32)>,
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
+    alert_policy: remuda::workspace::presentation_policy::Policy,
     session_open_policy: remuda::workspace::presentation_policy::Policy,
     threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
@@ -243,7 +247,11 @@ impl LocalGui {
         node_operations: Option<Arc<dyn NodeOperations>>,
     ) -> Self {
         let (preview_sender, preview_results) = mpsc::channel();
+        let policy = remuda::workspace::presentation_policy::Policy::layout();
+        let view_preferences = policy.view_preferences(platform.touch_dividers);
+        let hints = policy.layout_hints(platform.touch_dividers);
         Self {
+            view_preferences,
             _refresh_task: None,
             platform,
             terminal,
@@ -255,11 +263,29 @@ impl LocalGui {
             search: None,
             attention_only: false,
             show_help: false,
-            sidebar_width: 266.,
+            sidebar_width: f32::from(hints.sidebar_px.unwrap_or(
+                if view_preferences.compact_sidebar {
+                    222
+                } else {
+                    266
+                },
+            )),
+            tree_indent_px: f32::from(hints.tree_indent_px.unwrap_or(12)),
+            sidebar_divider_px: f32::from(
+                hints
+                    .sidebar_divider_px
+                    .unwrap_or(if platform.touch_dividers { 20 } else { 5 }),
+            ),
             resize_start: None,
             sidebar_touch_resize: false,
-            document_split: document_split::DocumentSplit::new(platform.touch_dividers),
+            document_split: document_split::DocumentSplit::with_hints(
+                platform.touch_dividers,
+                hints,
+            ),
             conversation: conversation::WorkspaceConversation::unavailable(),
+            alert_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+                "REMUDA_BROWSER_ALERT_LUA",
+            ),
             session_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_BROWSER_SESSION_OPEN_LUA",
             ),
@@ -343,7 +369,7 @@ impl LocalGui {
         self.preview_refresh.invalidate();
     }
     fn clear_preview(&mut self) {
-        self.conversation.policy_open_chat = false;
+        self.conversation.policy_mode = None;
         self.cancel_preview_request();
         self.terminal.clear_preview_retry();
         self.detach();
@@ -492,19 +518,27 @@ impl LocalGui {
     fn apply_session_open_policy(&mut self, window: &Window) -> bool {
         use remuda::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
 
-        self.conversation.policy_open_chat = false;
+        self.conversation.policy_mode = None;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
             self.selection_current(selection) && self.conversation.supports(Some(selection))
         });
-        if can_open_chat
-            && self.session_open_policy.session_open(SessionOpen {
-                compact: self.platform.defaults_to_conversation(window),
-            }) == SessionOpenIntent::Conversation
-        {
-            self.stop_terminal_for_conversation();
-            self.conversation.policy_open_chat = true;
+        if let Some(target) = self.selection.clone().filter(|_| can_open_chat) {
+            let compact = self.platform.defaults_to_conversation(window);
+            match self.session_open_policy.reopen(
+                SessionOpen { compact },
+                self.conversation.modes.previous(&target),
+            ) {
+                SessionOpenIntent::Conversation => {
+                    self.stop_terminal_for_conversation();
+                    self.conversation.policy_mode = Some(true);
+                }
+                SessionOpenIntent::Terminal => self.conversation.policy_mode = Some(false),
+                SessionOpenIntent::Native => {}
+            }
+            let chat = self.conversation.entry_mode(compact);
+            self.conversation.modes.remember(&target, chat);
         }
-        self.conversation.policy_open_chat
+        self.conversation.policy_mode == Some(true)
     }
 
     fn open_session_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -926,7 +960,7 @@ impl LocalGui {
             self.notifications.updates_available = updates_available;
         }
         let documents = self.documents.clone();
-        let review = self.review_current(window);
+        let review = self.review_current(window, cx);
         if let Some(documents) = documents {
             let before = documents.read(cx);
             let was_document = before.showing_document();
@@ -941,6 +975,7 @@ impl LocalGui {
                 || was_document != showing_document
                 || was_unseen != after.unseen_document();
             match &drive_open {
+                browser::DriveOpen::ReviewChat => self.focus_review_draft(window, cx),
                 browser::DriveOpen::ReviewFailed(error) => {
                     self.workspace_notice = Some(format!("Could not review the document: {error}"));
                     changed = true;
@@ -948,7 +983,12 @@ impl LocalGui {
                 _ => {}
             }
             if review_finished {
-                self.finish_review();
+                self.complete_review(
+                    &drive_open,
+                    documents.read(cx).current_generation(),
+                    window,
+                    cx,
+                );
             }
             if drive_open.opened() {
                 self.close_sidebar_overlay(window, cx);
@@ -957,7 +997,10 @@ impl LocalGui {
                 }
             }
             if became_document
-                && drive_open != browser::DriveOpen::Review
+                && !matches!(
+                    drive_open,
+                    browser::DriveOpen::Review | browser::DriveOpen::ReviewChat
+                )
                 && browser::Browser::wide(window)
                 && self.showing_conversation(window)
             {
@@ -1081,7 +1124,9 @@ impl LocalGui {
             }
         };
         let acknowledged = self.line_submission.settle(outcome);
-        if let Some(notice) = outcome.failure_notice() {
+        if let Some(notice) =
+            remuda::workspace::presentation_policy::Policy::recovery().line_notice(outcome)
+        {
             self.suspend_input();
             self.live_notice = Some(notice);
         } else {
@@ -1535,7 +1580,7 @@ fn open_app() {
                 .spawn(async move { SshWorkspace::connect(&probe_host) });
             cx.spawn(async move |cx| {
                 let probed = probe.await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let entry = match probed {
                         Ok(connection) => WorkspaceEntry::Connected(connection, browser.flatten()),
                         Err(BootstrapFailure::LegacyHelperMissing) => {
@@ -1587,7 +1632,20 @@ fn default_window_bounds(cx: &App) -> Bounds<gpui::Pixels> {
 /// Applies the saved theme choice and keeps `System` in step with the OS.
 pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     if let Some(path) = crate::theme::preference_path() {
-        crate::theme::set_preference(crate::theme::load(&path));
+        let saved = crate::theme::load(&path);
+        let preference = if path.exists() {
+            saved
+        } else {
+            match remuda::workspace::presentation_policy::Policy::layout()
+                .view_preferences(WorkspacePlatform::current().touch_dividers)
+                .dark
+            {
+                Some(true) => crate::theme::Preference::Dark,
+                Some(false) => crate::theme::Preference::Light,
+                None => saved,
+            }
+        };
+        crate::theme::set_preference(preference);
     }
     let os_dark = |window: &Window| {
         matches!(
@@ -2459,6 +2517,47 @@ mod tests {
         assert!(
             cx.read(|app| view.read(app).attention_only && view.read(app).tree_rows().len() == 2)
         );
+    }
+
+    #[gpui::test]
+    fn session_sidebar_and_selected_row_follow_system_palette(app: &mut gpui::TestAppContext) {
+        let (_, cx) = app.add_window_view(|_, _| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            gui.catalog_state.pause_peer_worker();
+            gui.local_expanded = true;
+            gui.catalog_state.sessions.replace(vec![row("agent")]);
+            gui.select_session(None, gui.catalog_state.sessions[0].clone());
+            gui
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(650.)));
+
+        for (dark, expected) in [
+            (false, &crate::theme::LIGHT),
+            (true, &crate::theme::DARK),
+            (false, &crate::theme::LIGHT),
+        ] {
+            cx.update(|window, cx| {
+                crate::theme::set_system_dark(dark);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let sidebar = cx.debug_bounds("session-sidebar").unwrap();
+            let session = cx.debug_bounds("session-0").unwrap();
+            cx.update(|window, _| {
+                let quads = window.painted_quads();
+                let scale = window.scale_factor();
+                for (bounds, color) in [(sidebar, expected.sidebar), (session, expected.selected)] {
+                    assert!(
+                        quads.iter().any(|quad| {
+                            quad.bounds == bounds.scale(scale)
+                                && quad.background == rgb(color).into()
+                        }),
+                        "expected sidebar or row fill {color:06x} in {bounds:?}"
+                    );
+                }
+            });
+        }
     }
 
     #[gpui::test]

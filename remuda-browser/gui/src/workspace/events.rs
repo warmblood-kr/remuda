@@ -311,7 +311,7 @@ impl Notifications {
         for event in events {
             if let Some((origin, _)) = self.history.iter_mut().find(|(origin, seen)| {
                 seen.id == event.id
-                    && match (&*origin, &source) {
+                    && match (origin, &source) {
                         (Destination::Chat(a), Destination::Chat(b)) => {
                             a.destination() == b.destination()
                         }
@@ -448,10 +448,13 @@ impl Notifications {
 
 impl LocalGui {
     pub(super) fn notification_panel_has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
-        [&self.notifications.panel_focus, &self.notifications.button_focus]
-            .into_iter()
-            .flatten()
-            .any(|focus| focus.contains_focused(window, cx))
+        [
+            &self.notifications.panel_focus,
+            &self.notifications.button_focus,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|focus| focus.contains_focused(window, cx))
     }
 
     pub(super) fn notification_panel_handles_back(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -465,9 +468,11 @@ impl LocalGui {
     }
 
     pub(super) fn close_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel_focused = self.notifications.panel_focus.as_ref().is_some_and(|panel| {
-            panel.contains_focused(window, cx)
-        });
+        let panel_focused = self
+            .notifications
+            .panel_focus
+            .as_ref()
+            .is_some_and(|panel| panel.contains_focused(window, cx));
         self.dismiss_notification_reply(window, cx);
         self.notifications.open = false;
         if panel_focused {
@@ -478,7 +483,11 @@ impl LocalGui {
         cx.notify();
     }
 
-    fn leave_notification_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_notification_for_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.notifications.placement == Placement::Docked {
             self.dismiss_notification_reply(window, cx);
         } else {
@@ -523,7 +532,7 @@ impl LocalGui {
         }
     }
 
-    fn remember_workspace(&mut self, window: &Window, cx: &Context<Self>) {
+    pub(super) fn remember_workspace(&mut self, window: &Window, cx: &Context<Self>) {
         if self.notifications.previous.is_some() {
             return;
         }
@@ -563,7 +572,15 @@ impl LocalGui {
                 docs.update(cx, |docs, cx| docs.select_document(window, cx));
             }
         }
-        if let Some(focus) = previous.focus {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| !self.selection_current(s))
+        {
+            self.suspend_input();
+            self.workspace_notice =
+                Some("The original session is unavailable. Its draft has been retained.".into());
+        } else if let Some(focus) = previous.focus {
             focus.focus(window, cx);
         }
         self.tick_conversation(window, cx);
@@ -578,6 +595,29 @@ impl LocalGui {
             self.workspace_notice = Some("Checking the session…".into());
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_fixture_reply(
+        &mut self,
+        source: InboxSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notifications.history.push_front((
+            Destination::Chat(source),
+            Event {
+                id: "older".into(),
+                unix_seconds: 1,
+                kind: Kind::ChatReply {
+                    thread_id: "inquiry".into(),
+                    subject: "Review".into(),
+                    sender: "agent".into(),
+                    preview: String::new(),
+                },
+            },
+        ));
+        assert!(self.try_open_notification("older", window, cx));
     }
 
     fn try_open_notification(
@@ -643,9 +683,6 @@ impl LocalGui {
                 return opened;
             }
             (Destination::Chat(source), Kind::ChatReply { thread_id, .. }) => {
-                self.remember_workspace(window, cx);
-                self.leave_notification_for_workspace(window, cx);
-                self.drive_selected = false;
                 self.open_notified_reply(thread_id, id.into(), source, window, cx);
             }
             _ => {}
@@ -689,7 +726,7 @@ impl LocalGui {
             )
     }
 
-    fn open_session_alert(
+    pub(super) fn open_session_alert(
         &mut self,
         node: Option<&String>,
         session: &str,
@@ -735,8 +772,16 @@ impl LocalGui {
         self.workspace_notice = None;
         self.leave_notification_for_workspace(window, cx);
         self.drive_selected = false;
-        self.select_session(peer.cloned(), item);
-        self.select_conversation(false, window, cx);
+        if !self.select_session(peer.cloned(), item) {
+            self.restore_notification_workspace(window, cx);
+            return true;
+        }
+        let chat = self.alert_policy.alert_chat(
+            self.platform.defaults_to_conversation(window),
+            self.conversation.supports(self.selection.as_ref()),
+            peer.is_some(),
+        );
+        self.select_conversation(chat, window, cx);
         if let Some(docs) = &self.documents {
             docs.update(cx, |docs, cx| docs.select_terminal(cx));
         }

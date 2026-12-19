@@ -764,22 +764,34 @@ fn certificate_failure_reason(error: &CertificateError) -> &'static str {
 }
 
 fn tls_failure_reason(message: &str) -> Option<&'static str> {
+    // Prefer the most specific diagnostic when a chain contains multiple causes.
+    const REASONS: &[(&[&str], &str)] = &[
+        (&["spki pin mismatch"], "SPKI pin mismatch"),
+        (&["expired"], "server certificate expired"),
+        (
+            &["not valid yet", "notvalidyet"],
+            "server certificate not yet valid",
+        ),
+        (
+            &["not valid for name", "notvalidforname"],
+            "server hostname mismatch",
+        ),
+        (
+            &["unknown issuer", "unknownissuer"],
+            "server certificate issuer not trusted",
+        ),
+        (
+            &["invalid purpose", "invalidpurpose"],
+            "server certificate not valid for TLS server authentication",
+        ),
+    ];
     let lower = message.to_ascii_lowercase();
-    if lower.contains("spki pin mismatch") {
-        Some("SPKI pin mismatch")
-    } else if lower.contains("expired") {
-        Some("server certificate expired")
-    } else if lower.contains("not valid yet") || lower.contains("notvalidyet") {
-        Some("server certificate not yet valid")
-    } else if lower.contains("not valid for name") || lower.contains("notvalidforname") {
-        Some("server hostname mismatch")
-    } else if lower.contains("unknown issuer") || lower.contains("unknownissuer") {
-        Some("server certificate issuer not trusted")
-    } else if lower.contains("invalid purpose") || lower.contains("invalidpurpose") {
-        Some("server certificate not valid for TLS server authentication")
-    } else {
-        None
-    }
+    REASONS.iter().find_map(|(aliases, reason)| {
+        aliases
+            .iter()
+            .any(|alias| lower.contains(alias))
+            .then_some(*reason)
+    })
 }
 
 fn tls_config(req: &HttpRequest) -> Result<Arc<ClientConfig>, String> {
@@ -1380,6 +1392,25 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn tls_diagnostics_preserve_aliases_and_precedence() {
+        use super::tls_failure_reason as reason;
+        assert_eq!(
+            reason("Expired: SPKI PIN MISMATCH"),
+            Some("SPKI pin mismatch")
+        );
+        assert_eq!(
+            reason("UnknownIssuer: NotValidForName"),
+            Some("server hostname mismatch")
+        );
+        assert_eq!(reason("not valid yet"), reason("NotValidYet"));
+        assert_eq!(
+            reason("UnknownIssuer"),
+            Some("server certificate issuer not trusted")
+        );
+        assert_eq!(reason("other"), None);
+    }
 
     fn stub(response: &'static [u8], delay: Duration) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

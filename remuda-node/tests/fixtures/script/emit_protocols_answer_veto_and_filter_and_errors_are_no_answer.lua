@@ -1,0 +1,23 @@
+remuda.on("ask", function() error("boom") end, { depth = -10 })
+remuda.on("ask", function() return nil end)
+remuda.on("ask", function(x) return "answer:" .. x end)
+remuda.on("ask", function() error("never reached") end, { depth = 50 })
+assert(remuda.emit_until_success("ask", "q") == "answer:q")
+assert(remuda.emit_until_success("nobody") == nil)
+
+remuda.on("allow", function() error("boom") end)
+remuda.on("allow", function() return nil end)
+assert(remuda.emit_until_failure("allow") == true, "errors and nil do not veto")
+remuda.on("allow", function() return false end, { id = "no" })
+assert(remuda.emit_until_failure("allow") == false, "false vetoes")
+assert(remuda.emit_until_failure("nobody") == true)
+
+remuda.on("f", function(v, add) return v + add end)
+remuda.on("f", function() error("boom") end)
+remuda.on("f", function() return nil end)
+remuda.on("f", function(v) return v * 10 end, { depth = 10 })
+assert(remuda.emit_filter("f", 1, 2) == 30, "errors and nil leave the value unchanged")
+assert(remuda.emit_filter("nobody", "same") == "same")
+
+local counts = remuda.event_counts()
+assert(counts.ask == 1 and counts.allow == 2 and counts.f == 1, "protocol emits are counted")

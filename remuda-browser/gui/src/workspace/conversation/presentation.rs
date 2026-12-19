@@ -4,6 +4,7 @@ use super::{
 };
 use crate::theme::theme;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
+use remuda::document::decisions;
 
 use gpui::{
     div, prelude::*, px, relative, rgb, Context, Div, Entity, FontWeight, SharedString, Stateful,
@@ -221,7 +222,7 @@ pub(super) fn remove_links(text: &str, links: &[String]) -> String {
 
 pub(super) fn excerpt(message: &inbox::Message) -> String {
     let links = remuda::document::links::in_message(&message.text);
-    let text = remove_links(&message.text, &links);
+    let text = remove_links(decisions::body(message), &links);
     let snippet = text
         .split_whitespace()
         .take(20)
@@ -279,7 +280,10 @@ pub(super) fn thread_messages(
                                         messages.iter().find(|entry| entry.message_id == parent)
                                     })
                                     .map(|parent| {
-                                        parent.text.chars().take(100).collect::<String>()
+                                        decisions::body(parent)
+                                            .chars()
+                                            .take(100)
+                                            .collect::<String>()
                                     });
                                 let received = messages.iter().find(|item| {
                                     item.receipt_of.as_deref() == Some(message.message_id.as_str())
@@ -287,19 +291,31 @@ pub(super) fn thread_messages(
                                 let open_id = message.message_id.clone();
                                 let source = message.source.clone();
                                 let selector = format!("conversation-message-{open_id}");
-                                let highlighted = timeline.notification_message.as_deref()
-                                    == Some(&open_id)
-                                    && message.storage_node()
-                                        == timeline
-                                            .source
-                                            .as_ref()
-                                            .map(|source| source.destination());
+                                let same_source = message.storage_node()
+                                    == timeline.source.as_ref().map(|source| source.destination());
+                                let reveal = if same_source
+                                    && timeline.notification_message.as_ref() == Some(&open_id)
+                                {
+                                    Some(timeline.notification_scroll.clone())
+                                } else {
+                                    timeline
+                                        .review_anchor
+                                        .as_ref()
+                                        .filter(|(id, _)| same_source && id == &open_id)
+                                        .map(|(_, reveal)| reveal.clone())
+                                };
+                                let review_targets = gui.review_targets(message);
+                                let decision = decisions::evidence(message).is_some();
+                                let text = if decision && review_targets.is_empty() {
+                                    &message.text
+                                } else {
+                                    decisions::body(message)
+                                };
                                 let block = message_block()
                                     .id(selector.clone())
                                     .relative()
-                                    .when(highlighted, |block| {
+                                    .when_some(reveal, |block, reveal| {
                                         let scroll = scroll.clone();
-                                        let reveal = timeline.notification_scroll.clone();
                                         block.bg(rgb(colors.selected)).child(
                                             gpui::canvas(
                                                 |bounds, _, _| bounds,
@@ -343,32 +359,91 @@ pub(super) fn thread_messages(
                                                 .child(quote),
                                         )
                                     })
-                                    .when(!message.text.is_empty(), |block| {
+                                    .when(decision, |block| {
+                                        block.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(colors.muted))
+                                                .child("Decision"),
+                                        )
+                                    })
+                                    .when(!text.is_empty(), |block| {
                                         block.child(MessageBody {
                                             key: format!(
                                                 "thread-{}-{}",
                                                 message.storage_node().unwrap_or_default(),
                                                 message.message_id
                                             ),
-                                            text: message.text.clone(),
+                                            text: text.to_owned(),
                                             reader: reader.clone(),
                                         })
                                     })
-                                    .children(
-                                        gui.review_targets(message).into_iter().enumerate().map(
-                                            |(index, target)| {
-                                                let name = target
-                                                    .uri
-                                                    .rsplit('/')
-                                                    .next()
-                                                    .unwrap_or("document");
+                                    .children(review_targets.into_iter().enumerate().filter_map(
+                                        |(index, target)| {
+                                            use remuda::terminal::links::Target;
+                                            let Target::Drive(link) = Target::parse(&target.uri)?
+                                            else {
+                                                return None;
+                                            };
+                                            let name = link
+                                                .document
+                                                .path
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or("document");
+                                            let kind = if link.evidence.is_some() {
+                                                "Review evidence"
+                                            } else {
+                                                "Open current"
+                                            };
+                                            Some(
                                                 action_button(
                                                     format!("conversation-review-{index}"),
-                                                    format!("Review {name}"),
+                                                    format!("{kind} · {name}"),
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |gui, _, window, cx| {
+                                                        gui.review_document(
+                                                            target.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                            )
+                                        },
+                                    ))
+                                    .children(
+                                        remuda::document::decisions::next_actions(
+                                            message, messages,
+                                        )
+                                        .map(
+                                            |(index, action)| {
+                                                let decision = open_id.clone();
+                                                let action_id = action.message_id.clone();
+                                                let owner = ThreadKey {
+                                                    mailbox: action
+                                                        .storage_node()
+                                                        .map(str::to_owned),
+                                                    id: action.thread_id.clone(),
+                                                };
+                                                let label = decisions::body(action)
+                                                    .lines()
+                                                    .map(str::trim)
+                                                    .find(|line| !line.is_empty())
+                                                    .unwrap_or("Open reply");
+                                                let label: String =
+                                                    label.chars().take(60).collect();
+                                                action_button(
+                                                    format!("review-action-{index}"),
+                                                    format!("Next action · {label}"),
                                                     false,
                                                 )
                                                 .on_click(cx.listener(move |gui, _, window, cx| {
-                                                    gui.review_document(target.clone(), window, cx);
+                                                    gui.open_review_action(
+                                                        &owner, &decision, &action_id, window, cx,
+                                                    );
                                                 }))
                                             },
                                         ),

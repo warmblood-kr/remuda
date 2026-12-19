@@ -552,7 +552,20 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
         .unwrap();
     }
     let data_env = data.to_string_lossy().into_owned();
-    let mut old = Daemon::spawn(&root, true, &[("XDG_DATA_HOME", data_env.as_str())]);
+    let candidate = Path::new(env!("CARGO_BIN_EXE_remuda-daemon"));
+    let entered = root.0.join("entered");
+    let resume = root.0.join("continue");
+    let wrapper = staged_candidate_wrapper(&root);
+    let mut old = Daemon::spawn(
+        &root,
+        true,
+        &[
+            ("XDG_DATA_HOME", data_env.as_str()),
+            ("REMUDA_TEST_CANDIDATE_ENTERED", entered.to_str().unwrap()),
+            ("REMUDA_TEST_CANDIDATE_CONTINUE", resume.to_str().unwrap()),
+            ("REMUDA_TEST_CANDIDATE_BINARY", candidate.to_str().unwrap()),
+        ],
+    );
     let eval = |code: &str| {
         request(
             &path,
@@ -575,6 +588,19 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
         "{stdout}"
     );
     assert!(!stdout.contains("plain"), "{stdout}");
+    let guarded = request(
+        &path,
+        &Request::ReloadQuiescent {
+            binary: candidate.to_str().unwrap().into(),
+            check: true,
+        },
+    );
+    assert!(
+        matches!(guarded, Response::Value(ref report) if
+        report.contains("mod launcher: launching a task")
+            && report.contains("mod plain: does not declare daemon_reload_ready")),
+        "{guarded:?}"
+    );
     let out = root.remuda(&["reload"]);
     let (stdout, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
@@ -585,11 +611,151 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
     assert_eq!(root.lock_pid(), old.0.id());
 
     eval("remuda.launcher_state.busy = false");
+    let answer = release_candidate_after(&path, wrapper, &entered, &resume, || {
+        eval("remuda.launcher_state.busy = true");
+    });
+    assert!(
+        matches!(answer, Response::Value(ref report) if
+        report.starts_with("blocked:") && report.contains("mod launcher: launching a task")),
+        "{answer:?}"
+    );
+    assert_eq!(root.lock_pid(), old.0.id());
+
+    eval("remuda.launcher_state.busy = false");
     let out = root.remuda(&["reload"]);
     let (stdout, stderr) = text(&out);
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.starts_with("reloaded: "), "{stdout}");
     assert!(old.exited(), "the old daemon did not exit cleanly");
+}
+
+#[test]
+fn guarded_reload_keeps_serving_after_rollback_and_retires_on_success() {
+    for (label, fault) in [
+        ("guarded-failure", "exit-before-serving"),
+        ("guarded-success", ""),
+    ] {
+        let root = Root::new(label);
+        let path = root.socket();
+        let data = root.0.join("data");
+        let config = root.0.join("config");
+        let mut old = Daemon::spawn(
+            &root,
+            true,
+            &[
+                ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+                ("XDG_DATA_HOME", data.to_str().unwrap()),
+                ("REMUDA_TEST_RELOAD_FAULT", fault),
+            ],
+        );
+        new_session(&path, "one");
+        assert_eq!(send_line(&path, "one", "echo BEFORE-GUARDED"), Response::Ok);
+        wait_for(&path, "one", "BEFORE-GUARDED");
+        let exec = |code: &str| {
+            request(
+                &path,
+                &Request::Eval {
+                    code: code.into(),
+                    name: None,
+                },
+            )
+        };
+        assert_eq!(
+            exec("reload_probe = 'old image'; return reload_probe"),
+            Response::Value("old image".into())
+        );
+
+        let binary = env!("CARGO_BIN_EXE_remuda-daemon").to_string();
+        let ready = request(
+            &path,
+            &Request::ReloadQuiescent {
+                binary: binary.clone(),
+                check: true,
+            },
+        );
+        assert!(
+            matches!(ready, Response::Value(ref text) if text.starts_with("ready: ")),
+            "{ready:?}"
+        );
+        assert_eq!(
+            exec("return reload_probe"),
+            Response::Value("old image".into())
+        );
+
+        let outcome = request(
+            &path,
+            &Request::ReloadQuiescent {
+                binary,
+                check: false,
+            },
+        );
+        if fault.is_empty() {
+            assert!(
+                matches!(outcome, Response::Value(ref text) if text.starts_with("reloaded: ")),
+                "{outcome:?}"
+            );
+            assert!(old.exited());
+            assert_ne!(root.lock_pid(), old.0.id());
+        } else {
+            assert!(
+                matches!(outcome, Response::Error(ref text) if text.contains("rolled back")),
+                "{outcome:?}"
+            );
+            assert_eq!(root.lock_pid(), old.0.id());
+            assert_eq!(
+                exec("return reload_probe"),
+                Response::Value("old image".into())
+            );
+        }
+        assert_eq!(send_line(&path, "one", "echo AFTER-GUARDED"), Response::Ok);
+        wait_for(&path, "one", "AFTER-GUARDED");
+    }
+}
+
+fn release_candidate_after(
+    path: &Path,
+    wrapper: PathBuf,
+    entered: &Path,
+    resume: &Path,
+    before_ready: impl FnOnce(),
+) -> Response {
+    let paused = {
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            request(
+                &path,
+                &Request::Reload {
+                    binary: wrapper.to_str().unwrap().into(),
+                    check: false,
+                },
+            )
+        })
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while !entered.exists() {
+        assert!(Instant::now() < deadline, "candidate wrapper did not enter");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    before_ready();
+    std::fs::write(resume, "").unwrap();
+    paused.join().unwrap()
+}
+
+fn staged_candidate_wrapper(root: &Root) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let wrapper = root.0.join("candidate");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+: > "$REMUDA_TEST_CANDIDATE_ENTERED"
+while [ ! -e "$REMUDA_TEST_CANDIDATE_CONTINUE" ]; do sleep 0.02; done
+exec "$REMUDA_TEST_CANDIDATE_BINARY" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    wrapper
 }
 
 /// After the handover the old daemon ends what a clean stop ends: a deferred
@@ -759,4 +925,77 @@ fn the_new_daemon_names_the_daemon_it_took_over_from() {
     assert!(old.exited(), "the old daemon did not exit cleanly");
     assert_ne!(root.lock_pid(), old_pid);
     assert_eq!(ask(&path), Response::Value(old_pid.to_string()));
+}
+
+#[test]
+fn reload_reports_when_butler_was_not_reactivated() {
+    let root = Root::new("butler");
+    let path = root.socket();
+    let data = root.0.join("data");
+    let module = data.join("remuda/mods/butler");
+    let lua = module.join("packages/butler");
+    std::fs::create_dir_all(&lua).unwrap();
+    std::fs::write(
+        module.join("extension.toml"),
+        "name = \"butler\"\nversion = \"1.2.3\"\nentry = \"packages/butler/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lua.join("init.lua"),
+        "return {api='remuda-module-v1', state_version=1, initialize=function() return {} end, start=function() end}",
+    )
+    .unwrap();
+    let mut old = Daemon::spawn(&root, true, &[("XDG_DATA_HOME", data.to_str().unwrap())]);
+    assert_eq!(
+        request(
+            &path,
+            &Request::Eval {
+                code: "remuda.exec('butler'); return remuda._module_running_version('butler')"
+                    .into(),
+                name: None,
+            },
+        ),
+        Response::Value("1.2.3".into())
+    );
+    new_session(&path, "work");
+
+    let out = root.remuda(&["reload"]);
+    let (stdout, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Butler was running 1.2.3 before reload and is now inactive"),
+        "{stdout}"
+    );
+    assert!(old.exited());
+    assert_eq!(send_line(&path, "work", "echo STILL"), Response::Ok);
+    wait_for(&path, "work", "STILL");
+}
+
+#[test]
+fn old_daemon_retires_when_reload_requester_leaves_before_the_reply() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let root = Root::new("lost-ack");
+    let path = root.socket();
+    let mut original = Daemon::spawn(&root, true, &[]);
+    new_session(&path, "worker");
+    send_line(&path, "worker", "echo LIVE-$((6*7))");
+    wait_for(&path, "worker", "LIVE-42");
+
+    let mut client = UnixStream::connect(&path).unwrap();
+    serde_json::to_writer(
+        &mut client,
+        &Request::Reload {
+            binary: env!("CARGO_BIN_EXE_remuda-daemon").into(),
+            check: false,
+        },
+    )
+    .unwrap();
+    client.write_all(b"\n").unwrap();
+    drop(client);
+
+    assert!(original.exited(), "old daemon kept running after handoff");
+    assert_ne!(root.lock_pid(), original.0.id());
+    wait_for(&path, "worker", "LIVE-42");
 }

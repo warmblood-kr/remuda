@@ -229,10 +229,30 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
     }
 }
 
+pub(super) enum ScopedInbox {
+    Paired {
+        mailbox: String,
+        request_id: Option<String>,
+    },
+    ButlerTunnel {
+        mailbox: String,
+        request_id: Option<String>,
+    },
+}
+
+impl ScopedInbox {
+    fn hook(&self) -> &'static str {
+        match self {
+            Self::Paired { .. } => "_butler_paired_inbox",
+            Self::ButlerTunnel { .. } => "_butler_tunnel_inbox",
+        }
+    }
+}
+
 pub(super) fn run(
     lua: &Lua,
     operation: &InboxOp,
-    paired: Option<(&str, Option<&str>)>,
+    scope: Option<&ScopedInbox>,
 ) -> mlua::Result<String> {
     let remuda: Table = lua.globals().get("remuda")?;
     if matches!(operation, InboxOp::ReplyMany { .. }) {
@@ -264,8 +284,8 @@ pub(super) fn run(
     }
     let name = if matches!(operation, InboxOp::ScheduledMail { .. }) {
         "_butler_workspace_schedule"
-    } else if paired.is_some() {
-        "_butler_paired_inbox"
+    } else if let Some(scope) = scope {
+        scope.hook()
     } else {
         "_butler_operator_mail"
     };
@@ -276,21 +296,37 @@ pub(super) fn run(
         } else {
             "inbox"
         };
-        mlua::Error::runtime(format!("Butler workspace {feature} is unavailable"))
+        if matches!(scope, Some(ScopedInbox::ButlerTunnel { .. })) {
+            mlua::Error::runtime("the scoped Butler task inbox is unavailable; upgrade Butler")
+        } else {
+            mlua::Error::runtime(format!("Butler workspace {feature} is unavailable"))
+        }
     })?;
     let json: Table = remuda.get("json")?;
     let decode: Function = json.get("decode")?;
     let encode: Function = json.get("encode")?;
     let input = serde_json::to_string(operation).map_err(mlua::Error::external)?;
     let request: Table = decode.call(input)?;
-    let result: Table = match (operation, paired) {
+    let result: Table = match (operation, scope) {
         (InboxOp::ScheduledMail { .. }, _) => {
             let operation: Table = request.get("operation")?;
             hook.call(operation)?
         }
-        (_, Some((mailbox, request_id))) => {
-            request.set("request_id", request_id)?;
-            hook.call((request, mailbox))?
+        (
+            _,
+            Some(
+                ScopedInbox::Paired {
+                    mailbox,
+                    request_id,
+                }
+                | ScopedInbox::ButlerTunnel {
+                    mailbox,
+                    request_id,
+                },
+            ),
+        ) => {
+            request.set("request_id", request_id.as_deref())?;
+            hook.call((request, mailbox.as_str()))?
         }
         (_, None) => hook.call(request)?,
     };
@@ -340,7 +376,11 @@ mod tests {
         lua.load("remuda = { _butler_group_mail = {} }")
             .exec()
             .unwrap();
-        for paired in [None, Some(("mailbox", Some("request")))] {
+        let paired = ScopedInbox::Paired {
+            mailbox: "mailbox".into(),
+            request_id: Some("request".into()),
+        };
+        for paired in [None, Some(&paired)] {
             let error = run(&lua, &operation, paired).unwrap_err().to_string();
             assert!(error.contains("Butler at this mailbox must be upgraded"));
         }

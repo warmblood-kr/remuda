@@ -4,6 +4,10 @@ use remuda::workspace::tui::entry;
 use std::{ffi::OsString, io::IsTerminal, path::Path, process::ExitCode};
 
 fn main() -> ExitCode {
+    if let Err(error) = remuda::workspace::presentation_policy::check_workspace_installation() {
+        eprintln!("remuda: invalid workspace installation: {error}");
+        std::process::exit(1);
+    }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(&args[..], [flag] if flag == "--version") {
         println!("remuda-tui {}", remuda::distribution::BUILD_VERSION);

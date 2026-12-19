@@ -222,7 +222,7 @@ pub fn send(target: &str, session: &str, text: &str) -> Result<Send, SendFailure
 /// One line of text, without the terminator the receiver adds. Control
 /// characters are refused rather than stripped, because the line is what the
 /// caller asked to type; silently changing it is worse than saying no.
-fn validate_send_text(text: &str) -> Result<(), String> {
+pub(crate) fn validate_send_text(text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Err("send text must not be empty".into());
     }
@@ -411,7 +411,7 @@ fn remote_error(fingerprint: &str, error: ClientError) -> String {
 /// Flatten styled rows to the same plain-text shape a local capture returns.
 /// Row separators are LF; every cell passes the single terminal-control
 /// sanitizer. The result is bounded and marks its own truncation.
-fn render_rows(rows: &[Vec<StyledRun>]) -> String {
+pub(crate) fn render_rows(rows: &[Vec<StyledRun>]) -> String {
     // Buffer at most the public bound, then replace its tail with the marker
     // only when more content exists. This keeps the contract that a screen at
     // or under 256 KiB is returned untouched while never expanding the frame.

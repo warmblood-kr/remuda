@@ -34,11 +34,20 @@ if [ "$component" != all ] && [ "${REMUDA_INSTALL_BUTLER:-}" = 1 ]; then
 	die "REMUDA_INSTALL_BUTLER requires the all component"
 fi
 
-if command -v curl >/dev/null 2>&1; then
-	fetch() { curl -fsSL "$1"; }
-elif command -v wget >/dev/null 2>&1; then
+if [ -n "${REMUDA_APPLY_NODE_ARCHIVE:-}" ]; then
+	:
+elif command -v curl >/dev/null 2>&1; then
+	fetch() {
+		if [ "${REMUDA_STAGE_DAEMON:-}" = 1 ]; then
+			curl -q -fsSL --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' "$1"
+		else
+			curl -fsSL "$1"
+		fi
+	}
+elif command -v wget >/dev/null 2>&1 && [ "${REMUDA_STAGE_DAEMON:-}" != 1 ]; then
 	fetch() { wget -qO- "$1"; }
 else
+	[ "${REMUDA_STAGE_DAEMON:-}" != 1 ] || die "candidate preparation needs curl"
 	die "need curl or wget"
 fi
 
@@ -106,7 +115,26 @@ Darwin/arm64) target=aarch64-apple-darwin ;;
 	;;
 esac
 
-version=$(fetch "$INDEX" | tr -d ' \n\r\t' | sed -n "s/.*\"$channel\":\"\([^\"]*\)\".*/\1/p")
+pinned=${REMUDA_INSTALL_VERSION:-}
+stage=${REMUDA_STAGE_DAEMON:-}
+prepared_archive=${REMUDA_APPLY_NODE_ARCHIVE:-}
+if [ -n "$stage$pinned$prepared_archive" ]; then
+	[ "$component" = daemon ] && [ -n "$pinned" ] ||
+		die "an exact release requires daemon preparation or activation"
+	case "$stage:$prepared_archive" in
+	1:) ;;
+	:/*) ;;
+	*) die "choose preparation or an absolute prepared archive path" ;;
+	esac
+	case "$channel/$pinned" in
+	nightly/*-nightly.*) ;;
+	stable/*-nightly.* | nightly/*) die "specified release does not belong to $channel" ;;
+	esac
+fi
+version=$pinned
+if [ -z "$version" ]; then
+	version=$(fetch "$INDEX" | tr -d ' \n\r\t' | sed -n "s/.*\"$channel\":\"\([^\"]*\)\".*/\1/p")
+fi
 # "0.0.0" is a placeholder, not a version: the field being present ("0.0.0"
 # passes -n) is not the same question as whether it names a real release.
 if [ -z "$version" ] || [ "$version" = 0.0.0 ]; then
@@ -132,8 +160,19 @@ base="https://github.com/$REPO/releases/download/$tag"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-if fetch "$base/SHA256SUMS" >"$tmp/SHA256SUMS" 2>/dev/null; then
+if [ -n "$prepared_archive" ]; then
+	checksum=${REMUDA_EXPECTED_NODE_SHA256:-}
+	printf '%s\n' "$checksum" | grep -Eq '^[0-9a-fA-F]{64}$' ||
+		die "invalid prepared archive checksum"
+	[ -f "$prepared_archive" ] && [ ! -L "$prepared_archive" ] ||
+		die "prepared archive is missing or is a symbolic link"
 	asset="remuda-$version-$target.tar.gz"
+	printf '%s  %s\n' "$checksum" "$asset" >"$tmp/SHA256SUMS"
+	cp "$prepared_archive" "$tmp/$asset"
+elif fetch "$base/SHA256SUMS" >"$tmp/SHA256SUMS" 2>/dev/null; then
+	asset="remuda-$version-$target.tar.gz"
+elif [ -n "$pinned" ]; then
+	die "cannot fetch checksums for the exact release $pinned"
 elif [ "$channel" = nightly ]; then
 	# Migration bridge for an index published before nightly releases became
 	# immutable version tags. New indexes resolve above; old ones still install
@@ -152,8 +191,10 @@ else
 	asset="remuda-$version-$target.tar.gz"
 fi
 
-echo "install.sh: fetching remuda $version ($channel, $target)" >&2
-fetch "$base/$asset" >"$tmp/$asset" || die "cannot download $base/$asset"
+if [ -z "$prepared_archive" ]; then
+	echo "install.sh: fetching remuda $version ($channel, $target)" >&2
+	fetch "$base/$asset" >"$tmp/$asset" || die "cannot download $base/$asset"
+fi
 
 cd "$tmp" || die "cannot enter $tmp"
 # Exact string equality on the filename, not a regex match: the asset name is
@@ -184,6 +225,20 @@ if [ -e remuda-daemon ] || [ -L remuda-daemon ]; then
 	fi
 elif [ "$component" != all ]; then
 	die "$asset predates separate CLI and daemon installation"
+fi
+
+if [ "$stage" = 1 ]; then
+	destination=${REMUDA_INSTALL_DIR:-}
+	case "$destination" in /*) ;; *) die "candidate directory must be absolute" ;; esac
+	[ -d "$destination" ] && [ ! -L "$destination" ] &&
+		[ -z "$(ls -A "$destination")" ] || die "candidate directory must be empty"
+	[ -f remuda ] && [ ! -L remuda ] && [ -x remuda ] ||
+		die "candidate is missing its companion CLI"
+	[ "$(./remuda --version)" = "remuda $build" ] || die "candidate CLI does not match daemon build"
+	cp -p remuda "$daemon" "$host" "$destination/"
+	cp "$asset" "$destination/node.tar.gz"
+	awk '{ print $1 }' expected >"$destination/SHA256"
+	exit 0
 fi
 
 install_dir_default="$HOME/.local/bin"

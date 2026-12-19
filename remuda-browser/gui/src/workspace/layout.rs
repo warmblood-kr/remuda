@@ -1,10 +1,13 @@
 use crate::theme::theme;
 use gpui::{div, prelude::*, px, rgb, Div, MouseButton, MouseMoveEvent, Stateful};
+use remuda::workspace::presentation_policy::{LayoutHints, Policy};
 
 const MIN_PANE_WIDTH: f32 = 180.;
 
 pub(crate) struct DocumentSplit {
+    divider_px: f32,
     terminal_fraction: f32,
+    user_sized: bool,
     drag: Option<(f32, f32)>,
     touch: bool,
     touch_drag: bool,
@@ -18,31 +21,40 @@ impl Default for DocumentSplit {
 
 impl DocumentSplit {
     pub(crate) fn new(touch: bool) -> Self {
+        Self::with_hints(touch, Policy::layout().layout_hints(touch))
+    }
+
+    pub(crate) fn with_hints(touch: bool, hints: LayoutHints) -> Self {
         Self {
-            terminal_fraction: 0.5,
+            divider_px: f32::from(hints.divider_px.unwrap_or(if touch { 20 } else { 8 })),
+            terminal_fraction: f32::from(hints.terminal_percent.unwrap_or(50)) / 100.,
+            user_sized: false,
             drag: None,
             touch,
             touch_drag: false,
         }
     }
 
-    fn divider_width(&self) -> f32 {
-        if self.touch {
-            20.
-        } else {
-            8.
-        }
+    pub(crate) fn widths(&self, available: f32) -> (f32, f32) {
+        self.suggested_widths(available, None)
     }
 
-    pub(crate) fn widths(&self, available: f32) -> (f32, f32) {
-        let content = (available - self.divider_width()).max(0.);
+    pub(crate) fn suggested_widths(&self, available: f32, percent: Option<u8>) -> (f32, f32) {
+        let fraction = percent
+            .filter(|_| !self.user_sized)
+            .map_or(self.terminal_fraction, |p| f32::from(p) / 100.);
+        let content = (available - self.divider_px).max(0.);
         let min = MIN_PANE_WIDTH.min(content / 2.);
-        let terminal = (content * self.terminal_fraction).clamp(min, content - min);
+        let terminal = (content * fraction).clamp(min, content - min);
         (terminal, content - terminal)
     }
 
     pub(crate) fn start(&mut self, x: f32, available: f32) {
-        self.drag = Some((x, self.widths(available).0));
+        self.start_at(x, self.widths(available).0);
+    }
+
+    pub(crate) fn start_at(&mut self, x: f32, terminal: f32) {
+        self.drag = Some((x, terminal));
     }
 
     pub(crate) fn mouse_move(&mut self, event: &MouseMoveEvent, available: f32) -> bool {
@@ -56,13 +68,14 @@ impl DocumentSplit {
     }
 
     fn set_terminal_width(&mut self, terminal: f32, available: f32) -> bool {
-        let content = available - self.divider_width();
+        let content = available - self.divider_px;
         if content <= 0. {
             return false;
         }
         let min = (MIN_PANE_WIDTH / content).min(0.5);
         let fraction = (terminal / content).clamp(min, 1. - min);
         let changed = fraction != self.terminal_fraction;
+        self.user_sized = true;
         self.terminal_fraction = fraction;
         changed
     }
@@ -95,7 +108,7 @@ impl DocumentSplit {
         div()
             .id("document-split-divider")
             .debug_selector(|| "document-split-divider".into())
-            .w(px(self.divider_width()))
+            .w(px(self.divider_px))
             .flex_none()
             .cursor_col_resize()
             .bg(rgb(theme().split))
@@ -103,7 +116,7 @@ impl DocumentSplit {
                 divider.relative().child(
                     div()
                         .absolute()
-                        .left(px(9.))
+                        .left(px((self.divider_px - 2.) / 2.))
                         .top(px(0.))
                         .bottom(px(0.))
                         .w(px(2.))
@@ -165,4 +178,18 @@ pub(crate) fn touch_handle(
     )
     .absolute()
     .size_full()
+}
+
+#[test]
+fn custom_split_obeys_pixel_limits_and_user_drag() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../remuda-node/tests/fixtures/layout_fields.lua");
+    let policy = Policy::new(Some(path));
+    let mut split = DocumentSplit::with_hints(false, policy.layout_hints(false));
+    let touch = DocumentSplit::with_hints(true, policy.layout_hints(true));
+    assert_eq!(touch.widths(1020.), (550., 450.));
+    assert_eq!(split.widths(1011.), (630., 370.));
+    assert_eq!(split.widths(311.), (150., 150.));
+    assert!(split.set_terminal_width(550., 1011.));
+    assert_eq!(split.suggested_widths(1011., Some(40)), (550., 450.));
 }

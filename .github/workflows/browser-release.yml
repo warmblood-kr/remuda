@@ -7,9 +7,12 @@ on:
     paths:
       - '.github/workflows/browser-release.yml'
       - 'scripts/browser-release-index.jq'
+      - 'scripts/package-workspace.sh'
+      - 'scripts/check-workspace-dist.sh'
       - '.cargo/**'
       - 'Cargo.toml'
       - 'remuda-core/**'
+      - 'remuda-node/src/workspace/**'
       - 'remuda-client-core/**'
       - 'vendor/**'
       - 'remuda-browser/gui/**'
@@ -123,6 +126,12 @@ jobs:
           fi
           mkdir browser-dist
           cp "$executable" "browser-dist/remuda-browser-$TARGET$SUFFIX"
+          # Keep the single-file updater compatible. Publish the full directory
+          # alongside it under the same release tag and build ID.
+          cargo build --release --locked --manifest-path remuda-browser/gui/Cargo.toml --bin remuda-gui --target "$TARGET" --features remuda/workspace-dist
+          archive="browser-dist/remuda-browser-$TARGET.tar.gz"
+          scripts/package-workspace.sh "$executable" "$REMUDA_VERSION+$REMUDA_BUILD" "$archive"
+          scripts/check-workspace-dist.sh "$archive" "$executable" "$REMUDA_VERSION+$REMUDA_BUILD"
       - uses: actions/upload-artifact@v4
         with:
           name: browser-release-${{ matrix.target }}
@@ -166,7 +175,9 @@ jobs:
               echo "::error::missing nonempty Browser executable for $target"
               exit 1
             fi
-            assets+=("$file")
+            archive="browser-dist/remuda-browser-$target.tar.gz"
+            test -s "$archive"
+            assets+=("$file" "$archive")
             sha=$(sha256sum -- "$file")
             jq --arg target "$target" --arg version "$VERSION" --arg build "$BUILD" \
               --arg sha "${sha%% *}" '.[$target] = {version:$version, build:$build, sha256:$sha}' \

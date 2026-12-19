@@ -8,6 +8,8 @@
 
 mod artifact;
 pub mod inventory;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) mod prepared;
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -36,6 +38,7 @@ pub struct Manifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSource {
+    pub release: String,
     pub source: String,
     pub chunk_name: String,
     pub lifecycle: Option<String>,
@@ -251,6 +254,107 @@ pub fn update(name: &str) -> Result<InstallReport, String> {
     update_from_channel(name, None, false)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct PreparedButler {
+    pub channel: String,
+    pub version: String,
+    pub commit: String,
+    pub archive_sha256: String,
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_prepared_butler_installation(expected: &PreparedButler) -> Result<(), String> {
+    let installed = mods_dir()?.join(artifact::NAME);
+    let manifest = read_manifest(&installed.join("extension.toml"))?;
+    let source = read_source_metadata(&installed.join("source"))?;
+    let channel = artifact::update_channel(&source, artifact::NAME, None)?;
+    if manifest.version != expected.version
+        || source.commit.as_deref() != Some(expected.commit.as_str())
+        || channel.map(|channel| channel.name()) != Some(expected.channel.as_str())
+    {
+        return Err("the installed Butler package differs from the expected release".into());
+    }
+    Ok(())
+}
+
+/// Discover whether an installed, unpinned Butler has a newer official
+/// package. This probe does not resolve or migrate legacy mod storage.
+pub(crate) fn published_butler_update() -> Result<Option<(String, bool)>, String> {
+    let Some(data) = crate::distribution::data_home() else {
+        return Ok(None);
+    };
+    let installed = data.join("remuda/mods/butler");
+    match fs::symlink_metadata(&installed) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err("cannot read installed Butler for the release check".into()),
+    }
+    let source = read_source_metadata(&installed.join("source"))?;
+    let Some(channel) = artifact::update_channel(&source, artifact::NAME, None)? else {
+        return Ok(None);
+    };
+    let manifest = read_manifest(&installed.join("extension.toml"))?;
+    let published = artifact::fetch(channel)?;
+    let newer = crate::distribution::is_newer(&published.version, &manifest.version);
+    Ok(Some((published.version, newer)))
+}
+
+/// Stage an official package beside a Node candidate. Read the installed
+/// source directly: resolving legacy mod storage can migrate its directory.
+pub(crate) fn prepare_butler(
+    data: &Path,
+    candidate: &Path,
+    version: Option<&str>,
+) -> Result<Option<PreparedButler>, String> {
+    let installed = data.join("remuda/mods/butler");
+    match fs::symlink_metadata(&installed) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && version.is_none() => {
+            return Ok(None);
+        }
+        _ => return Err("cannot read the installed Butler directory for preparation".into()),
+    }
+    let source = read_source_metadata(&installed.join("source"))?;
+    let Some(channel) = artifact::update_channel(&source, artifact::NAME, None)? else {
+        return if version.is_some() {
+            Err("Butler preparation requires an unpinned official installation".into())
+        } else {
+            Ok(None)
+        };
+    };
+    let package = match version {
+        Some(version) => artifact::fetch_exact(channel, version)?,
+        None => artifact::fetch(channel)?,
+    };
+    let checkout = candidate.join("butler");
+    fs::create_dir(&checkout).map_err(|error| error.to_string())?;
+    package.download_into(&checkout)?;
+    let spec = read_manifest(&checkout.join("extension.toml"))?;
+    if spec.name != artifact::NAME || spec.version != package.version || spec.lifecycle.is_none() {
+        return Err(
+            "Butler package manifest does not match the requested lifecycle release".into(),
+        );
+    }
+    let entry = checkout.join(safe_relative_path(&spec.entry, "entry")?);
+    ensure_regular_file(&entry, "manifest entry")?;
+    let root = entry.parent().ok_or("package has no entry directory")?;
+    validate_package(root, &checkout, &spec)?;
+    let metadata = SourceMetadata {
+        repository: source.repository,
+        reference: None,
+        commit: Some(package.commit.clone()),
+        channel: Some(channel),
+    };
+    fs::write(checkout.join("source"), metadata.encode(&package.commit))
+        .map_err(|error| format!("record prepared Butler source: {error}"))?;
+    Ok(Some(PreparedButler {
+        channel: channel.name().into(),
+        version: package.version,
+        commit: package.commit,
+        archive_sha256: package.digest,
+    }))
+}
+
 /// Validate the replacement and its lifecycle before changing installed files.
 pub fn update_from_channel(
     name: &str,
@@ -345,8 +449,10 @@ pub fn remove(name: &str) -> Result<RemoveReport, String> {
     if !valid_component(name) {
         return Err(format!("invalid installed mod name {name:?}"));
     }
-    let root = mods_dir()?.join(name);
+    let data = mods_dir()?;
+    let root = data.join(name);
     let metadata = installed_mod_metadata(name, &root)?;
+    let _guard = butler_installation_guard(&data, name)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!("installed mod {name} is not a real directory"));
     }
@@ -522,6 +628,7 @@ fn install_from_checkout(
     fs::write(&source_path, source.encode(commit))
         .map_err(|error| format!("cannot write source metadata: {error}"))?;
     mask_installed_file_mode(&source_path)?;
+    let _guard = butler_installation_guard(&data, &spec.name)?;
     if fs::symlink_metadata(&target).is_ok() {
         if !force {
             return Err(format!(
@@ -553,6 +660,22 @@ fn install_from_checkout(
         reference: source.reference,
         commit: commit.to_owned(),
     })
+}
+
+fn butler_installation_guard(directory: &Path, name: &str) -> Result<Option<fs::File>, String> {
+    if name != artifact::NAME {
+        return Ok(None);
+    }
+    let path = directory.join(".butler-update.lock");
+    let info = crate::fs_lock::info_line("butler-update");
+    match crate::fs_lock::acquire(&path, &info)
+        .map_err(|error| format!("Butler update lock: {error}"))?
+    {
+        crate::fs_lock::Outcome::Acquired(lock) => Ok(Some(lock)),
+        crate::fs_lock::Outcome::Held(_) => {
+            Err("a Butler package change is already in progress".into())
+        }
+    }
 }
 
 pub fn parse_repository(input: &str) -> Result<(String, String, String), String> {
@@ -1219,6 +1342,7 @@ fn installed_source(name: &str) -> Result<Option<PackageSource>, String> {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| spec.entry.clone());
     Ok(Some(PackageSource {
+        release: spec.version,
         source: fs::read_to_string(&path).map_err(|error| {
             format!("cannot read installed package {}: {error}", path.display())
         })?,

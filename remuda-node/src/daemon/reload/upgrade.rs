@@ -24,8 +24,33 @@ pub enum AfterUpgrade {
     Failed(String),
 }
 
+/// The caller explicitly chooses whether the old daemon must enforce
+/// the guarded admission boundary. Never downgrade a guarded request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Manual,
+    WhenIdle,
+}
+
+impl Admission {
+    pub(crate) fn request(self, binary: String, check: bool) -> Request {
+        match self {
+            Self::Manual => Request::Reload { binary, check },
+            Self::WhenIdle => Request::ReloadQuiescent { binary, check },
+        }
+    }
+}
+
 /// Reload the daemon at `socket` into `installed`, unless it already runs it.
 pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
+    after_upgrade_with_admission(socket, installed, Admission::Manual)
+}
+
+pub(crate) fn after_upgrade_with_admission(
+    socket: &Path,
+    installed: &Path,
+    admission: Admission,
+) -> AfterUpgrade {
     if crate::connection::ipc::connect(socket).is_err() {
         return AfterUpgrade::NoDaemon;
     }
@@ -38,20 +63,24 @@ pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
             return AfterUpgrade::Current(running);
         }
     }
-    let request = Request::Reload {
-        binary: installed.to_string_lossy().into_owned(),
-        check: false,
-    };
-    let before = super::post_check::config_error_before(socket);
+    let request = admission.request(installed.to_string_lossy().into_owned(), false);
+    let before = super::post_check::ReloadBaseline::capture(socket);
     match crate::connection::local::request(socket, &request) {
         Ok(Response::Value(report)) if report.starts_with("reloaded:") => {
             let checked = super::post_check::post_check(
                 socket,
                 &report,
-                before.as_deref(),
+                &before,
                 super::post_check::CONFIG_DEADLINE,
             );
             let text = format!("{report}\n{}", checked.lines.join("\n"));
+            if checked.ok && admission == Admission::WhenIdle {
+                if let Err(error) = before.reconcile(socket) {
+                    return AfterUpgrade::Unhealthy(format!(
+                        "{text}\nGuarded activation unverified: {error}"
+                    ));
+                }
+            }
             if checked.ok {
                 AfterUpgrade::Reloaded(text)
             } else {
@@ -66,6 +95,9 @@ pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
                  sessions over"
                     .into(),
             )
+        }
+        Ok(Response::Error(reason)) if reason.contains("unknown variant `ReloadQuiescent`") => {
+            AfterUpgrade::Kept("the running daemon does not support guarded activation".into())
         }
         // A build older than reload does not know the candidate verb.
         Ok(Response::Error(reason)) if reason.contains("candidate exited before its hello") => {

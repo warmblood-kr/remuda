@@ -2,7 +2,7 @@
 mod rows;
 
 use remuda_core::protocol::Response;
-use remuda_core::session::agent::{Cursor, StyledCell};
+use remuda_core::session::agent::{Cursor, StyledCell, SCREEN_NEEDS_REDRAW};
 pub use rows::{expand_preview_rows, PreviewOutput};
 use std::fmt;
 
@@ -24,6 +24,7 @@ pub enum CaptureFailure {
     TooLarge,
     TimedOut,
     Incompatible,
+    NeedsRedraw,
     Unavailable,
 }
 
@@ -40,12 +41,16 @@ impl CaptureFailure {
             Self::TooLarge => "Preview exceeds display limits",
             Self::TimedOut => "The terminal preview request timed out. Try again.",
             Self::Incompatible => "The peer did not return a compatible terminal preview.",
+            Self::NeedsRedraw => SCREEN_NEEDS_REDRAW,
             Self::Unavailable => "Preview unavailable",
         }
     }
 
     pub const fn is_transient(self) -> bool {
-        matches!(self, Self::Busy | Self::TimedOut | Self::Unavailable)
+        matches!(
+            self,
+            Self::Busy | Self::TimedOut | Self::NeedsRedraw | Self::Unavailable
+        )
     }
 
     fn from_reply(response: &Response) -> Self {
@@ -65,6 +70,12 @@ impl CaptureFailure {
                     Self::Busy
                 }
                 "cluster request timed out" => Self::TimedOut,
+                detail
+                    if detail == SCREEN_NEEDS_REDRAW
+                        || detail.strip_prefix("agent io error: ") == Some(SCREEN_NEEDS_REDRAW) =>
+                {
+                    Self::NeedsRedraw
+                }
                 detail if detail.starts_with("no such session: ") => Self::Missing,
                 detail if detail.starts_with("cluster response exceeds ") => Self::TooLarge,
                 _ => Self::Unavailable,

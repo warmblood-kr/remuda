@@ -1,7 +1,7 @@
 use super::events::Placement as NotificationPlacement;
 use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
-use crate::theme::{sidebar_theme, Theme};
+use crate::theme::{theme, Theme};
 use crate::widgets::FullName;
 use crate::workspace::STALE_HELPER;
 use cluster_status::Reachability;
@@ -143,6 +143,38 @@ fn team_order(rows: &[Session]) -> Vec<(usize, usize)> {
 }
 
 impl LocalGui {
+    fn snapshot_label(&self, live: bool, current: bool, drawer_visible: bool) -> String {
+        if let Some(error) = self.preview_failure {
+            return self.preview_received.map_or_else(
+                || error.message().to_owned(),
+                |at| {
+                    format!(
+                        "{} · Last known screen {} ago",
+                        error.message(),
+                        compact_age(at.elapsed())
+                    )
+                },
+            );
+        }
+        if let Some(at) = self.preview_received {
+            let label = if live {
+                "Screen"
+            } else if self.preview_failed || !current {
+                "Last known screen"
+            } else {
+                "Read-only snapshot"
+            };
+            return format!("{label} · {} ago", compact_age(at.elapsed()));
+        }
+        match &self.selection {
+            _ if self.preview_failed => "Screen unavailable",
+            Some(_) => "Loading screen…",
+            None if drawer_visible => "Select a session in the tree",
+            None => "Open Sessions & Drive to select a session",
+        }
+        .into()
+    }
+
     pub(super) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ime = window.insets().ime;
         if self.platform.mobile
@@ -168,10 +200,19 @@ impl LocalGui {
         if self.documents.as_ref().is_some_and(|docs| {
             docs.update(cx, |docs, cx| docs.dismiss_workspace_document(window, cx))
         }) {
+            self.return_from_review(
+                self.documents
+                    .as_ref()
+                    .and_then(|docs| docs.read(cx).current_generation()),
+                window,
+                cx,
+            );
             cx.notify();
             return true;
         }
-        if self.restore_notification_workspace(window, cx) {
+        if self.leave_notified_message(window, cx)
+            || self.restore_notification_workspace(window, cx)
+        {
             return true;
         }
         if self.showing_conversation(window) && self.close_conversation_thread(window, cx) {
@@ -313,7 +354,7 @@ impl LocalGui {
                     .w(px(28.))
                     .h(px(3.))
                     .rounded_full()
-                    .bg(rgb(sidebar_theme().handle)),
+                    .bg(rgb(theme().handle)),
             )
             .child(
                 gpui::canvas(
@@ -410,14 +451,33 @@ impl LocalGui {
         let filtering = !query.is_empty() || self.attention_only;
         let primary_name = self.primary_node_label();
         let mut entries = Vec::new();
-        let groups = std::iter::once(None).chain(
-            self.catalog_state
-                .peers
-                .iter()
-                .enumerate()
-                .filter(|(_, peer)| peer.admitted)
-                .map(Some),
-        );
+        let peers = self
+            .catalog_state
+            .peers
+            .iter()
+            .enumerate()
+            .filter(|(_, peer)| peer.admitted);
+        let offline = |peer: &Peer| {
+            self.view_preferences.available_first
+                && self
+                    .catalog_state
+                    .peer_status(&peer.fingerprint)
+                    .is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            Reachability::Connecting | Reachability::Offline
+                        )
+                    })
+        };
+        let available = peers.clone().filter(|(_, peer)| !offline(peer));
+        let deferred = self
+            .view_preferences
+            .available_first
+            .then_some(peers)
+            .into_iter()
+            .flatten()
+            .filter(|(_, peer)| offline(peer));
+        let groups = std::iter::once(None).chain(available.chain(deferred).map(Some));
         for peer in groups {
             let (name, expanded, rows, loading, unavailable, flagged) =
                 if let Some((_, peer)) = peer {
@@ -584,7 +644,7 @@ impl LocalGui {
                 self.move_tree(&key.key);
                 if matches!(self.focused_row, TreeRow::Node(_)) {
                     self.open_node_details(cx);
-                    if key.key == "enter" {
+                    if key.key == "enter" && !self.keep_node_sidebar() {
                         self.close_sidebar_overlay(window, cx);
                     }
                 } else {
@@ -667,6 +727,13 @@ impl LocalGui {
             }
             _ => {}
         }
+    }
+
+    fn keep_node_sidebar(&self) -> bool {
+        remuda::workspace::presentation_policy::Navigation::Node {
+            remote: matches!(self.focused_row, TreeRow::Node(Some(_))),
+        }
+        .choose()
     }
 
     fn open_node_details(&mut self, cx: &mut Context<Self>) {
@@ -760,7 +827,7 @@ impl LocalGui {
             let fp = peer.clone();
             div()
                 .id(SharedString::from(format!("node-detail-session-{index}")))
-                .debug_selector(move || format!("node-detail-session-{index}").into())
+                .debug_selector(move || format!("node-detail-session-{index}"))
                 .flex()
                 .justify_between()
                 .gap_2()
@@ -910,7 +977,7 @@ impl LocalGui {
                 .pl_8()
                 .py_1()
                 .text_xs()
-                .text_color(rgb(sidebar_theme().muted))
+                .text_color(rgb(theme().muted))
                 .child(notice)
                 .into_any_element(),
             Entry::Node(peer) => {
@@ -918,7 +985,7 @@ impl LocalGui {
                     || (self.primary_node_label(), "node-local".into()),
                     |(index, peer)| (display_label(&peer.label), format!("node-peer-{index}")),
                 );
-                let (status, color) = self.node_status_label(peer.map(|(_, p)| p), sidebar_theme());
+                let (status, color) = self.node_status_label(peer.map(|(_, p)| p), theme());
                 let fp = peer.map(|(_, peer)| peer.fingerprint.clone());
                 let expanded = self.is_expanded(fp.as_deref());
                 let filtering = self.attention_only
@@ -944,12 +1011,12 @@ impl LocalGui {
                     .text_sm()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(sidebar_theme().hover)))
-                    .when(focused, |d| d.bg(rgb(sidebar_theme().focus)))
+                    .hover(|d| d.bg(rgb(theme().hover)))
+                    .when(focused, |d| d.bg(rgb(theme().focus)))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(sidebar_theme().subtle))
+                            .text_color(rgb(theme().subtle))
                             .child(if filtering {
                                 "·"
                             } else if expanded {
@@ -975,7 +1042,9 @@ impl LocalGui {
                         }
                         this.focused_row = TreeRow::Node(fp.clone());
                         this.open_node_details(cx);
-                        this.close_sidebar_overlay(window, cx);
+                        if !this.keep_node_sidebar() {
+                            this.close_sidebar_overlay(window, cx);
+                        }
                         if !filtering {
                             this.set_expanded(fp.clone(), !this.is_expanded(fp.as_deref()));
                         }
@@ -997,11 +1066,11 @@ impl LocalGui {
                         && session.instance_id.as_deref() == Some(&s.instance)
                 });
                 let (status, dot) = if unavailable || session.unavailable {
-                    ("Unavailable", sidebar_theme().unavailable)
+                    ("Unavailable", theme().unavailable)
                 } else if session.alive {
-                    ("Running", sidebar_theme().running)
+                    ("Running", theme().running)
                 } else {
-                    ("Exited", sidebar_theme().danger)
+                    ("Exited", theme().danger)
                 };
                 let openable = session.alive && !session.unavailable && !unavailable;
                 let name = display_label(&session.name);
@@ -1043,7 +1112,7 @@ impl LocalGui {
                 let (status, dot) = match glyph.as_str() {
                     "🏇" => ("Working", dot),
                     "○" => ("Idle", dot),
-                    "!" if openable => ("Needs attention", sidebar_theme().danger),
+                    "!" if openable => ("Needs attention", theme().danger),
                     _ => (status, dot),
                 };
                 let full_name = if detail.is_empty() {
@@ -1064,8 +1133,8 @@ impl LocalGui {
                     .py_1()
                     .text_sm()
                     .rounded_sm()
-                    .when(focused && !selected, |d| d.bg(rgb(sidebar_theme().focus)))
-                    .when(selected, |d| d.bg(rgb(sidebar_theme().selected)))
+                    .when(focused && !selected, |d| d.bg(rgb(theme().focus)))
+                    .when(selected, |d| d.bg(rgb(theme().selected)))
                     .child(
                         div()
                             .flex_none()
@@ -1083,7 +1152,7 @@ impl LocalGui {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(sidebar_theme().muted))
+                                        .text_color(rgb(theme().muted))
                                         .child(detail),
                                 )
                             }),
@@ -1107,7 +1176,7 @@ impl LocalGui {
                 if openable {
                     item = item
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(sidebar_theme().hover)))
+                        .hover(|d| d.bg(rgb(theme().hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(focus) = &this.tree_focus {
                                 focus.focus(window, cx);
@@ -1125,7 +1194,7 @@ impl LocalGui {
                         }));
                 }
                 div()
-                    .pl(px(20. + depth.min(8) as f32 * 12.))
+                    .pl(px(20. + depth.min(8) as f32 * self.tree_indent_px))
                     .child(item)
                     .into_any_element()
             }
@@ -1213,7 +1282,7 @@ impl Render for LocalGui {
         self.sidebar_menu_focus
             .get_or_insert_with(|| cx.focus_handle());
         let touch_dividers = self.platform.touch_dividers;
-        let sidebar_divider = if touch_dividers { 20. } else { 5. };
+        let sidebar_divider = self.sidebar_divider_px;
         let sidebar = self.sidebar_width.clamp(208., (width - 385.).max(208.));
         let live = self.live.is_some();
         let tree_peer = self
@@ -1251,34 +1320,7 @@ impl Render for LocalGui {
             .as_ref()
             .is_some_and(|s| self.selection_current(s));
         let current = current && !self.selected_peer_offline();
-        let snapshot = if let Some(error) = self.preview_failure {
-            self.preview_received.map_or_else(
-                || error.message().to_owned(),
-                |at| {
-                    format!(
-                        "{} · Last known screen {} ago",
-                        error.message(),
-                        compact_age(at.elapsed())
-                    )
-                },
-            )
-        } else if let Some(at) = self.preview_received {
-            if live {
-                format!("Screen · {} ago", compact_age(at.elapsed()))
-            } else if self.preview_failed || !current {
-                format!("Last known screen · {} ago", compact_age(at.elapsed()))
-            } else {
-                format!("Read-only snapshot · {} ago", compact_age(at.elapsed()))
-            }
-        } else if self.selection.is_some() && !self.preview_failed {
-            "Loading screen…".into()
-        } else if self.preview_failed {
-            "Screen unavailable".into()
-        } else if drawer_visible {
-            "Select a session in the tree".into()
-        } else {
-            "Open Sessions & Drive to select a session".into()
-        };
+        let snapshot = self.snapshot_label(live, current, drawer_visible);
         let connected =
             usize::from(self.catalog_state.sessions.is_current() && !self.catalog_state.loading)
                 + self
@@ -1312,8 +1354,8 @@ impl Render for LocalGui {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(sidebar_theme().browser_sidebar))
-            .text_color(rgb(sidebar_theme().fg))
+            .bg(rgb(theme().sidebar))
+            .text_color(rgb(theme().fg))
             .p_3()
             .w(px(panel_width))
             .h_full()
@@ -1390,7 +1432,19 @@ impl Render for LocalGui {
         let notifications_docked = notification_dock_width > 0.;
         let notifications_overlay = self.notifications.open && !notifications_docked;
         let pane_width = pane_width - notification_dock_width;
-        let (terminal_width, document_width) = if split {
+        let composition = docs
+            .as_ref()
+            .and_then(|docs| docs.read(cx).review_split)
+            .filter(|_| split && self.showing_conversation(window));
+        let stacked = composition.is_some_and(|(vertical, _)| vertical)
+            && window.viewport_size().height >= px(480.);
+        let (terminal_width, document_width) = if stacked {
+            self.document_split.stop();
+            (pane_width, pane_width)
+        } else if let Some((false, percent)) = composition {
+            self.document_split
+                .suggested_widths(pane_width, Some(percent))
+        } else if split {
             self.document_split.widths(pane_width)
         } else {
             self.document_split.stop();
@@ -1641,7 +1695,7 @@ impl Render for LocalGui {
                             .gap_2()
                             .pb_2()
                             .child(
-                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, IconName::Monitor, sidebar_theme())
+                                tab("local-sessions-tab", "Sessions", showing_sessions && !showing_archive, IconName::Monitor, theme())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.drive_selected = false;
                                         this.select_sessions_surface();
@@ -1651,7 +1705,7 @@ impl Render for LocalGui {
                             )
                             .when(self.conversation.has_inbox(), |tabs| {
                                 tabs.child(
-                                    tab("local-threads-tab", "Chat", showing_threads || showing_archive, IconName::MessagesSquare, sidebar_theme())
+                                    tab("local-threads-tab", "Chat", showing_threads || showing_archive, IconName::MessagesSquare, theme())
                                         .when_some(unread_threads, |tab, count| {
                                             tab.child(super::conversation::overview::unread_badge(count, true))
                                         })
@@ -1665,7 +1719,7 @@ impl Render for LocalGui {
                             })
                             .when(docs.is_some(), |tabs| {
                                 tabs.child(
-                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, sidebar_theme()).on_click(
+                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, theme()).on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.drive_selected = true;
                                             this.select_sessions_surface();
@@ -1711,7 +1765,7 @@ impl Render for LocalGui {
                                         d.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(sidebar_theme().subtle))
+                                                .text_color(rgb(theme().subtle))
                                                 .whitespace_nowrap()
                                                 .child(format!("{connected}/{total} online")),
                                         )
@@ -1744,7 +1798,7 @@ impl Render for LocalGui {
                             .pb_2()
                             .child(
                                 browser::icon_button("tree-find", IconName::Search, "Find a session")
-                                    .when(self.search.is_some(), |button| button.bg(rgb(sidebar_theme().selected)))
+                                    .when(self.search.is_some(), |button| button.bg(rgb(theme().selected)))
                                     .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         if this.search.is_some() {
@@ -1800,7 +1854,7 @@ impl Render for LocalGui {
                                 .debug_selector(|| "tree-query".into())
                                 .pb_2()
                                 .text_sm()
-                                .text_color(rgb(sidebar_theme().info))
+                                .text_color(rgb(theme().info))
                                 .child(if query.is_empty() {
                                     "Type a node or session name…".into()
                                 } else {
@@ -1832,7 +1886,7 @@ impl Render for LocalGui {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .text_sm()
-                                .text_color(rgb(sidebar_theme().muted))
+                                .text_color(rgb(theme().muted))
                                 .children(
                                     [
                                         "↑ ↓   Move",
@@ -1853,7 +1907,7 @@ impl Render for LocalGui {
                         d.child(crate::widgets::scroll_area(
                             &self.tree_scroll,
                             gpui_kit::base::ScrollbarMode::Scrolling,
-                            sidebar_theme(),
+                            theme(),
                             div()
                                 .id("node-tree")
                                 .debug_selector(|| "node-tree".into())
@@ -1889,9 +1943,9 @@ impl Render for LocalGui {
                         .w(px(sidebar_divider))
                         .flex_none()
                         .h_full()
-                        .bg(rgb(sidebar_theme().divider))
+                        .bg(rgb(theme().divider))
                         .when(touch_dividers, |divider| divider.relative().child(
-                            div().absolute().left(px(9.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(sidebar_theme().handle))
+                            div().absolute().left(px((sidebar_divider - 2.) / 2.)).top(px(0.)).bottom(px(0.)).w(px(2.)).bg(rgb(theme().handle))
                         ))
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .when(touch_dividers, |divider| {
@@ -1980,12 +2034,14 @@ impl Render for LocalGui {
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
+                            .when(stacked, |d| d.flex_col())
                             .when(showing_session_pane, |d| {
                                 d.child(
                                     div()
                                         .id("session-pane")
                                         .debug_selector(|| "session-pane".into())
-                                        .when(split, |pane| pane.w(px(terminal_width)).flex_none())
+                                        .when(stacked, |pane| pane.h(gpui::relative(f32::from(composition.unwrap().1)/100.)).flex_none())
+                                        .when(split && !stacked, |pane| pane.w(px(terminal_width)).flex_none())
                                         .when(!split, |pane| pane.flex_1())
                                         .min_w_0()
                                         .min_h_0()
@@ -2216,7 +2272,7 @@ impl Render for LocalGui {
                                         }),
                                 )
                             })
-                            .when(split, |d| {
+                            .when(split && !stacked, |d| {
                                 let divider = self.document_split.divider().when(touch_dividers, |divider| {
                                     let view = cx.weak_entity();
                                     divider.child(crate::workspace::layout::touch_handle(move |bounds, event, cx| {
@@ -2230,7 +2286,7 @@ impl Render for LocalGui {
                                 d.child(divider.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                        this.document_split.start(f32::from(event.position.x), pane_width);
+                                        this.document_split.start_at(f32::from(event.position.x), terminal_width);
                                         if let Some(docs) = &this.documents {
                                             docs.update(cx, |docs, cx| docs.hide_native_document(cx));
                                         }
@@ -2377,20 +2433,20 @@ fn sidebar_toggle(id: &'static str, icon: IconName, label: &'static str, pressed
         .accessibility_label(label)
         .tooltip(move |_, cx| cx.new(|_| FullName(label.into())).into())
         .pressed(pressed)
-        .styles(|styles| styles.pressed(|style| style.bg(rgb(sidebar_theme().selected))))
+        .styles(|styles| styles.pressed(|style| style.bg(rgb(theme().selected))))
         .flex_none()
         .px_2()
         .py_1()
         .rounded_sm()
         .text_xs()
         .line_height(gpui::TextStyle::default().line_height)
-        .bg(rgb(sidebar_theme().surface))
-        .text_color(rgb(sidebar_theme().fg))
+        .bg(rgb(theme().surface))
+        .text_color(rgb(theme().fg))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(sidebar_theme().control_hover)))
+        .hover(|d| d.bg(rgb(theme().control_hover)))
         .focus_visible(|d| {
-            d.bg(rgb(sidebar_theme().control_hover))
-                .text_color(rgb(sidebar_theme().on_control))
+            d.bg(rgb(theme().control_hover))
+                .text_color(rgb(theme().on_control))
         })
         .child(icon)
 }
@@ -2400,6 +2456,28 @@ mod tests {
     use super::*;
     use crate::workspace::session::session_rows;
     use remuda_core::session::registry::TeamLeader;
+
+    #[test]
+    fn snapshot_label_prioritizes_cached_screens_over_empty_states() {
+        let mut gui = LocalGui::new();
+        assert_eq!(
+            gui.snapshot_label(false, false, true),
+            "Select a session in the tree"
+        );
+        gui.preview_failed = true;
+        assert_eq!(gui.snapshot_label(false, false, true), "Screen unavailable");
+        gui.preview_received = Some(std::time::Instant::now());
+        assert!(gui
+            .snapshot_label(false, true, true)
+            .starts_with("Last known screen · "));
+        gui.preview_failed = false;
+        assert!(gui
+            .snapshot_label(false, true, false)
+            .starts_with("Read-only snapshot · "));
+        assert!(gui
+            .snapshot_label(true, false, false)
+            .starts_with("Screen · "));
+    }
 
     struct MeterLayout;
 

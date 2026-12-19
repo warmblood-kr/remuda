@@ -38,7 +38,7 @@ pub use remuda_core::protocol::ListenerStatus;
 use remuda_core::protocol::{
     collapse_runs, sanitize_secret_prompt_text, ListenerOp, Request, Response, StyledScreen,
 };
-use remuda_core::session::agent::Result as AgentResult;
+use remuda_core::session::agent::{AgentError, Result as AgentResult, SCREEN_NEEDS_REDRAW};
 use remuda_core::{Clock, Registry, Session, Size};
 use std::collections::HashMap;
 #[cfg(windows)]
@@ -1580,6 +1580,9 @@ fn spawn_ticker(
     counters: Arc<crate::script::tick::Counters>,
     sessions: Arc<SessionService>,
 ) {
+    crate::distribution::prepare_schedule::start();
+    #[cfg(unix)]
+    crate::distribution::rollout::controller::start();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let for_submit = Arc::clone(&clock);
     std::thread::spawn(move || {
@@ -1848,7 +1851,13 @@ fn catch_signals() -> std::io::Result<std::os::unix::net::UnixStream> {
     Ok(reader)
 }
 
-/// `Request::Reload`. A check starts a candidate, reports and stops it. A
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReloadMode {
+    Manual,
+    Quiescent,
+}
+
+/// A check starts a candidate, reports and stops it. A
 /// reload hands this daemon's endpoint to the candidate; `true` means it
 /// took over, and this daemon exits once the answer is sent.
 fn reload(
@@ -1857,6 +1866,7 @@ fn reload(
     listener_task: &DaemonListenerControl,
     binary: &str,
     check: bool,
+    mode: ReloadMode,
 ) -> (Response, bool) {
     #[cfg(unix)]
     {
@@ -1879,7 +1889,6 @@ fn reload(
             );
         };
         let deadlines = crate::daemon::reload::Deadlines::default();
-        let busy = mods_busy(image);
         let mut candidate = match crate::daemon::reload::start(
             socket,
             Path::new(binary),
@@ -1895,14 +1904,34 @@ fn reload(
                 )
             }
         };
-        candidate.block(busy);
+        // Candidate startup can take seconds while the old image is still
+        // admitting work. Observe readiness after it reports.
+        let hold = match mode {
+            ReloadMode::Manual => {
+                candidate.block(mods_busy(image));
+                None
+            }
+            ReloadMode::Quiescent if candidate.report().blockers.is_empty() => {
+                match image.hold_for_reload() {
+                    Ok(hold) => Some(hold),
+                    Err(blockers) => {
+                        candidate.block(blockers);
+                        None
+                    }
+                }
+            }
+            ReloadMode::Quiescent => None,
+        };
         if check || !candidate.report().blockers.is_empty() {
             let report = candidate.abort();
             return (Response::Value(report.lines().join("\n")), false);
         }
         let mut lines = candidate.report().lines();
-        match cut_over(sessions, listener_task, candidate, deadlines.serving) {
+        match cut_over(sessions, listener_task, candidate, deadlines.serving, mode) {
             Ok(build) => {
+                if let Some(hold) = hold {
+                    hold.retire();
+                }
                 lines[0] = format!("reloaded: {build} now serves this socket");
                 eprintln!("remuda daemon: reloaded into {build}; this daemon exits");
                 (Response::Value(lines.join("\n")), true)
@@ -1917,12 +1946,63 @@ fn reload(
     }
     #[cfg(windows)]
     {
-        let _ = (image, sessions, listener_task, binary, check);
+        let _ = (image, sessions, listener_task, binary, check, mode);
         (
             Response::error("reload is not supported on Windows yet: sessions there have no host"),
             false,
         )
     }
+}
+
+fn handle_reload_request(
+    stream: &Stream,
+    image: &Image,
+    sessions: &SessionService,
+    listener_task: &DaemonListenerControl,
+    anti_entropy: &AntiEntropyTask,
+    request: Request,
+) -> std::io::Result<()> {
+    let (binary, check, mode) = match request {
+        Request::Reload { binary, check } => (binary, check, ReloadMode::Manual),
+        Request::ReloadQuiescent { binary, check } => (binary, check, ReloadMode::Quiescent),
+        _ => unreachable!("reload request dispatch"),
+    };
+    let Ok(_lifecycle) = LIFECYCLE_CHANGE.try_lock() else {
+        let reason = if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            "daemon shutdown is in progress"
+        } else {
+            "another reload is already in progress"
+        };
+        return reply(stream, &Response::error(reason));
+    };
+    let (response, replaced) = reload(image, sessions, listener_task, &binary, check, mode);
+    let answered = reply(stream, &response);
+    if replaced {
+        // The candidate already owns the daemon endpoint. A caller
+        // disconnecting must not keep this image and its timers alive.
+        if let Err(error) = answered {
+            eprintln!("remuda daemon: reload: response could not reach the requester: {error}");
+        }
+        // Requests accepted before the pause still get their answers.
+        #[cfg(unix)]
+        {
+            let left = accept::Answering::wait_for_others(1, RELOAD_DRAIN_DEADLINE);
+            if left > 0 {
+                eprintln!(
+                    "remuda daemon: reload: {left} request(s) still waiting; they are told to ask the new daemon"
+                );
+            }
+        }
+        // What a clean stop ends: deferred replies still waiting, the
+        // processes Lua started, and the modules (stop hooks run).
+        if mode == ReloadMode::Manual {
+            reap_before_exit(image, true);
+        }
+        // The candidate owns the socket now: never unlink it here.
+        anti_entropy.stop_and_join();
+        std::process::exit(0);
+    }
+    answered
 }
 
 /// Why mods say a reload must wait: each mod's `daemon_reload_ready`.
@@ -1960,6 +2040,7 @@ fn cut_over(
     listener_task: &DaemonListenerControl,
     candidate: crate::daemon::reload::Candidate,
     serving: std::time::Duration,
+    mode: ReloadMode,
 ) -> Result<String, String> {
     let (Some(gate), Some(&lock)) = (accept_gate(), SOCKET_LOCK_FD.get()) else {
         candidate.abort();
@@ -1969,6 +2050,14 @@ fn cut_over(
     let hosting = sessions.hosts();
     let drained = hosting.drain(RELOAD_DRAIN_DEADLINE);
     if drained.left > 0 {
+        if mode == ReloadMode::Quiescent {
+            hosting.reopen();
+            candidate.abort();
+            return Err(format!(
+                "{} host operation(s) still in progress",
+                drained.left
+            ));
+        }
         eprintln!(
             "remuda daemon: reload: {} host-backed act(s) still running; the next daemon resolves them",
             drained.left
@@ -2085,7 +2174,7 @@ fn reap_processes_before_exit(image: &Image) {
 fn reap_before_exit(image: &Image, reloaded: bool) {
     image.finish_pending_replies(reloaded);
     let _ = image.eval(
-        "for _, id in ipairs(remuda.processes()) do remuda._process_killpg(id) end",
+        crate::script::image::REAP_PROCESSES,
         Some("@remuda/shutdown-reap"),
     );
     image.stop_modules_bounded();
@@ -2277,39 +2366,19 @@ fn handle_request(
             let response = Response::Value("[]".into());
             reply(&stream, &response)
         }
-        Request::Reload { binary, check } => {
-            let Ok(_lifecycle) = LIFECYCLE_CHANGE.try_lock() else {
-                let reason = if SHUTTING_DOWN.load(Ordering::SeqCst) {
-                    "daemon shutdown is in progress"
-                } else {
-                    "another reload is already in progress"
-                };
-                return reply(&stream, &Response::error(reason));
-            };
-            let (response, replaced) = reload(image, sessions, &listener_task, &binary, check);
-            reply(&stream, &response)?;
-            if replaced {
-                // Requests accepted before the pause still get their answers.
-                #[cfg(unix)]
-                {
-                    let left = accept::Answering::wait_for_others(1, RELOAD_DRAIN_DEADLINE);
-                    if left > 0 {
-                        eprintln!(
-                            "remuda daemon: reload: {left} request(s) still waiting; they are told to ask the new daemon"
-                        );
-                    }
-                }
-                // What a clean stop ends: deferred replies still waiting, the
-                // processes Lua started, and the modules (stop hooks run).
-                reap_before_exit(image, true);
-                // The candidate owns the socket now: never unlink it here.
-                anti_entropy.stop_and_join();
-                std::process::exit(0);
-            }
-            Ok(())
+        request @ (Request::Reload { .. } | Request::ReloadQuiescent { .. }) => {
+            handle_reload_request(
+                &stream,
+                image,
+                sessions,
+                &listener_task,
+                &anti_entropy,
+                request,
+            )
         }
 
-        Request::ClusterRegistrySync { .. }
+        Request::ClusterPreparedUpdate(_)
+        | Request::ClusterRegistrySync { .. }
         | Request::ClusterRegistryUpdate { .. }
         | Request::ClusterOperatorGrant { .. }
         | Request::ClusterVfsIndexSync { .. }
@@ -2703,6 +2772,36 @@ fn handle_request(
             };
             let response = operation().unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &response)
+        }
+        Request::LocalButlerInbox {
+            workspace_id,
+            operation,
+            request_id,
+        } => {
+            use crate::cluster::operator::inbox::butler_tunnel_workspace;
+            use remuda_core::workspace::inbox::InboxOp;
+            let caller = caller_context(&stream, registry, accepted);
+            let result = (|| {
+                if !matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+                    return Err("Butler tunnel requires the local operator".to_owned());
+                }
+                let (workspace, mailbox) = butler_tunnel_workspace()
+                    .map_err(|_| "the local Butler workspace is unavailable".to_owned())?;
+                let readiness = matches!(operation, InboxOp::Archive { .. });
+                if !readiness && workspace_id.as_deref() != Some(workspace.as_str()) {
+                    return Err("the Butler workspace has changed".to_owned());
+                }
+                let answer = image.tunnel_inbox(operation, mailbox, request_id)?;
+                if readiness {
+                    Ok(serde_json::json!({"workspace_id": workspace}).to_string())
+                } else {
+                    Ok(answer)
+                }
+            })();
+            reply(
+                &stream,
+                &result.map_or_else(Response::error, Response::Value),
+            )
         }
         request @ (Request::LocalOperatorInboxRoutes
         | Request::LocalOperatorInboxRoutesFor { .. }) => {
@@ -4708,6 +4807,12 @@ fn attach(
             &Response::error(format!("no such session: {name}")),
         );
     };
+    let painted = session.screen_bytes();
+    if matches!(&painted, Err(AgentError::Io(message)) if message == SCREEN_NEEDS_REDRAW) {
+        // A raw-output subscriber needs a trustworthy initial screen. Refuse
+        // before taking over the existing viewer or subscribing to partial bytes.
+        return reply(&stream, &Response::error(SCREEN_NEEDS_REDRAW));
+    }
     let held = match session.attach() {
         Ok(held) => held,
         Err(error) => return reply(&stream, &Response::error(error.to_string())),
@@ -4719,7 +4824,7 @@ fn attach(
     } else {
         Response::Ok
     };
-    let mut out = attach_output(&stream, &acknowledgement, &held)?;
+    let mut out = attach_output(&stream, &acknowledgement, painted.ok().as_deref())?;
 
     // The socket reader and PTY writer are separate pumps. The bounded handoff
     // preserves buffers under backpressure; ordinary EOF closes the channel so
@@ -4885,7 +4990,7 @@ fn spawn_attach_input_pumps<'scope, 'env, 'session>(
 fn attach_output(
     stream: &Stream,
     acknowledgement: &Response,
-    held: &remuda_core::session::Attached<'_>,
+    painted: Option<&[u8]>,
 ) -> std::io::Result<Stream> {
     // A client can detach immediately after sending input. A failed response
     // write must not discard those bytes before the input pump starts.
@@ -4894,10 +4999,10 @@ fn attach_output(
     // Paint what is already on screen before streaming anything new, or the
     // viewer sees a blank terminal until the program next redraws.
     let mut out = stream.try_clone()?;
-    if let Ok(painted) = held.screen_bytes() {
+    if let Some(painted) = painted {
         // The initial paint is best-effort for the same reason as the
         // acknowledgement: output failure does not make queued input unsafe.
-        let _ = out.write_all(&painted).and_then(|()| out.flush());
+        let _ = out.write_all(painted).and_then(|()| out.flush());
     }
     Ok(out)
 }
@@ -6567,6 +6672,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_in_process_screen_reports_redraw_before_taking_over_the_existing_view() {
+        use remuda_core::session::agent::{AgentProcess, Cursor, Result as AgentResult};
+        use std::io::{BufRead, BufReader};
+        use std::os::fd::{AsFd, AsRawFd};
+
+        struct LostScreen;
+        impl AgentProcess for LostScreen {
+            fn write(&mut self, _: &[u8]) -> AgentResult<()> {
+                panic!("a refused attach must not write to the agent");
+            }
+            fn screen_text(&mut self) -> AgentResult<String> {
+                Err(AgentError::Io(super::SCREEN_NEEDS_REDRAW.into()))
+            }
+            fn cursor(&mut self) -> AgentResult<Cursor> {
+                unreachable!()
+            }
+            fn is_alive(&mut self) -> bool {
+                true
+            }
+            fn terminate(&mut self) -> AgentResult<()> {
+                Ok(())
+            }
+            fn size(&self) -> super::Size {
+                super::Size::default()
+            }
+        }
+
+        let dir = socket_test_dir("attach-lost-screen");
+        let path = dir.join("attach.sock");
+        let listener = super::ipc::listen(&path).unwrap();
+        let client = super::ipc::connect(&path).unwrap();
+        let super::Stream::UdSocket(client_socket) = &client;
+        nix::sys::socket::shutdown(
+            client_socket.as_fd().as_raw_fd(),
+            nix::sys::socket::Shutdown::Write,
+        )
+        .unwrap();
+        let stream = listener.accept().unwrap();
+        let reader = BufReader::new(super::TryClone::try_clone(&stream).unwrap());
+        let registry = super::Registry::new();
+        let session = registry
+            .register(super::Session::new(
+                "lost",
+                Box::new(LostScreen),
+                Arc::new(super::SystemClock::new()),
+            ))
+            .unwrap();
+        let attached = session.attach().unwrap();
+
+        super::attach(stream, reader, &registry, "lost", true).unwrap();
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        let response: Response = serde_json::from_str(&line).unwrap();
+        assert!(matches!(response, Response::Error(error) if error == super::SCREEN_NEEDS_REDRAW));
+        assert!(!attached.is_displaced());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "macos")]

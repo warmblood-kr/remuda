@@ -139,6 +139,63 @@ impl Updates {
         cx.notify();
     }
 
+    fn rollout(
+        &self,
+        progress: &remuda::distribution::RolloutOverview,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let paused = progress.paused;
+        div()
+            .py_2()
+            .child(format!(
+                "Cluster rollout · {} of {} verified",
+                progress.verified,
+                progress.targets.len()
+            ))
+            .children(progress.targets.iter().enumerate().map(|(index, target)| {
+                let state = if index < progress.verified {
+                    "Verified"
+                } else if index == progress.verified && !paused {
+                    "Current target"
+                } else {
+                    "Waiting"
+                };
+                let butler = target
+                    .butler_release
+                    .as_deref()
+                    .map(|version| format!(" · Butler {version}"))
+                    .unwrap_or_default();
+                div().text_sm().child(format!(
+                    "{} · {} · target Node {}{butler}",
+                    target.node, state, target.daemon_build
+                ))
+            }))
+            .when_some(progress.message.as_ref(), |root, message| {
+                root.child(div().text_sm().child(message.clone()))
+            })
+            .when(
+                (progress.follow_releases || progress.verified < progress.targets.len())
+                    && !self.busy,
+                |root| {
+                    root.child(
+                        Button::new("pause-resume-cluster-rollout")
+                            .child(if paused {
+                                "Resume rollout"
+                            } else {
+                                "Pause rollout"
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let action = if paused { "resume" } else { "pause" };
+                                view.load(
+                                    Some(["daemon", "rollout", action].map(str::to_owned).to_vec()),
+                                    cx,
+                                );
+                            })),
+                    )
+                },
+            )
+    }
+
     fn row(&self, row: &UpdateRow, cx: &mut Context<Self>) -> impl IntoElement {
         let args: Option<Vec<String>> = row
             .upgrade_args()
@@ -231,10 +288,96 @@ impl Render for Updates {
                             "Daemon {} · {}",
                             status.server, status.running_daemon
                         ))
+                        .when_some(status.running_butler.as_deref(), |node, butler| {
+                            node.child(format!(
+                                "Butler running · {}",
+                                if butler.is_empty() {
+                                    "inactive"
+                                } else {
+                                    butler
+                                }
+                            ))
+                        })
                         .when_some(status.activation.as_ref(), |node, activation| {
                             node.child(activation.clone())
                         }),
                 )
+                .when_some(status.auto_prepare.as_ref(), |root, prepare| {
+                    let enabled = prepare.enabled;
+                    root.child(
+                        div()
+                            .py_2()
+                            .child(
+                                Button::new("auto-prepare-updates")
+                                    .child(if enabled {
+                                        "Pause automatic preparation"
+                                    } else {
+                                        "Enable automatic preparation"
+                                    })
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        let setting = if enabled { "off" } else { "on" };
+                                        let args = ["daemon", "auto-prepare", setting]
+                                            .map(str::to_owned)
+                                            .to_vec();
+                                        view.load(Some(args), cx);
+                                    })),
+                            )
+                            .when_some(prepare.result.as_ref(), |node, result| {
+                                node.child(div().text_sm().child(result.clone()))
+                            })
+                            .when_some(prepare.selection.as_ref(), |node, candidate| {
+                                let id = candidate.id.clone();
+                                let result = if candidate.active == Some(true) {
+                                    "Active"
+                                } else {
+                                    "Prepared"
+                                };
+                                node.child(
+                                    div()
+                                        .text_sm()
+                                        .child(format!("{result} Node {}", candidate.node_build)),
+                                )
+                                .when_some(candidate.butler_release.as_deref(), |node, butler| {
+                                    node.child(
+                                        div().text_sm().child(format!("{result} Butler {butler}")),
+                                    )
+                                })
+                                .when(candidate.verification_pending, |node| {
+                                    node.child(
+                                        div().text_sm().child(
+                                            "The previous activation still needs verification.",
+                                        ),
+                                    )
+                                })
+                                .when(
+                                    candidate.can_apply && !self.busy,
+                                    |node| {
+                                        node.child(
+                                            Button::new("apply-prepared-update")
+                                                .child(if candidate.verification_pending {
+                                                    "Resume interrupted update"
+                                                } else {
+                                                    "Apply prepared update"
+                                                })
+                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                    view.load(
+                                                        Some(vec![
+                                                            "daemon".into(),
+                                                            "apply".into(),
+                                                            id.clone(),
+                                                        ]),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    },
+                                )
+                            }),
+                    )
+                })
+                .when_some(status.rollout.as_ref(), |root, rollout| {
+                    root.child(self.rollout(rollout, cx))
+                })
                 .children(status.components.iter().map(|row| self.row(row, cx)))
             })
     }

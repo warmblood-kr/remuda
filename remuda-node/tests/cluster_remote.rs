@@ -3501,25 +3501,7 @@ fn real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault() 
         .command()
         .args([
             "-e",
-            r#"
-            remuda.session_order = function(rows)
-                local out = {}
-                for _, row in ipairs(rows) do
-                    if row.name == "tree-parent" then
-                        out[#out + 1] = { name = row.name, depth = 0 }
-                    end
-                end
-                for _, row in ipairs(rows) do
-                    if row.name ~= "tree-parent" then
-                        out[#out + 1] = { name = row.name, depth = 1 }
-                    end
-                end
-                return out
-            end
-            remuda.session_list_decorate = function()
-                return { layout = "compact", agent_kind = "codex", description = "R1DETAIL" }
-            end
-            "#,
+            include_str!("fixtures/cluster_remote/real_remote_cluster_tree_paints_the_peer_hierarchy_and_falls_back_on_fault.lua"),
         ])
         .output()
         .unwrap();
@@ -4770,17 +4752,7 @@ fn paired_inbox_list_keeps_the_authorized_home_after_gateway_loss() {
         .command()
         .args([
             "-e",
-            r#"
-        remuda._butler_paired_inbox = function(request, mailbox_id)
-            assert(remuda.caller().kind == "paired_inbox")
-            assert(request.kind == "list" and request.session == "butler")
-            assert(request.instance_id == "exact-instance")
-            assert(mailbox_id == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-            if request.after_seq == 8 then return { body = string.rep("x", 70 * 1024) } end
-            assert(request.after_seq == 7)
-            return { thread_id = "authorized-home-only" }
-        end
-    "#,
+            include_str!("fixtures/cluster_remote/paired_inbox_list_keeps_the_authorized_home_after_gateway_loss.lua"),
         ])
         .output()
         .unwrap();
@@ -5056,21 +5028,7 @@ fn paired_inbox_write_replays_the_committed_message_after_a_lost_response() {
     ));
     eval_node(
         &home,
-        r#"
-        local hook = remuda._butler_paired_inbox
-        local notify = remuda._butler_notify
-        remuda._test_paired_send_ids = {}
-        remuda._test_paired_notice_ids = {}
-        remuda._butler_paired_inbox = function(request, mailbox)
-            local result = hook(request, mailbox)
-            if request.kind == 'send' then table.insert(remuda._test_paired_send_ids, result.message_id) end
-            return result
-        end
-        remuda._butler_notify = function(alias, text, id, ...)
-            table.insert(remuda._test_paired_notice_ids, id)
-            return notify(alias, text, id, ...)
-        end
-    "#,
+        include_str!("fixtures/cluster_remote/paired_inbox_write_replays_the_committed_message_after_a_lost_response.lua"),
     );
     let fixture = PairedInboxFixture::start(home);
     fixture.allow_routes();
@@ -5653,33 +5611,9 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
     // Keep routing and SQLite real. Only the native conversation input is simulated.
     eval_node(
         receiver,
-        r#"
-        local config = assert(remuda._butler_inline_mail_config)
-        local agent = assert(config.bus.agents.butler)
-        local presentations, notices = {}, {}
-        config.receiver = {
-          offer = function(alias, target, id, render, reserve)
-            if alias ~= agent.alias or target ~= agent then return 'definitely_not_written' end
-            local text, mode = render(2048)
-            assert(reserve(text, mode), 'inline presentation requires a durable reservation')
-            local row = assert(config.mail.operator_message(agent.id,id))
-            local history = presentations[id] or remuda.json.array({})
-            history[#history+1] = {text=text, unread=row.is_read==0, instance=agent.instance_id}
-            presentations[id] = history
-            return 'presented', mode
-          end,
-        }
-        local notify = remuda._butler_notify
-        remuda._butler_notify = function(alias, text, id, ...)
-          if alias == agent.alias and id then notices[id] = (notices[id] or 0) + 1 end
-          return notify(alias, text, id, ...)
-        end
-        remuda._test_inline_snapshot = function(id)
-          local row = config.mail.operator_message(agent.id,id)
-          return remuda.json.encode({shown=presentations[id], notices=notices[id] or 0,
-            read=row and row.is_read==1 or false})
-        end
-        "#,
+        include_str!(
+            "fixtures/cluster_remote/paired_inbox_presents_remote_send_reply_and_forward.lua"
+        ),
     );
     let receiver_socket = remuda::daemon::socket_path_in(&receiver.runtime, &receiver.name);
     let instance = local_rows(&receiver_socket)
@@ -10352,6 +10286,34 @@ fn cluster_butler_cli_delivers_mail_and_returns_read_receipt() {
     assert!(read(&sender, "inbox").contains(message_id));
 }
 
+const PEER_REVIEW_LINK: &str = "remuda:///review/releases/report-3/report.md";
+const PEER_REVIEW_BODY: &str = "Evidence from revision three.";
+const PEER_REVIEW_REPLY: &str = "원격 세션 회신";
+const PEER_REVIEW_DECISION: &str = "Accepted. Next: open the PR.";
+
+fn publish_peer_review(node: &Node, uri: &str, body: &str) {
+    let file = node.root.join("review.txt");
+    fs::write(&file, body).unwrap();
+    let result = node
+        .command()
+        .args(["vfs", "put"])
+        .arg(file)
+        .args([uri, "--replicas", "2", "--min-copies", "2"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+fn assert_peer_review_copy(node: &Node) {
+    let result = node
+        .command()
+        .args(["vfs", "get", PEER_REVIEW_LINK, "--local"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, PEER_REVIEW_BODY.as_bytes());
+}
+
 #[test]
 #[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
 #[allow(clippy::too_many_lines)] // Exercise the user's entire two-node round trip.
@@ -10381,6 +10343,8 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
         let started = node.command().args(["-e", &boot]).output().unwrap();
         assert!(started.status.success(), "{started:?}");
     };
+    publish_peer_review(&agent, PEER_REVIEW_LINK, PEER_REVIEW_BODY);
+    assert_peer_review_copy(&owner);
     boot(&owner, "sleep 100");
     let agent_cli = format!(r#"'{}' -s '{}' butler"#, agent.binary.display(), agent.name);
     let script = format!(
@@ -10390,7 +10354,7 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
                 'probe '*)
                     mid="${{action#probe }}"
                     {agent_cli} inbox "$mid" > '{}/opened' 2>&1
-                    {agent_cli} reply "$mid" '원격 세션 회신' > '{}/replied' 2>&1
+                    {agent_cli} reply "$mid" '{PEER_REVIEW_REPLY}' > '{}/replied' 2>&1
                     printf '%s' "$?" > '{}/reply.code'
                     ;;
                 tui-terminal-probe) printf 'PEER_INBOX_TERMINAL_ACK\n' ;;
@@ -10471,6 +10435,18 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
         Duration::from_secs(15),
         Duration::from_millis(100)
     ));
+    let decide = serde_json::json!({
+        "kind": "reply", "node": node, "session": "butler", "instance_id": instance,
+        "message_id": reply_id, "request_id": "f5-review-decision",
+        "text": format!("{PEER_REVIEW_DECISION}\n\n{PEER_REVIEW_LINK}"),
+    });
+    let decision = run(&owner, &decide);
+    let decision_id = decision["message_id"].as_str().unwrap();
+    wait_for("peer accepts the decision", Duration::from_secs(15), || {
+        let status = run(&owner, &decide);
+        assert_eq!(status["message_id"], decision_id);
+        status["delivery"] == "accepted"
+    });
     let assert_thread = |owner: &Node| {
         let socket = remuda::daemon::socket_path_in(&owner.runtime, &owner.name);
         let response = remuda::connection::local::request(
@@ -10488,15 +10464,28 @@ fn peer_inbox_owner_and_managed_cli_round_trip() {
         };
         let page: serde_json::Value = serde_json::from_str(&page).unwrap();
         let messages = page["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 2, "{page}");
+        assert_eq!(messages.len(), 3, "{page}");
         assert_eq!(messages[0]["message_id"], original);
         assert_eq!(messages[1]["message_id"], reply_id);
         assert_eq!(messages[1]["thread_id"], original);
         assert_eq!(messages[1]["in_reply_to"], original);
-        assert_eq!(messages[1]["text"], "원격 세션 회신");
+        assert_eq!(messages[1]["text"], PEER_REVIEW_REPLY);
+        assert_eq!(messages[2]["message_id"], decision_id);
+        assert_eq!(messages[2]["in_reply_to"], reply_id);
+        assert_eq!(messages[2]["thread_id"], original);
+        assert_eq!(messages[2]["text"], decide["text"]);
     };
     assert_thread(&owner);
+    publish_peer_review(
+        &agent,
+        "remuda:///review/releases/report-4/report.md",
+        "The newer report must stay separate from the reviewed copy.",
+    );
+    owner.stop_daemon();
+    assert!(TcpStream::connect(owner_listener.address).is_err());
     owner.restart_daemon();
+    owner_listener.restart(&owner);
+    assert_peer_review_copy(&owner);
     let loaded = owner.command().args(["-e", "remuda._butler_argv={'sh','-c','sleep 100'}; remuda._butler_skip_relay=true; remuda.exec('butler')"]).output().unwrap();
     assert!(loaded.status.success(), "{loaded:?}");
     assert_thread(&owner);
@@ -10530,8 +10519,15 @@ fn assert_native_cluster_conversation(
     tui.writer.write_all(b"\x1b[18~").unwrap();
     tui.wait_for(&format!("Conversation · butler · {node}"), timeout);
     tui.wait_for("Re: 같은 대화", timeout);
-    tui.writer.write_all(b"\x1b[B\r").unwrap();
-    tui.wait_for("원격 세션 회신", timeout);
+    tui.writer.write_all(b"\x1b[B\x1b[B\r").unwrap();
+    tui.wait_for(PEER_REVIEW_DECISION, timeout);
+    tui.writer.write_all(b"d").unwrap();
+    tui.wait_for(PEER_REVIEW_BODY, timeout);
+    tui.writer.write_all(b"\x1b").unwrap();
+    wait_for("return to the cited message", timeout, || {
+        let screen = tui.screen_text();
+        screen.contains(PEER_REVIEW_DECISION) && !screen.contains(PEER_REVIEW_BODY)
+    });
     tui.writer.write_all(b"\x1b").unwrap();
     tui.wait_for("m compose", timeout);
     tui.writer.write_all(b"m").unwrap();
@@ -10569,6 +10565,192 @@ fn assert_native_cluster_conversation(
     tui.wait_for("Remuda >", timeout);
     tui.writer.write_all(b"tui-terminal-probe\r").unwrap();
     tui.wait_for("PEER_INBOX_TERMINAL_ACK", timeout);
+}
+
+#[test]
+#[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+#[allow(clippy::too_many_lines)] // Follow one paired review through the full outage and recovery.
+fn paired_review_keeps_inbox_and_evidence_independent() {
+    use remuda::drive::store::{sha256_hex, VfsStore, MAX_BLOB_BYTES};
+    use remuda_client_core::drive_chunk::{DriveReadError, EvidenceDigest};
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let gateway = Node::start("review-gateway");
+    gateway.start_named_session("terminal-proof", "sleep 120");
+    let mut writer = Node::start("review-writer");
+    admit_pair(&gateway, &writer);
+    let gateway_listener = Listener::start(&gateway);
+    let writer_listener = Listener::start(&writer);
+    register_endpoint(&gateway, &writer, writer_listener.address);
+    register_endpoint(&writer, &gateway, gateway_listener.address);
+    install_butler_mod(&gateway, &repo);
+    eval_node(&gateway, "remuda._butler_argv={'sh','-c','sleep 120'}; remuda._butler_skip_relay=true; remuda.exec('butler')");
+
+    publish_peer_review(&writer, PEER_REVIEW_LINK, PEER_REVIEW_BODY);
+    let (client, client_key) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let (legacy, _) = redeem_browser_invite(&gateway, gateway_listener.address, "--client");
+    let instance = client
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.issuer)
+        .unwrap()
+        .sessions
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "butler")
+        .unwrap()
+        .instance_id
+        .unwrap();
+    let hash = sha256_hex(PEER_REVIEW_BODY.as_bytes());
+    let expected = EvidenceDigest::parse(&hash).unwrap();
+    let decision =
+        format!("Remuda-Decision: {PEER_REVIEW_LINK}?sha256={hash}#review\n\nAccepted v3.");
+    let home = client.inbox_home();
+    let sent = client
+        .inbox_request(
+            home,
+            &InboxOp::Send {
+                node: None,
+                session: "butler".into(),
+                instance_id: instance,
+                subject: Some("Fixture decision".into()),
+                text: decision.clone(),
+            },
+            Some("review-peer-outage"),
+        )
+        .unwrap();
+    let Response::Value(sent) = sent else {
+        panic!("unexpected send: {sent:?}");
+    };
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    let open = InboxOp::Open {
+        message_id: sent["message_id"].as_str().unwrap().into(),
+    };
+    let inbox = || {
+        matches!(client.inbox_request(home, &open, None),
+        Ok(Response::Value(value)) if serde_json::from_str::<serde_json::Value>(&value)
+            .unwrap()["text"] == decision)
+    };
+    wait_for(
+        "the decision can be read on the gateway",
+        Duration::from_secs(15),
+        inbox,
+    );
+    assert!(matches!(legacy.inbox_request(home, &open, None),
+        Ok(Response::Error(reason)) if reason.contains("access denied")));
+
+    assert_eq!(
+        legacy
+            .read_drive_evidence(PEER_REVIEW_LINK, MAX_BLOB_BYTES, Some(&expected))
+            .unwrap(),
+        PEER_REVIEW_BODY.as_bytes()
+    );
+    let evidence = || client.read_drive_evidence(PEER_REVIEW_LINK, MAX_BLOB_BYTES, Some(&expected));
+    let store = VfsStore::open_at(&gateway.state.join("remuda/cluster/vfs")).unwrap();
+    let copy = store.blob_path(&hash).unwrap();
+    writer.stop_daemon();
+    assert!(TcpStream::connect(writer_listener.address).is_err());
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes()); // warm read
+    fs::remove_file(&copy).unwrap(); // remove only the isolated cache
+    assert_paired_drive_error(evidence(), DriveReadError::Unavailable);
+    assert!(inbox());
+    assert!(client
+        .list()
+        .unwrap()
+        .iter()
+        .any(|row| row.issuer && row.sessions.is_some()));
+
+    writer.restart_daemon();
+    writer_listener.restart(&writer);
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes()); // cold retry
+    assert!(copy.is_file());
+
+    let terminal_live = || {
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row.sessions)
+            .flatten()
+            .any(|session| session.name == "terminal-proof")
+    };
+    assert!(terminal_live());
+    eval_node(&gateway, "remuda.session.close('terminal-proof')");
+    wait_for(
+        "only the fixture terminal stops",
+        Duration::from_secs(10),
+        || !terminal_live(),
+    );
+    assert_eq!(evidence().unwrap(), PEER_REVIEW_BODY.as_bytes());
+    assert!(inbox());
+
+    // The underlying bytes still exist at the gateway during both operations.
+    // An old digest never supplies a new address or bypasses its permissions.
+    let newer = "Unreviewed replacement at the same address";
+    publish_peer_review(&writer, PEER_REVIEW_LINK, newer);
+    assert_paired_drive_error(evidence(), DriveReadError::EvidenceMismatch);
+    assert_eq!(store.read_blob(&hash).unwrap(), PEER_REVIEW_BODY.as_bytes());
+    let removed = writer
+        .command()
+        .args(["vfs", "rm", PEER_REVIEW_LINK])
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{removed:?}");
+    wait_for(
+        "gateway receives the evidence tombstone",
+        Duration::from_secs(15),
+        || {
+            evidence().is_err_and(|error| {
+                error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<DriveReadError>())
+                    == Some(&DriveReadError::Unavailable)
+            })
+        },
+    );
+    assert_eq!(store.read_blob(&hash).unwrap(), PEER_REVIEW_BODY.as_bytes());
+    assert!(inbox());
+
+    store.collect_garbage_older_than(Duration::ZERO).unwrap();
+    assert!(!copy.exists(), "unreferenced evidence can be collected");
+    let separate_release = "remuda:///review/retained/report-3.md";
+    publish_peer_review(&writer, separate_release, PEER_REVIEW_BODY);
+    assert_eq!(
+        client
+            .read_drive_evidence(separate_release, MAX_BLOB_BYTES, Some(&expected))
+            .unwrap(),
+        PEER_REVIEW_BODY.as_bytes()
+    );
+    let revoked = gateway
+        .command()
+        .args([
+            "cluster",
+            "revoke-operator",
+            &encoding::encode_base64(&client_key),
+        ])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert_paired_drive_error(
+        client.read_drive_evidence(separate_release, MAX_BLOB_BYTES, Some(&expected)),
+        DriveReadError::Denied,
+    );
+}
+
+fn assert_paired_drive_error(
+    result: std::io::Result<Vec<u8>>,
+    expected: remuda_client_core::drive_chunk::DriveReadError,
+) {
+    let error = result.expect_err("the paired reader should reject this document read");
+    assert_eq!(
+        error.get_ref().and_then(
+            |inner| inner.downcast_ref::<remuda_client_core::drive_chunk::DriveReadError>()
+        ),
+        Some(&expected),
+        "{error}"
+    );
 }
 
 #[test]

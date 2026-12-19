@@ -148,6 +148,7 @@ pub struct Ui {
     node_selected: bool,
     node_status: crate::daemon::status::Status,
     cluster_browser: bool,
+    modes: crate::workspace::presentation_policy::ModeHistory,
     inbox_available: bool,
     session_open_policy: crate::workspace::presentation_policy::Policy,
     pub sessions: CatalogSnapshot<SessionSummary>,
@@ -191,7 +192,7 @@ pub struct Ui {
     /// The daemon endpoint is gone; retain the cached session list for context.
     daemon_gone: Option<String>,
     consecutive_transport_failures: u8,
-    /// The "*sessions*" buffer's rendered rows (`tools.lua`'s
+    /// The "*sessions*" buffer's rendered rows (`script/presentation/session_list.lua`'s
     /// `remuda._refresh_sessions_buffer`).  Lua owns its presentation; Rust
     /// only adds the per-viewer cursor and maps rows back to sessions.
     sessions_text: Vec<String>,
@@ -237,6 +238,7 @@ impl Ui {
             node_selected: false,
             node_status: crate::daemon::status::Status::default(),
             cluster_browser: false,
+            modes: Default::default(),
             inbox_available: false,
             session_open_policy: crate::workspace::presentation_policy::Policy::from_variable(
                 "REMUDA_TUI_SESSION_OPEN_LUA",
@@ -337,6 +339,9 @@ impl Ui {
         self.composer
             .set_history_target(&format!("{name}\0{instance_id}"));
         self.compose_target = Some((name, instance_id));
+        if let Some(target) = self.conversation_target() {
+            self.modes.remember(&target, false);
+        }
         self.notice = None;
         self.focus = Focus::Session;
         Action::Nothing
@@ -1366,6 +1371,9 @@ impl Ui {
             return Action::Nothing;
         }
         let name = session.name.clone();
+        if let Some(target) = self.conversation_target() {
+            self.modes.remember(&target, false);
+        }
         self.notice = None;
         self.focus = Focus::Session;
         self.compose_target = None;
@@ -3223,10 +3231,10 @@ impl Ui {
 
         if self.inbox_available {
             if let Some(selection) = self.conversation_target() {
-                if self
-                    .session_open_policy
-                    .session_open(SessionOpen { compact: false })
-                    == SessionOpenIntent::Conversation
+                if self.session_open_policy.reopen(
+                    SessionOpen { compact: false },
+                    self.modes.previous(&selection),
+                ) == SessionOpenIntent::Conversation
                 {
                     return Action::Conversation(selection);
                 }
@@ -3767,6 +3775,86 @@ impl NodeEndpoint<'_> {
     }
 }
 
+fn refresh_conversation<P: SessionPort + ?Sized>(
+    path: &P,
+    ui: &mut Ui,
+    chat: &mut conversation::Conversations,
+    held: &mut Option<(String, P::Keys)>,
+    painted: &mut String,
+    cadence: &mut RefreshCadence<Instant>,
+    review: &mut super::cluster::ReviewPane,
+) -> std::io::Result<()> {
+    let Some(target) = chat.active().cloned() else {
+        return Ok(());
+    };
+    ui.node_stale = path.staleness().filter(|age| *age > STALE_AFTER);
+    if !cadence.take(Instant::now(), TICK, false) || observe_node_catalog(path, ui).is_ok() {
+        reconcile_list_selection(path, ui, held, Some(&target.name), Some(&target.instance));
+        if ui.conversation_target().as_ref() == Some(&target) && chat.supports(&target) {
+            let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+            if let Some(frame) = review.local_frame(chat, cols, rows) {
+                if frame != *painted {
+                    let mut stdout = std::io::stdout().lock();
+                    stdout.write_all(b"\x1b[H\x1b[2J")?;
+                    stdout.write_all(frame.as_bytes())?;
+                    stdout.flush()?;
+                    *painted = frame;
+                }
+                return Ok(());
+            }
+        }
+    }
+    review.clear();
+    chat.deactivate();
+    ui.notice = Some("Conversation unavailable. Select a current session.".into());
+    painted.clear();
+    Ok(())
+}
+
+fn conversation_input(
+    endpoint: NodeEndpoint<'_>,
+    conversations: &mut conversation::Conversations,
+    review: &mut super::cluster::ReviewPane,
+    file_loading: &Arc<AtomicBool>,
+    event: Event,
+    ui: &Ui,
+    painted: &mut String,
+) -> bool {
+    let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+    if review.handle(conversations, &event, width, height) {
+        return false;
+    }
+    if let NodeEndpoint::Daemon(root) = endpoint {
+        if review.open_link(
+            conversations,
+            &event,
+            width,
+            file_loading,
+            &tui_documents::TerminalConnection::Daemon(root.to_owned()),
+        ) {
+            return false;
+        }
+    }
+    match conversations.event(event, &ui.keymap) {
+        Some(conversation::Exit::Quit) => return true,
+        Some(conversation::Exit::Terminal) => {
+            review.clear();
+            conversations.deactivate();
+            painted.clear();
+        }
+        None => {}
+    }
+    false
+}
+
+fn input_tick(focus: Focus) -> Duration {
+    if focus == Focus::Session {
+        TICK_TYPING
+    } else {
+        TICK
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_node_port<P: SessionPort + ?Sized>(
     endpoint: NodeEndpoint<'_>,
@@ -3802,6 +3890,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
     ui.node_header_label = remote
         .as_ref()
         .map_or(ui.node_header_label, |_| "Remote node");
+    let mut review = super::cluster::ReviewPane::new();
+    let file_loading = Arc::new(AtomicBool::new(false));
+    let mut chat_cadence = RefreshCadence::immediate();
     let mut conversations = conversation::Conversations::new(endpoint.inbox(remote.is_none()));
     ui.inbox_available = conversations.is_available();
     let mut painted = String::new();
@@ -3831,13 +3922,24 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let (mut cols, mut rows) = (80u16, 24u16);
 
     loop {
-        force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
-        let tick = if ui.focus == Focus::Session {
-            TICK_TYPING
+        if conversations.active().is_some() {
+            refresh_conversation(
+                path,
+                &mut ui,
+                &mut conversations,
+                &mut held,
+                &mut painted,
+                &mut chat_cadence,
+                &mut review,
+            )?;
+            force_refresh = true;
         } else {
-            TICK
-        };
-        if refresh_cadence.take(Instant::now(), tick, force_refresh) {
+            force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
+        }
+        let tick = input_tick(ui.focus);
+        if conversations.active().is_none()
+            && refresh_cadence.take(Instant::now(), tick, force_refresh)
+        {
             force_refresh = false;
             let status_visible = ui.node_status_visible();
             endpoint.update_status(&mut ui.node_status, status_visible, remote.as_deref());
@@ -3877,20 +3979,38 @@ fn run_node_port<P: SessionPort + ?Sized>(
         let line_outcome = ui.composer.apply_receipts(&mut line_queue);
         if let Some(event) = due {
             ui.notice = line_outcome
-                .and_then(|outcome| outcome.failure_notice())
+                .and_then(|outcome| {
+                    crate::workspace::presentation_policy::Policy::recovery().line_notice(outcome)
+                })
                 .map(str::to_owned)
                 .or_else(|| line_notice(event))
                 .or(ui.notice.take());
             force_refresh = true;
         }
 
-        if !crossterm::event::poll(tick)? {
+        if !crossterm::event::poll(
+            conversations
+                .active()
+                .map_or(tick, |_| Duration::from_millis(60)),
+        )? {
             continue;
         }
-        // Reset before every read: a stale `true` from a prior iteration
-        // must never leak into an unrelated tick.
         selection_moved = false;
         let event = crossterm::event::read()?;
+        if conversations.active().is_some() {
+            if conversation_input(
+                endpoint,
+                &mut conversations,
+                &mut review,
+                &file_loading,
+                event,
+                &ui,
+                &mut painted,
+            ) {
+                return Ok(false);
+            }
+            continue;
+        }
         if documents
             .as_mut()
             .is_some_and(|documents| documents.event(&event, rows.saturating_sub(1), &mut painted))
@@ -3998,12 +4118,8 @@ fn run_node_port<P: SessionPort + ?Sized>(
             Action::Conversation(target) => {
                 held = None;
                 paste_capture.set(true)?;
-                if matches!(
-                    conversations.open(target, &ui.keymap)?,
-                    conversation::Exit::Quit
-                ) {
-                    return Ok(false);
-                }
+                ui.modes.remember(&target, true);
+                conversations.activate_supported(target);
                 painted.clear();
             }
             Action::Restart if !path.restartable() => {
@@ -4476,7 +4592,7 @@ fn record_daemon_probe_failure<P: SessionPort + ?Sized>(
 }
 
 /// The "*sessions*" buffer's content, refreshed at WIDTH and fetched in one
-/// `Eval` round trip (`tools.lua`'s `remuda._refresh_sessions_buffer`, then
+/// `Eval` round trip (`script/presentation/session_list.lua`'s `remuda._refresh_sessions_buffer`, then
 /// `remuda.buffer.new("*sessions*"):get()`).
 fn sessions_buffer_lines<P: SessionPort + ?Sized>(
     path: &P,
@@ -4981,6 +5097,28 @@ mod composer_tests {
             user
         };
 
+        for (source, expected) in include!("../../../tests/fixtures/session_open_cases.inc") {
+            std::fs::write(path, source).unwrap();
+            let mut case = configured();
+            assert_eq!(
+                matches!(press(&mut case, KeyCode::Enter), Action::Conversation(_)),
+                expected,
+                "{source}"
+            );
+        }
+        let mut returning = configured();
+        let target = returning.conversation_target().unwrap();
+        returning.modes.remember(&target, true);
+        std::fs::write(
+            path,
+            "if event.has_previous_mode and event.was_chat then return 'session.open_chat' end",
+        )
+        .unwrap();
+        assert!(matches!(
+            press(&mut returning, KeyCode::Enter),
+            Action::Conversation(_)
+        ));
+        std::fs::write(path, "return 'session.open_chat'").unwrap();
         let mut browse = configured();
         assert!(matches!(press(&mut browse, KeyCode::Enter),
             Action::Conversation(target) if target.name == "agent" && target.instance == "instance-agent"
@@ -5288,7 +5426,7 @@ mod peer_view_fit_acceptance {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("../../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         lua.globals().set("compact", compact).unwrap();
         let view: mlua::Table = lua.load(r#"
             remuda.session_order = function(rows) return {{name='한글', depth=1}} end
@@ -5975,7 +6113,7 @@ mod peer_view_fit_acceptance {
             .set("_registry", lua.create_table().unwrap())
             .unwrap();
         lua.globals().set("remuda", remuda).unwrap();
-        lua.load(include_str!("../../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         let view: mlua::Table = lua
             .load(
                 r#"

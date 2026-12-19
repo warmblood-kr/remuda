@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Prepare once. On subsequent runs only the scenario and Lua sources change.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cache=target/replay-host.json
+source_dir=remuda-node/src/workspace/controllers
+test_name=workspace::presentation_policy::replay::external_workspace
+
+host_inputs() {
+    git ls-files -co --exclude-standard -z -- 'remuda-node/*.rs' 'remuda-core/*.rs' 'remuda-client-core/*.rs' 'vendor/*.rs' Cargo.lock Cargo.toml 'remuda-*/Cargo.toml' 'vendor/*/Cargo.toml' .cargo/config.toml |
+        xargs -0 git hash-object -- | git hash-object --stdin
+}
+
+prepare() {
+    local binary
+    binary=$(cargo test --locked -p remuda-node --lib --no-run --message-format=json-render-diagnostics |
+        jq -ser '[.[] | select(.reason == "compiler-artifact" and .executable and
+            .target.name == "remuda" and (.target.kind | index("lib")) and .profile.test)
+            | .executable] | if length == 1 then .[0] else error("Expected one test host") end')
+    mkdir -p target
+    local inputs hash
+    inputs=$(host_inputs)
+    hash=$(git hash-object -- "$binary")
+    jq -n --arg path "$binary" --arg inputs "$inputs" --arg hash "$hash" \
+        '[$path, $inputs, $hash]' > "$cache"
+    echo "$binary"
+}
+
+run_case() {
+    local binary inputs hash output
+    [[ -f "$cache" ]] || { echo 'Run tools/replay prepare first' >&2; exit 1; }
+    binary=$(jq -er '.[0]' "$cache")
+    inputs=$(host_inputs)
+    hash=$(git hash-object -- "$binary")
+    if [[ $inputs != "$(jq -er '.[1]' "$cache")" || $hash != "$(jq -er '.[2]' "$cache")" ]]; then
+        echo 'Stale host. Run tools/replay prepare' >&2
+        exit 1
+    fi
+    export REMUDA_REPLAY_CASE="$1" REMUDA_REPLAY_DIR="${3:-$source_dir}"
+    if [[ $1 != *.json ]]; then
+        REMUDA_REPLAY_CASE="$source_dir/scenarios/$1.json"
+    fi
+    output=$("$binary" --ignored --exact "$test_name" --nocapture) || {
+        echo "$output" >&2
+        exit 1
+    }
+    echo "$output"
+    grep -Eq '^REPLAY_OK [1-9][0-9]*$' <<<"$output" || {
+        echo 'No scenario ran' >&2
+        exit 1
+    }
+}
+
+if [[ ${1:-} == prepare && $# == 1 ]]; then
+    prepare
+elif [[ ${1:-} == run && ( $# == 2 || ( $# == 4 && $3 == --source ) ) ]]; then
+    shift
+    run_case "$@"
+else
+    echo 'Usage: tools/replay prepare | run NAME_OR_JSON [--source DIR]' >&2
+    exit 2
+fi

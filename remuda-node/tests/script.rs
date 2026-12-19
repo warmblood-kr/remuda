@@ -130,20 +130,7 @@ fn session_list_exposes_bounded_program_status() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let source = r#"
-        for _, row in ipairs(remuda.session.list()) do
-          if row.name == "status" then
-            assert(type(row.program_status) == "table", "status must be present")
-            assert(row.program_status.state == "working", "state is typed")
-            assert(row.program_status.app == "codex", "app is bounded metadata")
-            assert(row.program_status.title == "Review OSC task", "title is bounded display text")
-            assert(row.program_status.msg == nil, "message text is never exposed")
-            assert(type(row.program_status_age) == "number", "age is monotonic")
-            return
-          end
-        end
-        error("status session was not listed")
-    "#;
+    let source = include_str!("fixtures/script/session_list_exposes_bounded_program_status.lua");
     script::run_source(&path, "=program-status-list", source).expect("program status in list");
 }
 
@@ -152,20 +139,8 @@ fn new_refuses_a_taken_name_without_an_instance_id() {
     let dir = scratch("new-instance-taken");
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
-    let source = r#"
-        local name, first_id = remuda.session.new("taken", {})
-        local ok, failure, leaked_id = pcall(function()
-          return remuda.session.new("taken", {})
-        end)
-        assert(not ok and tostring(failure):find("name taken", 1, true),
-          "a collision must stay an error: " .. tostring(failure))
-        assert(leaked_id == nil, "a collision must not return an instance id")
-        for _, row in ipairs(remuda.session.list()) do
-          if row.name == name then
-            assert(row.instance_id == first_id, "a collision must not replace the live session")
-          end
-        end
-    "#;
+    let source =
+        include_str!("fixtures/script/new_refuses_a_taken_name_without_an_instance_id.lua");
     script::run_source(&path, "=new-instance-taken", source).expect("collision contract");
 }
 
@@ -369,20 +344,8 @@ fn expect_option_strips_whole_utf8_selection_markers() {
     let dir = scratch("expect-option-utf8");
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
-    let code = r#"
-        local highlighted = remuda.expect_option(
-            "  Update available\n› 1. Update now\n  2. Skip\n",
-            function(label) return label == "Update now" end
-        )
-        assert(highlighted == "1", "the highlighted UTF-8 option marker must be stripped")
-
-        local boxed = remuda.expect_option(
-            "┌ Options\n│ ❯ 2. Foo\n│   3. Bar\n└\n",
-            function(label) return label == "Foo" end
-        )
-        assert(boxed == "2", "box and selection markers must both be stripped as whole characters")
-        return highlighted .. "," .. boxed
-    "#;
+    let code =
+        include_str!("fixtures/script/expect_option_strips_whole_utf8_selection_markers.lua");
     let result = match client::request(
         &path,
         &Request::Eval {
@@ -492,25 +455,7 @@ fn hooks_run_in_depth_order_and_an_id_replaces_its_hook() {
     // re-registering (event, group, id) replaces rather than duplicates.
     run_lua(
         "hook-depth",
-        r#"
-        local ran = {}
-        local function mark(tag) return function() ran[#ran + 1] = tag end end
-        remuda.on("d", mark("zero-a"))
-        remuda.on("d", mark("late"), { depth = 90 })
-        remuda.on("d", mark("early"), { depth = -50 })
-        remuda.on("d", mark("zero-b"))
-        remuda.emit("d")
-        assert(table.concat(ran, ",") == "early,zero-a,zero-b,late", table.concat(ran, ","))
-
-        ran = {}
-        remuda.on("r", mark("v1"), { group = "g", id = "x" })
-        remuda.on("r", mark("other"), { group = "g" })
-        remuda.on("r", mark("v2"), { group = "g", id = "x" })
-        remuda.on("r", mark("same-id-other-group"), { group = "h", id = "x" })
-        remuda.emit("r")
-        assert(table.concat(ran, ",") == "other,v2,same-id-other-group", table.concat(ran, ","))
-        assert(not pcall(remuda.on, "r", mark("bad"), { depth = "high" }), "a non-number depth is refused")
-        "#,
+        include_str!("fixtures/script/hooks_run_in_depth_order_and_an_id_replaces_its_hook.lua"),
     );
 }
 
@@ -520,31 +465,9 @@ fn emit_protocols_answer_veto_and_filter_and_errors_are_no_answer() {
     // A handler that errors is "no answer": never a result, never a veto.
     run_lua(
         "hook-protocols",
-        r#"
-        remuda.on("ask", function() error("boom") end, { depth = -10 })
-        remuda.on("ask", function() return nil end)
-        remuda.on("ask", function(x) return "answer:" .. x end)
-        remuda.on("ask", function() error("never reached") end, { depth = 50 })
-        assert(remuda.emit_until_success("ask", "q") == "answer:q")
-        assert(remuda.emit_until_success("nobody") == nil)
-
-        remuda.on("allow", function() error("boom") end)
-        remuda.on("allow", function() return nil end)
-        assert(remuda.emit_until_failure("allow") == true, "errors and nil do not veto")
-        remuda.on("allow", function() return false end, { id = "no" })
-        assert(remuda.emit_until_failure("allow") == false, "false vetoes")
-        assert(remuda.emit_until_failure("nobody") == true)
-
-        remuda.on("f", function(v, add) return v + add end)
-        remuda.on("f", function() error("boom") end)
-        remuda.on("f", function() return nil end)
-        remuda.on("f", function(v) return v * 10 end, { depth = 10 })
-        assert(remuda.emit_filter("f", 1, 2) == 30, "errors and nil leave the value unchanged")
-        assert(remuda.emit_filter("nobody", "same") == "same")
-
-        local counts = remuda.event_counts()
-        assert(counts.ask == 1 and counts.allow == 2 and counts.f == 1, "protocol emits are counted")
-        "#,
+        include_str!(
+            "fixtures/script/emit_protocols_answer_veto_and_filter_and_errors_are_no_answer.lua"
+        ),
     );
 }
 
@@ -552,35 +475,7 @@ fn emit_protocols_answer_veto_and_filter_and_errors_are_no_answer() {
 fn hook_list_reports_each_hook_and_its_errors_as_a_copy() {
     run_lua(
         "hook-list",
-        r#"
-        remuda.on("e", function() error("first") end, { group = "g", id = "bad", depth = 5 })
-        remuda.on("e", function() end)
-        remuda.on("other", function() end)
-        remuda.emit("e")
-        remuda.emit("e")
-
-        local list = remuda.hook_list("e")
-        assert(#list == 2, "only the asked event")
-        local bad = list[2]
-        assert(bad.event == "e" and bad.group == "g" and bad.id == "bad" and bad.depth == 5)
-        assert(bad.errors == 2, "errors counted per hook: " .. tostring(bad.errors))
-        assert(tostring(bad.last_error):find("first", 1, true), tostring(bad.last_error))
-        assert(type(bad.src) == "string" and bad.src ~= "", "src names where the hook was defined")
-        assert(list[1].errors == 0 and list[1].depth == 0)
-        local all = remuda.hook_list()
-        assert(#all == 4, "no event means every event, including the built-in session_output hook")
-        local found_output_hook = false
-        for _, hook in ipairs(all) do
-          if hook.event == "session_output" and hook.group == "remuda.expect" then
-            found_output_hook = true
-          end
-        end
-        assert(found_output_hook, "remuda.expect installs its session_output hook")
-
-        bad.errors, bad.fn = 99, nil
-        assert(remuda.hook_list("e")[2].errors == 2, "hook_list hands out copies")
-        assert(list[1].fn == nil, "copies never expose the callback")
-        "#,
+        include_str!("fixtures/script/hook_list_reports_each_hook_and_its_errors_as_a_copy.lua"),
     );
 }
 
@@ -590,26 +485,9 @@ fn butlers_filter_by_assignment_still_works_on_the_new_entry_shape() {
     // `remuda.hooks[event]` (writable, deprecated). This must keep working.
     run_lua(
         "hook-butler-compat",
-        r#"
-        local fired = {}
-        remuda.on("butler-matrix-line", function() fired[#fired + 1] = "legacy" end)
-        remuda.on("butler-matrix-line", function() fired[#fired + 1] = "grouped" end, { group = "butler", id = "line" })
-        for _, event in ipairs({ "butler-matrix-line", "butler-matrix-submit" }) do
-          local kept = {}
-          for _, hook in ipairs(remuda.hooks[event] or {}) do
-            if hook.group then kept[#kept + 1] = hook end
-          end
-          remuda.hooks[event] = kept
-        end
-        remuda.emit("butler-matrix-line")
-        assert(table.concat(fired, ",") == "grouped", table.concat(fired, ","))
-        local list = remuda.hook_list("butler-matrix-line")
-        assert(#list == 1 and list[1].id == "line", "hook_list sees the filtered table")
-        remuda.on("butler-matrix-line", function() fired[#fired + 1] = "again" end, { group = "butler", id = "line" })
-        fired = {}
-        remuda.emit("butler-matrix-line")
-        assert(table.concat(fired, ",") == "again", "id replace works after a hand filter")
-        "#,
+        include_str!(
+            "fixtures/script/butlers_filter_by_assignment_still_works_on_the_new_entry_shape.lua"
+        ),
     );
 }
 
@@ -646,68 +524,7 @@ fn every_word_has_a_registry_entry() {
 fn remuda_json_round_trips_values_and_rejects_bad_inputs() {
     run_lua(
         "json-surface",
-        r#"
-        assert(type(remuda.json) == "table")
-        assert(remuda.json.null ~= nil)
-        local decoded, err = remuda.json.decode('{"empty_array":[],"empty_object":{},"nil":null,"count":4,"ratio":1.25}')
-        assert(decoded and err == nil, tostring(err))
-        assert(remuda.json.encode(decoded) == '{"count":4,"empty_array":[],"empty_object":{},"nil":null,"ratio":1.25}')
-        assert(decoded.empty_array[1] == nil and decoded.empty_object.any == nil)
-        assert(decoded["nil"] == remuda.json.null)
-        assert(type(decoded.count) == "number" and decoded.count == 4)
-        assert(type(decoded.ratio) == "number" and decoded.ratio == 1.25)
-        local number_kinds = remuda.json.decode('[4,4.0]')
-        assert(math.type(number_kinds[1]) == "integer" and math.type(number_kinds[2]) == "float")
-        assert(remuda.json.encode(remuda.json.array{}) == "[]")
-        assert(remuda.json.encode(remuda.json.object{}) == "{}")
-        local foreign = setmetatable({}, { __index = function() return "foreign" end })
-        assert(not pcall(remuda.json.array, foreign), "array tagging refuses a foreign metatable")
-        assert(not pcall(remuda.json.object, foreign), "object tagging refuses a foreign metatable")
-        assert(not pcall(remuda.json.encode, {}), "an empty untagged table is ambiguous")
-        assert(not pcall(remuda.json.encode, { 1, name = "mixed" }), "mixed keys are refused")
-        local sparse_ok, sparse_error = pcall(remuda.json.encode, { [2] = "sparse" })
-        assert(not sparse_ok and tostring(sparse_error):find("sparse array", 1, true), tostring(sparse_error))
-        assert(not pcall(remuda.json.encode, 0/0), "NaN is refused")
-        assert(not pcall(remuda.json.encode, math.huge), "infinity is refused")
-        assert(not pcall(remuda.json.encode, function() end), "functions are refused")
-        assert(not pcall(remuda.json.encode, coroutine.create(function() end)), "threads are refused")
-        assert(not pcall(remuda.json.encode, nil), "nil must use the null sentinel")
-
-        local cycle = {}; cycle.self = cycle
-        assert(not pcall(remuda.json.encode, cycle), "cycles are refused")
-        local too_deep_value = 0
-        for _ = 1, 65 do too_deep_value = { too_deep_value } end
-        assert(not pcall(remuda.json.encode, too_deep_value), "deep Lua tables are refused")
-        assert(not pcall(remuda.json.encode, { [string.char(255)] = true }), "invalid UTF-8 keys are refused")
-
-        local duplicate, duplicate_error = remuda.json.decode('{"x":1,"x":2}')
-        assert(duplicate == nil and duplicate_error == "duplicate key", tostring(duplicate_error))
-        local truncated, truncated_error = remuda.json.decode('{"x":')
-        assert(truncated == nil and type(truncated_error) == "string")
-        local invalid, invalid_error = remuda.json.decode(string.char(255))
-        assert(invalid == nil and type(invalid_error) == "string")
-        local huge, huge_error = remuda.json.decode("1e9999")
-        assert(huge == nil and type(huge_error) == "string")
-        local wide_integer, wide_error = remuda.json.decode("18446744073709551615")
-        assert(wide_integer ~= nil and wide_error == nil and wide_integer > 1e18)
-        local deep = string.rep("[", 65) .. "0" .. string.rep("]", 65)
-        local too_deep, depth_error = remuda.json.decode(deep)
-        assert(too_deep == nil and type(depth_error) == "string")
-        local many_values = "[" .. string.rep("null,", 100000) .. "null]"
-        local too_many, count_error = remuda.json.decode(many_values)
-        assert(too_many == nil and count_error:find("maximum JSON value count exceeded", 1, true), tostring(count_error))
-        local too_large, size_error = remuda.json.decode(string.rep(" ", 8 * 1024 * 1024 + 1))
-        assert(too_large == nil and type(size_error) == "string")
-
-        local pretty = remuda.json.encode({ value = 1 }, { pretty = true })
-        assert(pretty:find("\n", 1, true), pretty)
-        local output_ok, output_error = pcall(remuda.json.encode, string.rep(string.char(0), 1500000))
-        assert(not output_ok and tostring(output_error):find("encoded output exceeds", 1, true), tostring(output_error))
-        local many = remuda.json.array{}
-        for i = 1, 100000 do many[i] = remuda.json.null end
-        local values_ok, values_error = pcall(remuda.json.encode, many)
-        assert(not values_ok and tostring(values_error):find("maximum JSON value count exceeded", 1, true), tostring(values_error))
-        "#,
+        include_str!("fixtures/script/remuda_json_round_trips_values_and_rejects_bad_inputs.lua"),
     );
 }
 
@@ -727,22 +544,9 @@ fn remuda_json_nested_words_are_registered() {
 fn random_bytes_returns_csprng_bytes_and_rejects_invalid_lengths() {
     run_lua(
         "random-bytes",
-        r#"
-        assert(type(remuda.random_bytes) == "function", "remuda.random_bytes is missing")
-
-        assert(#remuda.random_bytes(1) == 1, "random_bytes accepts the lower boundary")
-        assert(#remuda.random_bytes(65536) == 65536, "random_bytes accepts the upper boundary")
-        assert(#remuda.random_bytes(32.0) == 32, "integer-valued Lua floats are accepted")
-        local first = remuda.random_bytes(32)
-        local second = remuda.random_bytes(32)
-        assert(type(first) == "string" and #first == 32, "random_bytes returns exactly n bytes")
-        assert(first ~= second, "independent random_bytes calls should differ")
-
-        for _, n in ipairs({ 0, -1, 1.5, "4", 65537, 2^53, 0/0, math.huge }) do
-          local ok = pcall(remuda.random_bytes, n)
-          assert(not ok, "random_bytes should reject " .. tostring(n))
-        end
-        "#,
+        include_str!(
+            "fixtures/script/random_bytes_returns_csprng_bytes_and_rejects_invalid_lengths.lua"
+        ),
     );
 }
 
@@ -750,37 +554,7 @@ fn random_bytes_returns_csprng_bytes_and_rejects_invalid_lengths() {
 fn remuda_cli_parse_handles_declared_arguments() {
     run_lua(
         "cli-parse",
-        r#"
-        local spec = {
-          name = "remuda butler matrix",
-          options = {
-            { long = "room", value = "ROOM", help = "Room ID", global = true },
-            { long = "json", help = "Print JSON", global = true },
-          },
-          verbs = {
-            thread = {
-              about = "Show every reply in a Matrix thread",
-              args = { { name = "EVENT_ID", help = "Event that starts the thread" } },
-              next = "remuda butler matrix reply EVENT_ID TEXT",
-            },
-          },
-        }
-        local result = remuda.cli.parse(spec, { "--room", "!r", "thread", "$abc", "--json" })
-        assert(result.ok == true, "expected parse success")
-        assert(result.verb == "thread", "expected selected verb")
-        assert(result.values.room == "!r", "expected room option")
-        assert(result.values.EVENT_ID == "$abc", "expected positional value")
-        assert(result.values.json == true, "expected boolean option")
-
-        local help = remuda.cli.parse(spec, { "thread", "--help" })
-        assert(help.ok == false and help.kind == "help" and help.code == 0, "expected help result")
-        assert(help.text:find("Usage:", 1, true), "help should include Usage")
-        assert(help.text:find("Next: remuda butler matrix reply EVENT_ID TEXT", 1, true), "help should include Next")
-
-        local error = remuda.cli.parse(spec, { "thread", "--jsno", "x" })
-        assert(error.ok == false and error.kind == "error" and error.code == 2, "expected error result")
-        assert(error.text:find("Did you mean '--json'", 1, true), "error should suggest --json")
-        "#,
+        include_str!("fixtures/script/remuda_cli_parse_handles_declared_arguments.lua"),
     );
 }
 
@@ -1237,25 +1011,7 @@ fn a_script_reacts_to_what_a_session_shows() {
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
 
-    let source = r#"
-        remuda.new("driven", {"sh"})
-        remuda.send("driven", "echo $((6*7))-first")
-
-        local tries = 500
-        local function react_to_first_answer()
-          if remuda.capture("driven"):find("42%-first") then
-            -- The branch is the part shell cannot do: what is sent next depends
-            -- on what came back.
-          remuda.send("driven", "echo $((11*11))-second")
-          elseif tries == 0 then
-            error("the first answer never appeared")
-          else
-            tries = tries - 1
-            remuda.after(0.02, react_to_first_answer)
-          end
-        end
-        remuda.after(0.02, react_to_first_answer)
-    "#;
+    let source = include_str!("fixtures/script/a_script_reacts_to_what_a_session_shows.lua");
 
     script::run(&path, &write(&dir, "react.lua", source)).expect("script");
 
@@ -1370,23 +1126,7 @@ fn a_session_handle_is_not_a_buffer() {
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
 
-    let source = r#"
-        remuda.new("driven", {"sh"})
-        local s = remuda.session("driven")
-        assert(type(s.is_busy) == "boolean", "session.is_busy must be a boolean")
-
-        s.buffer:set("via session.buffer")
-        assert(remuda.buffer.new("driven"):get() == "via session.buffer",
-          "session.buffer must be the buffer named after the session")
-
-        remuda.buffer.set("driven", "via buffer.set")
-        assert(s.buffer:get() == "via buffer.set",
-          "buffer.set(name, text) must reach the same buffer session.buffer does")
-
-        local b = remuda.buffer.new("standalone")
-        assert(b.is_busy == nil, "a buffer must never carry is_busy")
-        assert(b.context_left == nil, "a buffer must never carry context_left")
-    "#;
+    let source = include_str!("fixtures/script/a_session_handle_is_not_a_buffer.lua");
 
     script::run(&path, &write(&dir, "session_buffer.lua", source)).expect("session vs buffer");
 }
@@ -1476,25 +1216,8 @@ fn clearing_one_group_leaves_the_others_hooks_firing() {
     let path = daemon::socket_path_in(&dir, "s");
     let _daemon = daemon_at(&path, &dir);
 
-    let source = r#"
-        remuda.fired_a, remuda.fired_b = 0, 0
-        remuda.on("tick", function() remuda.fired_a = remuda.fired_a + 1 end, { group = "a" })
-        remuda.on("tick", function() remuda.fired_b = remuda.fired_b + 1 end, { group = "b" })
-
-        remuda.emit("tick")
-        remuda.emit("tick")
-        assert(remuda.fired_a == 2, "group a must fire on every emit before clearing")
-        assert(remuda.fired_b == 2, "group b must fire on every emit before clearing")
-
-        remuda.clear_hooks({ group = "a" })
-        remuda.emit("tick")
-        remuda.emit("tick")
-        assert(remuda.fired_a == 2, "a cleared group must not fire again")
-        assert(remuda.fired_b == 4, "an untouched group must keep firing")
-
-        local ok = pcall(remuda.clear_hooks, {})
-        assert(not ok, "clear_hooks must refuse to run with no group")
-    "#;
+    let source =
+        include_str!("fixtures/script/clearing_one_group_leaves_the_others_hooks_firing.lua");
 
     script::run(&path, &write(&dir, "hooks.lua", source)).expect("hook groups");
 }
@@ -1521,20 +1244,8 @@ fn capture_styled_marks_dim_spans_and_reports_the_cursor() {
         screen.contains("ghost-plain")
     });
 
-    let code = r#"
-        local screen, dim = remuda.capture_styled("styled"), {}
-        for _, row in ipairs(screen.rows) do
-          if row[1] and row[1].text:find("^ghost") then -- the output, not the echo
-            for _, span in ipairs(row) do
-              if span.text:find("%S") then
-                dim[#dim + 1] = span.text:match("%S+") .. "=" .. tostring(span.dim)
-              end
-            end
-          end
-        end
-        local c = screen.cursor
-        return table.concat(dim, " ") .. " cursor=" .. type(c.row) .. "," .. type(c.col) .. "," .. type(c.visible)
-    "#;
+    let code =
+        include_str!("fixtures/script/capture_styled_marks_dim_spans_and_reports_the_cursor.lua");
     let got = script::eval_source(&path, "=styled-capture", code).expect("capture styled screen");
     assert_eq!(got, "ghost=true -plain=false cursor=number,number,boolean");
 }
@@ -1543,111 +1254,7 @@ fn capture_styled_marks_dim_spans_and_reports_the_cursor() {
 fn input_line_empty_uses_styled_prompt_snapshots_and_returns_unknown_safely() {
     run_lua(
         "input-line-empty",
-        r#"
-        local original_capture = remuda.capture_styled
-        local current
-        remuda.capture_styled = function(name)
-          assert(name == "fixture")
-          if current == "capture-error" then error("capture failed") end
-          return current
-        end
-        local function span(text, dim) return { text = text, dim = dim or false } end
-        local function row(...)
-          local spans = {}
-          for _, text in ipairs({...}) do spans[#spans + 1] = type(text) == "table" and text or span(text) end
-          return spans
-        end
-        local function screen(rows, cursor_row)
-          cursor_row = cursor_row or 1
-          local parts = {}
-          for _, span in ipairs(rows[cursor_row] or {}) do parts[#parts + 1] = span.text or "" end
-          local raw = table.concat(parts):gsub("\194\160", " ")
-          local col = raw:sub(1, 3) == "│" and 5 or 3
-          return { rows = rows, cursor = { row = cursor_row, col = col, visible = true } }
-        end
-        local function answer(opts)
-          return remuda.input_line_empty("fixture", opts)
-        end
-        local function both(snapshot, kind, expected)
-          current = snapshot
-          local generic, generic_reason = answer()
-          assert(generic == expected, "generic result: " .. tostring(generic) .. " / " .. tostring(generic_reason))
-          local specific, specific_reason = answer({ kind = kind })
-          assert(specific == expected, kind .. " result: " .. tostring(specific) .. " / " .. tostring(specific_reason))
-        end
-
-        -- Empty prompt forms for each kind are checked both with an explicit
-        -- kind and through the generic parser on the exact same snapshot.
-        both(screen({ row("❯ ") }), "shell", true)
-        both(screen({ row("│ ❯ │") }), "claude", true) -- U+00A0 is Claude's empty prompt.
-        both(screen({ row("> ") }), "codex", true)
-
-        both(screen({ row("❯ typed command") }), "shell", nil)
-        both(screen({ row("│ ❯ draft│"), row("│ continuation│"), row("╰ footer") }), "claude", nil)
-        both(screen({ row("> draft"), row("3.2k tokens · context left") }), "codex", nil)
-
-        current = screen({ row("❯ ", span("suggested text", true)) })
-        assert(answer({ kind = "shell" }) == true)
-
-        -- The visible Codex empty placeholder is recognized without opts.kind
-        -- for any caller; explicit non-Codex policy retains Butler's behavior.
-        current = screen({ row("> Ask Codex to do anything") })
-        assert(answer() == true)
-        assert(answer({ kind = "codex" }) == true)
-        assert(answer({ kind = "shell" }) == nil)
-
-        -- Codex status/trace rows below the cursor are footer area. A visible
-        -- paste placeholder in the cursor composer is still content.
-        both(screen({ row("> "), row("3.2k tokens · context left") }), "codex", true)
-        current = screen({ row("> my draft · notes") })
-        local footer_draft, footer_reason = answer({ kind = "codex" })
-        assert(footer_draft == nil and footer_reason:find("visible text", 1, true))
-        current = screen({ row("> "), row("gpt 5 · 40%") })
-        -- known limit, see docs: rows below the cursor do not affect the result.
-        assert(answer() == true)
-        assert(answer({ kind = "codex" }) == true)
-        assert(answer({ kind = "shell" }) == true)
-        current = screen({ row("❯ "), row("? for shortcuts") })
-        assert(answer({ kind = "shell" }) == true)
-        assert(answer({ kind = "claude" }) == true)
-        both(screen({ row("> "), row("2026-10-03T12:00:00Z INFO codex: startup trace") }), "codex", true)
-        both(screen({ row("❯ [Pasted text #1 +5 lines]") }), "shell", nil)
-
-        current = screen({ row("ordinary terminal output") })
-        local unknown, reason = answer()
-        assert(unknown == nil and type(reason) == "string" and reason:find("prompt glyph", 1, true))
-
-        current = screen({ row("❯ ") })
-        current.cursor.visible = false
-        unknown, reason = answer()
-        assert(unknown == nil and type(reason) == "string" and reason:find("hidden", 1, true))
-
-        current = screen({ row("❯ ") })
-        unknown, reason = answer({ kind = "gemini" })
-        assert(unknown == nil and type(reason) == "string" and reason:find("opts.kind", 1, true))
-
-        current = screen({ row("❯ ") })
-        current.cursor.row = 2
-        unknown, reason = answer()
-        assert(unknown == nil and type(reason) == "string" and reason:find("outside", 1, true))
-
-        current = "capture-error"
-        unknown, reason = answer()
-        assert(unknown == nil and type(reason) == "string" and reason:find("capture failed", 1, true))
-
-        remuda.capture_styled = original_capture
-        unknown, reason = remuda.input_line_empty("missing-session")
-        assert(unknown == nil and type(reason) == "string" and reason:find("no such session", 1, true))
-
-        local word = remuda._registry.input_line_empty
-        assert(word and word.signature == "input_line_empty(session, opts?) -> true | nil, reason")
-        assert(word.about:find("opts.kind", 1, true) and word.about:find("contiguous composer block", 1, true))
-        assert(word.about:find("true means only that the cursor row matches the empty-prompt shape; callers must add per-kind checks", 1, true))
-        assert(word.about:find("'? for shortcuts' for every kind", 1, true))
-        assert(word.about:find("Unlike Butler's helper", 1, true))
-        assert(word.about:find("continuation prompt after a blank row", 1, true))
-        assert(word.about:find("rows below the cursor are not inspected", 1, true))
-        "#,
+        include_str!("fixtures/script/input_line_empty_uses_styled_prompt_snapshots_and_returns_unknown_safely.lua"),
     );
 }
 
@@ -1655,83 +1262,7 @@ fn input_line_empty_uses_styled_prompt_snapshots_and_returns_unknown_safely() {
 fn input_line_empty_rejects_draft_content_above_the_cursor() {
     run_lua(
         "input-line-empty-ambiguous-rows",
-        r#"
-        local current
-        remuda.capture_styled = function() return current end
-        local function row(text) return { { text = text, dim = false } } end
-        local function screen(rows, cursor_row)
-          local raw = rows[cursor_row][1].text:gsub("\194\160", " ")
-          local col = raw:sub(1, 3) == "│" and 5 or 3
-          return { rows = rows, cursor = { row = cursor_row, col = col, visible = true } }
-        end
-        local function expect_unknown(snapshot, kind)
-          current = snapshot
-          local answer, reason = remuda.input_line_empty("fixture", { kind = kind })
-          assert(answer == nil and type(reason) == "string", tostring(answer) .. " / " .. tostring(reason))
-        end
-        local function expect_empty(snapshot, kind)
-          current = snapshot
-          local answer, reason = remuda.input_line_empty("fixture", { kind = kind })
-          assert(answer == true, tostring(answer) .. " / " .. tostring(reason))
-        end
-
-        local after_glyph = screen({ row("❯ ") }, 1)
-        after_glyph.cursor.col = 2 -- the valid position before its optional space
-        expect_empty(after_glyph, "shell")
-        local plain_col_four = screen({ row("❯ ") }, 1)
-        plain_col_four.cursor.col = 4
-        expect_unknown(plain_col_four, "shell")
-        local wrong_col = screen({ row("❯ ") }, 1)
-        wrong_col.cursor.col = 1
-        expect_unknown(wrong_col, "shell")
-
-        local framed_col_four = screen({ row("│ ❯ │") }, 1)
-        framed_col_four.cursor.col = 4
-        expect_empty(framed_col_four, "claude")
-        local framed_col_six = screen({ row("│ ❯ │") }, 1)
-        framed_col_six.cursor.col = 6
-        expect_unknown(framed_col_six, "claude")
-
-        -- Column math uses text after dim spans are discarded, so an earlier
-        -- dim prefix shifts the physical cursor beyond the accepted prompt columns.
-        local dim_prefix = { rows = {{
-          { text = "ghost ", dim = true }, { text = "❯ ", dim = false }
-        }}, cursor = { row = 1, col = 9, visible = true } }
-        expect_unknown(dim_prefix, "shell")
-        -- Tabs are not stripped as prompt indentation; only ASCII spaces are.
-        expect_unknown(screen({ row("\t❯ ") }, 1), "shell")
-        -- A CJK glyph is not treated as whitespace before a supported prompt.
-        expect_unknown(screen({ row("界❯ ") }, 1), "shell")
-        -- NBSP is folded to one ASCII space before prompt and column checks.
-        local nbsp_prefix = screen({ row(" ❯ ") }, 1)
-        nbsp_prefix.cursor.col = 4
-        expect_empty(nbsp_prefix, "shell")
-        -- Frame recognition requires │ in the first screen column.
-        expect_unknown(screen({ row("  │ ❯ ") }, 1), "claude")
-
-        current = screen({ row("│ transcript"), row("╭ unrelated history"), row("❯ ") }, 3)
-        local generic, generic_reason = remuda.input_line_empty("fixture")
-        assert(generic == nil and generic_reason:find("non-blank rows", 1, true), "a stray │ must not enable Claude frame mode")
-
-        expect_empty(screen({ row("ls output"), row(""), row("❯ ") }, 3), "shell")
-        expect_empty(screen({
-          row("history"), row(""), row("╭──────╮"), row("│ ❯  │"), row("╰──────╯"), row("? for shortcuts")
-        }, 4), "claude")
-        expect_empty(screen({ row("transcript line"), row(""), row("> Ask Codex to do anything"), row("gpt 5 · 40%") }, 3), "codex")
-        -- known limit, see docs: a blank row inside a composer block hides prior draft text,
-        -- so a later continuation prompt can still be reported as empty.
-        expect_empty(screen({ row("text"), row(""), row("> ") }, 3), "codex")
-
-        expect_unknown(screen({ row("❯ draft"), row("❯ ") }, 2), "shell")
-        expect_unknown(screen({ row("❯ draft"), row("> "), row("❯ ") }, 3), "shell")
-        -- A glyph-less PS1 above a PS2 row is still ambiguous.
-        expect_unknown(screen({ row("user@host$ node"), row("> ") }, 2), "shell")
-        expect_unknown(screen({ row("❯ "), row("continued draft"), row("ordinary row") }, 3), "shell")
-        -- In a Claude frame the first prompt row anchors the composer.
-        expect_unknown(screen({ row("│ ❯ draft│"), row("│ ❯ │"), row("╰ footer") }, 2), "claude")
-        -- Codex's placeholder does not hide text on a later composer row.
-        expect_unknown(screen({ row("> Ask Codex to do anything"), row("continued draft") }, 2), "codex")
-        "#,
+        include_str!("fixtures/script/input_line_empty_rejects_draft_content_above_the_cursor.lua"),
     );
 }
 
@@ -1868,46 +1399,6 @@ fn fs_realpath_and_is_symlink_on_windows() {
 fn team_metadata_round_trips_through_the_lua_setter() {
     run_lua(
         "team-metadata",
-        r#"
-        local name, instance = remuda.session.new("team-lua", {})
-        assert(name == "team-lua", "session.new name")
-        assert(type(instance) == "string" and #instance > 0, "session.new instance")
-        assert(remuda.session.team(name, instance, {
-          agent_kind = "codex",
-          model = "gpt-6.1",
-          leader = { name = name, instance_id = instance },
-          depth = 1,
-        }))
-
-        local function row_named(wanted)
-          for _, item in ipairs(remuda.session.list()) do
-            if item.name == wanted then return item end
-          end
-        end
-        local row = row_named(name)
-        assert(row and row.team, "team missing from session.list")
-        assert(row.team.agent_kind == "codex")
-        assert(row.team.model == "gpt-6.1")
-        assert(row.team.leader.name == name and row.team.leader.instance_id == instance)
-        assert(row.team.depth == 1)
-
-        local ok, err = remuda.session.team(name, "stale-instance", { model = "x" })
-        assert(ok == nil and type(err) == "string", "stale instance must be refused")
-        local ok2, err2 = remuda.session.team(name, instance, { depth = 21 })
-        assert(ok2 == nil and type(err2) == "string", "depth 21 must be refused")
-
-        assert(remuda.session.team(name, instance, {
-          model = "gpt-6.2",
-          leader = { name = "ghost", instance_id = "ghost" },
-          depth = 2,
-        }))
-        row = row_named(name)
-        assert(row.team.model == "gpt-6.2")
-        assert(row.team.leader == nil, "stale leader must be omitted")
-
-        assert(remuda.session.team(name, instance, nil))
-        row = row_named(name)
-        assert(row.team == nil, "cleared team must be absent")
-        "#,
+        include_str!("fixtures/script/team_metadata_round_trips_through_the_lua_setter.lua"),
     );
 }

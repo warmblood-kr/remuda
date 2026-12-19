@@ -707,6 +707,8 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::SessionHostReservations => Err(refusal("SessionHostReservations")),
         Request::SessionHostBuilds => Err(refusal("SessionHostBuilds")),
         Request::Reload { .. } => Err(refusal("Reload")),
+        Request::ReloadQuiescent { .. } => Err(refusal("ReloadQuiescent")),
+        Request::ClusterPreparedUpdate(_) => Err(refusal("ClusterPreparedUpdate")),
         Request::SocketPublication => Err(refusal("SocketPublication")),
         Request::ClusterRegistrySync { .. } => Err(refusal("ClusterRegistrySync")),
         Request::ClusterRegistryUpdate { .. } => Err(refusal("ClusterRegistryUpdate")),
@@ -723,6 +725,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::Eval { .. } => Err(refusal("Eval")),
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
+        Request::LocalButlerInbox { .. } => Err(refusal("LocalButlerInbox")),
         InboxRoutes | InboxRoutesFor { .. } => Err(refusal("LocalOperatorInboxRoutes")),
         InboxGrant { .. } | InboxAccess { .. } => Err(refusal("LocalOperatorInboxGrant")),
         Request::Vfs { .. } => Err(refusal("Vfs")),
@@ -1022,6 +1025,16 @@ mod tests {
                 message_id: "example".into(),
             }
         ))
+        .is_err());
+        assert!(authorize(&Request::LocalButlerInbox {
+            workspace_id: None,
+            operation: remuda_core::workspace::inbox::InboxOp::Archive {
+                after_seq: None,
+                member_id: None,
+                thread_id: None,
+            },
+            request_id: None,
+        })
         .is_err());
         assert!(authorize(&Request::LocalOperatorInboxAccess { enabled: false }).is_err());
         assert!(authorize(&Request::LocalOperatorInboxGrant {

@@ -494,6 +494,12 @@ fn dispatch_cli_command(
             Err(code) => code,
             Ok(()) => with_daemon(server, path, repl),
         },
+        "mcp" if matches!(rest, ["--workspace", _]) => {
+            match remuda::mcp::workspace::serve(path, Path::new(rest[1])) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(format!("workspace MCP: {error}")),
+            }
+        }
         "mcp" if rest == ["--butler"] => match remuda::mcp::butler::serve(path) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("butler MCP: {error}")),
@@ -848,14 +854,15 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         // Reload is Unix-only; a Windows daemon refuses it and never says
         // `reloaded:`, so nothing here is checked there.
         #[cfg(unix)]
-        let before = remuda::reload::post_check::config_error_before(path);
-        #[cfg(windows)]
-        let before: Option<String> = None;
+        let before = remuda::reload::post_check::ReloadBaseline::capture(path);
         match remuda::connection::local::request(path, &request) {
             Ok(Response::Value(report)) => {
                 println!("{report}");
                 if report.starts_with("reloaded:") {
-                    return reload_post_check(path, &report, before.as_deref());
+                    #[cfg(unix)]
+                    return reload_post_check(path, &report, &before);
+                    #[cfg(windows)]
+                    return ExitCode::SUCCESS;
                 }
                 if report.starts_with("ready:") {
                     ExitCode::SUCCESS
@@ -876,15 +883,14 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     })
 }
 
-#[cfg(windows)]
-fn reload_post_check(_path: &Path, _report: &str, _before: Option<&str>) -> ExitCode {
-    ExitCode::SUCCESS
-}
-
 /// After a reload: the new daemon answers as the target build, lists every
 /// host the reload moved, and loaded its `init.lua`.
 #[cfg(unix)]
-fn reload_post_check(path: &Path, report: &str, before: Option<&str>) -> ExitCode {
+fn reload_post_check(
+    path: &Path,
+    report: &str,
+    before: &remuda::reload::post_check::ReloadBaseline,
+) -> ExitCode {
     use remuda::reload::post_check::{post_check, CONFIG_DEADLINE};
     let checked = post_check(path, report, before, CONFIG_DEADLINE);
     for line in &checked.lines {
@@ -7518,16 +7524,31 @@ fn report_started_daemon(server: &str, path: &Path) {
     }
 }
 
+#[cfg(unix)]
+#[path = "remuda/rollout_cli.rs"]
+mod rollout_cli;
+
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
+        #[cfg(unix)]
+        ["rollout", options @ ..] => rollout_cli::run(options),
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare|rollout]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
             println!("Usage: remuda [-s SERVER] daemon start\nStart the installed daemon for the selected profile. See `remuda doctor` for status.");
             ExitCode::SUCCESS
         }
+        ["prepare", options @ ..] => prepare_daemon(options),
+        ["auto-prepare", options @ ..] => auto_prepare(options),
+        [verb @ ("apply" | "apply-node"), candidate] => {
+            apply_prepared_node(server, path, candidate, verb == &"apply", false)
+        }
+        [verb @ ("apply" | "apply-node"), candidate, "--when-idle"] => {
+            apply_prepared_node(server, path, candidate, verb == &"apply", true)
+        }
+        ["apply-butler", candidate] => apply_prepared_butler(server, path, candidate),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -7551,7 +7572,118 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare|rollout]"),
+    }
+}
+
+fn apply_prepared_node(
+    server: &str,
+    path: &Path,
+    candidate: &str,
+    include_butler: bool,
+    when_idle: bool,
+) -> ExitCode {
+    if matches!(candidate, "-h" | "--help" | "help") {
+        println!("Usage: remuda daemon apply CANDIDATE_ID [--when-idle]
+Apply the prepared daemon and its Butler candidate, when present. Use apply-node for the daemon alone.
+--when-idle requires guarded handover support in the running daemon and defers if work is still in flight.");
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    {
+        let _ = (server, path, include_butler, when_idle);
+        fail("prepared Node activation is available on Unix; Windows supports preparation only")
+    }
+    #[cfg(unix)]
+    with_existing_daemon(server, path, |path| {
+        use remuda::reload::upgrade::Admission;
+        let admission = if when_idle {
+            Admission::WhenIdle
+        } else {
+            Admission::Manual
+        };
+        match dist::candidate::activate::apply(path, candidate, include_butler, admission) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error),
+        }
+    })
+}
+
+fn apply_prepared_butler(server: &str, path: &Path, candidate: &str) -> ExitCode {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return fail("the prepared Butler can be applied in place on macOS and Linux");
+    }
+    if matches!(candidate, "-h" | "--help" | "help") {
+        println!("Usage: remuda daemon apply-butler CANDIDATE_ID");
+        return ExitCode::SUCCESS;
+    }
+    let code = format!(
+        "return remuda._apply_prepared_butler({})",
+        remuda::mcp::lua_string(candidate)
+    );
+    let request = Request::Eval { code, name: None };
+    with_existing_daemon(
+        server,
+        path,
+        |path| match remuda::connection::local::request(path, &request) {
+            Ok(Response::Value(version)) => {
+                println!("Butler running {version}");
+                ExitCode::SUCCESS
+            }
+            Ok(Response::Error(error)) => fail(error),
+            response => fail(format!("Butler update result unverified: {response:?}")),
+        },
+    )
+}
+
+fn auto_prepare(args: &[&str]) -> ExitCode {
+    use dist::prepare_schedule;
+    match args {
+        ["on" | "off"] => {
+            if let Err(error) = prepare_schedule::configure(args == ["on"]) {
+                return fail(error);
+            }
+        }
+        [] | ["status"] => {}
+        _ => return fail("Usage: remuda daemon auto-prepare [on|off|status]"),
+    }
+    match prepare_schedule::status() {
+        Ok(status) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&status).expect("serialize prepare status")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
+    }
+}
+
+fn prepare_daemon(args: &[&str]) -> ExitCode {
+    const USAGE: &str = "Usage: remuda daemon prepare [VERSION] [--butler VERSION]";
+    let (node, butler) = match args {
+        ["-h" | "--help" | "help"] => {
+            println!("{USAGE}\nPrepare verified Node and eligible Butler releases outside their installed locations.");
+            return ExitCode::SUCCESS;
+        }
+        [] => (None, None),
+        ["--butler", butler] => (None, Some(*butler)),
+        [node] if !node.starts_with('-') => (Some(*node), None),
+        [node, "--butler", butler] if !node.starts_with('-') => (Some(*node), Some(*butler)),
+        _ => return fail(USAGE),
+    };
+    match dist::candidate::prepare_node(node, butler) {
+        Ok(candidate) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&candidate).expect("serialize candidate")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
     }
 }
 

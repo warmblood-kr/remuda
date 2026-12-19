@@ -217,14 +217,10 @@ fn claim_desktop_event(id: &str) -> bool {
             }
         }
     }
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(directory.join(id))
-    {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-        _ => true,
-    }
+    !matches!(
+        fs::OpenOptions::new().write(true).create_new(true).open(directory.join(id)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists
+    )
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

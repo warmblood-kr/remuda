@@ -396,7 +396,16 @@ impl PairedConnection {
 
     /// Use the shared revision-pinned reader with a renderer's resource budget.
     pub fn read_drive_bounded(&self, uri: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
-        self.read_drive_via(uri, max_bytes, Self::drive_operation)
+        self.read_drive_evidence(uri, max_bytes, None)
+    }
+
+    pub fn read_drive_evidence(
+        &self,
+        uri: &str,
+        max_bytes: u64,
+        expected: Option<&remuda_client_core::drive_chunk::EvidenceDigest>,
+    ) -> io::Result<Vec<u8>> {
+        self.read_drive_via(uri, max_bytes, expected, Self::drive_operation)
     }
 
     fn drive_operation(exchange: &Exchange<'_>, operation: &Operation) -> io::Result<Reply> {
@@ -414,10 +423,11 @@ impl PairedConnection {
         &self,
         uri: &str,
         max_bytes: u64,
+        expected: Option<&remuda_client_core::drive_chunk::EvidenceDigest>,
         mut send: impl FnMut(&Exchange<'_>, &Operation) -> io::Result<Reply>,
     ) -> io::Result<Vec<u8>> {
         self.with_client_key(|key| {
-            browser::drive::read_file_using_limit(uri, max_bytes, |operation| {
+            browser::drive::read_file_evidence(uri, max_bytes, expected, |operation| {
                 // The reader pins the URI and revision. Each operation uses the
                 // currently accepted gateway lease, including legacy fallback.
                 self.exchange_context(key)
@@ -871,6 +881,7 @@ mod tests {
             .read_drive_via(
                 uri,
                 crate::drive::store::MAX_BLOB_BYTES,
+                None,
                 |exchange, operation| {
                     let Operation::ReadChunk {
                         uri: requested_uri,

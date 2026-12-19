@@ -106,52 +106,91 @@ pub(in crate::session::host) fn validate(launch: &Launch) -> io::Result<()> {
     )
     .map_err(invalid)
 }
-/// Which host launch limit `launch` breaks, in words a caller can act on.
+struct LaunchLimit(fn(&Launch) -> bool, &'static str);
+
+// First violation wins. Check counts before scanning individual entries.
+const LAUNCH_LIMITS: &[LaunchLimit] = &[
+    LaunchLimit(|launch| launch.name.is_empty(), "the session name is empty"),
+    LaunchLimit(
+        |launch| launch.name.len() > 64,
+        "the session name is over 64 bytes",
+    ),
+    LaunchLimit(
+        |launch| launch.name.chars().any(char::is_control),
+        "the session name contains a control character",
+    ),
+    LaunchLimit(
+        |launch| launch.argv.first().is_none_or(String::is_empty),
+        "the command is empty",
+    ),
+    LaunchLimit(
+        |launch| launch.argv.len() > MAX_ARGS,
+        "the command has more than 4096 arguments",
+    ),
+    LaunchLimit(
+        |launch| launch.argv.iter().map(String::len).sum::<usize>() > MAX_ARGV_BYTES,
+        "the command is over 512 KiB",
+    ),
+    LaunchLimit(
+        |launch| launch.agent.len() > 32,
+        "the agent name is over 32 bytes",
+    ),
+    LaunchLimit(
+        |launch| launch.cwd.len() > 1024,
+        "the working directory is over 1024 bytes",
+    ),
+    LaunchLimit(
+        |launch| !Path::new(&launch.cwd).is_absolute(),
+        "the working directory is not absolute",
+    ),
+    LaunchLimit(
+        |launch| launch.env.len() > MAX_ENV_VARS,
+        "the environment has more than 4096 variables",
+    ),
+    LaunchLimit(
+        |launch| {
+            launch
+                .env
+                .iter()
+                .any(|(key, _)| key.is_empty() || key.contains('=') || key.len() > 1024)
+        },
+        "an environment variable name is empty, contains '=', or is over 1024 bytes",
+    ),
+    LaunchLimit(
+        |launch| {
+            launch
+                .env
+                .iter()
+                .any(|(_, value)| value.len() > MAX_ENV_VALUE)
+        },
+        "an environment variable value is over 128 KiB",
+    ),
+    LaunchLimit(
+        |launch| {
+            launch
+                .env
+                .iter()
+                .any(|(key, _)| key.starts_with("REMUDA_SESSION_HOST_"))
+        },
+        "REMUDA_SESSION_HOST_* environment variables are reserved",
+    ),
+    LaunchLimit(
+        |launch| {
+            launch
+                .env
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>()
+                > MAX_ENV_BYTES
+        },
+        "the environment is over 512 KiB",
+    ),
+];
+
 fn refusal(launch: &Launch) -> Option<&'static str> {
-    let env_bytes: usize = launch.env.iter().map(|(k, v)| k.len() + v.len()).sum();
-    Some(if launch.name.is_empty() {
-        "the session name is empty"
-    } else if launch.name.len() > 64 {
-        "the session name is over 64 bytes"
-    } else if launch.name.chars().any(char::is_control) {
-        "the session name contains a control character"
-    } else if launch.argv.first().is_none_or(String::is_empty) {
-        "the command is empty"
-    } else if launch.argv.len() > MAX_ARGS {
-        "the command has more than 4096 arguments"
-    } else if launch.argv.iter().map(String::len).sum::<usize>() > MAX_ARGV_BYTES {
-        "the command is over 512 KiB"
-    } else if launch.agent.len() > 32 {
-        "the agent name is over 32 bytes"
-    } else if launch.cwd.len() > 1024 {
-        "the working directory is over 1024 bytes"
-    } else if !Path::new(&launch.cwd).is_absolute() {
-        "the working directory is not absolute"
-    } else if launch.env.len() > MAX_ENV_VARS {
-        "the environment has more than 4096 variables"
-    } else if launch
-        .env
+    LAUNCH_LIMITS
         .iter()
-        .any(|(key, _)| key.is_empty() || key.contains('=') || key.len() > 1024)
-    {
-        "an environment variable name is empty, contains '=', or is over 1024 bytes"
-    } else if launch
-        .env
-        .iter()
-        .any(|(_, value)| value.len() > MAX_ENV_VALUE)
-    {
-        "an environment variable value is over 128 KiB"
-    } else if launch
-        .env
-        .iter()
-        .any(|(key, _)| key.starts_with("REMUDA_SESSION_HOST_"))
-    {
-        "REMUDA_SESSION_HOST_* environment variables are reserved"
-    } else if env_bytes > MAX_ENV_BYTES {
-        "the environment is over 512 KiB"
-    } else {
-        return None;
-    })
+        .find_map(|LaunchLimit(exceeded, reason)| exceeded(launch).then_some(*reason))
 }
 pub(crate) fn manifest(path: &Path) -> io::Result<Manifest> {
     let file = std::fs::OpenOptions::new()

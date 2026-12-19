@@ -107,6 +107,61 @@ fn help_validator(lua: &mlua::Lua) -> mlua::Result<mlua::Function> {
     lua.create_function(|_, help: String| validate_help(&help).map_err(mlua::Error::runtime))
 }
 
+/// Canonical binding, event, help label and additional spellings.
+/// The core byte encoder remains the authority on accepted key syntax.
+struct BindingKey {
+    code: KeyCode,
+    name: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
+}
+
+const fn binding(
+    code: KeyCode,
+    name: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
+) -> BindingKey {
+    BindingKey {
+        code,
+        name,
+        label,
+        aliases,
+    }
+}
+
+const BINDING_KEYS: &[BindingKey] = &[
+    binding(KeyCode::Null, "NUL", "NUL", &[]),
+    binding(
+        KeyCode::Enter,
+        "RET",
+        "Enter",
+        &["LFD", "linefeed", "return", "enter"],
+    ),
+    binding(KeyCode::Tab, "TAB", "Tab", &["tab"]),
+    binding(KeyCode::Char(' '), "SPC", "Space", &["space"]),
+    binding(KeyCode::Esc, "ESC", "Esc", &["escape"]),
+    binding(KeyCode::Backspace, "DEL", "Backspace", &["backspace"]),
+    binding(KeyCode::Up, "<up>", "↑", &[]),
+    binding(KeyCode::Down, "<down>", "↓", &[]),
+    binding(KeyCode::Left, "<left>", "←", &[]),
+    binding(KeyCode::Right, "<right>", "→", &[]),
+    binding(KeyCode::Home, "<home>", "Home", &[]),
+    binding(KeyCode::End, "<end>", "End", &[]),
+    binding(KeyCode::Insert, "<insert>", "Insert", &[]),
+    binding(KeyCode::Delete, "<delete>", "Delete", &[]),
+    binding(KeyCode::PageUp, "<prior>", "PageUp", &["pageup"]),
+    binding(KeyCode::PageDown, "<next>", "PageDown", &["pagedown"]),
+    binding(KeyCode::BackTab, "<backtab>", "Shift-Tab", &[]),
+];
+
+pub(super) fn named_code(code: KeyCode) -> Option<&'static str> {
+    BINDING_KEYS
+        .iter()
+        .find(|key| key.code == code)
+        .map(|key| key.name)
+}
+
 fn parse_key(spec: &str) -> Result<KeyEvent, String> {
     let mut base = spec;
     let mut modifiers = KeyModifiers::NONE;
@@ -146,37 +201,21 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
     if remuda_core::terminal::keys::key(&normalized).is_none() {
         return Err(format!("unknown key: {spec}"));
     }
-    let code = match base.trim_matches(['<', '>']) {
-        "NUL" => KeyCode::Null,
-        "LFD" | "linefeed" | "RET" | "return" | "enter" => KeyCode::Enter,
-        "TAB" | "tab" => KeyCode::Tab,
-        "SPC" | "space" => KeyCode::Char(' '),
-        "ESC" | "escape" | "esc" => KeyCode::Esc,
-        "DEL" | "backspace" => KeyCode::Backspace,
-        "up" => KeyCode::Up,
-        "down" => KeyCode::Down,
-        "left" => KeyCode::Left,
-        "right" => KeyCode::Right,
-        "home" => KeyCode::Home,
-        "end" => KeyCode::End,
-        "insert" => KeyCode::Insert,
-        "delete" => KeyCode::Delete,
-        "prior" | "pageup" => KeyCode::PageUp,
-        "next" | "pagedown" => KeyCode::PageDown,
-        "backtab" => KeyCode::BackTab,
-        name if name.starts_with('f') && name.len() > 1 => KeyCode::F(
-            name[1..]
-                .parse()
-                .map_err(|_| format!("unknown key: {spec}"))?,
-        ),
-        _ => {
-            let mut chars = base.chars();
-            let c = chars.next().ok_or_else(|| format!("unknown key: {spec}"))?;
-            if chars.next().is_some() {
-                return Err(format!("unsupported key: {spec}"));
-            }
-            KeyCode::Char(c)
+    let name = base.trim_matches(['<', '>']);
+    let code = if let Some(key) = BINDING_KEYS
+        .iter()
+        .find(|key| key.name.trim_matches(['<', '>']) == name || key.aliases.contains(&name))
+    {
+        key.code
+    } else if let Some(number) = name.strip_prefix('f').filter(|number| !number.is_empty()) {
+        KeyCode::F(number.parse().map_err(|_| format!("unknown key: {spec}"))?)
+    } else {
+        let mut chars = base.chars();
+        let c = chars.next().ok_or_else(|| format!("unknown key: {spec}"))?;
+        if chars.next().is_some() {
+            return Err(format!("unsupported key: {spec}"));
         }
+        KeyCode::Char(c)
     };
     Ok(KeyEvent::new(code, modifiers))
 }
@@ -221,26 +260,9 @@ fn canonical_event(event: KeyEvent) -> Option<String> {
     }
     let base = match event.code {
         KeyCode::Char('4' | '\\') if modifiers.contains(KeyModifiers::CONTROL) => "\\".into(),
-        KeyCode::Char(' ') => "SPC".into(),
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::Null => "NUL".into(),
-        KeyCode::Enter => "RET".into(),
-        KeyCode::Tab => "TAB".into(),
-        KeyCode::Backspace => "DEL".into(),
-        KeyCode::Esc => "ESC".into(),
-        KeyCode::Up => "<up>".into(),
-        KeyCode::Down => "<down>".into(),
-        KeyCode::Left => "<left>".into(),
-        KeyCode::Right => "<right>".into(),
-        KeyCode::Home => "<home>".into(),
-        KeyCode::End => "<end>".into(),
-        KeyCode::Insert => "<insert>".into(),
-        KeyCode::Delete => "<delete>".into(),
-        KeyCode::PageUp => "<prior>".into(),
-        KeyCode::PageDown => "<next>".into(),
-        KeyCode::BackTab => "<backtab>".into(),
+        KeyCode::Char(c) if c != ' ' => c.to_string(),
         KeyCode::F(n) => format!("<f{n}>"),
-        _ => return None,
+        code => named_code(code)?.into(),
     };
     Some(format!(
         "{}{}{base}",
@@ -341,25 +363,10 @@ fn key_label(key: &str) -> String {
         });
         base = rest;
     }
-    let label = match base {
-        "RET" => "Enter",
-        "ESC" => "Esc",
-        "DEL" => "Backspace",
-        "SPC" => "Space",
-        "TAB" => "Tab",
-        "<up>" => "↑",
-        "<down>" => "↓",
-        "<left>" => "←",
-        "<right>" => "→",
-        "<home>" => "Home",
-        "<end>" => "End",
-        "<delete>" => "Delete",
-        "<insert>" => "Insert",
-        "<prior>" => "PageUp",
-        "<next>" => "PageDown",
-        "<backtab>" => "Shift-Tab",
-        other => other,
-    };
+    let label = BINDING_KEYS
+        .iter()
+        .find(|key| key.name == base)
+        .map_or(base, |key| key.label);
     if key.starts_with("C-") && base.len() == 1 {
         format!("{prefix}{}", label.to_ascii_uppercase())
     } else {
@@ -384,7 +391,7 @@ pub(crate) fn bundled_snapshot(overrides: &str) -> Result<Snapshot, String> {
         table.set("_registry", lua.create_table()?)?;
         table.set("json", crate::script::json::bindings(&lua)?)?;
         lua.globals().set("remuda", table)?;
-        lua.load(include_str!("../tools.lua")).exec()?;
+        crate::script::install_tools(&lua)?;
         lua.load(overrides).exec()?;
         lua.load(SNAPSHOT_LUA).eval()
     };
@@ -481,7 +488,7 @@ mod tests {
                 super::help_validator(&lua).unwrap(),
             )
             .unwrap();
-        lua.load(include_str!("../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         lua.load(
             r#"
             local snapshot = remuda.keymap_snapshot
@@ -502,70 +509,19 @@ mod tests {
 
     #[test]
     fn keybindings_help_controls_are_rejected_before_committing() {
-        lua().load(r#"
-            remuda.unbind('session.list.browse', 'l')
-            remuda.unbind('session.list.browse', 'm')
-            remuda.unbind('session.list.browse', 'a')
-            local before = remuda.keymap_snapshot().generation
-            for _, help in ipairs({'bad\0help', 'bad\27help', 'bad\194\128help', 'bad\194\159help'}) do
-                local ok = pcall(remuda.define_key, {context='session.list.browse', key='z', action='session.toggle_list', help=help})
-                assert(not ok, 'control character help must be refused')
-                assert(remuda.keymap_snapshot().generation == before, 'failed declaration must not commit')
-                assert(#remuda.keymap_snapshot().rows == 0)
-            end
-            remuda.define_key{context='session.list.browse', key='z', action='session.toggle_list', help='목록 …'}
-            assert(remuda.keymap_snapshot().rows[1].help == '목록 …')
-        "#).exec().unwrap();
+        lua().load(include_str!("../../tests/fixtures/keybindings/keybindings_help_controls_are_rejected_before_committing.lua")).exec().unwrap();
     }
 
     #[test]
     fn keybindings_lifecycle_reload_and_failed_start_restore_owned_bindings() {
-        lua().load(r#"
-            local function declaration(key, fail)
-                return {api='remuda-module-v1', state_version=1,
-                    initialize=function() return {} end,
-                    start=function()
-                        remuda.rebind('session.list.browse', 'session.toggle_list', key)
-                        if fail then error('start failed') end
-                    end}
-            end
-            local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
-            local ok, state, start = remuda._activate_module('guest', declaration('z'))
-            assert(ok); start(state)
-            assert(toggle().key == 'z')
-            local ok2, state2, start2, rollback = remuda._activate_module('guest', declaration('M-l', true))
-            assert(ok2); assert(not pcall(start2, state2)); rollback()
-            assert(toggle().key == 'z')
-            local ok3, _, _, undo = remuda._activate_module('guest', {api='remuda-module-v1', state_version=1, initialize=function() return {} end})
-            assert(ok3); assert(toggle().key == 'l')
-            undo()
-            assert(toggle().key == 'z')
-            local other_ok, other_state, other_start = remuda._activate_module('other', declaration('M-l'))
-            assert(other_ok); assert(not pcall(other_start, other_state))
-            remuda.rebind('session.list.browse', 'session.toggle_list', 'M-l')
-            local ok4, state4, start4 = remuda._activate_module('guest', declaration('z'))
-            assert(ok4); start4(state4)
-            assert(toggle().key == 'M-l', 'user override survives mod reload')
-        "#).exec().unwrap();
+        lua().load(include_str!("../../tests/fixtures/keybindings/keybindings_lifecycle_reload_and_failed_start_restore_owned_bindings.lua")).exec().unwrap();
     }
 
     #[test]
     fn keybindings_rebind_updates_the_effective_help_and_removes_old_key() {
         lua()
             .load(
-                r#"
-            local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
-            local before = remuda.keymap_snapshot()
-            assert(toggle().key == 'l')
-            remuda.rebind('session.list.browse', 'session.toggle_list', 'M-l')
-            local after = remuda.keymap_snapshot()
-            assert(#after.rows == #before.rows)
-            assert(toggle().key == 'M-l' and toggle().help == 'list')
-            assert(after.generation > before.generation)
-            remuda.unbind('session.list.browse', 'M-l')
-            assert(#remuda.keymap_snapshot().rows == #before.rows - 1)
-            assert(toggle() == nil)
-        "#,
+                include_str!("../../tests/fixtures/keybindings/keybindings_rebind_updates_the_effective_help_and_removes_old_key.lua"),
             )
             .exec()
             .unwrap();
@@ -573,20 +529,7 @@ mod tests {
 
     #[test]
     fn keybindings_reject_unknowns_and_conflicts_without_mutating_snapshot() {
-        lua().load(r#"
-            local generation = remuda.keymap_snapshot().generation
-            for _, spec in ipairs({
-                {context='missing', key='x', action='session.toggle_list', help='list'},
-                {context='session.list.browse', key='x', action='missing', help='list'},
-                {context='session.list.browse', key='unknown-key', action='session.toggle_list', help='list'},
-                {context='session.list.browse', key='l', action='session.toggle_list', help='duplicate'},
-                {context='session.list.browse', key='q', action='session.toggle_list', help='list'},
-            }) do assert(not pcall(remuda.define_key, spec)) end
-            assert(not pcall(remuda.rebind, 'session.list.browse', 'session.toggle_list', 'q'))
-            assert(remuda.keymap_snapshot().generation == generation)
-            local function toggle() for _, r in ipairs(remuda.keymap_snapshot().rows) do if r.action == 'session.toggle_list' then return r end end end
-            assert(toggle().key == 'l')
-        "#).exec().unwrap();
+        lua().load(include_str!("../../tests/fixtures/keybindings/keybindings_reject_unknowns_and_conflicts_without_mutating_snapshot.lua")).exec().unwrap();
     }
 }
 
@@ -671,7 +614,7 @@ mod native_tests {
             .set("json", crate::script::json::bindings(&lua).unwrap())
             .unwrap();
         lua.globals().set("remuda", table).unwrap();
-        lua.load(include_str!("../tools.lua")).exec().unwrap();
+        crate::script::install_tools(&lua).unwrap();
         assert!(!lua
             .load("return remuda.keymap_snapshot().ready")
             .eval::<bool>()
@@ -720,6 +663,27 @@ mod native_tests {
             ))
             .is_err());
         }
+    }
+
+    #[test]
+    fn keybindings_catalog_round_trips_through_help_and_input() {
+        let mut names = std::collections::HashSet::new();
+        for key in BINDING_KEYS {
+            let event = KeyEvent::new(key.code, KeyModifiers::NONE);
+            assert_eq!(canonical_event(event).as_deref(), Some(key.name));
+            assert_eq!(key_label(key.name), key.label);
+            for spelling in std::iter::once(key.name).chain(key.aliases.iter().copied()) {
+                assert!(names.insert(spelling));
+                assert_eq!(parse_key(spelling).unwrap(), event);
+            }
+            let expected = (key.code != KeyCode::Null)
+                .then(|| remuda_core::terminal::keys::key(key.name).unwrap());
+            assert_eq!(crate::terminal::input::to_bytes(event), expected);
+        }
+        assert_eq!(canonical_key("f").unwrap(), "f");
+        assert_eq!(canonical_key("<f12>").unwrap(), "<f12>");
+        assert_eq!(canonical_key("LFD").unwrap(), "RET");
+        assert!(canonical_key("esc").is_err());
     }
 
     #[test]

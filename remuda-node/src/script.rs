@@ -42,11 +42,55 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Compile the same private modules for daemon images and keymap snapshots.
+/// No filesystem lookup, package cache or public loader is needed. Give each
+/// chunk its own source name so errors point to the owning Lua file.
+pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
+    let bundle = lua.create_table()?;
+    macro_rules! module {
+        ($name:literal, $path:literal) => {
+            bundle.set(
+                $name,
+                lua.load(include_str!($path))
+                    .set_name(concat!("@remuda/", $path))
+                    .into_function()?,
+            )?
+        };
+    }
+    module!("expect", "script/terminal/expect.lua");
+    module!("handles", "script/workspace/handles.lua");
+    module!("mcp", "script/tools/mcp.lua");
+    module!("input", "script/terminal/input.lua");
+    module!("session_list", "script/presentation/session_list.lua");
+    module!("registry_formats", "script/tools/registry_formats.lua");
+    module!("requirements", "script/cli/requirements.lua");
+    module!("builtins", "script/tools/builtins.lua");
+    module!("process", "script/runtime/process.lua");
+    module!("owner", "script/mods/owner.lua");
+    module!("timers", "script/runtime/timers.lua");
+    module!("extension_commands", "script/cli/extension_commands.lua");
+    module!("pending", "script/runtime/pending.lua");
+    module!("schedules", "script/runtime/schedules.lua");
+    module!("hooks", "script/events/hooks.lua");
+    module!("advice", "script/events/advice.lua");
+    module!("registry", "script/tools/registry.lua");
+    module!("contributions", "script/mods/contributions.lua");
+    module!("state", "script/mods/state.lua");
+    module!("manifest", "script/mods/manifest.lua");
+    module!("readiness", "script/mods/readiness.lua");
+    module!("lifecycle", "script/mods/lifecycle.lua");
+    lua.load(include_str!("tools.lua"))
+        .set_name("@remuda/tools.lua")
+        .call::<()>(bundle)
+}
+
 /// Every name in the live `remuda` table: the operations bound here, plus
 /// what `tools.lua` adds in pure Lua. Asserted against the live table, both
 /// directions.
 pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_apply_prepared_butler",
     "_call",
     "_caller_live",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -85,6 +129,7 @@ pub const BINDINGS: &[&str] = &[
     "_load_extension_command",
     "_module_readiness",
     "_module_resume_supported",
+    "_module_running_version",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "_opencode_inline_version",
     "_pending_create",
@@ -192,8 +237,14 @@ pub const BINDINGS: &[&str] = &[
 const WORDS: &[(&str, &str, &str)] = &[
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     (
+        "_apply_prepared_butler",
+        "Apply an eligible local Butler candidate in the running daemon.",
+        "_apply_prepared_butler(candidate_id) -> string",
+    ),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
         "_codex_config_launcher",
-        "Absolute path to the CLI paired with this daemon that supports forwarding Codex configuration overrides.",
+        "Path of the CLI that forwards Codex configuration to the launcher.",
         "_codex_config_launcher -> path | nil",
     ),
     #[cfg(target_os = "macos")]
@@ -2112,6 +2163,11 @@ fn package_sources_changed(lua: &Lua, owner: &str) -> mlua::Result<bool> {
 /// safe: a nested `lua.load(...).exec()` on this same `Lua`, not a new
 /// interpreter. Mods must be installed independently of the Remuda binary.
 fn exec_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    table.set(
+        "_apply_prepared_butler",
+        lua.create_function(|lua, candidate: String| packages::prepared::apply(lua, &candidate))?,
+    )?;
     table
         .set(
             "exec",
@@ -2259,7 +2315,13 @@ fn activate_package(
         let activate: mlua::Function =
             lua.named_registry_value("remuda.lifecycle.activate_module")?;
         let (activated, state, start, rollback, commands): (bool, Value, Value, Value, Value) =
-            activate.call((name, declaration, require_lifecycle, commands_only))?;
+            activate.call((
+                name,
+                declaration,
+                require_lifecycle,
+                commands_only,
+                package.release,
+            ))?;
         active.set(true);
         if let Value::Function(commands) = &commands {
             if let Err(error) = call_lifecycle_callback(lua, commands, state.clone()) {
@@ -2307,6 +2369,25 @@ fn call_lifecycle_callback(lua: &Lua, callback: &mlua::Function, state: Value) -
     let result = callback.call::<()>(state);
     remuda.set("_lifecycle_start_active", was_active)?;
     result
+}
+
+/// Observe the active Butler release without dispatching a mod command.
+/// A missing probe means an older or unreachable daemon; an empty release
+/// means the daemon answered but has no observable running Butler.
+pub fn running_butler_release(socket: &Path) -> Option<String> {
+    use remuda_core::protocol::{Request, Response};
+    match crate::connection::local::request_with_timeout(
+        socket,
+        &Request::Eval {
+            code: "return remuda._module_running_version('butler')".into(),
+            name: Some("@remuda/update-status".into()),
+        },
+        std::time::Duration::from_secs(2),
+    ) {
+        Ok(Response::Value(release)) => Some(release),
+        // Older daemons cannot distinguish a running Butler from its files.
+        _ => None,
+    }
 }
 
 /// Keep the Lua lifecycle manager callable by the loader without exposing its
@@ -2725,7 +2806,7 @@ fn parse_process_environment(
 /// `remuda.process`'s Rust half — split out of `bindings` to stay under its
 /// line cap.
 // `remuda.process` itself (the validated, Lua-facing spec-table word) lives
-// in `tools.lua` and calls `_process_spawn` here; `kill` and `processes` are
+// in `script/runtime/process.lua` and calls `_process_spawn` here; `kill` and `processes` are
 // plain Rust words with nothing to validate.
 fn process_bindings(
     lua: &Lua,
@@ -3084,7 +3165,9 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
         Response::BrowserDocumentPublished { .. } => Err(mlua::Error::runtime(
             "Browser publication is not exposed to scripts",
         )),
-        Response::ClusterRegistryPage { .. }
+        Response::PreparedUpdateCandidate(_)
+        | Response::PreparedUpdateStatus { .. }
+        | Response::ClusterRegistryPage { .. }
         | Response::ClusterRegistryAck { .. }
         | Response::ClusterVfsIndexPage { .. }
         | Response::ClusterVfsChangesPage { .. }
@@ -3422,53 +3505,14 @@ mod binding_tests {
     fn cli_parse_accepts_optional_positionals() {
         let lua = Lua::new();
         install_cli_binding(&lua);
-        lua.load(
-            r#"
-            local spec = {
-                name="remuda",
-                verbs={
-                    go={next="remuda",args={
-                        {name="KIND",help="kind"},
-                        {name="NAME",help="name",required=false},
-                    }},
-                    body={next="remuda",args={
-                        {name="WORDS",help="words",multiple=true,required=false},
-                    }},
-                },
-            }
-            local absent = remuda.cli.parse(spec, {"go", "claude"})
-            assert(absent.ok and absent.values.KIND == "claude" and absent.values.NAME == nil, "optional trailing positional should be absent")
-            local present = remuda.cli.parse(spec, {"go", "claude", "x"})
-            assert(present.ok and present.values.KIND == "claude" and present.values.NAME == "x", "optional trailing positional should be captured")
-            local missing = remuda.cli.parse(spec, {"go"})
-            assert(not missing.ok and missing.kind == "error" and missing.text:find("Usage: remuda go KIND [NAME]", 1, true), "required first positional should still produce a usage error")
-            local empty_body = remuda.cli.parse(spec, {"body"})
-            assert(empty_body.ok and empty_body.values.WORDS == nil, "empty optional multiple positional should parse with no value")
-            "#,
-        )
+        lua.load(include_str!(
+            "../tests/fixtures/cli_parse/cli_parse_accepts_optional_positionals.lua"
+        ))
         .exec()
         .unwrap();
     }
 
-    const DUMP: &str = r#"
-        function dump(v)
-            if type(v) ~= "table" then return type(v) == "string" and '"' .. v:gsub("\n", "\\n") .. '"' or tostring(v) end
-            local keys = {}
-            for k in pairs(v) do keys[#keys + 1] = k end
-            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-            local out = {}
-            for _, k in ipairs(keys) do out[#out + 1] = tostring(k) .. "=" .. dump(v[k]) end
-            return "{" .. table.concat(out, ",") .. "}"
-        end
-        spec = {
-            name="remuda",
-            options={{long="json",help="j",global=true},{long="room",value="R",help="r"}},
-            verbs={
-                send={next="remuda send --help",args={{name="TO",help="to"},{name="BODY",help="b",multiple=true,required=false}},
-                    options={{long="loud",help="l"},{long="tag",value="T",help="t"}}},
-            },
-        }
-    "#;
+    const DUMP: &str = include_str!("../tests/fixtures/cli_parse/dump.lua");
 
     fn dump_of(call: &str) -> String {
         let lua = Lua::new();
@@ -3564,21 +3608,7 @@ mod binding_tests {
     #[test]
     fn cli_declared_required_option_and_custom_usage_work_from_lua() {
         let out = dump_of(
-            r#"(function()
-            local spec = {
-              version = 2, report_version = 2,
-              requires = {"option_required", "custom_usage"},
-              name = "remuda",
-              verbs = {go = {
-                about = "Run the command", usage = "go --token TOKEN",
-                next = "remuda go --token TOKEN",
-                options = {{long = "token", value = "TOKEN", help = "Access token", required = true}}
-              }}
-            }
-            local missing = remuda.cli.parse(spec, {"go"})
-            local help = remuda.cli.parse(spec, {"go", "--help"})
-            return missing.text .. "\\n" .. help.text
-            end)()"#,
+            include_str!("../tests/fixtures/cli_parse/cli_declared_required_option_and_custom_usage_work_from_lua.lua"),
         );
         assert!(out.contains("required"), "{out}");
         assert_eq!(
@@ -3738,18 +3768,8 @@ mod binding_tests {
 
     #[test]
     fn cli_strict_v2_never_runs_metamethods() {
-        let call = r#"(function()
-            local hits = 0
-            local s = {version=2, report_version=2, name="remuda",
-              verbs={go={next="remuda", args={{name="X", help="x", required=false}}}}}
-            setmetatable(s, {__index=function(t, k)
-                hits = hits + 1
-                if k == "options" then t.verbs.go.args[1].name = 5 end
-            end})
-            local r = remuda.cli.parse(s, {"go", "value"})
-            r.hits = hits
-            return r
-        end)()"#;
+        let call =
+            include_str!("../tests/fixtures/cli_parse/cli_strict_v2_never_runs_metamethods.lua");
         let out = dump_of(call);
         assert!(
             out.contains("hits=0") && out.contains(r#"X="value""#),
@@ -3937,17 +3957,7 @@ mod binding_tests {
 
     #[test]
     fn cli_v1_ignores_unknown_keys_and_never_touches_metatables() {
-        let call = r#"(function()
-            local raw = {name=spec.name, options=spec.options, verbs=spec.verbs, typo=1, version=1}
-            local seen = {}
-            setmetatable(raw, {__index=function(_, k)
-                if k == "version" or k == "report_version" or k == "requires" then seen[#seen + 1] = k end
-            end})
-            raw.version = nil
-            local r = remuda.cli.parse(raw, {"send", "a", "x"})
-            r.touched = #seen
-            return r
-        end)()"#;
+        let call = include_str!("../tests/fixtures/cli_parse/cli_v1_ignores_unknown_keys_and_never_touches_metatables.lua");
         let out = dump_of(call);
         assert!(
             out.contains("touched=0") && out.contains(r#"verb="send""#),

@@ -77,19 +77,7 @@ fn installed_mod_reloads_in_the_same_image_without_losing_state_or_old_code_on_f
     .unwrap();
 
     let entry = home.entry();
-    write_entry(
-        &entry,
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { count = 0 } end,
-          hooks = {{ event = "probe", run = function(state)
-            state.count = state.count + 1
-          end }},
-          tools = {{ name = "sample_status",
-            about = "Read the persistent state for this test mod.",
-            run = function(state) return tostring(state.count) end }},
-        }"#,
-    );
+    write_entry(&entry, include_str!("fixtures/mod_lifecycle/sample_v1.lua"));
 
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-unused.sock"),
@@ -110,36 +98,14 @@ fn installed_mod_reloads_in_the_same_image_without_losing_state_or_old_code_on_f
 
     write_entry(
         &entry,
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() error("reload must preserve state") end,
-          hooks = {{ event = "probe", run = function(state)
-            state.count = state.count + 10
-          end }},
-          tools = {{ name = "sample_status",
-            about = "Read the persistent state for this test mod.",
-            run = function(state) return tostring(state.count) end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/sample_reload.lua"),
     );
     read_value(&image, "api_v3_phase = 'same_version'");
     read_value(&image, include_str!("api/v3.lua"));
 
     write_entry(
         &entry,
-        r#"return {
-          api = "remuda-module-v1", state_version = 2,
-          initialize = function() return { called = false } end,
-          migrations = {[1] = function(state)
-            state.count = state.count + 100
-            return state
-          end},
-          hooks = {{ event = "probe", run = function(state)
-            state.count = state.count + 20
-          end }},
-          tools = {{ name = "sample_status",
-            about = "Read the persistent state for this test mod.",
-            run = function(state) return tostring(state.count) end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/sample_migration.lua"),
     );
     read_value(&image, "api_v3_phase = 'migration'");
     read_value(&image, include_str!("api/v3.lua"));
@@ -198,18 +164,7 @@ fn activated_lifecycle_hook_can_call_remuda_and_hook_errors_are_visible() {
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return {} end,
-          hooks = {
-            { event = "probe", run = function() remuda.emit("nested") end },
-            { event = "probe", run = function() error("visible lifecycle hook error") end },
-            { event = "probe", run = function(state) state.called = true end },
-          },
-          tools = {{ name = "sample_called",
-            about = "Read whether the last lifecycle hook ran.",
-            run = function(state) return tostring(state.called) end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/activated_lifecycle_hook_can_call_remuda_and_hook_errors_are_visible.lua"),
     );
 
     let image = Image::spawn(
@@ -241,20 +196,7 @@ fn lifecycle_start_runs_once_after_activation_and_surfaces_errors() {
     let entry = home.entry();
     write_entry(
         &entry,
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { starts = 0, hooks = 0 } end,
-          start = function(state)
-            state.starts = state.starts + 1
-            remuda.emit("start_probe")
-          end,
-          hooks = {{ event = "start_probe", run = function(state)
-            state.hooks = state.hooks + 1
-          end }},
-          tools = {{ name = "sample_start_count",
-            about = "Read how often this module started.",
-            run = function(state) return state.starts .. ":" .. state.hooks end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/lifecycle_start_runs_once_after_activation_and_surfaces_errors.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-start.sock"),
@@ -343,17 +285,7 @@ fn failed_reload_stops_candidate_after_start_attempt_and_restarts_previous() {
     let entry = home.entry();
     write_entry(
         &entry,
-        r#"return { api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { starts = 0, stops = 0 } end,
-          start = function(state)
-            state.starts = state.starts + 1
-            remuda.emit("order", "old-start" .. state.starts)
-          end,
-          stop = function(state)
-            state.stops = state.stops + 1
-            remuda.emit("order", "old-stop" .. state.stops)
-          end,
-          hooks = {{ event = "ping", run = function() remuda.emit("order", "old-hook") end }} }"#,
+        include_str!("fixtures/mod_lifecycle/failed_reload_stops_candidate_after_start_attempt_and_restarts_previous.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-stop-rollback.sock"),
@@ -412,18 +344,7 @@ fn failed_previous_restart_leaves_module_inactive_without_a_second_stop() {
     let entry = home.entry();
     write_entry(
         &entry,
-        r#"return { api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { starts = 0, stops = 0 } end,
-          start = function(state)
-            state.starts = state.starts + 1
-            remuda.emit("order", "old-start" .. state.starts)
-            if state.starts > 1 then error("previous restart failed") end
-          end,
-          stop = function(state)
-            state.stops = state.stops + 1
-            remuda.emit("order", "old-stop" .. state.stops)
-          end,
-          hooks = {{ event = "ping", run = function() remuda.emit("order", "old-hook") end }} }"#,
+        include_str!("fixtures/mod_lifecycle/failed_previous_restart_leaves_module_inactive_without_a_second_stop.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-stop-failed-restart.sock"),
@@ -620,20 +541,7 @@ fn mod_command_loads_commands_without_start_then_bare_exec_starts_once() {
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { starts = 0, commands = 0 } end,
-          commands = function(state)
-            state.commands = state.commands + 1
-            remuda.extension_command("sample-cmd", function()
-              return state.commands .. ":" .. state.starts
-            end)
-          end,
-          start = function(state)
-            assert(state.commands == 1, "commands must run before start")
-            state.starts = state.starts + 1
-          end,
-        }"#,
+        include_str!("fixtures/mod_lifecycle/mod_command_loads_commands_without_start_then_bare_exec_starts_once.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-commands-only.sock"),
@@ -721,24 +629,7 @@ fn failed_deferred_start_rolls_back_commands_hooks_and_schedules_before_retry() 
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return {} end,
-          commands = function()
-            remuda.extension_command("sample-cmd", function() return "ready" end)
-          end,
-          start = function()
-            remuda.on("start_probe", function() end)
-            remuda.schedule({ every = 60, run = function() end })
-            if remuda._sample_test_fail_start then
-              remuda._sample_test_fail_start = false
-              error("deferred start failed")
-            end
-          end,
-          stop = function()
-            remuda.emit("stop_probe")
-          end,
-        }"#,
+        include_str!("fixtures/mod_lifecycle/failed_deferred_start_rolls_back_commands_hooks_and_schedules_before_retry.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-deferred-start-rollback.sock"),
@@ -960,17 +851,7 @@ fn reloads_own_declared_schedules_and_exec_does_not_restart_an_active_mod() {
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { starts = 0, ticks = 0 } end,
-          start = function(state) state.starts = state.starts + 1 end,
-          schedules = {{ name = "sample_tick", every = 1, run = function(state)
-            state.ticks = state.ticks + 1
-          end }},
-          tools = {{ name = "sample_counts",
-            about = "Read this module's start and tick counts.",
-            run = function(state) return state.starts .. ":" .. state.ticks end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/reloads_own_declared_schedules_and_exec_does_not_restart_an_active_mod.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-schedules.sock"),
@@ -1010,16 +891,7 @@ fn declared_schedule_after_controls_its_first_fire() {
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { ticks = 0 } end,
-          schedules = {{ every = 10, after = 5, run = function(state)
-            state.ticks = state.ticks + 1
-          end }},
-          tools = {{ name = "sample_ticks",
-            about = "Read the declared schedule tick count.",
-            run = function(state) return tostring(state.ticks) end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/declared_schedule_after_controls_its_first_fire.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-declared-after.sock"),
@@ -1068,16 +940,7 @@ fn reload_into_a_failing_start_keeps_the_previous_registrations() {
     let entry = home.entry();
     write_entry(
         &entry,
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { hooks = 0 } end,
-          hooks = {{ event = "probe", run = function(state) state.hooks = state.hooks + 1 end }},
-          schedules = {{ name = "sample_tick", every = 1, run = function() end }},
-          tools = {
-            { name = "sample_old", about = "Report the old activation hook count.", run = function(state) return "old:" .. state.hooks end },
-            { name = "sample_kept", about = "Report which activation owns this tool.", run = function() return "old" end },
-          },
-        }"#,
+        include_str!("fixtures/mod_lifecycle/reload_into_a_failing_start_keeps_the_previous_registrations.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-rollback.sock"),
@@ -1450,17 +1313,7 @@ fn a_mods_advice_is_owned_and_replaced_on_reload() {
     let entry = home.entry();
     write_entry(
         &entry,
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return { calls = 0 } end,
-          start = function()
-            remuda.advise("remuda._adv_host", "around", function(orig, x) return "i(" .. orig(x) .. ")" end, { id = "imp", depth = 10 })
-          end,
-          advice = {{ path = "remuda._adv_host", how = "around", id = "decl", run = function(state, orig, x)
-            state.calls = state.calls + 1
-            return "d" .. state.calls .. "(" .. orig(x) .. ")"
-          end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/a_mods_advice_is_owned_and_replaced_on_reload.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-advice.sock"),
@@ -1790,18 +1643,7 @@ fn command_dispatch_reloads_changed_entry_and_loaded_helpers_without_losing_stat
     let entry = home.entry();
     write_entry(
         &entry,
-        r#"return {
-      api = 'remuda-module-v1', state_version = 1,
-      initialize = function() return {starts = 0} end,
-      start = function(state) state.starts = state.starts + 1 end,
-      resume = function() end,
-      source_refresh_ready = function(state) if state.busy then return "test workflow is busy" end end,
-      commands = function(state)
-        remuda.sample_state = state
-        remuda.exec('sample/helper')
-        remuda.extension_command('sample', function() return remuda.sample_value .. ':' .. state.starts end)
-      end,
-    }"#,
+        include_str!("fixtures/mod_lifecycle/command_dispatch_reloads_changed_entry_and_loaded_helpers_without_losing_state.lua"),
     );
     let helper = entry.with_file_name("helper.lua");
     fs::write(&helper, "remuda.sample_value = 'old'").unwrap();
@@ -1870,26 +1712,7 @@ fn failed_reload_resumes_cached_module_without_rebuilding_registrations() {
     fs::write(&manifest, "name = \"sample\"\nentry = \"packages/sample/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n").unwrap();
     write_entry(
         &home.entry(),
-        r#"
-      local loaded = false
-      local function load()
-        if loaded then return end
-        loaded = true
-        remuda._sample_value = "old"
-        remuda.extension_command("sample-cmd", function() return remuda._sample_value end)
-        remuda.on("probe", function() remuda.emit("old_hook") end)
-      end
-      return { api = "remuda-module-v1", state_version = 1,
-        initialize = function() return {} end,
-        commands = load, start = load,
-        source_refresh_ready = function() end,
-        stop = function() remuda.emit("resource", false) end,
-        resume = function()
-          if remuda._sample_fail_resume then error("resume failed") end
-          remuda.emit("resource", true)
-        end,
-        schedules = {{ every = 1, run = function() remuda.emit("old_tick") end }} }
-    "#,
+        include_str!("fixtures/mod_lifecycle/failed_reload_resumes_cached_module_without_rebuilding_registrations.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-resume.sock"),
@@ -1969,18 +1792,7 @@ fn a_mod_opens_databases_in_its_own_namespace_and_eval_code_gets_none() {
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return {} end,
-          start = function(state)
-            state.db = assert(remuda.db.open("notes"))
-            assert(state.db:batch("CREATE TABLE IF NOT EXISTS n (x)"))
-            assert(state.db:exec("INSERT INTO n VALUES (?)", {"from start"}))
-          end,
-          tools = {{ name = "sample_note_count",
-            about = "Count rows in this mod's notes database.",
-            run = function(state) return state.db:query("SELECT count(*) AS c FROM n")[1].c end }},
-        }"#,
+        include_str!("fixtures/mod_lifecycle/a_mod_opens_databases_in_its_own_namespace_and_eval_code_gets_none.lua"),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-db.sock"),
@@ -2026,21 +1838,9 @@ fn a_mod_can_require_an_existing_database_without_creating_it() {
     .unwrap();
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return {} end,
-          start = function(state)
-            local caps = assert(remuda.db.capabilities())
-            assert(caps.must_exist == true)
-            local db, why = remuda.db.open("missing", { must_exist = true })
-            assert(db == nil, "must_exist opened a missing database")
-            assert(why:find("refusing to create", 1, true), why)
-            state.why = why
-          end,
-          tools = {{ name = "sample_why",
-            about = "Return the must_exist refusal.",
-            run = function(state) return state.why end }},
-        }"#,
+        include_str!(
+            "fixtures/mod_lifecycle/a_mod_can_require_an_existing_database_without_creating_it.lua"
+        ),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-must-exist.sock"),
@@ -2099,21 +1899,9 @@ fn a_mod_applies_its_shipped_migration_files_on_open() {
     }
     write_entry(
         &home.entry(),
-        r#"return {
-          api = "remuda-module-v1", state_version = 1,
-          initialize = function() return {} end,
-          start = function(state)
-            state.db = assert(remuda.db.open("notes", { migrations = true }))
-            assert(state.db:exec("INSERT INTO n (x) VALUES (?)", {"from start"}))
-          end,
-          tools = {{ name = "sample_schema",
-            about = "Report the notes database's version and a row.",
-            run = function(state)
-              local v = state.db:query("PRAGMA user_version")[1].user_version
-              local row = state.db:query("SELECT x, seen FROM n")[1]
-              return v .. " " .. row.x .. " " .. row.seen
-            end }},
-        }"#,
+        include_str!(
+            "fixtures/mod_lifecycle/a_mod_applies_its_shipped_migration_files_on_open.lua"
+        ),
     );
     let image = Image::spawn(
         Path::new("/tmp/remuda-mod-lifecycle-migrate.sock"),
@@ -2128,4 +1916,161 @@ fn a_mod_applies_its_shipped_migration_files_on_open() {
         None => std::env::remove_var(state_var),
     }
     assert_eq!(schema, "2 from start 0");
+}
+
+#[test]
+fn successful_reloads_release_previous_start_closures() {
+    let home = DataHome::new();
+    write_entry(
+        &home.entry(),
+        include_str!("fixtures/mod_lifecycle/weak_start.lua"),
+    );
+    fs::write(
+        home.root.join("remuda/mods/sample/extension.toml"),
+        "name = \"sample\"\nentry = \"packages/sample/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n",
+    ).unwrap();
+    let image = Image::spawn(
+        Path::new("/tmp/remuda-mod-lifecycle-unused.sock"),
+        Arc::new(Registry::new()),
+        Arc::new(Counters::default()),
+    );
+    read_value(&image, "captures = setmetatable({}, {__mode='v'})");
+    for i in 1..=5 {
+        read_value(
+            &image,
+            &format!("generation = {i}; remuda.reload('sample')"),
+        );
+    }
+    assert_eq!(
+        read_value(&image, "collectgarbage(); collectgarbage(); return captures[1] == nil and captures[4] == nil and captures[5] ~= nil"),
+        "true"
+    );
+}
+
+#[test]
+fn running_module_version_follows_activation_and_rollback() {
+    let home = DataHome::new();
+    let manifest = home.root.join("remuda/mods/sample/extension.toml");
+    let entry = home.entry();
+    let install = |version: &str, start: &str| {
+        write_entry(
+            &entry,
+            &format!(
+                "return {{api='remuda-module-v1', state_version=1, initialize=function() return {{}} end, commands=function() end, start=function() {start} end}}"
+            ),
+        );
+        fs::write(
+            &manifest,
+            format!("name = \"sample\"\nversion = \"{version}\"\nentry = \"packages/sample/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n"),
+        )
+        .unwrap();
+    };
+    install("1.0.0", "");
+    let image = Image::spawn(
+        Path::new("/tmp/remuda-mod-lifecycle-version-unused.sock"),
+        Arc::new(Registry::new()),
+        Arc::new(Counters::default()),
+    );
+    let running = || read_value(&image, "return remuda._module_running_version('sample')");
+    assert_eq!(running(), "");
+    read_value(&image, "remuda._exec_commands('sample')");
+    assert_eq!(running(), "");
+    read_value(&image, "remuda.exec('sample')");
+    assert_eq!(running(), "1.0.0");
+
+    install("2.0.0", "error('failed to start')");
+    read_value(&image, "remuda.exec('sample')");
+    assert_eq!(running(), "1.0.0");
+    assert!(image.eval("remuda.reload('sample')", None).is_err());
+    assert_eq!(running(), "1.0.0");
+
+    install("2.0.0", "");
+    read_value(&image, "remuda.reload('sample')");
+    assert_eq!(running(), "2.0.0");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn prepared_butler_waits_for_idle_and_restores_the_installed_release_on_failed_start() {
+    let home = DataHome::new();
+    let installed = home.root.join("remuda/mods/butler");
+    let staged = home.root.join("remuda/update-candidates/node-fixture");
+    let setup = |root: &Path, release: &str, boot: &str| {
+        write_entry(
+            &root.join("packages/butler/init.lua"),
+            &format!(
+                "return {{api='remuda-module-v1', state_version=1, initialize=function() return {{}} end, resume=function() end, source_refresh_ready=function() if remuda.fixture_busy then return 'busy' end end, start=function() {boot} end}}"
+            ),
+        );
+        fs::write(
+            root.join("extension.toml"),
+            format!("name = \"butler\"\nversion = \"{release}\"\nentry = \"packages/butler/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("source"),
+            "https://github.com/warmblood-kr/remuda-butler.git\ncommit=0123456789012345678901234567890123456789\nchannel=stable\n",
+        )
+        .unwrap();
+    };
+    setup(&installed, "1.0.0", "");
+    setup(
+        &staged.join("butler"),
+        "2.0.0",
+        "error('synthetic start failure')",
+    );
+    fs::write(
+        staged.join("candidate.json"),
+        serde_json::json!({
+            "directory": staged,
+            "daemon": staged.join("remuda-daemon"),
+            "channel": "stable",
+            "version": "1.0.0",
+            "build": remuda::dist::BUILD_VERSION,
+            "archive_sha256": "a".repeat(64),
+            "butler": {
+                "channel": "stable",
+                "version": "2.0.0",
+                "commit": "0123456789012345678901234567890123456789",
+                "archive_sha256": "b".repeat(64),
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let image = Image::spawn(
+        Path::new("/tmp/remuda-prepared-butler-unused.sock"),
+        Arc::new(Registry::new()),
+        Arc::new(Counters::default()),
+    );
+    let apply = "return remuda._apply_prepared_butler('node-fixture')";
+    let version = || read_value(&image, "return remuda._module_running_version('butler')");
+    let manifest = || fs::read_to_string(installed.join("extension.toml")).unwrap();
+    read_value(&image, "remuda.exec('butler'); remuda.fixture_busy = true");
+    assert!(image.eval(apply, None).unwrap_err().contains("busy"));
+    assert!(manifest().contains("1.0.0"));
+    read_value(&image, "remuda.fixture_busy = false");
+    assert!(image
+        .eval(apply, None)
+        .unwrap_err()
+        .contains("synthetic start failure"));
+    assert_eq!(version(), "1.0.0");
+    assert!(manifest().contains("1.0.0"));
+
+    setup(&staged.join("butler"), "2.0.0", "");
+    let migrations = staged.join("butler/packages/butler/migrations");
+    fs::create_dir(&migrations).unwrap();
+    fs::write(migrations.join("new.sql"), "SELECT 1;").unwrap();
+    assert!(image
+        .eval(apply, None)
+        .unwrap_err()
+        .contains("database migrations changed"));
+    assert_eq!(version(), "1.0.0");
+    assert!(manifest().contains("1.0.0"));
+    fs::remove_dir_all(migrations).unwrap();
+
+    assert_eq!(read_value(&image, apply), "2.0.0");
+    assert_eq!(version(), "2.0.0");
+    assert!(manifest().contains("2.0.0"));
+    assert_eq!(read_value(&image, apply), "2.0.0");
 }

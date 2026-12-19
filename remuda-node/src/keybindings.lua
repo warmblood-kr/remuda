@@ -1,6 +1,6 @@
 -- One declaration authority; native clients consume immutable effective rows.
 -- The factory's dependencies are captured before user code can replace them.
-return function(owner, validate, config_status, validate_help)
+return function(owner, validate, config_status, validate_help, register)
   local entries, generation = {}, 0
   local api = {}
   local initializing = true
@@ -9,14 +9,21 @@ return function(owner, validate, config_status, validate_help)
     for key, value in pairs(row) do out[key] = value end
     return out
   end
-  local function effective(source)
+  -- A user override wins over a mod, and a mod wins over defaults.
+  local function overrides(row, previous)
+    if not previous or row.owner == nil then return true end
+    return previous.owner ~= nil and row.owner ~= '__defaults'
+  end
+  local function bindings_by_action(source)
     local actions = {}
     for _, row in ipairs(source) do
       local id = row.context .. '/' .. row.action
-      local previous = actions[id]
-      if not previous or row.owner == nil
-        or (previous.owner ~= nil and row.owner ~= '__defaults') then actions[id] = row end
+      if overrides(row, actions[id]) then actions[id] = row end
     end
+    return actions
+  end
+  local function effective(source)
+    local actions = bindings_by_action(source)
     local rows, keys = {}, {}
     for _, row in pairs(actions) do
       if row.key then
@@ -54,9 +61,12 @@ return function(owner, validate, config_status, validate_help)
       error('binding is owned by ' .. row.owner, 3)
     end
   end
+  local function check_action(action)
+    if type(action) ~= 'string' or action == '' then error('binding needs an action name', 3) end
+  end
   function api.define_key(spec)
     if type(spec) ~= 'table' then error('define_key needs a table', 2) end
-    if type(spec.action) ~= 'string' or spec.action == '' then error('binding needs an action name', 2) end
+    check_action(spec.action)
     local key = validate(spec.context, spec.key, spec.action)
     if type(spec.help) ~= 'string' then error('binding needs printable help', 2) end
     validate_help(spec.help)
@@ -64,7 +74,7 @@ return function(owner, validate, config_status, validate_help)
     commit({context=spec.context, key=key, action=spec.action, help=spec.help, owner=initializing and '__defaults' or owner()})
   end
   function api.rebind(context, action, key)
-    if type(action) ~= 'string' or action == '' then error('binding needs an action name', 2) end
+    check_action(action)
     key = validate(context, key, action)
     local row = find(context, action)
     if not row then error('no binding for action ' .. action, 2) end
@@ -87,11 +97,20 @@ return function(owner, validate, config_status, validate_help)
     for _, row in ipairs(rows) do row.owner = nil end
     return {generation=generation, ready=ready, diagnostic=diagnostic, rows=rows}
   end
-  local function drop(who)
+  local function without_owner(who)
     local kept = {}
     for _, row in ipairs(entries) do if row.owner ~= who then kept[#kept + 1] = row end end
-    effective(kept)
-    entries, generation = kept, generation + 1
+    return kept
+  end
+  local function check_drop(who)
+    effective(without_owner(who))
+  end
+  local function replace(candidate)
+    effective(candidate)
+    entries, generation = candidate, generation + 1
+  end
+  local function drop(who)
+    replace(without_owner(who))
   end
   local function save(who)
     local saved = {}
@@ -101,10 +120,11 @@ return function(owner, validate, config_status, validate_help)
     return saved
   end
   local function restore(who, saved)
-    drop(who)
-    for _, entry in ipairs(saved) do table.insert(entries, math.min(entry.index, #entries + 1), entry.row) end
-    effective(entries)
-    generation = generation + 1
+    local candidate = without_owner(who)
+    for _, entry in ipairs(saved) do
+      table.insert(candidate, math.min(entry.index, #candidate + 1), entry.row)
+    end
+    replace(candidate)
   end
   -- Defaults appear nowhere in Rust or footer code.
   api.define_key{context='session.list.browse', key='l', action='session.toggle_list', help='list'}
@@ -159,5 +179,11 @@ return function(owner, validate, config_status, validate_help)
   api.define_key{context="cluster.help", key="<home>", action="cluster.help.home", help="top"}
   api.define_key{context="cluster.help", key="<end>", action="cluster.help.end", help="bottom"}
   initializing = false
-  return api, {drop=drop, save=save, restore=restore}
+  if register then
+    register("define_key", "Declare a contextual UI key, native action and generated help.", "define_key(spec) -> nil")
+    register("rebind", "Atomically replace an action's key in its context.", "rebind(context, action, key) -> nil")
+    register("unbind", "Remove an effective contextual UI binding.", "unbind(context, key) -> nil")
+    register("keymap_snapshot", "Effective UI bindings and startup readiness; refresh by reopening the UI.", "keymap_snapshot() -> table")
+  end
+  return api, {check_drop=check_drop, drop=drop, save=save, restore=restore}
 end

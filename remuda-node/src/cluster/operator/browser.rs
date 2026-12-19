@@ -22,7 +22,9 @@ use zeroize::Zeroizing;
 
 pub(in crate::cluster) mod drive;
 use drive::DriveGrant;
-pub use drive::{list_local_drive, read_local_drive, read_local_drive_bounded};
+pub use drive::{
+    list_local_drive, read_local_drive, read_local_drive_bounded, read_local_drive_evidence,
+};
 
 const SOURCE_ENVELOPE: &[u8] = b"remuda-browser-source-v1\n";
 const ENVELOPE: &[u8] = b"remuda-browser-v1\n";

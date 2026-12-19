@@ -1879,7 +1879,7 @@ fn render_styled_of_the_session_list_moves_the_brand_to_the_footer() {
 fn render_styled_of_the_empty_session_list_moves_the_brand_to_the_footer() {
     let mut ui = make_ui(vec![]);
     // What a real refresh() would have fetched for an empty herd: the
-    // two fixed lines `tools.lua`'s `remuda._refresh_sessions_buffer`
+    // two fixed lines `script/presentation/session_list.lua`'s `remuda._refresh_sessions_buffer`
     // returns, now content rather than a Rust string literal.
     ui.sessions_text = vec![
         "the herd is empty.".into(),
@@ -1921,7 +1921,7 @@ fn new_session(path: &std::path::Path, name: &str) {
 /// The e2e counterpart to the two literal oracles above: same expected
 /// bytes, but fed from a real daemon instead of hand-built fixtures.
 // Proves the half of the migration the hand-fed oracle can't: that
-// tools.lua's real three-row, styled output renders as expected. Measured ~13ms: one daemon thread, two `sh`
+// script/presentation/session_list.lua's real three-row, styled output renders as expected. Measured ~13ms: one daemon thread, two `sh`
 // children, one held Attach connection, one Eval round trip.
 #[test]
 fn render_styled_of_the_session_list_moves_the_real_brand_to_the_footer() {
@@ -1940,7 +1940,7 @@ fn render_styled_of_the_session_list_moves_the_real_brand_to_the_footer() {
     let (list_w, _) = layout(80, widest(&ui));
     let (rows, lines, _) =
         sessions_buffer_lines(&path, list_w, 0, None).expect("refresh sessions buffer");
-    // tools.lua's three-row contract: status cell, separator, bold name
+    // script/presentation/session_list.lua's three-row contract: status cell, separator, bold name
     // (cyan when selected), detail on row two, then a blank spacer row.
     assert_eq!(rows, 3);
     assert_eq!(
@@ -2123,6 +2123,13 @@ fn typed_session_decorator_is_bounded_and_layout_override_is_whitelisted() {
         !lines[1].contains("execute"),
         "activity accepts only the documented enum"
     );
+
+    eval(
+        &path,
+        r#"remuda.session_list_decorate = function() return { description = string.rep("한", 54) } end"#,
+    );
+    let (_, lines, _) = sessions_buffer_lines(&path, 400, 0, None).expect("UTF-8 description");
+    assert_eq!(lines[1], format!("\x1b[2m{}\x1b[0m", "한".repeat(53)));
 }
 
 #[test]
@@ -2201,20 +2208,7 @@ fn the_status_cell_leads_the_name_row_and_names_the_state() {
     let _daemon = daemon_at(&path);
     eval(
         &path,
-        r#"
-            remuda.ls = function() return {
-              { name = "plain", alive = true, attached = false },
-              { name = "busy", alive = true, attached = true, program_status = { state = "working" }, program_status_fresh = true },
-              { name = "resting", alive = true, attached = false, program_status = { state = "idle" }, program_status_fresh = true },
-              { name = "waiting", alive = true, attached = false, program_status = { state = "blocked" }, program_status_fresh = true },
-              { name = "stale", alive = true, attached = false, program_status = { state = "idle" }, program_status_fresh = false },
-              { name = "agent", alive = true, attached = false },
-              { name = "gone", alive = false, attached = false },
-            } end
-            remuda.session_detail = function(s)
-              if s.name == "agent" or s.name == "gone" then return "claude · opus · 12K" end
-            end
-        "#,
+        include_str!("../../../../tests/fixtures/tui/the_status_cell_leads_the_name_row_and_names_the_state.lua"),
     );
     let (_, lines, _) = sessions_buffer_lines(&path, 40, 0, None).expect("refresh sessions buffer");
     let entry = |i: usize| (lines[i * 3].as_str(), lines[i * 3 + 1].as_str());

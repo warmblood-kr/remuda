@@ -1042,6 +1042,9 @@ fn refused(code: &str) -> Error {
         return Error::Agent(AgentError::Io(format!("screen refresh failed: {message}")));
     }
     match code {
+        "terminal_needs_redraw" => Error::Agent(AgentError::Io(
+            crate::session::pty::SCREEN_NEEDS_REDRAW.into(),
+        )),
         "controller_busy" | "snapshot_budget_busy" => Error::Agent(AgentError::Busy),
         // A stopping or unpublished host is not an exited session.
         "host_stopping" | "host_publication_pending" | "host_unavailable" | "superseded_writer" => {

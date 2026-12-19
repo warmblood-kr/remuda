@@ -269,7 +269,13 @@ impl Sidebar {
         match result {
             Ok(_) => {
                 if let Some(folder) = &directory {
-                    self.expanded.insert(folder.clone());
+                    if (crate::workspace::presentation_policy::Navigation::Uploaded {
+                        expanded: self.expanded.contains(folder),
+                    })
+                    .choose()
+                    {
+                        self.expanded.insert(folder.clone());
+                    }
                 }
                 let directory = directory.unwrap_or_default();
                 self.listings.remove(&directory);

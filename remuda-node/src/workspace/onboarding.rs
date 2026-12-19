@@ -145,6 +145,12 @@ pub struct UpdateStatus {
     pub server: String,
     pub installed_daemon: Option<String>,
     pub running_daemon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_butler: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_prepare: Option<crate::distribution::prepare_schedule::PrepareStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<crate::distribution::RolloutOverview>,
     pub activation: Option<String>,
     pub components: Vec<UpdateRow>,
 }

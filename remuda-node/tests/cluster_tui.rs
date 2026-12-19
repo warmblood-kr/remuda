@@ -133,6 +133,10 @@ struct TuiPty {
 #[cfg(unix)]
 impl TuiPty {
     fn start(runtime: &std::path::Path) -> Self {
+        Self::with_route(runtime, &["cluster", "remote"])
+    }
+
+    fn with_route(runtime: &std::path::Path, route: &[&str]) -> Self {
         use std::io::Read;
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
@@ -143,7 +147,15 @@ impl TuiPty {
             })
             .unwrap();
         let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_remuda"));
-        command.args(["-s", "cluster-tree", "cluster", "remote"]);
+        command.args(["-s", "cluster-tree"]);
+        command.args(route);
+        command.env_remove("REMUDA_TUI_SESSION_OPEN_LUA");
+        command.env_remove("REMUDA_WORKSPACE_LUA");
+        let controller = runtime.join("workspace.lua");
+        if controller.is_file() {
+            command.env("REMUDA_WORKSPACE_LUA", controller);
+        }
+        command.env("REMUDA_NO_TUI_INSTALL_PROMPT", "1");
         command.env("REMUDA_RUNTIME_DIR", runtime);
         command.env("HOME", runtime.join("home"));
         command.env("XDG_CONFIG_HOME", runtime.join("config"));
@@ -213,6 +225,58 @@ impl Drop for TuiPty {
             let _ = reader.join();
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn conversation_switches_inside_the_live_cluster_workspace() {
+    use std::io::Write;
+
+    let mut daemon = PrivateDaemon::start();
+    daemon.wait_ready();
+    let response = remuda::connection::local::request(
+        &daemon.path(),
+        &Request::New {
+            name: Some("workspace-agent".into()),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf WORKSPACE_PTY; sleep 30".into(),
+            ],
+            size: Size::new(80, 24),
+            cwd: None,
+            env: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(response, Response::Value(name) if name == "workspace-agent"));
+    let controller = daemon.runtime.join("workspace.lua");
+    let open = "if event.kind=='session.open' then return 'session.open_chat' end";
+    std::fs::write(&controller, "return 'default'").unwrap();
+    let mut local = TuiPty::with_route(&daemon.runtime, &[]);
+    local.wait_for("workspace-agent", Duration::from_secs(5));
+    std::fs::write(&controller, open).unwrap();
+    local.writer.write_all(b"\r").unwrap();
+    local.wait_for("Conversation · workspace-agent", Duration::from_secs(5));
+    local.writer.write_all(b"\x1b[18~").unwrap();
+    local.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
+    drop(local);
+    std::fs::write(&controller, "return 'default'").unwrap();
+    let mut tui = TuiPty::start(&daemon.runtime);
+    tui.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
+    std::fs::write(&controller, open).unwrap();
+    tui.writer.write_all(b"\r").unwrap(); // live controller edit
+
+    let screen = tui.wait_for("Conversation · workspace-agent", Duration::from_secs(5));
+    assert!(screen.contains('│'), "{screen}");
+    assert!(!screen.contains("WORKSPACE_PTY"), "{screen}");
+
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    let screen = tui.wait_for("WORKSPACE_PTY", Duration::from_secs(5));
+    assert!(
+        !screen.contains("Conversation · workspace-agent"),
+        "{screen}"
+    );
 }
 
 #[cfg(unix)]
@@ -326,27 +390,9 @@ fn local_tree_lists_and_captures_a_session_from_a_private_daemon() {
 
 #[test]
 fn local_tree_frame_uses_daemon_registered_decorations_and_depth() {
-    let mut daemon = PrivateDaemon::start_with_init(Some(
-        r#"
-        remuda.session_order = function(rows)
-            local order = {}
-            for _, row in ipairs(rows) do
-                if row.name == "tree-parent" then
-                    order[#order + 1] = { name = row.name, depth = 0 }
-                end
-            end
-            for _, row in ipairs(rows) do
-                if row.name ~= "tree-parent" then
-                    order[#order + 1] = { name = row.name, depth = 1 }
-                end
-            end
-            return order
-        end
-        remuda.session_list_decorate = function()
-            return { agent_kind = "codex", description = "gpt-6.1-terra", layout = "compact" }
-        end
-        "#,
-    ));
+    let mut daemon = PrivateDaemon::start_with_init(Some(include_str!(
+        "fixtures/cluster_tui/local_tree_frame_uses_daemon_registered_decorations_and_depth.lua"
+    )));
     daemon.wait_ready();
     for name in ["tree-parent", "tree-child"] {
         let response = remuda::connection::local::request(
