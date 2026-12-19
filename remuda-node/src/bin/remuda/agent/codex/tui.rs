@@ -215,6 +215,36 @@ fn tunneled_endpoint(
 }
 
 #[cfg(unix)]
+mod diagnostics;
+
+#[cfg(unix)]
+fn codex_path() -> Option<(std::path::PathBuf, std::fs::Metadata)> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
+        let path = dir.join("codex").canonicalize().ok()?;
+        let meta = path.metadata().ok()?;
+        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some((path, meta))
+    })
+}
+
+#[cfg(unix)]
+fn launch_client(
+    executable: &std::path::Path,
+    original: &std::fs::Metadata,
+    args: &[String],
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::os::unix::fs::MetadataExt;
+    let generation = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.len());
+    // An upgrade may replace even the resolved target between launches.
+    if executable.metadata().as_ref().map(&generation).ok() != Some(generation(original)) {
+        return Err(std::io::Error::other(
+            "Codex changed during startup. Retry after the upgrade completes",
+        ));
+    }
+    Command::new(executable).args(args).status()
+}
+
+#[cfg(unix)]
 fn serve_tui(
     status: String,
     model: Option<String>,
@@ -235,6 +265,9 @@ fn serve_tui(
             return ExitCode::FAILURE;
         }
     };
+    let Some((executable, original)) = codex_path() else {
+        return fail("Codex executable unavailable. Check PATH and retry");
+    };
     let Launched {
         socket,
         server_address,
@@ -252,12 +285,12 @@ fn serve_tui(
         model.as_deref(),
         &config_refs,
     );
-    let mut server_command = Command::new("codex");
+    let mut server_command = Command::new(&executable);
     server_command
         .args(&server_args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
     // Keep the app-server and any descendants in a group the session CLI can
     // reap together. Linux also gets the kernel parent-death signal; on other
     // Unix hosts the watcher below notices when this CLI is orphaned.
@@ -272,8 +305,10 @@ fn serve_tui(
             return fail(error);
         }
     };
-    let mut parent_watch = match start_parent_watch(server.id()) {
-        Ok(watch) => Some(watch),
+    let setup = diagnostics::Auth::start(server.stderr.take().unwrap())
+        .and_then(|auth| start_parent_watch(server.id()).map(|watch| (auth, watch)));
+    let (auth, mut parent_watch) = match setup {
+        Ok((auth, watch)) => (auth, Some(watch)),
         Err(error) => {
             if let Some(tunnel) = tunnel.as_ref() {
                 tunnel.cleanup();
@@ -292,12 +327,14 @@ fn serve_tui(
         finish_app_server(&mut server, parent_watch.take());
         let _ = std::fs::remove_file(&socket);
         drop_runtime(&runtime);
-        return fail("Codex app-server did not bind its local socket");
+        return fail("Codex app-server did not bind its local socket. Check the Codex installation and configuration, then retry");
     }
     let monitor_socket = socket.clone();
     let monitor_status = status.to_string();
-    std::thread::spawn(move || monitor(&monitor_socket, &monitor_status));
-    let result = Command::new("codex").args(&client_args).status();
+    std::thread::spawn(move || {
+        monitor_with_key(&monitor_socket, &monitor_status, None, Some(auth))
+    });
+    let result = launch_client(&executable, &original, &client_args);
     // Fence publication and remove the bridge before the app-server dies, so a
     // binding cannot outlive the socket it points at.
     if let Some(tunnel) = tunnel.as_ref() {
@@ -454,12 +491,12 @@ fn wait_for_socket(socket: &std::path::Path) -> bool {
 }
 
 #[cfg(unix)]
-fn monitor(socket: &std::path::Path, status: &str) {
-    monitor_with_key(socket, status, None);
-}
-
-#[cfg(unix)]
-fn monitor_with_key(socket: &std::path::Path, status: &str, key: Option<&str>) {
+fn monitor_with_key(
+    socket: &std::path::Path,
+    status: &str,
+    key: Option<&str>,
+    auth: Option<diagnostics::Auth>,
+) {
     let Ok(stream) = UnixStream::connect(socket) else {
         return;
     };
@@ -487,6 +524,9 @@ fn monitor_with_key(socket: &std::path::Path, status: &str, key: Option<&str>) {
         let Ok(event) = serde_json::from_str::<Value>(&message) else {
             continue;
         };
+        if let Some(auth) = &auth {
+            auth.observe(&event);
+        }
         if event.get("id").and_then(Value::as_u64) == Some(1)
             && websocket_send_text(
                 &mut stream,
@@ -1149,7 +1189,12 @@ mod tests {
             test_write_server_text(&mut stream, LIVE_USAGE_FRAME);
         });
 
-        monitor_with_key(&socket_path, &status_path.to_string_lossy(), Some(KEY));
+        monitor_with_key(
+            &socket_path,
+            &status_path.to_string_lossy(),
+            Some(KEY),
+            None,
+        );
         server.join().unwrap();
         assert_eq!(
             std::fs::read_to_string(&status_path).unwrap(),

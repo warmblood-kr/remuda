@@ -19,6 +19,9 @@ pub struct Page {
     /// this field and can still decode every event in active and recent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<Event>,
+    /// Active sign-in requests are separate so older clients can read the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_in: Vec<Event>,
     pub cursor: Option<String>,
     pub continuous: bool,
 }
@@ -48,6 +51,7 @@ pub enum Kind {
 pub enum AttentionReason {
     Permission,
     Question,
+    CodexSignIn,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
