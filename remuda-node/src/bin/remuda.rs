@@ -494,6 +494,12 @@ fn dispatch_cli_command(
             Err(code) => code,
             Ok(()) => with_daemon(server, path, repl),
         },
+        "mcp" if matches!(rest, ["--workspace", _]) => {
+            match remuda::mcp::workspace::serve(path, Path::new(rest[1])) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(format!("workspace MCP: {error}")),
+            }
+        }
         "mcp" if rest == ["--butler"] => match remuda::mcp::butler::serve(path) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("butler MCP: {error}")),

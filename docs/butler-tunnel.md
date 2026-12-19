@@ -67,3 +67,39 @@ launcher selects the local daemon and Butler session. Internal messages
 and native operator conversations stay in Remuda Chat. Terminal capture,
 arbitrary session input, approvals, filesystem access and raw Lua are outside
 this profile. Open a `remuda:///` result in the Remuda document viewer.
+
+## Connect a Remuda workspace
+
+The workspace MCP adapter uses the same session, conversation, and Drive
+operations as Remuda Browser. Start one process per approved profile with
+`remuda -s NAME mcp --workspace /absolute/path/profile.json`. Keep the
+`--butler` profile for connections that only need to request Butler tasks.
+
+The profile's `access` is either `read` (the default) or `write`. A read
+process rejects direct write calls. A write process also accepts terminal
+lines, conversation writes, and configured Drive uploads and session
+launches. For example, a read profile for a specific project can contain:
+
+```json
+{
+  "access": "read",
+  "sessions": ["project-agent"],
+  "drive_root": "projects/example"
+}
+```
+
+Specify `peers` as an array of exact admitted node fingerprints to include
+other nodes. Omit it for the local node only. An omitted `sessions` list
+includes all sessions on approved nodes. Omitting `drive_root` disables
+Drive tools. For local starts, a write profile can set
+`"launch": {"reviewer": ["/absolute/path/to/agent"]}`. The caller picks a
+configured launch key and a session name. Drive writes create files without
+overwriting.
+
+Bind read and write to separately authenticated connections. The
+authenticated launcher selects the profile before any MCP messages are
+accepted. Treat profile files and the launcher as operator configuration.
+Callers use the exact node and instance ID from the session list. Retain the
+mailbox for replies and reuse the original request ID with the same arguments
+if an input or conversation write is retried. The terminal service enforces
+per-session remote input opt-outs for both local and peer sessions.

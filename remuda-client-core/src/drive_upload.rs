@@ -57,6 +57,16 @@ pub fn upload_file(
     Ok(uri)
 }
 
+/// Send a caller's in-memory content without granting access to local files.
+pub fn upload_bytes(
+    bytes: &[u8],
+    uri: &str,
+    send: impl FnMut(Upload) -> io::Result<Reply>,
+) -> Result<(), String> {
+    VfsUri::parse(uri).map_err(|error| error.to_string())?;
+    upload(bytes, bytes.len() as u64, uri, send)
+}
+
 fn upload(
     mut source: impl Read,
     size: u64,
