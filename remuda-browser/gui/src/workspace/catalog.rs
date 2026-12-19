@@ -445,17 +445,40 @@ impl CatalogState {
     }
 
     pub(super) fn mouse_tracking(&self, selection: &Selection) -> bool {
+        self.current_session(selection).is_some_and(|row| row.mouse_tracking)
+    }
+
+    pub(super) fn current_session(&self, selection: &Selection) -> Option<&Session> {
         let SelectedSession::Current(index) = self.selection_state(selection) else {
-            return false;
+            return None;
         };
         match self.tree_peer(selection) {
-            Some(peer) => self
-                .remote_sessions
-                .get(peer)
-                .and_then(|sessions| sessions.rows.get(index)),
+            Some(peer) => self.remote_sessions.get(peer)?.rows.get(index),
             None => self.sessions.get(index),
         }
-        .is_some_and(|row| row.mouse_tracking)
+    }
+
+    pub(super) fn recovered_session(
+        &self,
+        old: &Selection,
+        id: &str,
+    ) -> Option<(Option<String>, Session)> {
+        let peer = self.tree_peer(old);
+        let rows = match peer {
+            Some(peer) => self.remote_sessions.get(peer)?.rows.rows(),
+            None => self.sessions.rows(),
+        };
+        let row = rows
+            .iter()
+            .find(|row| row.recovery_id.as_deref() == Some(id) && row.name == old.name)?;
+        let instance = row.instance_id.as_ref()?;
+        let replacement =
+            self.bind_selection(peer.map(str::to_owned), row.name.clone(), instance.clone())?;
+        if replacement.peer != old.peer || instance == &old.instance {
+            return None;
+        }
+        self.current_session(&replacement)
+            .map(|current| (peer.map(str::to_owned), current.clone()))
     }
 
     pub(super) fn bind_selection(
@@ -910,11 +933,52 @@ mod tests {
     }
 
     #[test]
+    fn recovery_follows_only_the_same_logical_session_on_the_pinned_node() {
+        let mut catalog = CatalogState::new();
+        catalog.apply_batch(CatalogBatch {
+            primary_fingerprint: Some("original".into()),
+            nodes: vec![CatalogNodeObservation::Primary {
+                changed: false,
+                rows: Some(vec![Session {
+                    name: "agent".into(),
+                    recovery_id: Some("other".into()),
+                    instance_id: Some("replacement".into()),
+                    alive: true,
+                    unavailable: false,
+                    mouse_tracking: false,
+                    decoration: None,
+                    leader: None,
+                    remote_leader: None,
+                }]),
+            }],
+        });
+        let old = catalog.bind_selection(None, "agent".into(), "old".into()).unwrap();
+        assert!(catalog.recovered_session(&old, "stable").is_none());
+        catalog.apply_batch(CatalogBatch {
+            primary_fingerprint: Some("original".into()),
+            nodes: vec![CatalogNodeObservation::Primary {
+                changed: false,
+                rows: Some(catalog.sessions.rows().iter().cloned().map(|mut row| {
+                    row.recovery_id = Some("stable".into());
+                    row
+                }).collect()),
+            }],
+        });
+        assert_eq!(
+            catalog.recovered_session(&old, "stable").unwrap().1.instance_id.as_deref(),
+            Some("replacement"),
+        );
+        catalog.primary_fingerprint = Some("another".into());
+        assert!(catalog.recovered_session(&old, "stable").is_none());
+    }
+
+    #[test]
     fn remote_leader_uses_only_current_unique_instances_on_the_claimed_node() {
         use remuda_core::session::registry::TeamLeader;
         const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         const PEER: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
         let row = |instance: &str| Session {
+            recovery_id: None,
             name: "leader".into(),
             instance_id: Some(instance.into()),
             alive: true,
@@ -1052,6 +1116,7 @@ mod tests {
 
         fn session() -> Session {
             Session {
+                recovery_id: None,
                 name: "proof".into(),
                 instance_id: Some("instance".into()),
                 alive: true,

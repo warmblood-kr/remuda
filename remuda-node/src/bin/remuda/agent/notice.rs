@@ -164,6 +164,18 @@ fn protocol_of(data: &[u8]) -> Option<String> {
         .map(|tag| tag.protocol)
 }
 
+pub(super) fn recovery_locator(
+    binding: &str,
+    nonce: &str,
+    session: &str,
+) -> Result<String, &'static str> {
+    let Binding::Owned(manifest) = load_binding(binding)? else {
+        return Err("binding_not_owned");
+    };
+    validate_owned_identity(nonce, session, &manifest)?;
+    Ok(manifest.conversation)
+}
+
 fn deliver_binding(request: &Request, binding: Binding) -> (&'static str, &'static str) {
     match binding {
         Binding::Owned(manifest) => deliver_owned(request, &manifest),

@@ -24,6 +24,10 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+mod agent_recovery;
+#[cfg(test)]
+pub(in crate::session::host) use agent_recovery::proves_agent_retirement;
+
 /// Set to "0" to use in-process sessions instead of the default host.
 pub const OPT_IN: &str = "REMUDA_EXPERIMENTAL_SESSION_HOST";
 /// The daemon's stable input identity, so a restarted daemon recovers acts
@@ -112,6 +116,9 @@ struct Hosts {
     gate: Arc<Gate>,
     /// Opened handles by name, kept for teardown after the Registry drops one.
     open: Mutex<HashMap<String, Arc<HostSession>>>,
+    /// Serialize recovery intent with inventory name reservations. PTY
+    /// shutdown and child creation run beyond this lock.
+    reservations: Mutex<()>,
 }
 
 fn create_socket_root(path: &Path) -> io::Result<std::fs::File> {
@@ -248,6 +255,7 @@ fn boot_namespaces_keep_inventory_paths_distinct() {
 pub struct NewHosted<'a> {
     pub name: &'a str,
     pub session_id: &'a str,
+    pub recovery_instance: Option<&'a str>,
     pub command: &'a [String],
     pub size: Size,
     pub cwd: Option<&'a str>,
@@ -595,6 +603,7 @@ impl Hosting {
             socket_root: self.socket_root.clone(),
             gate: Arc::clone(&self.gate),
             open: Mutex::new(HashMap::new()),
+            reservations: Mutex::new(()),
         });
         *hosts = Some(opened.clone());
         Ok(Some(opened))
@@ -979,6 +988,10 @@ impl Hosts {
             if open.get(name).is_some_and(|s| Arc::ptr_eq(s, &session)) {
                 open.remove(name);
             }
+            drop(open);
+            if let Err(error) = self.recovery_slot(name) {
+                eprintln!("remuda: could not reconcile agent recovery for {name}: {error}");
+            }
         } else {
             session.note_teardown_failure();
         }
@@ -1018,6 +1031,24 @@ impl Hosts {
         }
     }
 
+    fn cancel_birth(
+        &self,
+        request: &NewHosted<'_>,
+        target: Target,
+        launch_id: [u8; 16],
+        error: String,
+    ) -> String {
+        if let Err(cancel) = self.owner.cancel_unspawned(target, launch_id) {
+            return format!("{error}; could not confirm reservation cleanup: {cancel:?}");
+        }
+        if let Some(instance) = request.recovery_instance {
+            if let Err(reset) = self.release_unspawned(request.name, request.session_id, instance) {
+                return format!("{error}; could not release recovery claim: {reset}");
+            }
+        }
+        error
+    }
+
     fn spawn(self: &Arc<Self>, request: &NewHosted<'_>) -> Result<Arc<HostSession>, String> {
         let _pass = self.gate.enter().map_err(|error| error.to_string())?;
         let mut launch = launch(request)?;
@@ -1037,10 +1068,16 @@ impl Hosts {
             return Err(reason);
         }
         let raw = serde_json::to_string(&launch).map_err(|e| e.to_string())?;
+        let instance = match request.recovery_instance {
+            Some(reserved) => reserved.to_owned(),
+            None => hex(&random::<16>()?),
+        };
+        remuda_core::session::StartIdentity::new(request.session_id, &instance)
+            .map_err(|error| error.to_string())?;
         let identity = HostIdentity {
             host: random()?,
             session: request.session_id.to_owned(),
-            instance: hex(&random::<16>()?),
+            instance,
         };
         let launch_id = random()?;
         let nonce = random()?;
@@ -1066,9 +1103,7 @@ impl Hosts {
             .cursor()
             .store;
         // Durable reservation precedes the spawn; a crash leaves only a record.
-        self.owner
-            .reserve_launch(request.name.to_owned(), entry)
-            .map_err(|error| format!("session host reservation: {error:?}"))?;
+        self.reserve_launch(request, entry)?;
         let target = Target {
             name: request.name.to_owned(),
             identity,
@@ -1091,12 +1126,7 @@ impl Hosts {
         let exit = match start(&exe, &endpoint, &bootstrap) {
             Ok(exit) => exit,
             Err(StartError::NotSpawned(error)) => {
-                return match self.owner.cancel_unspawned(target, launch_id) {
-                    Ok(()) => Err(error),
-                    Err(cancel) => Err(format!(
-                        "{error}; could not confirm reservation cleanup: {cancel:?}"
-                    )),
-                };
+                return Err(self.cancel_birth(request, target, launch_id, error))
             }
             Err(StartError::Ambiguous(error)) => return Err(error),
         };

@@ -285,6 +285,26 @@ impl PairedConnection {
         })
     }
 
+    pub fn agent_recovery(
+        &self,
+        node: Option<&str>,
+        operation: remuda_core::workspace::agent_recovery::Operation,
+    ) -> io::Result<remuda_core::protocol::Response> {
+        self.exchange(|exchange| {
+            join::client_agent_recovery(
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                join::ClientAgentRecovery {
+                    node: node.unwrap_or(&exchange.route.primary).to_owned(),
+                    operation,
+                },
+                exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
     pub fn list(&self) -> io::Result<Vec<ClientNodeSessions>> {
         self.exchange(|exchange| {
             join::client_cluster_sessions_with_standby(

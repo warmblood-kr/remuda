@@ -9,3 +9,4 @@ mod inline;
 pub(super) mod notice;
 pub(super) mod opencode;
 pub(super) mod permissions;
+pub(crate) mod recovery;

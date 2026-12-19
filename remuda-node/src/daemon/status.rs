@@ -160,6 +160,20 @@ impl Node {
         }
     }
 
+    pub fn agent_recovery(
+        self,
+        operation: remuda_core::workspace::agent_recovery::Operation,
+    ) -> io::Result<Response> {
+        let request = Request::AgentRecovery(operation);
+        let timeout = Duration::from_secs(8);
+        match self {
+            Self::Local(path) => {
+                crate::connection::local::request_with_timeout(&path, &request, timeout)
+            }
+            Self::Peer(peer) => request_peer(&peer, &request, timeout),
+        }
+    }
+
     pub fn force_close(self, name: String, instance_id: String) -> io::Result<Response> {
         let request = Request::ForceClose {
             name,

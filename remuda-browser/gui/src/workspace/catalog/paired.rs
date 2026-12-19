@@ -5,7 +5,7 @@ use crate::workspace::catalog::{
     CatalogState, CatalogTarget,
 };
 use crate::workspace::session::{
-    session_rows, session_team_decoration, Session, SESSION_VIEW_WIDTH,
+    recovery_id, session_rows, session_team_decoration, Session, SESSION_VIEW_WIDTH,
 };
 use remuda::{
     net::{
@@ -90,6 +90,7 @@ impl PairedCatalog {
                             let team = row.team.filter(|team| team.validate().is_ok());
                             Session {
                                 name: row.name,
+                                recovery_id: recovery_id(row.id, team.as_ref()),
                                 instance_id: row.instance_id,
                                 alive: row.alive,
                                 unavailable: row.unavailable,
