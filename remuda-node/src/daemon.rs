@@ -1880,7 +1880,6 @@ fn reload(
             );
         };
         let deadlines = crate::daemon::reload::Deadlines::default();
-        let busy = mods_busy(image);
         let mut candidate = match crate::daemon::reload::start(
             socket,
             Path::new(binary),
@@ -1896,7 +1895,9 @@ fn reload(
                 )
             }
         };
-        candidate.block(busy);
+        // Candidate startup can take seconds while the old image is still
+        // admitting work. Observe readiness after it reports.
+        candidate.block(mods_busy(image));
         if check || !candidate.report().blockers.is_empty() {
             let report = candidate.abort();
             return (Response::Value(report.lines().join("\n")), false);
