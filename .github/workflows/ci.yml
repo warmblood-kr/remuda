@@ -143,7 +143,7 @@ jobs:
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           contains(github.event.pull_request.labels.*.name, 'ci-full')
         run: cargo test --workspace --all-targets --no-fail-fast
-      - run: pwsh -NoProfile -File scripts/check-install-pair.ps1
+      - run: pwsh -NoProfile -File scripts/check-install-pair.ps1 -CandidateFixture target/debug
 
   butler-contract:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
