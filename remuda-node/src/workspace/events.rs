@@ -190,19 +190,33 @@ impl Feed {
             .or_else(|| history.start.clone());
         let (notices, recent) = page
             .map(|record| record.event.clone())
+            .filter(|event| !is_sign_in(event))
             .partition(|event| matches!(event.kind, Kind::AutoReviewDenied { .. }));
         let mut active: Vec<_> = history.pending.values().cloned().collect();
         active.sort_unstable_by(|left, right| {
             (left.unix_seconds, &left.id).cmp(&(right.unix_seconds, &right.id))
         });
-        Response::WorkspaceEvents(Page {
+        // Older clients cannot decode the new reason in active/recent.
+        let (sign_in, active): (Vec<_>, Vec<_>) = active.into_iter().partition(is_sign_in);
+        Response::WorkspaceEvents(Box::new(Page {
+            sign_in,
             active,
             recent,
             notices,
             cursor,
             continuous: position.is_some(),
-        })
+        }))
     }
+}
+
+fn is_sign_in(event: &Event) -> bool {
+    matches!(
+        event.kind,
+        Kind::SessionAttention {
+            reason: AttentionReason::CodexSignIn,
+            ..
+        }
+    )
 }
 
 pub(crate) fn install(
@@ -239,7 +253,7 @@ mod tests {
         let Response::WorkspaceEvents(page) = feed.response(cursor) else {
             panic!("expected workspace events");
         };
-        page
+        *page
     }
 
     #[test]
@@ -268,6 +282,20 @@ mod tests {
         assert!(legacy.active.is_empty() && legacy.recent.is_empty());
         assert_eq!(legacy.cursor, notice.cursor);
         assert!(snapshot(&feed, notice.cursor.as_deref()).notices.is_empty());
+    }
+
+    #[test]
+    fn repeated_expiry_is_one_active_wait_outside_legacy_fields() {
+        let feed = Feed::default();
+        for _ in 0..29 {
+            feed.attention("work", "instance", AttentionReason::CodexSignIn)
+                .unwrap();
+        }
+        let page = snapshot(&feed, None);
+        assert_eq!(page.sign_in.len(), 1);
+        assert!(page.active.is_empty() && page.recent.is_empty() && page.notices.is_empty());
+        feed.clear_attention("work", "instance");
+        assert!(snapshot(&feed, None).sign_in.is_empty());
     }
 
     #[test]

@@ -16,6 +16,7 @@
 //! worth writing. That changes the day a script arrives from another node; the
 //! restricted stdlib belongs in *that* change, where the boundary appears.
 
+mod agent_recovery;
 pub(crate) mod cluster;
 pub(crate) mod db;
 pub(crate) mod drive;
@@ -89,6 +90,15 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
 /// directions.
 pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
+    #[cfg(unix)]
+    "_agent_recovery_owned_binding",
+    #[cfg(unix)]
+    "_agent_recovery_saved",
+    "_agent_recovery_snapshot",
+    #[cfg(unix)]
+    "_agent_recovery_start",
+    #[cfg(unix)]
+    "_agent_recovery_stop",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "_apply_prepared_butler",
     "_call",
@@ -235,6 +245,35 @@ pub const BINDINGS: &[&str] = &[
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(unix)]
+    (
+        "_agent_recovery_owned_binding",
+        "Read the saved binding path and nonce of the exact owned provider execution.",
+        "_agent_recovery_owned_binding(target, provider) -> path, nonce",
+    ),
+    #[cfg(unix)]
+    (
+        "_agent_recovery_saved",
+        "Read the saved verified conversation for an exact stopped execution.",
+        "_agent_recovery_saved(target) -> provider, conversation",
+    ),
+    (
+        "_agent_recovery_snapshot",
+        "Read the active agent-recovery slots without changing host ownership.",
+        "_agent_recovery_snapshot() -> slots",
+    ),
+    #[cfg(unix)]
+    (
+        "_agent_recovery_start",
+        "Start the one approved replacement with the existing logical session ID.",
+        "_agent_recovery_start(target, argv, cwd, env) -> name, instance_id, complete",
+    ),
+    #[cfg(unix)]
+    (
+        "_agent_recovery_stop",
+        "Reserve a recovery slot and stop the exact agent execution.",
+        "_agent_recovery_stop(name, id, instance_id, provider, conversation) -> accepted",
+    ),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     (
         "_apply_prepared_butler",
@@ -1501,12 +1540,13 @@ pub(crate) fn bindings(
         Arc::clone(registry),
         image.workspace_events.clone(),
     )?;
-    caller_binding(lua, &table, caller)?;
+    caller_binding(lua, &table, Rc::clone(&caller))?;
     caller_live_binding(lua, &table, Arc::clone(registry))?;
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    session_list_binding(lua, &table, Arc::clone(&sessions), image.clone())?;
+    let session = Arc::clone(&sessions);
+    session_list_binding(lua, &table, session, image.clone(), caller)?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1626,7 +1666,9 @@ fn session_list_binding(
     table: &Table,
     sessions: Arc<SessionService>,
     image: crate::script::image::Image,
+    caller: Rc<RefCell<crate::script::image::CallerContext>>,
 ) -> mlua::Result<()> {
+    agent_recovery::install(lua, table, Arc::clone(&sessions), image.clone(), caller)?;
     // The image and registry share a daemon, so each refresh can read it in process.
     table.set(
         "ls",
@@ -3165,7 +3207,8 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
         Response::BrowserDocumentPublished { .. } => Err(mlua::Error::runtime(
             "Browser publication is not exposed to scripts",
         )),
-        Response::PreparedUpdateCandidate(_)
+        Response::AgentRecoverySlots(_)
+        | Response::PreparedUpdateCandidate(_)
         | Response::PreparedUpdateStatus { .. }
         | Response::ClusterRegistryPage { .. }
         | Response::ClusterRegistryAck { .. }

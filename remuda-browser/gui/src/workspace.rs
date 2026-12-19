@@ -1,9 +1,9 @@
 use gpui::{div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window};
 #[cfg(any(test, not(target_os = "android")))]
 use gpui::{WindowBounds, WindowOptions};
-use remuda::connection::gateway::WorkspacePeerInfo as Peer;
-use remuda::daemon::status::Status as NodeMetricsStatus;
-use remuda::session::identity::SelectedSession;
+use remuda_client_core::node_status::Status as NodeMetricsStatus;
+use remuda_client_core::ssh_wire::WorkspacePeerInfo as Peer;
+use remuda_core::session::identity::SelectedSession;
 use remuda_core::workspace::refresh::{RefreshTicket, SelectedRefresh};
 use std::{
     collections::HashMap,
@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod agent_recovery;
 pub(crate) mod catalog;
 mod composer;
 mod conversation;
@@ -47,6 +48,7 @@ use crate::terminal::{
     clipboard_image, connection as workspace_terminal, line_input, live_session, preview,
     view as terminal_view,
 };
+#[cfg(test)]
 use crate::theme::theme;
 use catalog::reachability as cluster_status;
 #[cfg(not(target_os = "android"))]
@@ -170,6 +172,7 @@ struct LocalGui {
     notifications: events::Notifications,
     membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
+    agent_recovery: agent_recovery::View,
     live: Option<live_session::LiveSession>,
     live_focus: Option<gpui::FocusHandle>,
     sidebar_tabs_focus: Option<gpui::FocusHandle>,
@@ -300,6 +303,7 @@ impl LocalGui {
             notifications: Default::default(),
             membership: Default::default(),
             session_menu: None,
+            agent_recovery: Default::default(),
             live: None,
             live_focus: None,
             sidebar_tabs_focus: None,
@@ -393,6 +397,9 @@ impl LocalGui {
     }
 
     fn reconcile_selected_session(&mut self) {
+        if self.follow_recovered_agent() {
+            return;
+        }
         let Some(selection) = &self.selection else {
             return;
         };
@@ -951,6 +958,39 @@ impl LocalGui {
         }
     }
 
+    fn open_task_target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(docs) = self.documents.clone() else {
+            return false;
+        };
+        let Some((name, instance, since)) = docs.read(cx).task_target().cloned() else {
+            return false;
+        };
+        let row = self
+            .catalog_state
+            .sessions
+            .rows()
+            .iter()
+            .find(|row| {
+                row.alive
+                    && !row.unavailable
+                    && row.name == name
+                    && row.instance_id.as_deref() == Some(instance.as_str())
+            })
+            .cloned();
+        if row.is_none() && since.elapsed() < Duration::from_secs(5) {
+            return false;
+        }
+        docs.update(cx, |browser, _| browser.clear_task_target());
+        if row.is_some_and(|row| self.select_session(None, row)) {
+            docs.update(cx, |browser, cx| browser.select_terminal(cx));
+            self.activate_session(window, cx);
+        } else {
+            self.workspace_notice =
+                Some("Session not verified. Refresh the task before continuing.".into());
+        }
+        true
+    }
+
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         #[cfg(any(target_os = "macos", windows))]
@@ -1016,6 +1056,8 @@ impl LocalGui {
         self.update_selected_node_status();
         changed |= self.tick_notification_replies(window, cx);
         changed |= self.tick_catalog(Instant::now());
+        self.refresh_agent_recovery(cx);
+        changed |= self.open_task_target(window, cx);
         if self.notifications.connected() {
             changed |= self.notifications.tick(&self.catalog_state, self.platform);
             self.route_system_notification(window, cx);
@@ -2870,6 +2912,7 @@ mod tests {
 
     fn row(name: &str) -> Session {
         Session {
+            recovery_id: None,
             name: name.into(),
             instance_id: Some("instance".into()),
             alive: true,
@@ -2909,6 +2952,27 @@ mod tests {
         assert!(session_rows(vec![replacement], Some(view))[0]
             .decoration
             .is_none());
+    }
+
+    #[gpui::test]
+    fn continuing_opens_only_the_verified_task_instance(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut gui = LocalGui::new();
+            pause_preview_worker(&mut gui);
+            gui.catalog_state.sessions.replace(vec![row("assistant")]);
+            gui.documents = Some(cx.new(|cx| browser::Browser::local(None, cx.focus_handle(), cx)));
+            gui
+        });
+        view.update_in(cx, |gui, window, cx| {
+            let docs = gui.documents.clone().unwrap();
+            docs.update(cx, |browser, _| browser.queue_task_fixture("old"));
+            assert!(!gui.open_task_target(window, cx));
+            assert!(gui.selection.is_none());
+            docs.update(cx, |browser, _| browser.queue_task_fixture("instance"));
+            assert!(gui.open_task_target(window, cx));
+            assert_eq!(gui.selection.as_ref().unwrap().instance, "instance");
+            assert!(!gui.open_task_target(window, cx));
+        });
     }
 
     #[gpui::test]

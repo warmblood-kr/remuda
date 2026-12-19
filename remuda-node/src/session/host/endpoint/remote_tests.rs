@@ -623,8 +623,47 @@ fn a_new_daemon_resolves_an_old_act_by_key_before_new_input_without_replay() {
 
 #[test]
 fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
+    use crate::session::host::lifecycle::hosted::{proves_agent_retirement, Hosting};
+    use crate::session::recovery::{Journal, Phase as RecoveryPhase};
+
     let mut fixture = Fixture::new();
-    let session = adapter(&fixture.root);
+    let hosts = Hosting::at(fixture.root.clone());
+    let registry = remuda_core::Registry::new();
+    assert_eq!(hosts.discover(&registry).unwrap(), ["synthetic"]);
+    let handle = registry.hosted("synthetic").unwrap();
+    let identity = handle.identity();
+    let session = hosts
+        .inline_host(&identity.name, &identity.instance)
+        .unwrap();
+    let directory = fixture.root.join("recovery");
+    let journal = || Journal::open(&directory).unwrap();
+    assert!(!directory.exists());
+
+    let conversation = "dce31ff2-7598-4ef6-9f7b-bcc39604f3d9";
+    let mut stale = identity.clone();
+    stale.instance.push_str("-stale");
+    assert!(!hosts
+        .prepare_agent_stop(&stale, "codex", conversation)
+        .unwrap());
+    assert!(!directory.exists());
+    assert!(hosts
+        .prepare_agent_stop(identity, "codex", conversation)
+        .unwrap());
+    assert!(!hosts
+        .prepare_agent_stop(identity, "codex", conversation)
+        .unwrap());
+    let slot = hosts.agent_recovery_slot(&identity.name).unwrap().unwrap();
+    assert_eq!(slot.phase, RecoveryPhase::Stopping);
+    let candidate = Hosting::at(fixture.root.clone());
+    assert_eq!(
+        candidate.active_agent_recoveries().unwrap(),
+        std::slice::from_ref(&slot)
+    );
+    assert!(!proves_agent_retirement(
+        &slot,
+        &session.owner.index().unwrap()
+    ));
+
     session.terminate().unwrap();
     eventually("exit published", || {
         let index = session.owner.index().ok()?;
@@ -642,17 +681,66 @@ fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
         .then_some(())?;
         matches!(client.request(&Request::Stop), Ok(Response::Ok)).then_some(())
     });
+    assert!(!proves_agent_retirement(
+        &slot,
+        &session.owner.index().unwrap()
+    ));
+    assert!(hosts
+        .claim_agent_resume(&slot.name, &slot.session, &slot.instance)
+        .unwrap()
+        .is_none());
     let host = fixture.host.as_mut().unwrap();
     eventually("host exited", || host.0.try_wait().ok().flatten());
     // A new daemon finds no listener and still retires the settled entry.
     let fresh = adapter(&fixture.root);
     fresh.teardown(Duration::from_secs(10)).unwrap();
-    assert!(!fresh
-        .owner
-        .index()
+    let index = fresh.owner.index().unwrap();
+    assert!(!index.entries.contains_key(&slot.name));
+
+    check_agent_retirement_requires_observed_exact_host(&slot, &index);
+
+    let reopened = Hosting::at(fixture.root.clone());
+    let reconciled = reopened.agent_recovery_slot(&slot.name).unwrap().unwrap();
+    assert_eq!(reconciled.phase, RecoveryPhase::Stopped);
+    assert!(reopened
+        .claim_agent_resume(&slot.name, "wrong-logical", &slot.instance)
         .unwrap()
-        .entries
-        .contains_key("synthetic"));
+        .is_none());
+    assert!(reopened
+        .claim_agent_resume(&slot.name, &slot.session, "wrong-instance")
+        .unwrap()
+        .is_none());
+    let claim = reopened
+        .claim_agent_resume(&slot.name, &slot.session, &slot.instance)
+        .unwrap()
+        .unwrap();
+    let RecoveryPhase::Starting(next) = &claim.phase else {
+        panic!("replacement was not durably claimed");
+    };
+    assert_ne!(next, &slot.instance);
+    assert!(reopened
+        .claim_agent_resume(&slot.name, &slot.session, &slot.instance)
+        .unwrap()
+        .is_none());
+    assert_eq!(claim.session, slot.session);
+    assert_eq!(claim.conversation, slot.conversation);
+    assert_eq!(journal().find(&slot.name).unwrap(), Some(claim));
+}
+
+fn check_agent_retirement_requires_observed_exact_host(
+    slot: &crate::session::recovery::Slot,
+    index: &Index,
+) {
+    use crate::session::host::lifecycle::hosted::proves_agent_retirement;
+    let mut wrong = slot.clone();
+    wrong.host = [0xff; 16];
+    assert!(!proves_agent_retirement(&wrong, index));
+    let mut missing = index.clone();
+    missing.tombstones.clear();
+    assert!(!proves_agent_retirement(slot, &missing));
+    let mut abandoned = index.clone();
+    abandoned.tombstones.back_mut().unwrap().generation = 0;
+    assert!(!proves_agent_retirement(slot, &abandoned));
 }
 
 #[test]

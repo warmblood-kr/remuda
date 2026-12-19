@@ -1,0 +1,496 @@
+//! Task navigation uses the same local caller attribution as the Butler CLI.
+//! Never dispatch on an SSH, paired, or peer connection.
+pub(super) mod continuity;
+use super::*;
+use gpui::Focusable;
+
+#[derive(Clone)]
+pub(super) enum Action {
+    Index,
+    Create(String),
+    Change(String, continuity::Operation, Vec<String>),
+    Upload(String, std::path::PathBuf),
+    Inspect(String),
+    Complete(String),
+    Reopen(String),
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Item {
+    id: String,
+    title: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum Page {
+    Index {
+        tasks: Vec<Item>,
+    },
+    Detail {
+        id: String,
+        title: String,
+        state: String,
+        files: Vec<String>,
+        roles: Vec<String>,
+        #[serde(flatten)]
+        continuity: Box<continuity::Continuity>,
+    },
+}
+
+fn checked_id(id: &str) -> Result<&str, String> {
+    if id.len() == 26
+        && id
+            .bytes()
+            .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
+    {
+        Ok(id)
+    } else {
+        Err("Invalid task identifier".into())
+    }
+}
+
+impl Action {
+    pub(super) fn target(&self, page: &Page) -> Option<(String, String)> {
+        let Self::Change(id, op, values) = self else {
+            return None;
+        };
+        let Page::Detail {
+            id: current,
+            state,
+            continuity,
+            ..
+        } = page
+        else {
+            return None;
+        };
+        if id != current || state != "open" {
+            return None;
+        }
+        match op.verb {
+            "start" => continuity.target("assistant"),
+            "resume" => continuity.target(values.first()?),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+    fn command(&self) -> Result<String, String> {
+        let args = match self {
+            Self::Change(id, op, values) => {
+                let mut args = vec![
+                    remuda::mcp::lua_string(op.verb),
+                    remuda::mcp::lua_string(checked_id(id)?),
+                ];
+                for value in values {
+                    if value.is_empty() || value.len() > 4096 || value.contains('\0') {
+                        return Err(
+                            "Complete all fields. Use - for no reporting or collaboration links."
+                                .into(),
+                        );
+                    }
+                    args.push(remuda::mcp::lua_string(value));
+                }
+                args.join(",")
+            }
+            Self::Create(title) => {
+                if title.trim().is_empty()
+                    || title.len() > 240
+                    || title.chars().any(char::is_control)
+                {
+                    return Err("Enter a task title up to 240 bytes.".into());
+                }
+                format!("'create',{}", remuda::mcp::lua_string(title))
+            }
+            Self::Index => "'browse'".into(),
+            Self::Inspect(id) | Self::Upload(id, _) => format!("'browse','{}'", checked_id(id)?),
+            Self::Complete(id) => format!("'complete','{}'", checked_id(id)?),
+            Self::Reopen(id) => format!("'reopen','{}'", checked_id(id)?),
+        };
+        Ok(format!(
+            "return remuda._dispatch_extension_command('butler', {{'task',{args}}}, {{}})"
+        ))
+    }
+
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+    fn request(&self) -> Result<String, String> {
+        use remuda_core::protocol::{Request, Response};
+        let request = Request::Eval {
+            code: self.command()?,
+            name: Some("=remuda mod command".into()),
+        };
+        // Launch can wait for the agent readiness check. Only this background
+        // request gets a longer deadline. A missing response never triggers replay.
+        let result = if matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume")) {
+            remuda_client_core::local::request_with_timeout(
+                remuda::distribution::BUILD_VERSION,
+                &remuda_client_core::ipc::socket_path("default"),
+                &request,
+                Duration::from_secs(30),
+            )
+        } else {
+            DeliveryConnection::Local.request(&request)
+        };
+        match result {
+            Ok(Response::Value(output)) => Ok(output),
+            Ok(Response::Error(reason)) => Err(reason),
+            _ => Err("Task result unavailable. Refresh to check its state.".into()),
+        }
+    }
+
+    pub(super) fn run(self, source: &DriveSource) -> Result<DriveResult, String> {
+        #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+        if matches!(source, DriveSource::Local) {
+            let result = self.request()?;
+            let body = match self {
+                Self::Upload(id, path) => {
+                    let page: Page =
+                        serde_json::from_str(&result).map_err(|_| "Cannot verify task status.")?;
+                    if !matches!(page,Page::Detail{id:ref current,ref state,..} if current==&id && state=="open")
+                    {
+                        return Err("Reopen the task before uploading.".into());
+                    }
+                    let version =
+                        remuda_client_core::new_request_id().map_err(|e| e.to_string())?;
+                    source.upload(
+                        &path,
+                        Some(&format!("remuda:///tasks/{id}/artifacts/{version}")),
+                    )?;
+                    Self::Inspect(id).request()?
+                }
+                Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
+                    Self::Inspect(id).request()?
+                }
+                Self::Create(_) => {
+                    let id = checked_id(result.split_whitespace().next().unwrap_or_default())?;
+                    Self::Inspect(id.to_owned()).request()?
+                }
+                _ => result,
+            };
+            let page = serde_json::from_str(&body)
+                .map_err(|_| "Tasks require a compatible running Butler.")?;
+            return Ok(DriveResult::Tasks(page));
+        }
+        let _ = source;
+        Err("Tasks require a local connection.".into())
+    }
+}
+
+impl Browser {
+    pub(crate) fn task_target(&self) -> Option<&(String, String, std::time::Instant)> {
+        self.drive.as_ref()?.task_target.as_ref()
+    }
+    #[cfg(test)]
+    pub(crate) fn queue_task_fixture(&mut self, instance: &str) {
+        self.drive.as_mut().unwrap().task_target = Some((
+            "assistant".into(),
+            instance.into(),
+            std::time::Instant::now(),
+        ));
+    }
+    pub(crate) fn clear_task_target(&mut self) {
+        if let Some(drive) = &mut self.drive {
+            drive.task_target = None;
+        }
+    }
+
+    pub(super) fn task_button(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        action_button(key, label)
+            .disabled(self.drive.as_ref().is_none_or(Drive::directory_pending))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(drive) = &mut this.drive {
+                    drive.send(DriveAction::Tasks(action.clone()));
+                }
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn tasks_view(
+        &self,
+        page: &Page,
+        drive: &Drive,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut bar = div()
+            .flex()
+            .gap_1()
+            .child(
+                action_button("back-drive", "Drive")
+                    .disabled(drive.directory_pending())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(drive) = &mut this.drive {
+                            drive.tasks = None;
+                            drive.error = None;
+                            drive.refresh();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(self.task_button("task-index", "Tasks", Action::Index, cx));
+        let mut list = div()
+            .id("task-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .text_sm();
+        match page {
+            Page::Index { tasks } => {
+                if let Some(input) = &drive.task_title {
+                    let input = input.clone();
+                    list = list
+                        .child(crate::widgets::editing::text_field(&input, false))
+                        .child(
+                            action_button("task-create", "Create")
+                                .disabled(drive.directory_pending())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let name = input.read(cx).value().trim().to_owned();
+                                    if let Some(drive) = &mut this.drive {
+                                        drive.send(DriveAction::Tasks(Action::Create(name)));
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                } else {
+                    bar = bar.child(
+                        action_button("new-task", "New")
+                            .disabled(drive.directory_pending())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(drive) = &mut this.drive {
+                                    let field = cx.new(|cx| {
+                                        gpui_kit::base::input::InputState::new(window, cx)
+                                            .placeholder("Task title")
+                                    });
+                                    field.read(cx).focus_handle(cx).focus(window, cx);
+                                    drive.task_title = Some(field);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                if tasks.is_empty() {
+                    list = list.child("No tasks yet.");
+                }
+                for (i, item) in tasks.iter().enumerate() {
+                    let id = item.id.clone();
+                    if checked_id(&id).is_err() {
+                        continue;
+                    }
+                    list = list.child(
+                        div()
+                            .id(("task", i))
+                            .p_2()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(theme().control_hover)))
+                            .child(item.title.clone())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme().muted))
+                                    .child(id.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(drive) = &mut this.drive {
+                                    drive.send(DriveAction::Tasks(Action::Inspect(id.clone())));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            Page::Detail {
+                id,
+                title,
+                state,
+                files,
+                roles,
+                continuity,
+            } => {
+                bar = bar.child(match state.as_str() {
+                    "completed" => {
+                        self.task_button("task-reopen", "Reopen", Action::Reopen(id.clone()), cx)
+                    }
+                    "open" => self.task_button(
+                        "task-complete",
+                        "Complete",
+                        Action::Complete(id.clone()),
+                        cx,
+                    ),
+                    _ => return div().child("Unknown task state").into_any_element(),
+                });
+                list = list
+                    .child(div().child(title.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme().muted))
+                            .child(id.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme().muted))
+                            .child(state.clone()),
+                    )
+                    .child(continuity.render(id, title, state == "open", drive, cx))
+                    .child(div().mt_3().child(format!("Artifacts ({})", files.len())));
+                if state == "open" {
+                    list = list.child(
+                        action_button("task-upload", "Add artifact")
+                            .disabled(self.drive_picker_open || drive.directory_pending())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_drive_upload(window, cx)
+                            })),
+                    );
+                }
+                let reviewed = continuity.copies.iter().filter_map(|uri| {
+                    let tail = uri.strip_prefix(&format!("remuda:///tasks/{id}/.task/reviews/"))?;
+                    let (revision, path) = tail.split_once('/')?;
+                    checked_id(revision).ok()?;
+                    if path.split('/').any(|s| matches!(s, "" | "." | "..")) {
+                        return None;
+                    }
+                    Some((uri, format!("Reviewed copy · {path}")))
+                });
+                let current = files.iter().rev().filter_map(|uri| {
+                    Some((
+                        uri,
+                        uri.strip_prefix(&format!("remuda:///tasks/{id}/artifacts/"))?
+                            .to_owned(),
+                    ))
+                });
+                for (i, (uri, name)) in current.chain(reviewed).enumerate() {
+                    let target = uri.clone();
+                    list = list.child(
+                        div()
+                            .id(("artifact", i))
+                            .py_1()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(theme().control_hover)))
+                            .child(name.rsplit('/').next().unwrap_or(&name).to_owned())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme().muted))
+                                    .truncate()
+                                    .child(name.to_owned()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_drive_link(&target);
+                                cx.notify();
+                            })),
+                    );
+                }
+                if !roles.is_empty() {
+                    list = list.child(div().mt_3().child("Assignments"));
+                }
+                for row in roles {
+                    list = list.child(div().py_1().text_xs().child(row.clone()));
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(bar)
+            .when_some(drive.error.clone(), |el, e| {
+                el.child(div().text_xs().child(e))
+            })
+            .child(list)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn task_space_restricts_arguments() {
+        assert!(Action::Complete("x');error()--".into()).command().is_err());
+        assert!(Action::Reopen("01ARZ3NDEKTSV4RRFFQ69G5FAW".into())
+            .command()
+            .unwrap()
+            .contains("'reopen'"));
+    }
+
+    #[gpui::test]
+    fn task_space_complete_and_reopen(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-seat-2");
+    }
+
+    #[gpui::test]
+    fn cancel_first_request_does_not_launch(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-start-1");
+    }
+
+    fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
+        cx.update(crate::widgets::init_kit);
+        let (actions, commands) = mpsc::sync_channel(1);
+        let (reply, results) = mpsc::channel();
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let detail = |state: &str| Page::Detail {
+            id: id.into(),
+            title: "First install".into(),
+            state: state.into(),
+            files: vec![],
+            roles: vec![],
+            continuity: serde_json::from_str(r#"{"team":{"roles":[]}}"#).unwrap(),
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut browser = Browser::local(None, cx.focus_handle(), cx);
+            let mut drive = Drive::with_workers(
+                actions.clone(),
+                std::array::from_fn(|_| actions.clone()),
+                results,
+            );
+            drive.listings.insert(
+                None,
+                DriveListing {
+                    directory: None,
+                    entries: vec![],
+                    complete: true,
+                    next: None,
+                },
+            );
+            drive.tasks = Some(detail("open"));
+            browser.drive = Some(drive);
+            browser.select_drive(window, cx);
+            browser
+        });
+        for key in [editor, "task-cancel"] {
+            let bounds = cx
+                .debug_bounds(key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.update(|window, app| window.draw(app).clear(app));
+            assert!(commands.try_recv().is_err());
+        }
+        for (key, state) in [("task-complete", "completed"), ("task-reopen", "open")] {
+            let bounds = cx.debug_bounds(key).unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            let (seq, action) = commands.try_recv().unwrap();
+            match action {
+                DriveAction::Tasks(Action::Complete(target)) if state == "completed" => {
+                    assert_eq!(target, id)
+                }
+                DriveAction::Tasks(Action::Reopen(target)) if state == "open" => {
+                    assert_eq!(target, id)
+                }
+                _ => panic!("wrong task action"),
+            }
+            reply
+                .send((seq, Ok(DriveResult::Tasks(detail(state)))))
+                .unwrap();
+            view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+            cx.update(|window, app| window.draw(app).clear(app));
+        }
+    }
+}

@@ -912,6 +912,17 @@ fn dispatch(request: &Request) -> Outcome {
     }
 }
 
+/// The host already checked that this is the binding named by the owned
+/// launch. The persisted pin gives the exact history even with a stuck TUI.
+pub(crate) fn recovery_locator(
+    binding: &Path,
+    nonce: &str,
+    session: &str,
+) -> Result<String, &'static str> {
+    let (manifest, _) = request_binding(binding, nonce, session)?;
+    Ok(manifest.thread)
+}
+
 fn request_binding(
     path: &Path,
     nonce: &str,

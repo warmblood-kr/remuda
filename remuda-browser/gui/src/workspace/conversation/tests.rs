@@ -131,6 +131,7 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -273,6 +274,7 @@ fn send_stays_available_during_a_background_history_refresh(cx: &mut TestAppCont
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -383,6 +385,7 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "worker".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -459,7 +462,7 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
     cx: &mut TestAppContext,
 ) {
     use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
-    use remuda::connection::gateway::WorkspacePeerInfo;
+    use remuda_client_core::ssh_wire::WorkspacePeerInfo;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
     #[derive(Default)]
@@ -515,6 +518,7 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
     let inbox = Arc::new(RemoteInboxState::default());
     let (view, cx) = cx.add_window_view(|window, cx| {
         let row = Session {
+            recovery_id: None,
             name: "agent".into(),
             instance_id: Some("instance".into()),
             alive: true,
@@ -890,6 +894,7 @@ fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAp
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -1051,6 +1056,7 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "draft-origin".into(),
                 instance_id: Some("original".into()),
                 alive: true,
@@ -1396,6 +1402,7 @@ fn assert_review_cannot_follow_session_change(view: &Entity<LocalGui>, cx: &mut 
         assert!(gui.documents.as_ref().unwrap().read(cx).review_pending());
         gui.select_sessions_surface();
         let next = Session {
+            recovery_id: None,
             name: "another-session".into(),
             instance_id: Some("next".into()),
             alive: true,
@@ -1436,6 +1443,7 @@ fn routed_conversation_keeps_each_topics_storage_and_retries_the_original_submis
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("instance-one".into()),
                 alive: true,
@@ -1585,6 +1593,7 @@ fn mobile_conversation_pulls_at_the_end_and_keeps_read_failures_out_of_the_draft
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "worker".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -1792,6 +1801,7 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
     let (view, cx) = cx.add_window_view(|_, _| {
         let mut gui = LocalGui::new();
         gui.catalog_state.sessions.replace(vec![Session {
+            recovery_id: None,
             name: "butler".into(),
             instance_id: Some("current-butler".into()),
             alive: true,
@@ -1876,6 +1886,7 @@ fn toggling_conversation_keeps_the_exact_session_and_independent_drafts(cx: &mut
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("instance-one".into()),
                 alive: true,
@@ -2179,6 +2190,7 @@ fn mobile_document_and_session_modes_share_the_header_at_both_widths(cx: &mut Te
             }),
         });
         let session = Session {
+            recovery_id: None,
             name: "worker".into(),
             instance_id: Some("instance".into()),
             alive: true,
@@ -2227,6 +2239,7 @@ fn direct_mobile_composer_keeps_send_inline_and_scrolls_after_two_rows(cx: &mut 
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "worker".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -2320,6 +2333,7 @@ fn thread_rows_anchor_above_composer_and_grow_into_scrollable_history(cx: &mut T
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "worker".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -2486,6 +2500,7 @@ fn edge_swipe_tracks_progress_and_only_commits_when_released(cx: &mut TestAppCon
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "worker".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -2601,6 +2616,7 @@ fn mobile_sidebar_starts_closed_and_keeps_the_tablet_terminal_default(cx: &mut T
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "worker".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -2759,6 +2775,7 @@ fn phone_conversation_opens_vfs_and_returns_to_the_same_draft(cx: &mut TestAppCo
         gui.documents =
             Some(cx.new(|cx| crate::document::browser::Browser::local(None, focus, cx)));
         let session = |id: &str| Session {
+            recovery_id: None,
             name: "worker".into(),
             instance_id: Some(id.into()),
             alive: true,
@@ -2977,6 +2994,7 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -3207,6 +3225,7 @@ fn compact_threads_return_to_both_origins_with_one_draft(cx: &mut TestAppContext
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "design-review".into(),
                 instance_id: Some("exact-session".into()),
                 alive: true,
@@ -3711,6 +3730,7 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
 
     view.update_in(cx, |gui, _, _| {
         gui.catalog_state.sessions.replace(vec![Session {
+            recovery_id: None,
             name: "new-agent".into(),
             instance_id: Some("new-instance".into()),
             alive: true,
@@ -3817,6 +3837,7 @@ fn compact_chat_starts_without_a_selection_and_retries_the_same_delivery(cx: &mu
             ["alpha", "beta"]
                 .into_iter()
                 .map(|name| Session {
+                    recovery_id: None,
                     name: name.into(),
                     instance_id: Some(format!("{name}-instance")),
                     alive: true,
@@ -4229,6 +4250,7 @@ fn thread_roster_routes_to_and_cc_then_removes_without_consuming_the_draft(
             ["active", "invite", "observer"]
                 .into_iter()
                 .map(|name| Session {
+                    recovery_id: None,
                     name: name.into(),
                     instance_id: Some(format!("{name}-instance")),
                     alive: true,
@@ -4380,7 +4402,7 @@ fn session_history_includes_threads_stored_in_the_operator_default_mailbox(
     cx: &mut TestAppContext,
 ) {
     use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
-    use remuda::connection::gateway::WorkspacePeerInfo;
+    use remuda_client_core::ssh_wire::WorkspacePeerInfo;
 
     struct CrossMailbox;
 
@@ -4465,6 +4487,7 @@ fn session_history_includes_threads_stored_in_the_operator_default_mailbox(
     }
 
     let row = Session {
+        recovery_id: None,
         name: "security-codex".into(),
         instance_id: Some("original-instance".into()),
         alive: true,
@@ -4534,6 +4557,7 @@ fn conversation_renders_markdown_in_the_thread(cx: &mut TestAppContext) {
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -4582,6 +4606,7 @@ fn conversation_toggles_a_mermaid_block_in_place(cx: &mut TestAppContext) {
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -4655,6 +4680,7 @@ fn conversation_selects_plain_topic_text_and_pastes_it_into_the_draft(cx: &mut T
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("test-instance".into()),
                 alive: true,
@@ -4779,6 +4805,7 @@ fn docked_chat_loads_older_threads_while_a_thread_is_open(cx: &mut TestAppContex
             window,
             cx,
             Session {
+                recovery_id: None,
                 name: "agent".into(),
                 instance_id: Some("exact".into()),
                 alive: true,

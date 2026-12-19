@@ -10,15 +10,16 @@ use crate::workspace::worker::{self as provider, read_worker_reply};
 #[cfg(any(test, not(target_os = "android")))]
 use crate::workspace::worker::{worker_deadline, write_worker_reply, WORKER_ABI};
 #[cfg(any(test, not(target_os = "android")))]
-use remuda::connection::gateway::WorkspacePeerSessionOp;
-#[cfg(any(test, not(target_os = "android")))]
 use remuda::daemon::status::Node;
+#[cfg(any(test, not(target_os = "android")))]
+use remuda_client_core::ssh_wire::WorkspacePeerSessionOp;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::protocol::Request;
 use remuda_core::protocol::{NodeMetrics, Response};
+use remuda_core::workspace::agent_recovery::Operation as AgentRecovery;
 use std::io;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) enum NodeTarget {
     Primary,
     Peer(String),
@@ -41,6 +42,7 @@ impl NodeTarget {
 #[cfg(any(test, not(target_os = "android")))]
 pub(super) enum NodeOperation {
     Status,
+    AgentRecovery(AgentRecovery),
     ForceClose { name: String, instance_id: String },
 }
 
@@ -49,6 +51,7 @@ impl NodeOperation {
     pub(super) fn request(self) -> Request {
         match self {
             Self::Status => Request::NodeStatus,
+            Self::AgentRecovery(operation) => Request::AgentRecovery(operation),
             Self::ForceClose { name, instance_id } => Request::ForceClose {
                 name,
                 instance_id,
@@ -61,6 +64,10 @@ impl NodeOperation {
 pub(super) trait NodeOperations: Send + Sync {
     fn membership(&self) -> Option<&dyn MemberAdministration> {
         None
+    }
+
+    fn agent_recovery(&self, _: NodeTarget, _: AgentRecovery) -> io::Result<Response> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     fn can_force_close(&self, target: &NodeTarget) -> bool;
@@ -111,6 +118,10 @@ fn fetch_node_status(node: Node) -> std::io::Result<Option<remuda_core::protocol
 
 #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 impl NodeOperations for NativeNodeOperations {
+    fn agent_recovery(&self, target: NodeTarget, operation: AgentRecovery) -> io::Result<Response> {
+        target.native().agent_recovery(operation)
+    }
+
     fn membership(&self) -> Option<&dyn MemberAdministration> {
         Some(&NativeMembership)
     }
@@ -135,6 +146,10 @@ impl NodeOperations for NativeNodeOperations {
 
 #[cfg(any(test, not(target_os = "android")))]
 impl NodeOperations for SshWorkspace {
+    fn agent_recovery(&self, target: NodeTarget, operation: AgentRecovery) -> io::Result<Response> {
+        self.node_operations_request(target, NodeOperation::AgentRecovery(operation))
+    }
+
     fn can_force_close(&self, _target: &NodeTarget) -> bool {
         self.supports_node_operations()
     }
@@ -170,6 +185,9 @@ impl SshWorkspace {
                 &fingerprint,
                 match operation {
                     NodeOperation::Status => WorkspacePeerSessionOp::NodeStatus,
+                    NodeOperation::AgentRecovery(operation) => {
+                        WorkspacePeerSessionOp::AgentRecovery(operation)
+                    }
                     NodeOperation::ForceClose { name, instance_id } => {
                         WorkspacePeerSessionOp::ForceClose {
                             name,
@@ -185,6 +203,14 @@ impl SshWorkspace {
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 impl NodeOperations for remuda::net::paired_workspace::PairedConnection {
+    fn agent_recovery(&self, target: NodeTarget, operation: AgentRecovery) -> io::Result<Response> {
+        let node = match &target {
+            NodeTarget::Primary => None,
+            NodeTarget::Peer(fingerprint) => Some(fingerprint.as_str()),
+        };
+        self.agent_recovery(node, operation)
+    }
+
     fn can_force_close(&self, _: &NodeTarget) -> bool {
         false
     }

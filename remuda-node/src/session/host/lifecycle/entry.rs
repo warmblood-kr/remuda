@@ -86,7 +86,7 @@ pub(crate) fn run(path: &Path) -> io::Result<()> {
 }
 /// Launch bounds. A hosted child inherits the daemon's environment (#713), so
 /// these hold a real one with room to spare; together they fit one
-/// [`crate::session::host::endpoint::wire::MAX_BOOTSTRAP`] frame even with JSON escaping.
+/// [`remuda_core::host_wire::MAX_BOOTSTRAP`] frame even with JSON escaping.
 const MAX_ARGS: usize = 4096;
 const MAX_ARGV_BYTES: usize = 512 * 1024;
 const MAX_ENV_VARS: usize = 4096;
@@ -298,7 +298,22 @@ impl Client {
         expected: crate::session::host::endpoint::api::Identity,
     ) -> io::Result<Self> {
         use crate::session::host::endpoint::api::{INLINE_ADMISSION, WRITER_FENCE};
-        Self::open_with_capabilities(path, role, expected, &[INLINE_ADMISSION, WRITER_FENCE])
+        let required = [INLINE_ADMISSION, WRITER_FENCE];
+        let opened = Self::open_with_capabilities(path, role, expected.clone(), &required);
+        if opened
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::Unsupported)
+        {
+            // The refusal can precede checking the session identity. Confirm
+            // the expected host through its read-only base handshake before
+            // classifying the reason as a capability gap.
+            let missing = Self::open_expected(path, Role::View, expected)
+                .is_ok_and(|viewer| required.iter().any(|capability| !viewer.offers(capability)));
+            if !missing {
+                return Err(invalid("host identity/protocol refusal"));
+            }
+        }
+        opened
     }
     pub fn commit_inline(&mut self) -> io::Result<Response> {
         use crate::platform::clock::monotonic_millis;
@@ -367,6 +382,9 @@ impl Client {
                     capabilities,
                 })
             }
+            Response::Error { code } if code == "unsupported_protocol_or_capability" => Err(
+                io::Error::new(io::ErrorKind::Unsupported, "host protocol or capability"),
+            ),
             _ => Err(invalid("host identity/protocol refusal")),
         }
     }

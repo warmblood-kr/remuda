@@ -234,6 +234,7 @@ pub enum Request {
         envelope: String,
     },
     /// Local human operator inbox. The daemon derives the caller from IPC.
+    AgentRecovery(crate::workspace::agent_recovery::Operation),
     LocalOperatorInbox(crate::workspace::inbox::InboxOp),
     /// Explicit mailbox destination for a local human operator.
     LocalOperatorInboxAt {
@@ -763,6 +764,7 @@ pub enum BrowserDocumentOutcome {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Response {
+    AgentRecoverySlots(Vec<crate::workspace::agent_recovery::Slot>),
     PreparedUpdateCandidate(Option<PreparedUpdateTarget>),
     PreparedUpdateStatus {
         id: String,
@@ -774,7 +776,7 @@ pub enum Response {
         live_butler: Option<String>,
     },
 
-    WorkspaceEvents(crate::workspace::events::Page),
+    WorkspaceEvents(Box<crate::workspace::events::Page>),
     BrowserDocumentPublished {
         origin: BrowserDocumentOrigin,
         outcome: BrowserDocumentOutcome,

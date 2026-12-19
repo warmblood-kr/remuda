@@ -6268,8 +6268,9 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
             other => Err(std::io::Error::other(format!("{other:?}"))),
         })
     };
-    let open_from_primary =
-        |op: &WorkspaceDocumentOp| open_request(primary_invite.issuer_addr, op).unwrap();
+    // Poll is read-only. One transport timeout should not cut short the
+    // fixture's existing convergence window; unexpected replies still fail.
+    let poll_from_primary = || open_request(primary_invite.issuer_addr, &open_poll());
     let target = ClientTerminalTarget {
         node: fingerprint.clone(),
         name: "proof".into(),
@@ -6411,10 +6412,19 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
                 .write_all(&config)
                 .unwrap();
         }
-        assert!(matches!(
-            open_from_primary(&open_poll()),
-            Reply::Event(None)
-        ));
+        assert!(
+            wait_for_marker(
+                || match poll_from_primary() {
+                    Ok(Reply::Event(None)) => true,
+                    Ok(_) => panic!("expected an empty initial document event"),
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => false,
+                    Err(error) => panic!("initial document poll failed: {error}"),
+                },
+                Duration::from_secs(4),
+                Duration::from_millis(50)
+            ),
+            "initial document poll did not complete"
+        );
         session_node.start_named_session(
             "writer",
             &format!(
@@ -6427,8 +6437,11 @@ fn ipad_operator_standby_case(terminal: bool, documents: bool) {
         let mut pending = None;
         assert!(wait_for_marker(
             || {
-                if let Reply::Event(event) = open_from_primary(&open_poll()) {
-                    pending = event;
+                match poll_from_primary() {
+                    Ok(Reply::Event(event)) => pending = event,
+                    Ok(_) => panic!("expected a document event while waiting for the writer"),
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return false,
+                    Err(error) => panic!("pending document poll failed: {error}"),
                 }
                 pending.is_some()
             },
@@ -6759,7 +6772,7 @@ fn start_workspace_attention_proof(
     let Response::WorkspaceEvents(page) = local() else {
         unreachable!()
     };
-    page
+    *page
 }
 
 #[test]
@@ -6800,7 +6813,7 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
         else {
             panic!("expected workspace events")
         };
-        page
+        *page
     };
     let initial = poll(&first, None);
     assert!(initial.active.is_empty() && initial.cursor.is_some());

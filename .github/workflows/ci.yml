@@ -47,7 +47,23 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --workspace --all-targets --no-fail-fast
+      - name: Test workspace with an isolated fixture root
+        run: |
+          test_tmp=$(mktemp -d /tmp/rn.XXXXXX)
+          # Only the multi-daemon cluster target needs exclusive fixture execution.
+          cat > "$test_tmp/cargo-runner" <<'RUNNER'
+          case "${1##*/}" in
+            cluster_remote-*)
+              export RUST_TEST_THREADS=1
+              touch "$TMPDIR/cluster-remote-ran-serially"
+              ;;
+          esac
+          exec "$@"
+          RUNNER
+          TMPDIR="$test_tmp" \
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash $test_tmp/cargo-runner" \
+            cargo test --workspace --all-targets --no-fail-fast
+          test -f "$test_tmp/cluster-remote-ran-serially"
 
   test-aarch64-linux:
     if: |

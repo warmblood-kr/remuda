@@ -21,6 +21,8 @@
 
 pub mod clock;
 pub mod drive;
+pub mod host_contract;
+pub mod host_wire;
 pub mod protocol;
 pub mod session;
 pub mod terminal;

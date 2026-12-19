@@ -3,7 +3,7 @@ use gpui::{
     canvas, div, font, prelude::*, px, rgb, AnyElement, Bounds, ClipboardItem, FontWeight,
     HighlightStyle, MouseButton, Pixels, Point, StyledText, TextLayout,
 };
-use remuda::session::preview::{CaptureFailure, PreviewFrame};
+use remuda_client_core::preview::{CaptureFailure, PreviewFrame};
 use remuda_core::protocol::StyledRun;
 use remuda_core::session::agent::{Color, Size, StyledCell};
 use serde::{Deserialize, Serialize};
@@ -301,7 +301,7 @@ fn render_run(
         .child(text);
     let element = match (link, run.hyperlink.as_deref()) {
         (Some((open, selection)), Some(uri))
-            if remuda::terminal::links::Target::parse(uri).is_some() =>
+            if remuda_client_core::terminal_links::Target::parse(uri).is_some() =>
         {
             let open = open.clone();
             let selection = selection.clone();
@@ -531,7 +531,8 @@ impl HistoryScroll {
     }
 
     pub(crate) fn shift(&mut self, whole: isize, limit: usize) -> bool {
-        let next = remuda::terminal::mouse::scroll_offset(self.offset, whole, limit).min(limit);
+        let next =
+            remuda_client_core::terminal_mouse::scroll_offset(self.offset, whole, limit).min(limit);
         std::mem::replace(&mut self.offset, next) != next
     }
 }

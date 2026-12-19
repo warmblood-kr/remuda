@@ -435,6 +435,7 @@ fn dispatch_native_verb(verb: &str, rest: &[&str]) -> Option<ExitCode> {
             ExitCode::SUCCESS
         }
         "_agent_notice" => agent::notice::run(rest),
+        "_agent_recovery_locator" => agent::recovery::run(rest),
         "_native_permissions" => agent::permissions::run(rest),
         "_codex_inline" => agent::codex::app_server::run_inline(rest),
         "_codex_notice" => agent::codex::app_server::run(rest),
@@ -7586,11 +7587,11 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
-            let executable = match daemon::executable::companion(&cli)
+            let executable = match remuda_client_core::node_installation::companion(&cli)
                 .map_err(|error| format!("cannot inspect installed daemon: {error}"))?
             {
                 Some(executable) => executable,
-                None if !daemon::executable::explicit_start_required(&cli) => cli,
+                None if !remuda_client_core::node_installation::explicit_start_required(&cli) => cli,
                 None => return Err("no remuda-daemon executable beside the CLI; run `remuda daemon install`".into()),
             };
             start_daemon_binary(server, path, executable)
@@ -7724,19 +7725,19 @@ fn prepare_daemon(args: &[&str]) -> ExitCode {
 fn daemon_binary_for_cli() -> Result<PathBuf, String> {
     let cli =
         std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
-    daemon::executable::companion_or_legacy(cli)
+    remuda_client_core::node_installation::companion_or_legacy(cli)
         .map_err(|error| format!("cannot inspect installed daemon: {error}"))
 }
 
 fn start_daemon(server: &str, path: &Path) -> Result<(), String> {
     let cli =
         std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
-    if daemon::executable::explicit_start_required(&cli) {
+    if remuda_client_core::node_installation::explicit_start_required(&cli) {
         return Err(format!(
             "no daemon running for {server:?}; start the node with `remuda -s {server} daemon start`"
         ));
     }
-    let executable = daemon::executable::companion_or_legacy(cli)
+    let executable = remuda_client_core::node_installation::companion_or_legacy(cli)
         .map_err(|error| format!("cannot inspect installed daemon: {error}"))?;
     start_daemon_binary(server, path, executable)
 }
