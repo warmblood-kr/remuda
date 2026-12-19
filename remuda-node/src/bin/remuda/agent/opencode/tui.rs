@@ -43,7 +43,7 @@ fn cli_spec() -> remuda::cli_parse::Spec {
                     .into(),
             usage: None,
             args: vec![],
-            next: "remuda _opencode_tui --binding PATH [--cwd DIR] [--status PATH]".into(),
+            next: "remuda _opencode_tui --binding PATH [--cwd DIR] [--status PATH] [--resume-session ID]".into(),
             options: vec![
                 OptionSpec {
                     long: "binding".into(),
@@ -73,6 +73,15 @@ fn cli_spec() -> remuda::cli_parse::Spec {
                     repeat_policy: Default::default(),
                 },
                 OptionSpec {
+                    long: "resume-session".into(),
+                    short: None,
+                    value: Some("ID".into()),
+                    help: "Resume this exact owned OpenCode conversation".into(),
+                    global: false,
+                    required: false,
+                    repeat_policy: Default::default(),
+                },
+                OptionSpec {
                     long: "capability".into(),
                     short: None,
                     value: None,
@@ -86,7 +95,14 @@ fn cli_spec() -> remuda::cli_parse::Spec {
     }
 }
 
-fn parse_args(args: &[&str]) -> Result<(PathBuf, PathBuf, Option<PathBuf>), ExitCode> {
+struct Launch {
+    binding: PathBuf,
+    cwd: PathBuf,
+    status: Option<PathBuf>,
+    resume_session: Option<String>,
+}
+
+fn parse_args(args: &[&str]) -> Result<Launch, ExitCode> {
     let mut words = vec!["_opencode_tui"];
     words.extend(args.iter().copied());
     let report = remuda::cli_parse::parse(&cli_spec(), &words);
@@ -117,10 +133,25 @@ fn parse_args(args: &[&str]) -> Result<(PathBuf, PathBuf, Option<PathBuf>), Exit
         .get("status")
         .and_then(Value::as_str)
         .map(PathBuf::from);
-    match binding {
-        Some(binding) => Ok((binding, cwd, status)),
-        None => Err(ExitCode::FAILURE),
-    }
+    let resume_session = match report.values.get("resume-session") {
+        None => None,
+        Some(value) => {
+            let id = value.as_str().filter(|id| fixed_conversation(id));
+            let Some(id) = id else {
+                eprintln!(
+                    "remuda: OpenCode TUI: --resume-session requires an owned conversation ID"
+                );
+                return Err(ExitCode::FAILURE);
+            };
+            Some(id.to_owned())
+        }
+    };
+    Ok(Launch {
+        binding: binding.ok_or(ExitCode::FAILURE)?,
+        cwd,
+        status,
+        resume_session,
+    })
 }
 
 const UNSUPPORTED: &str = "OpenCode native binding requires macOS or Linux";
@@ -149,11 +180,11 @@ pub fn run(args: &[&str]) -> ExitCode {
         eprintln!("remuda: OpenCode TUI: {UNSUPPORTED}");
         return ExitCode::FAILURE;
     }
-    let (binding, cwd, status) = match parse_args(args) {
+    let launch_args = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
-    match launch(binding, cwd, status) {
+    match launch(launch_args) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("remuda: OpenCode TUI: {error}");
@@ -183,7 +214,13 @@ impl Drop for Cleanup {
     }
 }
 
-fn launch(binding: PathBuf, cwd: PathBuf, status: Option<PathBuf>) -> Result<ExitCode, String> {
+fn launch(launch: Launch) -> Result<ExitCode, String> {
+    let Launch {
+        binding,
+        cwd,
+        status,
+        resume_session,
+    } = launch;
     // Resolve once, before any binding or spawn: both the server and the TUI
     // must start the same absolute executable.
     let opencode = opencode_program()?;
@@ -220,8 +257,17 @@ fn launch(binding: PathBuf, cwd: PathBuf, status: Option<PathBuf>) -> Result<Exi
     if info.pid != server_pid || !info.urls.iter().any(|candidate| candidate == &url) {
         return Err("OpenCode server identity does not match the owned child".into());
     }
-    let conversation = new_conversation()?;
-    create_session(&url, &password, &conversation, &cwd)?;
+    let conversation = match resume_session {
+        Some(conversation) => {
+            verify_resume(&url, &password, &conversation, &cwd)?;
+            conversation
+        }
+        None => {
+            let conversation = new_conversation()?;
+            create_session(&url, &password, &conversation, &cwd)?;
+            conversation
+        }
+    };
     let manifest = manifest_json(ManifestSpec {
         nonce: &nonce,
         session: &session,
@@ -564,6 +610,38 @@ fn create_session(url: &str, password: &str, conversation: &str, cwd: &Path) -> 
     Ok(())
 }
 
+fn verify_resume(url: &str, password: &str, conversation: &str, cwd: &Path) -> Result<(), String> {
+    let response = request(
+        format!("{url}/api/session/{conversation}"),
+        "GET",
+        password,
+        String::new(),
+    )?;
+    if response.status != 200 {
+        return Err(format!(
+            "OpenCode session resume refused: HTTP {}",
+            response.status
+        ));
+    }
+    let payload: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "OpenCode session resume returned invalid JSON".to_string())?;
+    if !resume_matches(&payload, conversation, cwd) {
+        return Err("OpenCode session resume did not match the conversation and directory".into());
+    }
+    Ok(())
+}
+
+fn resume_matches(payload: &Value, conversation: &str, cwd: &Path) -> bool {
+    payload.pointer("/data/id").and_then(Value::as_str) == Some(conversation)
+        && payload
+            .pointer("/data/location/directory")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .and_then(|path| path.canonicalize().ok())
+            .is_some_and(|path| path == cwd)
+}
+
 fn request(
     url: String,
     method: &str,
@@ -878,6 +956,32 @@ fn random_hex(bytes: usize) -> Result<String, String> {
 mod tests {
     use super::*;
     use remuda::platform::process::find_command::Refusal;
+
+    #[test]
+    fn resume_requires_the_owned_id_and_project_directory() {
+        const SAVED: &str = "ses_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let launch = parse_args(&["--binding", "manifest.json", "--resume-session", SAVED])
+            .expect("owned session accepted");
+        assert_eq!(launch.resume_session.as_deref(), Some(SAVED));
+        assert!(parse_args(&[
+            "--binding",
+            "manifest.json",
+            "--resume-session",
+            "../latest"
+        ])
+        .is_err());
+        let mut response = json!({"data":{"id":SAVED,"location":{"directory":cwd}}});
+        assert!(resume_matches(&response, SAVED, &cwd));
+        response["data"]["location"]["directory"] = json!(cwd.join("other"));
+        assert!(!resume_matches(&response, SAVED, &cwd));
+        response["data"]["location"]["directory"] = json!(cwd);
+        assert!(!resume_matches(
+            &response,
+            "ses_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            &cwd
+        ));
+    }
 
     #[test]
     fn reads_only_the_fixed_sessions_current_model() {
