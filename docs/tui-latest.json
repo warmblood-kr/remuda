@@ -24,24 +24,24 @@
   },
   "nightly": {
     "aarch64-apple-darwin": {
-      "version": "0.1.0-nightly.20261219064129.449f5c1",
-      "build": "0.1.0-nightly.20261219064129.449f5c1+gha.31.1.449f5c1aa8eb3e9289abc4e5ea44f37d0de5bcee",
-      "sha256": "7137e0e4ca8cbdb2565f64d534adb045782f3fbf694236096d3f1bff835f64d1"
+      "version": "0.1.0-nightly.20261219162446.c579051",
+      "build": "0.1.0-nightly.20261219162446.c579051+gha.32.1.c579051a9fe4dcc761c99a51433337de43ce3f2f",
+      "sha256": "dec6164c5b6d90df5d6a51b296b9942f671bc82d3b1adb8702bff274ffeabc24"
     },
     "x86_64-pc-windows-msvc": {
-      "version": "0.1.0-nightly.20261219064129.449f5c1",
-      "build": "0.1.0-nightly.20261219064129.449f5c1+gha.31.1.449f5c1aa8eb3e9289abc4e5ea44f37d0de5bcee",
-      "sha256": "9577fd1cd6be27bf72cf84b6b29791575d6f09b49796c9ee4e89de1018c08da5"
+      "version": "0.1.0-nightly.20261219162446.c579051",
+      "build": "0.1.0-nightly.20261219162446.c579051+gha.32.1.c579051a9fe4dcc761c99a51433337de43ce3f2f",
+      "sha256": "3485fb4160eb79c5cb2ae0bac1ae61b6ec7fc1c63d178b230ffde6c208642227"
     },
     "x86_64-unknown-linux-gnu": {
-      "version": "0.1.0-nightly.20261219064129.449f5c1",
-      "build": "0.1.0-nightly.20261219064129.449f5c1+gha.31.1.449f5c1aa8eb3e9289abc4e5ea44f37d0de5bcee",
-      "sha256": "9febc709359403c87d387438b385ec1f02ca12a3a67d57a194bae2535c4c8c8f"
+      "version": "0.1.0-nightly.20261219162446.c579051",
+      "build": "0.1.0-nightly.20261219162446.c579051+gha.32.1.c579051a9fe4dcc761c99a51433337de43ce3f2f",
+      "sha256": "4576a84a10121a1b2a1f80e2ab0d12e6298579b9e35493d04d266b16d93f6601"
     },
     "aarch64-linux-android": {
-      "version": "0.1.0-nightly.20261219064129.449f5c1",
-      "build": "0.1.0-nightly.20261219064129.449f5c1+gha.31.1.449f5c1aa8eb3e9289abc4e5ea44f37d0de5bcee",
-      "sha256": "8a316b3505bcad1bde849529fd039c6fe7ac7ee1558f79a8f04e8fb302148b6d"
+      "version": "0.1.0-nightly.20261219162446.c579051",
+      "build": "0.1.0-nightly.20261219162446.c579051+gha.32.1.c579051a9fe4dcc761c99a51433337de43ce3f2f",
+      "sha256": "7c2a0eef6b60ac2dc1b3714d8167f7ff3c388cf6894b403e383677913e59164a"
     }
   }
 }
