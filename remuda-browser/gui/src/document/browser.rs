@@ -352,6 +352,7 @@ enum DriveUpdate {
 }
 
 struct Drive {
+    task_editor: Option<task_space::continuity::Editor>,
     task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
     tasks: Option<task_space::Page>,
     directory: DriveWorker,
@@ -385,6 +386,7 @@ impl Drive {
         results: mpsc::Receiver<DriveReply>,
     ) -> Self {
         Self {
+            task_editor: None,
             task_title: None,
             tasks: None,
             directory: DriveWorker::new(directory),
@@ -464,6 +466,7 @@ impl Drive {
             }
             match (action, result) {
                 (DriveAction::Tasks(_), Ok(DriveResult::Tasks(page))) => {
+                    self.task_editor = None;
                     self.task_title = None;
                     self.tasks = Some(page)
                 }

@@ -1,5 +1,6 @@
 //! Task navigation uses the same local caller attribution as the Butler CLI.
 //! Never dispatch on an SSH, paired, or peer connection.
+pub(super) mod continuity;
 use super::*;
 use gpui::Focusable;
 
@@ -7,6 +8,7 @@ use gpui::Focusable;
 pub(super) enum Action {
     Index,
     Create(String),
+    Change(String, continuity::Operation, Vec<String>),
     Upload(String, std::path::PathBuf),
     Inspect(String),
     Complete(String),
@@ -31,6 +33,8 @@ pub(super) enum Page {
         state: String,
         files: Vec<String>,
         roles: Vec<String>,
+        #[serde(flatten)]
+        continuity: Box<continuity::Continuity>,
     },
 }
 
@@ -50,6 +54,22 @@ impl Action {
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn command(&self) -> Result<String, String> {
         let args = match self {
+            Self::Change(id, op, values) => {
+                let mut args = vec![
+                    remuda::mcp::lua_string(op.verb),
+                    remuda::mcp::lua_string(checked_id(id)?),
+                ];
+                for value in values {
+                    if value.is_empty() || value.len() > 4096 || value.contains('\0') {
+                        return Err(
+                            "Complete all fields. Use - for no reporting or collaboration links."
+                                .into(),
+                        );
+                    }
+                    args.push(remuda::mcp::lua_string(value));
+                }
+                args.join(",")
+            }
             Self::Create(title) => {
                 if title.trim().is_empty()
                     || title.len() > 240
@@ -102,7 +122,9 @@ impl Action {
                     )?;
                     Self::Inspect(id).request()?
                 }
-                Self::Complete(id) | Self::Reopen(id) => Self::Inspect(id).request()?,
+                Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
+                    Self::Inspect(id).request()?
+                }
                 Self::Create(_) => {
                     let id = checked_id(result.split_whitespace().next().unwrap_or_default())?;
                     Self::Inspect(id.to_owned()).request()?
@@ -235,6 +257,7 @@ impl Browser {
                 state,
                 files,
                 roles,
+                continuity,
             } => {
                 bar = bar.child(match state.as_str() {
                     "completed" => {
@@ -262,6 +285,7 @@ impl Browser {
                             .text_color(rgb(theme().muted))
                             .child(state.clone()),
                     )
+                    .child(continuity.render(id, state == "open", drive, cx))
                     .child(div().mt_3().child(format!("Artifacts ({})", files.len())));
                 if state == "open" {
                     list = list.child(
@@ -344,6 +368,7 @@ mod tests {
             state: state.into(),
             files: vec![],
             roles: vec![],
+            continuity: Default::default(),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::local(None, cx.focus_handle(), cx);
