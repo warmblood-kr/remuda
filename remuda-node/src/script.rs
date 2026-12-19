@@ -1501,12 +1501,19 @@ pub(crate) fn bindings(
         Arc::clone(registry),
         image.workspace_events.clone(),
     )?;
-    caller_binding(lua, &table, caller)?;
+    caller_binding(lua, &table, Rc::clone(&caller))?;
     caller_live_binding(lua, &table, Arc::clone(registry))?;
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
     session_list_binding(lua, &table, Arc::clone(&sessions), image.clone())?;
+    agent_recovery_bindings(
+        lua,
+        &table,
+        Arc::clone(&sessions),
+        image.clone(),
+        Rc::clone(&caller),
+    )?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1619,6 +1626,133 @@ pub(crate) fn bindings(
     removed_sleep_error(lua, &table)?;
 
     Ok(table)
+}
+
+fn agent_recovery_bindings(
+    lua: &Lua,
+    table: &Table,
+    sessions: Arc<SessionService>,
+    image: crate::script::image::Image,
+    caller: Rc<RefCell<crate::script::image::CallerContext>>,
+) -> mlua::Result<()> {
+    let snapshot = Arc::clone(&sessions);
+    table.set(
+        "_agent_recovery_snapshot",
+        lua.create_function(move |lua, ()| {
+            let rows = snapshot
+                .agent_recovery_snapshot()
+                .map_err(mlua::Error::external)?;
+            let entries = lua.create_table()?;
+            for (index, row) in rows.into_iter().enumerate() {
+                let value = lua.create_table()?;
+                value.set("name", row.name)?;
+                value.set("id", row.id)?;
+                value.set("instance_id", row.instance_id)?;
+                value.set("phase", row.phase)?;
+                value.set("replacement", row.replacement)?;
+                entries.set(index + 1, value)?;
+            }
+            Ok(entries)
+        })?,
+    )?;
+    #[cfg(unix)]
+    {
+        use crate::script::image::CallerKind;
+        use crate::session::service::RecoveryTarget;
+
+        let stopping = Arc::clone(&sessions);
+        let start_caller = Rc::clone(&caller);
+        let finish_caller = Rc::clone(&caller);
+        let finish_sessions = Arc::clone(&sessions);
+        let stopped_image = image.clone();
+        table.set(
+            "_agent_recovery_stop",
+            lua.create_function(
+                move |_,
+                      (name, id, instance, provider, conversation): (
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                )| {
+                    if !matches!(caller.borrow().kind, CallerKind::Outside) {
+                        return Err(mlua::Error::runtime(
+                            "agent recovery requires the local operator",
+                        ));
+                    }
+                    let exit = stopping
+                        .stop_agent(&name, &id, &instance, &provider, &conversation)
+                        .map_err(mlua::Error::external)?;
+                    if let Some(exit) = exit {
+                        stopped_image.publish_session_exit(exit);
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                },
+            )?,
+        )?;
+        table.set(
+            "_agent_recovery_start",
+            lua.create_function(
+                move |_, (target, argv, cwd, env): (Table, Vec<String>, String, Table)| {
+                    if !matches!(start_caller.borrow().kind, CallerKind::Outside) {
+                        return Err(mlua::Error::runtime(
+                            "agent recovery requires the local operator",
+                        ));
+                    }
+                    let name: String = target.get("name")?;
+                    let id: String = target.get("id")?;
+                    let instance: String = target.get("instance_id")?;
+                    let started = sessions
+                        .start_agent_replacement(
+                            RecoveryTarget {
+                                name: &name,
+                                id: &id,
+                                instance: &instance,
+                            },
+                            argv,
+                            &cwd,
+                            lua_env_to_wire(env)?,
+                        )
+                        .map_err(mlua::Error::runtime)?;
+                    if let Some(handle) = sessions.registry().hosted(&started.name) {
+                        if handle.identity() == &started {
+                            crate::daemon::watch_hosted_output(&image, &handle);
+                        }
+                    }
+                    Ok((started.name, started.instance))
+                },
+            )?,
+        )?;
+        table.set(
+            "_agent_recovery_finish",
+            lua.create_function(move |_, (target, conversation): (Table, String)| {
+                if !matches!(finish_caller.borrow().kind, CallerKind::Outside) {
+                    return Err(mlua::Error::runtime(
+                        "agent recovery requires the local operator",
+                    ));
+                }
+                let name: String = target.get("name")?;
+                let id: String = target.get("id")?;
+                let instance: String = target.get("instance_id")?;
+                finish_sessions
+                    .finish_agent_replacement(
+                        RecoveryTarget {
+                            name: &name,
+                            id: &id,
+                            instance: &instance,
+                        },
+                        &conversation,
+                    )
+                    .map_err(mlua::Error::external)
+            })?,
+        )?;
+    }
+    #[cfg(not(unix))]
+    let _ = (image, caller);
+    Ok(())
 }
 
 fn session_list_binding(

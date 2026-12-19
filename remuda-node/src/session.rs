@@ -13,5 +13,5 @@ pub(crate) mod workdir;
 
 pub use remuda_core::session::identity;
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 mod recovery;

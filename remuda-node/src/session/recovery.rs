@@ -1,9 +1,10 @@
 //! Durable authorization for one stop/resume of a managed session.
 
-use super::host::RecoveryInventory;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io;
 use std::path::Path;
+
+const FILE: &str = "agent-recovery.db";
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub(in crate::session) enum Phase {
@@ -20,6 +21,7 @@ pub(in crate::session) struct Slot {
     pub host: [u8; 16],
     pub provider: String,
     pub conversation: String,
+    pub remote_input_disabled: bool,
     pub phase: Phase,
 }
 
@@ -29,7 +31,7 @@ pub(in crate::session) struct Journal(Connection);
 
 impl Journal {
     pub(in crate::session) fn open(directory: &Path) -> io::Result<Self> {
-        let connection = crate::platform::sqlite::open(directory, "agent-recovery.db")?;
+        let connection = crate::platform::sqlite::open(directory, FILE)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS recovery (
@@ -39,6 +41,7 @@ impl Journal {
                    host BLOB NOT NULL CHECK (length(host) = 16),
                    provider TEXT NOT NULL,
                    conversation TEXT NOT NULL,
+                   remote_input_disabled INTEGER NOT NULL CHECK (remote_input_disabled IN (0, 1)),
                    phase TEXT NOT NULL CHECK (phase IN ('stopping', 'stopped', 'starting')),
                    replacement TEXT,
                    CHECK ((phase = 'starting') = (replacement IS NOT NULL))
@@ -46,6 +49,33 @@ impl Journal {
             )
             .map_err(io::Error::other)?;
         Ok(Self(connection))
+    }
+
+    pub(in crate::session) fn open_existing(directory: &Path) -> io::Result<Option<Self>> {
+        match std::fs::symlink_metadata(directory.join(FILE)) {
+            Ok(_) => crate::platform::sqlite::open_existing(directory, FILE)
+                .map(Self)
+                .map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A regular launch cannot take a name held by recovery. A replacement
+    /// must carry exactly the logical and execution identities already claimed.
+    pub(in crate::session) fn admits_launch(
+        &self,
+        name: &str,
+        session: &str,
+        replacement: Option<&str>,
+    ) -> io::Result<bool> {
+        Ok(match (self.find(name)?, replacement) {
+            (None, None) => true,
+            (Some(slot), Some(next)) if slot.session == session => {
+                matches!(slot.phase, Phase::Starting(instance) if instance == next)
+            }
+            _ => false,
+        })
     }
 
     pub(in crate::session) fn begin(&self, slot: &Slot) -> io::Result<bool> {
@@ -69,72 +99,71 @@ impl Journal {
         }
         self.0
             .execute(
-                "INSERT INTO recovery (name,session,instance,host,provider,conversation,phase)
-             VALUES (?1,?2,?3,?4,?5,?6,'stopping') ON CONFLICT DO NOTHING",
+                "INSERT INTO recovery (name,session,instance,host,provider,conversation,remote_input_disabled,phase)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,'stopping') ON CONFLICT DO NOTHING",
                 params![
                     slot.name,
                     slot.session,
                     slot.instance,
                     &slot.host,
                     slot.provider,
-                    slot.conversation
+                    slot.conversation,
+                    slot.remote_input_disabled
                 ],
             )
             .map(|changed| changed == 1)
             .map_err(io::Error::other)
     }
 
+    pub(in crate::session) fn active(&self) -> io::Result<Vec<Slot>> {
+        let mut statement = self
+            .0
+            .prepare(
+                "SELECT name,session,instance,host,provider,conversation,remote_input_disabled,phase,replacement
+             FROM recovery ORDER BY name",
+            )
+            .map_err(io::Error::other)?;
+        let rows = statement
+            .query_map([], Self::decode)
+            .map_err(io::Error::other)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(io::Error::other)
+    }
+
     pub(in crate::session) fn find(&self, name: &str) -> io::Result<Option<Slot>> {
         self.0
             .query_row(
-                "SELECT name,session,instance,host,provider,conversation,phase,replacement
-             FROM recovery WHERE name=?1",
+                "SELECT name,session,instance,host,provider,conversation,remote_input_disabled,phase,replacement
+                 FROM recovery WHERE name=?1",
                 [name],
-                |row| {
-                    let state: String = row.get(6)?;
-                    let phase = match state.as_str() {
-                        "stopping" => Phase::Stopping,
-                        "stopped" => Phase::Stopped,
-                        "starting" => Phase::Starting(row.get(7)?),
-                        _ => return Err(rusqlite::Error::InvalidQuery),
-                    };
-                    Ok(Slot {
-                        name: row.get(0)?,
-                        session: row.get(1)?,
-                        instance: row.get(2)?,
-                        host: row.get(3)?,
-                        provider: row.get(4)?,
-                        conversation: row.get(5)?,
-                        phase,
-                    })
-                },
+                Self::decode,
             )
             .optional()
             .map_err(io::Error::other)
     }
 
-    /// Promote only a retired host that reported exit of this exact execution.
-    /// Absence from inventory (including an evicted tombstone) gives no proof.
-    pub(in crate::session) fn reconcile_stop(
-        &self,
-        slot: &Slot,
-        inventory: &RecoveryInventory,
-    ) -> io::Result<bool> {
-        if inventory.entries.contains_key(&slot.name)
-            || !inventory.tombstones.iter().any(|done| {
-                done.name == slot.name
-                    && done.identity.session == slot.session
-                    && done.identity.instance == slot.instance
-                    && done.identity.host == slot.host
-                    && done.generation != 0
-            })
-        {
-            return Ok(false);
-        }
-        self.record_stop(slot)
+    fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Slot> {
+        let state: String = row.get(7)?;
+        let phase = match state.as_str() {
+            "stopping" => Phase::Stopping,
+            "stopped" => Phase::Stopped,
+            "starting" => Phase::Starting(row.get(8)?),
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(Slot {
+            name: row.get(0)?,
+            session: row.get(1)?,
+            instance: row.get(2)?,
+            host: row.get(3)?,
+            provider: row.get(4)?,
+            conversation: row.get(5)?,
+            remote_input_disabled: row.get(6)?,
+            phase,
+        })
     }
 
-    fn record_stop(&self, slot: &Slot) -> io::Result<bool> {
+    /// Record retirement of the exact slot checked by the owning host service.
+    pub(in crate::session) fn record_stop(&self, slot: &Slot) -> io::Result<bool> {
         self.0
             .execute(
                 "UPDATE recovery SET phase='stopped'
@@ -146,12 +175,7 @@ impl Journal {
     }
 
     /// Allocate the replacement instance before the host can receive a launch.
-    pub(in crate::session) fn claim(
-        &self,
-        name: &str,
-        instance: &str,
-        next: &str,
-    ) -> io::Result<bool> {
+    pub(in crate::session) fn claim(&self, slot: &Slot, next: &str) -> io::Result<bool> {
         if next.is_empty() || next.len() > 256 || next.chars().any(char::is_control) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -160,9 +184,10 @@ impl Journal {
         }
         self.0
             .execute(
-                "UPDATE recovery SET phase='starting', replacement=?3
-             WHERE name=?1 AND instance=?2 AND instance<>?3 AND phase='stopped'",
-                [name, instance, next],
+                "UPDATE recovery SET phase='starting', replacement=?5
+                 WHERE name=?1 AND session=?2 AND instance=?3 AND host=?4
+                   AND instance<>?5 AND phase='stopped'",
+                params![slot.name, slot.session, slot.instance, &slot.host, next],
             )
             .map(|changed| changed == 1)
             .map_err(io::Error::other)
@@ -221,14 +246,18 @@ mod tests {
             host: [1; 16],
             provider: "codex".into(),
             conversation: "a99ea9e2-7cbb-4ee4-9837-3b0ac25ab239".into(),
+            remote_input_disabled: true,
             phase: Phase::Stopping,
         };
         assert!(open().begin(&original).unwrap());
         assert!(!open().begin(&original).unwrap());
         assert_eq!(open().find("worker").unwrap(), Some(original.clone()));
+        assert!(!open().admits_launch("worker", "fresh-id", None).unwrap());
         assert!(!open()
-            .claim("worker", "execution-1", "execution-2")
+            .admits_launch("worker", "logical", Some("execution-2"))
             .unwrap());
+        assert!(open().admits_launch("unrelated", "fresh-id", None).unwrap());
+        assert!(!open().claim(&original, "execution-2").unwrap());
 
         let mut wrong = original.clone();
         wrong.instance = "wrong-execution".into();
@@ -237,22 +266,24 @@ mod tests {
         wrong.host = [2; 16];
         assert!(!open().record_stop(&wrong).unwrap());
         assert!(open().record_stop(&original).unwrap());
-        assert!(!open()
-            .claim("worker", "wrong-execution", "execution-2")
-            .unwrap());
-        assert!(!open()
-            .claim("worker", "execution-1", "execution-1")
-            .unwrap());
-        assert!(open()
-            .claim("worker", "execution-1", "execution-2")
-            .unwrap());
-        assert!(!open()
-            .claim("worker", "execution-1", "execution-3")
-            .unwrap());
+        assert!(!open().claim(&wrong, "execution-2").unwrap());
+        assert!(!open().claim(&original, "execution-1").unwrap());
+        assert!(open().claim(&original, "execution-2").unwrap());
+        assert!(!open().claim(&original, "execution-3").unwrap());
         let record = open().find("worker").unwrap().unwrap();
         assert_eq!(record.session, original.session);
         assert_eq!(record.conversation, original.conversation);
         assert_eq!(record.phase, Phase::Starting("execution-2".into()));
+        assert!(open()
+            .admits_launch("worker", "logical", Some("execution-2"))
+            .unwrap());
+        assert!(!open()
+            .admits_launch("worker", "logical", Some("wrong-execution"))
+            .unwrap());
+        assert!(!open()
+            .admits_launch("worker", "wrong-logical", Some("execution-2"))
+            .unwrap());
+        assert!(!open().admits_launch("worker", "logical", None).unwrap());
 
         assert!(!open().finish("worker", "logical", "execution-3").unwrap());
         assert!(!open()
@@ -268,9 +299,7 @@ mod tests {
             open().find("worker").unwrap().unwrap().phase,
             Phase::Stopped
         );
-        assert!(open()
-            .claim("worker", "execution-1", "execution-3")
-            .unwrap());
+        assert!(open().claim(&original, "execution-3").unwrap());
         assert!(!open().finish("worker", "logical", "execution-2").unwrap());
         assert!(open().finish("worker", "logical", "execution-3").unwrap());
         assert_eq!(open().find("worker").unwrap(), None);
