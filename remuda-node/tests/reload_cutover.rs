@@ -552,7 +552,20 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
         .unwrap();
     }
     let data_env = data.to_string_lossy().into_owned();
-    let mut old = Daemon::spawn(&root, true, &[("XDG_DATA_HOME", data_env.as_str())]);
+    let candidate = Path::new(env!("CARGO_BIN_EXE_remuda-daemon"));
+    let entered = root.0.join("entered");
+    let resume = root.0.join("continue");
+    let wrapper = staged_candidate_wrapper(&root);
+    let mut old = Daemon::spawn(
+        &root,
+        true,
+        &[
+            ("XDG_DATA_HOME", data_env.as_str()),
+            ("REMUDA_TEST_CANDIDATE_ENTERED", entered.to_str().unwrap()),
+            ("REMUDA_TEST_CANDIDATE_CONTINUE", resume.to_str().unwrap()),
+            ("REMUDA_TEST_CANDIDATE_BINARY", candidate.to_str().unwrap()),
+        ],
+    );
     let eval = |code: &str| {
         request(
             &path,
@@ -585,11 +598,68 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
     assert_eq!(root.lock_pid(), old.0.id());
 
     eval("remuda.launcher_state.busy = false");
+    let answer = release_candidate_after(&path, wrapper, &entered, &resume, || {
+        eval("remuda.launcher_state.busy = true");
+    });
+    assert!(
+        matches!(answer, Response::Value(ref report) if
+        report.starts_with("blocked:") && report.contains("mod launcher: launching a task")),
+        "{answer:?}"
+    );
+    assert_eq!(root.lock_pid(), old.0.id());
+
+    eval("remuda.launcher_state.busy = false");
     let out = root.remuda(&["reload"]);
     let (stdout, stderr) = text(&out);
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.starts_with("reloaded: "), "{stdout}");
     assert!(old.exited(), "the old daemon did not exit cleanly");
+}
+
+fn release_candidate_after(
+    path: &Path,
+    wrapper: PathBuf,
+    entered: &Path,
+    resume: &Path,
+    before_ready: impl FnOnce(),
+) -> Response {
+    let paused = {
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            request(
+                &path,
+                &Request::Reload {
+                    binary: wrapper.to_str().unwrap().into(),
+                    check: false,
+                },
+            )
+        })
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while !entered.exists() {
+        assert!(Instant::now() < deadline, "candidate wrapper did not enter");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    before_ready();
+    std::fs::write(resume, "").unwrap();
+    paused.join().unwrap()
+}
+
+fn staged_candidate_wrapper(root: &Root) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let wrapper = root.0.join("candidate");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+: > "$REMUDA_TEST_CANDIDATE_ENTERED"
+while [ ! -e "$REMUDA_TEST_CANDIDATE_CONTINUE" ]; do sleep 0.02; done
+exec "$REMUDA_TEST_CANDIDATE_BINARY" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    wrapper
 }
 
 /// After the handover the old daemon ends what a clean stop ends: a deferred
