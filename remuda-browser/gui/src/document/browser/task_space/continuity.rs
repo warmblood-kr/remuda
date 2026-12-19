@@ -128,6 +128,36 @@ pub(crate) struct Editor {
     args: Vec<String>,
 }
 impl Editor {
+    fn new(
+        id: String,
+        operation: Operation,
+        values: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Browser>,
+    ) -> Self {
+        let inputs: Vec<_> = operation
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(*label));
+                if let Some(v) = values.get(i) {
+                    input.update(cx, |state, cx| state.set_value(v.clone(), window, cx));
+                }
+                input
+            })
+            .collect();
+        if let Some(input) = inputs.first() {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        Self {
+            id,
+            operation,
+            inputs,
+            args: values,
+        }
+    }
+
     fn render(&self, drive: &Drive, cx: &mut Context<Browser>) -> AnyElement {
         let mut panel = div()
             .flex()
@@ -138,13 +168,63 @@ impl Editor {
             .border_color(rgb(theme().muted));
         let operation = self.operation;
         panel = panel.child(operation.label);
+        if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+            if let Some(run) = continuity
+                .executions
+                .iter()
+                .find(|r| operation.fields.is_empty() && Some(&r.role) == self.args.first())
+            {
+                panel = panel.child(format!(
+                    "{} · {} / {} · {} · {}",
+                    run.role,
+                    run.workspace.kind,
+                    run.workspace.model,
+                    run.workspace.dir,
+                    run.workspace.head
+                ));
+                if let Some(team) = &continuity.team {
+                    if let Some(seat) = team.roles.iter().find(|s| s.role == run.role) {
+                        panel = panel.child(seat.prompt.clone());
+                    }
+                    if let Some(g) = &team.instructions {
+                        panel = panel.child(g.clone());
+                    }
+                }
+                if let Some(b) = continuity.bindings.iter().find(|b| b.role == run.role) {
+                    panel = panel.child(b.summary.clone());
+                }
+            }
+        }
         if operation.fields.is_empty() {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
-        for (name, input) in operation.fields.iter().zip(&self.inputs) {
+        for (index, (name, input)) in operation.fields.iter().zip(&self.inputs).enumerate() {
             panel = panel
                 .child(div().text_xs().child(*name))
                 .child(crate::widgets::editing::text_field(input, false));
+            if operation.verb == "apply" {
+                if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                    let keys = if index == 0 {
+                        &continuity.patterns
+                    } else {
+                        &continuity.guides
+                    };
+                    let mut choices = div().flex().flex_wrap().gap_1();
+                    for (i, key) in keys.iter().enumerate() {
+                        let input = input.clone();
+                        let value = key.clone();
+                        choices = choices.child(
+                            styled_action_button(Button::new(("version", index * 20 + i)))
+                                .child(key.clone())
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    input
+                                        .update(cx, |s, cx| s.set_value(value.clone(), window, cx));
+                                })),
+                        );
+                    }
+                    panel = panel.child(choices);
+                }
+            }
         }
         let inputs = self.inputs.clone();
         let args = self.args.clone();
@@ -206,39 +286,24 @@ impl Continuity {
             let task = id.to_owned();
             count += 1;
             styled_action_button(Button::new(("task-control", count)))
+                .debug_selector(move || format!("task-{}-{count}", operation.verb).into())
                 .child(operation.label)
                 .disabled(drive.directory_pending())
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let inputs: Vec<_> = operation
-                        .fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, label)| {
-                            let input =
-                                cx.new(|cx| InputState::new(window, cx).placeholder(*label));
-                            if let Some(v) = values.get(i) {
-                                input
-                                    .update(cx, |state, cx| state.set_value(v.clone(), window, cx));
-                            }
-                            input
-                        })
-                        .collect();
-                    if let Some(input) = inputs.first() {
-                        input.read(cx).focus_handle(cx).focus(window, cx);
-                    }
                     if let Some(d) = &mut this.drive {
-                        d.task_editor = Some(Editor {
-                            id: task.clone(),
+                        d.task_editor = Some(Editor::new(
+                            task.clone(),
                             operation,
-                            inputs,
-                            args: values.clone(),
-                        });
+                            values.clone(),
+                            window,
+                            cx,
+                        ));
                     }
                     cx.notify();
                 }))
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
-            panel = panel.child(editor.render(drive, cx));
+            return panel.child(editor.render(drive, cx)).into_any_element();
         }
         if let Some(team) = &self.team {
             if open {
@@ -268,6 +333,9 @@ impl Continuity {
                         team.guide.as_deref().unwrap_or("Project")
                     ))
                     .child(guide.clone());
+            }
+            if !team.roles.is_empty() {
+                panel = panel.child("↑ Reports to     ↔ Collaborates with");
             }
             for seat in &team.roles {
                 let mut row = div()
@@ -362,14 +430,12 @@ impl Continuity {
                 row = row.child(control(RETIRE, args, cx));
             } else if open && w.archived {
                 row = row.child(control(RESTORE, args, cx));
-            } else if open {
-                if let Some(approval) = &run.approval {
-                    row = row.child(control(
-                        RESUME,
-                        vec![run.role.clone(), approval.clone()],
-                        cx,
-                    ));
-                }
+            } else if let (true, Some(approval)) = (open, &run.approval) {
+                row = row.child(control(
+                    RESUME,
+                    vec![run.role.clone(), approval.clone()],
+                    cx,
+                ));
             }
             panel = panel.child(row);
         }

@@ -368,7 +368,7 @@ mod tests {
             state: state.into(),
             files: vec![],
             roles: vec![],
-            continuity: Default::default(),
+            continuity: serde_json::from_str(r#"{"team":{"roles":[]}}"#).unwrap(),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::local(None, cx.focus_handle(), cx);
@@ -391,6 +391,12 @@ mod tests {
             browser.select_drive(window, cx);
             browser
         });
+        for key in ["task-seat-1", "task-cancel"] {
+            let bounds = cx.debug_bounds(key).unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.update(|window, app| window.draw(app).clear(app));
+            assert!(commands.try_recv().is_err());
+        }
         for (key, state) in [("task-complete", "completed"), ("task-reopen", "open")] {
             let bounds = cx.debug_bounds(key).unwrap();
             cx.simulate_click(bounds.center(), gpui::Modifiers::none());
