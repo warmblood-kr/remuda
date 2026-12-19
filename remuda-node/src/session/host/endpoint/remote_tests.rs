@@ -655,7 +655,10 @@ fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
     let slot = hosts.agent_recovery_slot(&identity.name).unwrap().unwrap();
     assert_eq!(slot.phase, RecoveryPhase::Stopping);
     let candidate = Hosting::at(fixture.root.clone());
-    assert_eq!(candidate.active_agent_recoveries().unwrap(), [slot.clone()]);
+    assert_eq!(
+        candidate.active_agent_recoveries().unwrap(),
+        std::slice::from_ref(&slot)
+    );
     assert!(!proves_agent_retirement(
         &slot,
         &session.owner.index().unwrap()
@@ -694,25 +697,11 @@ fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
     let index = fresh.owner.index().unwrap();
     assert!(!index.entries.contains_key(&slot.name));
 
-    let mut wrong = slot.clone();
-    wrong.host = [0xff; 16];
-    assert!(!proves_agent_retirement(&wrong, &index));
-    let mut missing = index.clone();
-    missing.tombstones.clear();
-    assert!(!proves_agent_retirement(&slot, &missing));
-    let mut abandoned = index.clone();
-    abandoned.tombstones.back_mut().unwrap().generation = 0;
-    assert!(!proves_agent_retirement(&slot, &abandoned));
+    check_agent_retirement_requires_observed_exact_host(&slot, &index);
 
     let reopened = Hosting::at(fixture.root.clone());
-    assert_eq!(
-        reopened
-            .agent_recovery_slot(&slot.name)
-            .unwrap()
-            .unwrap()
-            .phase,
-        RecoveryPhase::Stopped
-    );
+    let reconciled = reopened.agent_recovery_slot(&slot.name).unwrap().unwrap();
+    assert_eq!(reconciled.phase, RecoveryPhase::Stopped);
     assert!(reopened
         .claim_agent_resume(&slot.name, "wrong-logical", &slot.instance)
         .unwrap()
@@ -736,6 +725,22 @@ fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
     assert_eq!(claim.session, slot.session);
     assert_eq!(claim.conversation, slot.conversation);
     assert_eq!(journal().find(&slot.name).unwrap(), Some(claim));
+}
+
+fn check_agent_retirement_requires_observed_exact_host(
+    slot: &crate::session::recovery::Slot,
+    index: &Index,
+) {
+    use crate::session::host::lifecycle::hosted::proves_agent_retirement;
+    let mut wrong = slot.clone();
+    wrong.host = [0xff; 16];
+    assert!(!proves_agent_retirement(&wrong, index));
+    let mut missing = index.clone();
+    missing.tombstones.clear();
+    assert!(!proves_agent_retirement(slot, &missing));
+    let mut abandoned = index.clone();
+    abandoned.tombstones.back_mut().unwrap().generation = 0;
+    assert!(!proves_agent_retirement(slot, &abandoned));
 }
 
 #[test]

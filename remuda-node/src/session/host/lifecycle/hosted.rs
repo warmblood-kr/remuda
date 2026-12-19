@@ -1031,6 +1031,24 @@ impl Hosts {
         }
     }
 
+    fn cancel_birth(
+        &self,
+        request: &NewHosted<'_>,
+        target: Target,
+        launch_id: [u8; 16],
+        error: String,
+    ) -> String {
+        if let Err(cancel) = self.owner.cancel_unspawned(target, launch_id) {
+            return format!("{error}; could not confirm reservation cleanup: {cancel:?}");
+        }
+        if let Some(instance) = request.recovery_instance {
+            if let Err(reset) = self.release_unspawned(request.name, request.session_id, instance) {
+                return format!("{error}; could not release recovery claim: {reset}");
+            }
+        }
+        error
+    }
+
     fn spawn(self: &Arc<Self>, request: &NewHosted<'_>) -> Result<Arc<HostSession>, String> {
         let _pass = self.gate.enter().map_err(|error| error.to_string())?;
         let mut launch = launch(request)?;
@@ -1108,23 +1126,7 @@ impl Hosts {
         let exit = match start(&exe, &endpoint, &bootstrap) {
             Ok(exit) => exit,
             Err(StartError::NotSpawned(error)) => {
-                return match self.owner.cancel_unspawned(target, launch_id) {
-                    Ok(()) => {
-                        if let Some(instance) = request.recovery_instance {
-                            let reset =
-                                self.release_unspawned(request.name, request.session_id, instance);
-                            if let Err(reset) = reset {
-                                return Err(format!(
-                                    "{error}; could not release recovery claim: {reset}"
-                                ));
-                            }
-                        }
-                        Err(error)
-                    }
-                    Err(cancel) => Err(format!(
-                        "{error}; could not confirm reservation cleanup: {cancel:?}"
-                    )),
-                };
+                return Err(self.cancel_birth(request, target, launch_id, error))
             }
             Err(StartError::Ambiguous(error)) => return Err(error),
         };

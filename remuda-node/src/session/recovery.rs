@@ -234,13 +234,8 @@ impl Journal {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_the_exact_old_execution_can_authorize_a_new_one() {
-        let directory = tempfile::tempdir().unwrap();
-        let scope = directory.path().join("node");
-        let open = || Journal::open(&scope).unwrap();
-
-        let original = Slot {
+    fn original_slot() -> Slot {
+        Slot {
             name: "worker".into(),
             session: "logical".into(),
             instance: "execution-1".into(),
@@ -249,7 +244,16 @@ mod tests {
             conversation: "a99ea9e2-7cbb-4ee4-9837-3b0ac25ab239".into(),
             remote_input_disabled: true,
             phase: Phase::Stopping,
-        };
+        }
+    }
+
+    #[test]
+    fn only_the_exact_old_execution_can_authorize_a_new_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let scope = directory.path().join("node");
+        let open = || Journal::open(&scope).unwrap();
+
+        let original = original_slot();
         assert!(open().begin(&original).unwrap());
         assert!(!open().begin(&original).unwrap());
         assert_eq!(open().find("worker").unwrap(), Some(original.clone()));
@@ -285,7 +289,17 @@ mod tests {
             .admits_launch("worker", "wrong-logical", Some("execution-2"))
             .unwrap());
         assert!(!open().admits_launch("worker", "logical", None).unwrap());
+    }
 
+    #[test]
+    fn only_the_claimed_replacement_can_complete_or_release_the_slot() {
+        let directory = tempfile::tempdir().unwrap();
+        let scope = directory.path().join("node");
+        let open = || Journal::open(&scope).unwrap();
+        let original = original_slot();
+        assert!(open().begin(&original).unwrap());
+        assert!(open().record_stop(&original).unwrap());
+        assert!(open().claim(&original, "execution-2").unwrap());
         assert!(!open().finish("worker", "logical", "execution-3").unwrap());
         assert!(!open()
             .finish("worker", "different-logical", "execution-2")

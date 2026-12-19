@@ -2947,7 +2947,11 @@ fn agent_recovery(
                 Response::AgentRecoverySlots,
             )
         }
-        Operation::Stop { name, instance_id, confirmed: true } => {
+        Operation::Stop {
+            name,
+            instance_id,
+            confirmed: true,
+        } => {
             if name.len() > 64 || instance_id.len() > 256 {
                 return Response::error("agent recovery requires an exact execution");
             }
@@ -2958,9 +2962,14 @@ fn agent_recovery(
             if identity.instance != instance_id {
                 return Response::WrongInstance;
             }
-            ("stop", remuda_core::workspace::agent_recovery::Target {
-                name, id: identity.id.clone(), instance_id,
-            })
+            (
+                "stop",
+                remuda_core::workspace::agent_recovery::Target {
+                    name,
+                    id: identity.id.clone(),
+                    instance_id,
+                },
+            )
         }
         Operation::Stop { .. } => {
             return Response::error("stopping the agent requires confirmation")

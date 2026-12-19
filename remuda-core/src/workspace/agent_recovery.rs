@@ -24,11 +24,35 @@ impl Target {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     List,
-    Stop { name: String, instance_id: String, confirmed: bool },
-    Resume { target: Target },
+    Stop {
+        name: String,
+        instance_id: String,
+        confirmed: bool,
+    },
+    Resume {
+        target: Target,
+    },
 }
 
 impl Operation {
+    pub fn permitted_shape(&self) -> bool {
+        match self {
+            Self::List => true,
+            Self::Stop {
+                name,
+                instance_id,
+                confirmed,
+            } => {
+                *confirmed
+                    && !name.is_empty()
+                    && name.len() <= 64
+                    && !instance_id.is_empty()
+                    && instance_id.len() <= 256
+            }
+            Self::Resume { target } => target.is_exact(),
+        }
+    }
+
     pub fn mutates(&self) -> bool {
         !matches!(self, Self::List)
     }

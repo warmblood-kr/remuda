@@ -244,7 +244,7 @@ fn launch_client(
     use std::os::unix::fs::MetadataExt;
     let generation = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.len());
     // An upgrade may replace even the resolved target between launches.
-    if executable.metadata().as_ref().map(&generation).ok() != Some(generation(original)) {
+    if executable.metadata().as_ref().map(generation).ok() != Some(generation(original)) {
         return Err(std::io::Error::other(
             "Codex changed during startup. Retry after the upgrade completes",
         ));

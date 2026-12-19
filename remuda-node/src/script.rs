@@ -16,6 +16,7 @@
 //! worth writing. That changes the day a script arrives from another node; the
 //! restricted stdlib belongs in *that* change, where the boundary appears.
 
+mod agent_recovery;
 pub(crate) mod cluster;
 pub(crate) mod db;
 pub(crate) mod drive;
@@ -89,6 +90,15 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
 /// directions.
 pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
+    #[cfg(unix)]
+    "_agent_recovery_owned_binding",
+    #[cfg(unix)]
+    "_agent_recovery_saved",
+    "_agent_recovery_snapshot",
+    #[cfg(unix)]
+    "_agent_recovery_start",
+    #[cfg(unix)]
+    "_agent_recovery_stop",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "_apply_prepared_butler",
     "_call",
@@ -235,6 +245,35 @@ pub const BINDINGS: &[&str] = &[
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(unix)]
+    (
+        "_agent_recovery_owned_binding",
+        "Read the saved binding path and nonce of the exact owned provider execution.",
+        "_agent_recovery_owned_binding(target, provider) -> path, nonce",
+    ),
+    #[cfg(unix)]
+    (
+        "_agent_recovery_saved",
+        "Read the saved verified conversation for an exact stopped execution.",
+        "_agent_recovery_saved(target) -> provider, conversation",
+    ),
+    (
+        "_agent_recovery_snapshot",
+        "Read the active agent-recovery slots without changing host ownership.",
+        "_agent_recovery_snapshot() -> slots",
+    ),
+    #[cfg(unix)]
+    (
+        "_agent_recovery_start",
+        "Start the one approved replacement with the existing logical session ID.",
+        "_agent_recovery_start(target, argv, cwd, env) -> name, instance_id, complete",
+    ),
+    #[cfg(unix)]
+    (
+        "_agent_recovery_stop",
+        "Reserve a recovery slot and stop the exact agent execution.",
+        "_agent_recovery_stop(name, id, instance_id, provider, conversation) -> accepted",
+    ),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     (
         "_apply_prepared_butler",
@@ -1506,14 +1545,8 @@ pub(crate) fn bindings(
     random_bytes_binding(lua, &table)?;
     hostname_binding(lua, &table)?;
 
-    session_list_binding(lua, &table, Arc::clone(&sessions), image.clone())?;
-    agent_recovery_bindings(
-        lua,
-        &table,
-        Arc::clone(&sessions),
-        image.clone(),
-        Rc::clone(&caller),
-    )?;
+    let session = Arc::clone(&sessions);
+    session_list_binding(lua, &table, session, image.clone(), caller)?;
     session_resize_binding(lua, &table, at())?;
     session_refresh_binding(lua, &table, at())?;
     session_remote_input_binding(lua, &table, at())?;
@@ -1628,209 +1661,14 @@ pub(crate) fn bindings(
     Ok(table)
 }
 
-fn agent_recovery_bindings(
+fn session_list_binding(
     lua: &Lua,
     table: &Table,
     sessions: Arc<SessionService>,
     image: crate::script::image::Image,
     caller: Rc<RefCell<crate::script::image::CallerContext>>,
 ) -> mlua::Result<()> {
-    let snapshot = Arc::clone(&sessions);
-    table.set(
-        "_agent_recovery_snapshot",
-        lua.create_function(move |lua, ()| {
-            let rows = snapshot
-                .agent_recovery_snapshot()
-                .map_err(mlua::Error::external)?;
-            let entries = lua.create_table()?;
-            for (index, row) in rows.into_iter().enumerate() {
-                let value = lua.create_table()?;
-                value.set("name", row.name)?;
-                value.set("id", row.id)?;
-                value.set("instance_id", row.instance_id)?;
-                let phase = match row.phase {
-                    remuda_core::workspace::agent_recovery::Phase::Stopping => "stopping",
-                    remuda_core::workspace::agent_recovery::Phase::Stopped => "stopped",
-                    remuda_core::workspace::agent_recovery::Phase::Starting => "starting",
-                };
-                value.set("phase", phase)?;
-                value.set("replacement", row.replacement)?;
-                entries.set(index + 1, value)?;
-            }
-            Ok(entries)
-        })?,
-    )?;
-    #[cfg(unix)]
-    {
-        use crate::script::image::CallerKind;
-        use crate::session::service::RecoveryTarget;
-
-        let stopping = Arc::clone(&sessions);
-        let start_caller = Rc::clone(&caller);
-        let finish_caller = Rc::clone(&caller);
-        let finish_sessions = Arc::clone(&sessions);
-        let stopped_image = image.clone();
-        let locator_caller = Rc::clone(&caller);
-        let locator_sessions = Arc::clone(&sessions);
-        let saved_caller = Rc::clone(&caller);
-        let saved_sessions = Arc::clone(&sessions);
-        table.set(
-            "_agent_recovery_stop",
-            lua.create_function(
-                move |_,
-                      (name, id, instance, provider, conversation): (
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                )| {
-                    if !matches!(caller.borrow().kind, CallerKind::Outside) {
-                        return Err(mlua::Error::runtime(
-                            "agent recovery requires the local operator",
-                        ));
-                    }
-                    stopping
-                        .stop_agent(&name, &id, &instance, &provider, &conversation, |exit| {
-                            stopped_image.publish_session_exit(exit)
-                        })
-                        .map_err(mlua::Error::external)
-                },
-            )?,
-        )?;
-        table.set(
-            "_agent_recovery_start",
-            lua.create_function(
-                move |lua, (target, argv, cwd, env): (Table, Vec<String>, String, Table)| {
-                    if !matches!(start_caller.borrow().kind, CallerKind::Outside) {
-                        return Err(mlua::Error::runtime(
-                            "agent recovery requires the local operator",
-                        ));
-                    }
-                    let name: String = target.get("name")?;
-                    let id: String = target.get("id")?;
-                    let instance: String = target.get("instance_id")?;
-                    let started = sessions
-                        .start_agent_replacement(
-                            RecoveryTarget {
-                                name: &name,
-                                id: &id,
-                                instance: &instance,
-                            },
-                            argv,
-                            &cwd,
-                            lua_env_to_wire(env)?,
-                        )
-                        .map_err(mlua::Error::runtime)?;
-                    if let Some(handle) = sessions.registry().hosted(&started.name) {
-                        if handle.identity() == &started {
-                            crate::daemon::watch_hosted_output(&image, &handle);
-                        }
-                    }
-                    // Keep exactly this replacement's completion authority
-                    // when the chooser observes startup from a later timer.
-                    let completion_service = Arc::clone(&sessions);
-                    let completion_target = started.clone();
-                    let complete = lua.create_function(move |_, verified: String| {
-                        completion_service
-                            .finish_agent_replacement(
-                                RecoveryTarget {
-                                    name: &completion_target.name,
-                                    id: &completion_target.id,
-                                    instance: &completion_target.instance,
-                                },
-                                &verified,
-                            )
-                            .map_err(mlua::Error::external)
-                    })?;
-                    Ok((started.name, started.instance, complete))
-                },
-            )?,
-        )?;
-        table.set(
-            "_agent_recovery_finish",
-            lua.create_function(move |_, (target, conversation): (Table, String)| {
-                if !matches!(finish_caller.borrow().kind, CallerKind::Outside) {
-                    return Err(mlua::Error::runtime(
-                        "agent recovery requires the local operator",
-                    ));
-                }
-                let name: String = target.get("name")?;
-                let id: String = target.get("id")?;
-                let instance: String = target.get("instance_id")?;
-                finish_sessions
-                    .finish_agent_replacement(
-                        RecoveryTarget {
-                            name: &name,
-                            id: &id,
-                            instance: &instance,
-                        },
-                        &conversation,
-                    )
-                    .map_err(mlua::Error::external)
-            })?,
-        )?;
-        table.set(
-            "_agent_recovery_owned_binding",
-            lua.create_function(move |_, (target, provider): (Table, String)| {
-                if !matches!(locator_caller.borrow().kind, CallerKind::Outside) {
-                    return Err(mlua::Error::runtime(
-                        "agent recovery requires the local operator",
-                    ));
-                }
-                let name: String = target.get("name")?;
-                let id: String = target.get("id")?;
-                let instance: String = target.get("instance_id")?;
-                locator_sessions
-                    .owned_agent_binding(
-                        RecoveryTarget {
-                            name: &name,
-                            id: &id,
-                            instance: &instance,
-                        },
-                        &provider,
-                    )
-                    .map(|binding| {
-                        binding.map_or((None, None), |(path, nonce)| (Some(path), Some(nonce)))
-                    })
-                    .map_err(mlua::Error::external)
-            })?,
-        )?;
-        table.set(
-            "_agent_recovery_saved",
-            lua.create_function(move |_, target: Table| {
-                if !matches!(saved_caller.borrow().kind, CallerKind::Outside) {
-                    return Err(mlua::Error::runtime(
-                        "agent recovery requires the local operator",
-                    ));
-                }
-                let name: String = target.get("name")?;
-                let id: String = target.get("id")?;
-                let instance: String = target.get("instance_id")?;
-                saved_sessions
-                    .saved_agent_conversation(RecoveryTarget {
-                        name: &name,
-                        id: &id,
-                        instance: &instance,
-                    })
-                    .map(|saved| {
-                        saved.map_or((None, None), |(provider, id)| (Some(provider), Some(id)))
-                    })
-                    .map_err(mlua::Error::external)
-            })?,
-        )?;
-    }
-    #[cfg(not(unix))]
-    let _ = (image, caller);
-    Ok(())
-}
-
-fn session_list_binding(
-    lua: &Lua,
-    table: &Table,
-    sessions: Arc<SessionService>,
-    image: crate::script::image::Image,
-) -> mlua::Result<()> {
+    agent_recovery::install(lua, table, Arc::clone(&sessions), image.clone(), caller)?;
     // The image and registry share a daemon, so each refresh can read it in process.
     table.set(
         "ls",
