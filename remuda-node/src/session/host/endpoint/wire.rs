@@ -1,10 +1,10 @@
 //! Host-side input contract and shared framing re-exports.
 
-#[cfg(unix)]
-pub(crate) use remuda_core::host_wire::{write_bootstrap, MAGIC, MAJOR};
 pub(crate) use remuda_core::host_wire::{
     read_bootstrap, read_frame, write_frame, Hello, MAX_FRAME, MAX_HELLO,
 };
+#[cfg(unix)]
+pub(crate) use remuda_core::host_wire::{write_bootstrap, MAGIC, MAJOR};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_INPUT: usize = 8192;
