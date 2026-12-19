@@ -106,3 +106,23 @@ Callers use the exact node and instance ID from the session list. Retain the
 mailbox for replies and reuse the original request ID with the same arguments
 if an input or conversation write is retried. The terminal service enforces
 per-session remote input opt-outs for both local and peer sessions.
+
+## Publish workspace MCP on localhost
+
+Run the configured HTTP publisher from the Remuda CLI:
+
+```sh
+remuda -s NAME cluster publish mcp --check
+remuda -s NAME cluster publish mcp
+```
+
+Install `remuda-butler-http` from Remuda Tunnel beside `remuda` or on
+`PATH`. Use `--adapter /absolute/path/remuda-butler-http` to select it
+explicitly. The command reads `mcp-publish.json` from Remuda's user config
+directory, or takes `--config FILE`. The manifest pins the selected
+daemon and the two workspace profiles. On Unix the default directory is
+`$XDG_CONFIG_HOME/remuda` or `~/.config/remuda`.
+
+The server runs in the foreground and binds only to loopback. See the
+[Remuda Tunnel publication guide](https://github.com/warmblood-kr/remuda-tunnel#publish-workspace-mcp-on-localhost)
+for the manifest, credential files and how an HTTPS proxy reaches it.
