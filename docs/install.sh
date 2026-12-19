@@ -35,10 +35,17 @@ if [ "$component" != all ] && [ "${REMUDA_INSTALL_BUTLER:-}" = 1 ]; then
 fi
 
 if command -v curl >/dev/null 2>&1; then
-	fetch() { curl -fsSL "$1"; }
-elif command -v wget >/dev/null 2>&1; then
+	fetch() {
+		if [ "${REMUDA_STAGE_DAEMON:-}" = 1 ]; then
+			curl -q -fsSL --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' "$1"
+		else
+			curl -fsSL "$1"
+		fi
+	}
+elif command -v wget >/dev/null 2>&1 && [ "${REMUDA_STAGE_DAEMON:-}" != 1 ]; then
 	fetch() { wget -qO- "$1"; }
 else
+	[ "${REMUDA_STAGE_DAEMON:-}" != 1 ] || die "candidate preparation needs curl"
 	die "need curl or wget"
 fi
 
@@ -106,7 +113,20 @@ Darwin/arm64) target=aarch64-apple-darwin ;;
 	;;
 esac
 
-version=$(fetch "$INDEX" | tr -d ' \n\r\t' | sed -n "s/.*\"$channel\":\"\([^\"]*\)\".*/\1/p")
+pinned=${REMUDA_INSTALL_VERSION:-}
+stage=${REMUDA_STAGE_DAEMON:-}
+if [ -n "$stage$pinned" ]; then
+	[ "$stage" = 1 ] && [ "$component" = daemon ] && [ -n "$pinned" ] ||
+		die "an exact release requires daemon preparation"
+	case "$channel/$pinned" in
+	nightly/*-nightly.*) ;;
+	stable/*-nightly.* | nightly/*) die "specified release does not belong to $channel" ;;
+	esac
+fi
+version=$pinned
+if [ -z "$version" ]; then
+	version=$(fetch "$INDEX" | tr -d ' \n\r\t' | sed -n "s/.*\"$channel\":\"\([^\"]*\)\".*/\1/p")
+fi
 # "0.0.0" is a placeholder, not a version: the field being present ("0.0.0"
 # passes -n) is not the same question as whether it names a real release.
 if [ -z "$version" ] || [ "$version" = 0.0.0 ]; then
@@ -134,6 +154,8 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 if fetch "$base/SHA256SUMS" >"$tmp/SHA256SUMS" 2>/dev/null; then
 	asset="remuda-$version-$target.tar.gz"
+elif [ -n "$pinned" ]; then
+	die "cannot fetch checksums for the exact release $pinned"
 elif [ "$channel" = nightly ]; then
 	# Migration bridge for an index published before nightly releases became
 	# immutable version tags. New indexes resolve above; old ones still install
@@ -184,6 +206,19 @@ if [ -e remuda-daemon ] || [ -L remuda-daemon ]; then
 	fi
 elif [ "$component" != all ]; then
 	die "$asset predates separate CLI and daemon installation"
+fi
+
+if [ "$stage" = 1 ]; then
+	destination=${REMUDA_INSTALL_DIR:-}
+	case "$destination" in /*) ;; *) die "candidate directory must be absolute" ;; esac
+	[ -d "$destination" ] && [ ! -L "$destination" ] &&
+		[ -z "$(ls -A "$destination")" ] || die "candidate directory must be empty"
+	[ -f remuda ] && [ ! -L remuda ] && [ -x remuda ] ||
+		die "candidate is missing its companion CLI"
+	[ "$(./remuda --version)" = "remuda $build" ] || die "candidate CLI does not match daemon build"
+	cp -p remuda "$daemon" "$host" "$destination/"
+	awk '{ print $1 }' expected >"$destination/SHA256"
+	exit 0
 fi
 
 install_dir_default="$HOME/.local/bin"

@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod browser;
+pub mod candidate;
 pub(crate) mod download;
 
 /// CI injects the full version (including a nightly suffix); a local `cargo
@@ -120,6 +121,8 @@ fn installer_command(channel: &str) -> Command {
     ));
     command
         .env("REMUDA_CHANNEL", channel)
+        .env_remove("REMUDA_STAGE_DAEMON")
+        .env_remove("REMUDA_INSTALL_VERSION")
         .env_remove("REMUDA_INSTALL_COMPONENT")
         .env_remove("REMUDA_INSTALL_BUTLER");
     command
@@ -143,6 +146,8 @@ fn installer_command(channel: &str) -> Command {
     ));
     command
         .env("REMUDA_CHANNEL", channel)
+        .env_remove("REMUDA_STAGE_DAEMON")
+        .env_remove("REMUDA_INSTALL_VERSION")
         .env_remove("REMUDA_INSTALL_COMPONENT")
         .env_remove("REMUDA_INSTALL_BUTLER");
     command

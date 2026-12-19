@@ -50,7 +50,11 @@ function File-Sha256($path) {
 # error page to the output file — the shell script's `curl | sh` bug, avoided.
 function TryFetch($url, $outFile) {
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $outFile
+        if ($env:REMUDA_STAGE_DAEMON -ceq '1') {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $outFile -TimeoutSec 120
+        } else {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $outFile
+        }
         return $true
     } catch {
         return $false
@@ -109,9 +113,22 @@ if (-not $target) {
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("remuda-install-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    $indexFile = Join-Path $tmp 'latest.json'
-    Fetch $Index $indexFile
-    $version = (Get-Content -Raw $indexFile | ConvertFrom-Json).$channel
+    $pinned = $env:REMUDA_INSTALL_VERSION
+    $stage = $env:REMUDA_STAGE_DAEMON
+    if ($stage -or $pinned) {
+        if ($stage -cne '1' -or $component -cne 'daemon' -or -not $pinned) {
+            Die 'an exact release requires daemon preparation'
+        }
+        if (($channel -eq 'nightly') -ne ($pinned -cmatch '-nightly\.')) {
+            Die "specified release does not belong to $channel"
+        }
+    }
+    $version = $pinned
+    if (-not $version) {
+        $indexFile = Join-Path $tmp 'latest.json'
+        Fetch $Index $indexFile
+        $version = (Get-Content -Raw $indexFile | ConvertFrom-Json).$channel
+    }
     # "0.0.0" is a placeholder, not a version: the field being present ('0.0.0'
     # is truthy) is not the same question as whether it names a real release.
     if (-not $version -or $version -eq '0.0.0') {
@@ -130,6 +147,8 @@ try {
     $manifestPath = Join-Path $tmp 'SHA256SUMS'
     if (TryFetch "$base/SHA256SUMS" $manifestPath) {
         $asset = "remuda-$version-$target.tar.gz"
+    } elseif ($pinned) {
+        Die "cannot fetch checksums for the exact release $pinned"
     } elseif ($channel -eq 'nightly') {
         # Migration bridge for indexes published before nightly releases became
         # immutable version tags. New indexes resolve above; old ones keep
@@ -211,6 +230,27 @@ try {
         }
     } elseif ($component -ne 'all') {
         Die "$asset predates separate CLI and daemon installation"
+    }
+
+    if ($stage -ceq '1') {
+        $destination = $env:REMUDA_INSTALL_DIR
+        if (-not $destination -or -not [IO.Path]::IsPathRooted($destination) -or
+            -not (Test-Path -LiteralPath $destination -PathType Container) -or
+            ((Get-Item -Force -LiteralPath $destination).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            @(Get-ChildItem -Force -LiteralPath $destination).Count -ne 0) {
+            Die 'candidate directory must be an absolute, empty directory'
+        }
+        if (-not (Test-Path -LiteralPath $unpacked -PathType Leaf) -or
+            ((Get-Item -Force -LiteralPath $unpacked).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Die 'candidate is missing its companion CLI'
+        }
+        $cliBuild = @(& $unpacked --version) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or $cliBuild -cne "remuda $hostBuild") {
+            Die 'candidate CLI does not match daemon build'
+        }
+        Copy-Item -LiteralPath $unpacked, $daemonFile, $hostFile -Destination $destination
+        [IO.File]::WriteAllText((Join-Path $destination 'SHA256'), $actual.ToLowerInvariant())
+        return
     }
 
     $installDir = if ($env:REMUDA_INSTALL_DIR) { $env:REMUDA_INSTALL_DIR } else { Join-Path $localAppData 'Programs\remuda\bin' }

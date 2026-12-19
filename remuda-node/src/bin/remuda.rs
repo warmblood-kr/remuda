@@ -7521,13 +7521,14 @@ fn report_started_daemon(server: &str, path: &Path) {
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
             println!("Usage: remuda [-s SERVER] daemon start\nStart the installed daemon for the selected profile. See `remuda doctor` for status.");
             ExitCode::SUCCESS
         }
+        ["prepare", options @ ..] => prepare_daemon(options),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -7551,7 +7552,32 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare]"),
+    }
+}
+
+fn prepare_daemon(args: &[&str]) -> ExitCode {
+    const USAGE: &str = "Usage: remuda daemon prepare [VERSION] [--butler VERSION]";
+    let (node, butler) = match args {
+        ["-h" | "--help" | "help"] => {
+            println!("{USAGE}\nPrepare verified Node and eligible Butler releases outside their installed locations.");
+            return ExitCode::SUCCESS;
+        }
+        [] => (None, None),
+        ["--butler", butler] => (None, Some(*butler)),
+        [node] if !node.starts_with('-') => (Some(*node), None),
+        [node, "--butler", butler] if !node.starts_with('-') => (Some(*node), Some(*butler)),
+        _ => return fail(USAGE),
+    };
+    match dist::candidate::prepare_node(node, butler) {
+        Ok(candidate) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&candidate).expect("serialize candidate")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
     }
 }
 
