@@ -76,6 +76,9 @@ pub(super) fn serve(
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        if displaced(attachment.as_ref()) {
+            let _ = finish_takeover(&mut out);
+        }
         if viewer.input_failed.load(Ordering::SeqCst) {
             let _ = out
                 .write_all(super::ATTACH_INPUT_FAILURE_NOTICE.as_bytes())
@@ -125,7 +128,7 @@ fn paint(
     let mut noticed = false;
     while !viewer.gone.load(Ordering::SeqCst) {
         if displaced(attachment) {
-            return finish_takeover(out);
+            break;
         }
         if let Some(last) = &mut shown {
             if !degraded && attachment.is_none() && !noticed && viewer.typed.load(Ordering::SeqCst)
