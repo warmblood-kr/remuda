@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::path::Path;
 
-const NAMES: &[&str] = &[
+pub(super) const NAMES: &[&str] = &[
     "workspace_nodes",
     "workspace_sessions",
     "workspace_terminal_read",
@@ -25,6 +25,9 @@ const NAMES: &[&str] = &[
 struct Empty {}
 
 fn enabled(profile: &Profile, name: &str) -> bool {
+    if profile.publication.denies(name) {
+        return false;
+    }
     let write = profile.access == Access::Write;
     match name {
         "workspace_nodes"
@@ -117,7 +120,9 @@ fn descriptor(name: &str, profile: &Profile) -> Value {
     };
     let terminal = name == "workspace_terminal_send";
     let irreversible = terminal || name == "workspace_conversation_send";
-    let control = irreversible || name == "workspace_session_start";
+    let control = profile
+        .publication
+        .requires_control(irreversible || name == "workspace_session_start");
     json!({"name": name, "description": description, "inputSchema": input,
         "_meta": {"remuda/controlRequired": control},
         "annotations": {"readOnlyHint": read, "idempotentHint": idempotent,
