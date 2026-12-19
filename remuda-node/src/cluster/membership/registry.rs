@@ -603,7 +603,7 @@ fn unsupported_major(kind: &'static str, major: u16) -> io::Error {
     )
 }
 
-fn valid_fingerprint(value: &str) -> bool {
+pub(crate) fn valid_fingerprint(value: &str) -> bool {
     value
         .strip_prefix("SHA256:")
         .and_then(|encoded| {
