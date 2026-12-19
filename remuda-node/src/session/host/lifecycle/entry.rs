@@ -86,7 +86,7 @@ pub(crate) fn run(path: &Path) -> io::Result<()> {
 }
 /// Launch bounds. A hosted child inherits the daemon's environment (#713), so
 /// these hold a real one with room to spare; together they fit one
-/// [`crate::session::host::endpoint::wire::MAX_BOOTSTRAP`] frame even with JSON escaping.
+/// [`remuda_core::host_wire::MAX_BOOTSTRAP`] frame even with JSON escaping.
 const MAX_ARGS: usize = 4096;
 const MAX_ARGV_BYTES: usize = 512 * 1024;
 const MAX_ENV_VARS: usize = 4096;

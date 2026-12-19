@@ -4,7 +4,7 @@ use pulldown_cmark::{
     html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream,
 };
 use remuda::drive::store::MAX_BLOB_BYTES;
-use remuda::terminal::links::{decoded_path, DriveLink, Target};
+use remuda_client_core::terminal_links::{decoded_path, DriveLink, Target};
 use remuda_core::drive::VfsUri;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;

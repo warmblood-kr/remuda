@@ -9,7 +9,7 @@ use crate::workspace::worker::{self as provider, read_worker_reply, read_worker_
 use crate::workspace::worker::{
     worker_deadline, write_worker_reply, write_worker_reply_with_abi, WORKER_ABI,
 };
-use remuda::connection::gateway::WorkspacePeerInfo as Peer;
+use remuda_client_core::ssh_wire::WorkspacePeerInfo as Peer;
 use std::time::Duration;
 
 const DIRECTORY_ABI: &str = "--remuda-gui-directory-abi-2";
