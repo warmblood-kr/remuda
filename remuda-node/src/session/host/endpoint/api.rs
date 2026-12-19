@@ -1,7 +1,8 @@
 //! Experimental standalone-host RPC v1, separate from daemon/cluster APIs.
-use crate::session::host::endpoint::wire::{Hello, InputAct};
+use crate::session::host::endpoint::wire::InputAct;
 use crate::session::host::operations::result::Completion;
 use crate::session::host::terminal::human::{Cut, GrantState, Raw, Retire};
+pub(crate) use remuda_core::host_contract::*;
 use serde::{Deserialize, Serialize};
 pub(crate) const PAGE_BYTES: usize = 12 * 1024;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
@@ -27,129 +28,6 @@ pub(crate) const VIEW_LINKS: &str = "view-links-v1";
 /// AcquireWriter is understood; the host refuses any writer older than one seen.
 pub(crate) const WRITER_FENCE: &str = "writer-fence-v1";
 pub(crate) const SCREEN_REFRESH: &str = "screen-refresh-v1";
-/// The durable inventory writer a daemon presents: store incarnation, epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Writer {
-    pub store: [u8; 16],
-    pub epoch: u64,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[repr(u8)]
-pub(crate) enum PublicationStatus {
-    Starting = 0,
-    Ready = 1,
-    Unavailable = 2,
-    Complete = 3,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Identity {
-    pub host: [u8; 16],
-    pub session: String,
-    pub instance: String,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Role {
-    View,
-    Control,
-    Human,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Open {
-    pub protocol: Hello,
-    pub role: Role,
-    pub expected: Option<Identity>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Manifest {
-    pub schema: u16,
-    pub identity: Identity,
-    pub name: String,
-    pub agent: String,
-    pub cwd: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) enum Lifecycle {
-    Running,
-    Exited,
-    Unavailable,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) enum OutputEnd {
-    Open,
-    Eof,
-    Hangup,
-    ReadFailure,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Info {
-    #[serde(default)]
-    pub publication: Option<PublicationStatus>,
-    pub identity: Identity,
-    pub name: String,
-    pub pid: Option<u32>,
-    pub lifecycle: Lifecycle,
-    pub exit_code: Option<u32>,
-    pub signal: Option<i32>,
-    pub signal_name: Option<String>,
-    pub generation: u64,
-    pub rows: u16,
-    pub cols: u16,
-    pub output_eof: bool,
-    pub output_end: OutputEnd,
-    pub drained_generation: Option<u64>,
-    pub host_build: String,
-    pub unsupported_osc: u64,
-    pub query_overflow: u64,
-    pub backend_fault: bool,
-    pub active_connections: usize,
-    /// Optional for older hosts; daemon observations need these Session fields.
-    #[serde(default)]
-    pub activity: Option<Activity>,
-    /// Additive advisory OSC 7501 report. Older hosts omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program_status: Option<Box<remuda_core::session::agent::ProgramStatus>>,
-    /// Bounded, control-free task title that arrived with the same report.
-    /// Local host protocol only; the daemon maps it to a local-only summary.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program_title: Option<String>,
-    /// Monotonic age at Inspect time; never refreshed by a read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program_status_age_ms: Option<u64>,
-    /// Where human input stands, so a daemon can take a grant and continue
-    /// the raw sequence. Absent on older hosts: their attach stays read-only.
-    #[serde(default)]
-    pub human: Option<HumanCounters>,
-}
-/// The human grant high-water (the core attach generation) and the last raw
-/// input sequence any grant reserved. Both only grow within a host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct HumanCounters {
-    pub high_water: u64,
-    pub last_raw: u64,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Activity {
-    pub idle_ms: u64,
-    pub output_idle_ms: u64,
-    pub human_idle_ms: Option<u64>,
-    pub attached: bool,
-    pub closing: bool,
-    pub mouse: remuda_core::session::agent::MouseState,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InlineInput {
-    pub attempt: [u8; 16],
-    pub text: String,
-    pub settle_ms: u64,
-    pub human_idle_ms: u64,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub(crate) enum Request {

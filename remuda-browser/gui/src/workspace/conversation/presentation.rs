@@ -380,7 +380,7 @@ pub(super) fn thread_messages(
                                     })
                                     .children(review_targets.into_iter().enumerate().filter_map(
                                         |(index, target)| {
-                                            use remuda::terminal::links::Target;
+                                            use remuda_client_core::terminal_links::Target;
                                             let Target::Drive(link) = Target::parse(&target.uri)?
                                             else {
                                                 return None;

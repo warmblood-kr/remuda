@@ -1,3 +1,4 @@
+mod task_space;
 use crate::theme::theme;
 use crate::workspace::session::Selection;
 use gpui::{
@@ -11,7 +12,6 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
-use remuda::terminal::links::{DriveLink, Target};
 use remuda::workspace::presentation_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
@@ -23,6 +23,7 @@ use remuda_client_core::document::{
 use remuda_client_core::drive_chunk::DriveReadError;
 use remuda_client_core::drive_chunk::EvidenceDigest;
 use remuda_client_core::drive_listing::{DriveEntry, DriveListing};
+use remuda_client_core::terminal_links::{DriveLink, Target};
 use remuda_core::session::agent::AgentProcess;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::session::agent::Size;
@@ -209,6 +210,7 @@ enum FileLinkOrigin {
 
 #[derive(Clone)]
 enum DriveAction {
+    Tasks(task_space::Action),
     List(Option<String>),
     More(Option<String>, String),
     Open {
@@ -235,6 +237,7 @@ struct RefreshDirectory {
 }
 
 enum DriveResult {
+    Tasks(task_space::Page),
     Directory(DriveListing, bool),
     Document(Box<Document>),
     Refreshed(HashMap<Option<String>, DriveListing>),
@@ -258,6 +261,7 @@ impl DriveAction {
 
     fn run(self, source: &DriveSource) -> Result<DriveResult, String> {
         match self {
+            Self::Tasks(action) => action.run(source),
             Self::List(directory) => source
                 .list(directory, None)
                 .map(|listing| DriveResult::Directory(listing, false)),
@@ -348,6 +352,8 @@ enum DriveUpdate {
 }
 
 struct Drive {
+    task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
+    tasks: Option<task_space::Page>,
     directory: DriveWorker,
     opens: [DriveWorker; CONCURRENT_DOCUMENT_OPENS],
     results: mpsc::Receiver<DriveReply>,
@@ -379,6 +385,8 @@ impl Drive {
         results: mpsc::Receiver<DriveReply>,
     ) -> Self {
         Self {
+            task_title: None,
+            tasks: None,
             directory: DriveWorker::new(directory),
             opens: opens.map(DriveWorker::new),
             results,
@@ -455,6 +463,10 @@ impl Drive {
                 }
             }
             match (action, result) {
+                (DriveAction::Tasks(_), Ok(DriveResult::Tasks(page))) => {
+                    self.task_title = None;
+                    self.tasks = Some(page)
+                }
                 (
                     DriveAction::List(directory) | DriveAction::More(directory, _),
                     Ok(DriveResult::Directory(mut listing, append)),
@@ -520,7 +532,9 @@ impl Drive {
                     }
                 }
                 (action, Err(error)) => {
-                    self.retry = (!matches!(action, DriveAction::Upload { .. })).then_some(action);
+                    self.retry =
+                        (!matches!(action, DriveAction::Upload { .. } | DriveAction::Tasks(_)))
+                            .then_some(action);
                     self.error = Some(error);
                 }
                 _ => {}
@@ -1521,7 +1535,7 @@ impl Browser {
     }
 
     fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        use remuda::terminal::mouse::{route_mouse_event, MouseAction, SgrMouse};
+        use remuda_client_core::terminal_mouse::{route_mouse_event, MouseAction, SgrMouse};
         use remuda_core::session::agent::MouseMode;
 
         let Some(terminal) = &mut self.terminal else {
@@ -1828,6 +1842,11 @@ impl Browser {
                 (Some(&entry.uri) == drive.selected.as_ref()).then_some(entry)
             })
             .and_then(|entry| entry.upload_directory().map(str::to_owned));
+        let task = match &drive.tasks {
+            Some(task_space::Page::Detail { id, state, .. }) if state == "open" => Some(id.clone()),
+            Some(_) => return,
+            None => None,
+        };
         self.drive_picker_open = true;
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1846,7 +1865,13 @@ impl Browser {
                     match selection {
                         Ok(Some(paths)) => {
                             if let Some(path) = paths.into_iter().next() {
-                                if !drive.send(DriveAction::Upload { path, directory }) {
+                                let action = match task {
+                                    Some(id) => {
+                                        DriveAction::Tasks(task_space::Action::Upload(id, path))
+                                    }
+                                    None => DriveAction::Upload { path, directory },
+                                };
+                                if !drive.send(action) {
                                     drive.error = Some("Drive is busy. Try again.".into());
                                 }
                             }
@@ -1869,6 +1894,9 @@ impl Browser {
                 .child("Drive connection is not configured.")
                 .into_any_element();
         };
+        if let Some(page) = &drive.tasks {
+            return self.tasks_view(page, drive, cx);
+        }
         let rows = drive.rows();
         let pages = drive
             .listings
@@ -2023,10 +2051,20 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().flex_none().px_2().flex().child(refresh).when(
-                self.access.client.is_none() && self.access.embedded(),
-                |toolbar| toolbar.child(upload),
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .flex()
+                    .child(refresh)
+                    .when(self.access.local_tasks(), |bar| {
+                        bar.child(self.task_button("tasks", "Tasks", task_space::Action::Index, cx))
+                    })
+                    .when(
+                        self.access.client.is_none() && self.access.embedded(),
+                        |toolbar| toolbar.child(upload),
+                    ),
+            )
             .child(crate::widgets::scroll_area(
                 &self.drive_scroll,
                 ScrollbarMode::Always,
@@ -2045,6 +2083,7 @@ impl Browser {
             DriveAction::List(_) | DriveAction::More(..) => "Loading folder…",
             DriveAction::Open { .. } | DriveAction::OpenFile(..) => "Opening document…",
             DriveAction::Refresh(_) => "Refreshing Drive…",
+            DriveAction::Tasks(_) => "Loading task…",
             DriveAction::Upload { .. } => "Uploading to Drive…",
         };
         let (right, bottom) = if platform.inset_workspace {
@@ -3145,8 +3184,8 @@ impl DeliveryConnection {
                 .ok_or_else(|| String::from("Document source is not connected."))?,
             _ => return Err(String::from("Document source is not connected.").into()),
         };
-        let Some(remuda::terminal::links::Target::File(url)) =
-            remuda::terminal::links::Target::parse(&request.uri)
+        let Some(remuda_client_core::terminal_links::Target::File(url)) =
+            remuda_client_core::terminal_links::Target::parse(&request.uri)
         else {
             return Err(String::from("Invalid source file URI.").into());
         };
@@ -3193,6 +3232,13 @@ impl DocumentAccess {
                     DeliveryConnection::Paired(drive) => drive.is_operator(),
                     _ => false,
                 })
+    }
+
+    fn local_tasks(&self) -> bool {
+        #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+        return matches!(self.drive_source(), Some(DriveSource::Local));
+        #[cfg(all(not(test), any(target_os = "ios", target_os = "android")))]
+        false
     }
 
     fn drive_source(&self) -> Option<DriveSource> {
@@ -3474,7 +3520,7 @@ fn document_filename(uri: &str) -> String {
             .filter(|url| url.scheme() == "file")
             .and_then(|url| {
                 let segment = url.path_segments()?.next_back()?;
-                remuda::terminal::links::decoded_path(std::iter::once(segment))
+                remuda_client_core::terminal_links::decoded_path(std::iter::once(segment))
             })
     };
     download::safe_filename(&name.unwrap_or_default())

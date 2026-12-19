@@ -47,7 +47,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --workspace --all-targets --no-fail-fast
+      - name: Test workspace with an isolated fixture root
+        run: |
+          test_tmp=$(mktemp -d /tmp/rn.XXXXXX)
+          TMPDIR="$test_tmp" cargo test --workspace --all-targets --no-fail-fast
 
   test-aarch64-linux:
     if: |

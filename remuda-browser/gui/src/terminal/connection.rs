@@ -191,7 +191,7 @@ impl WorkspaceTerminal {
         received: Option<Instant>,
         now: Instant,
     ) -> PreviewFailure {
-        use remuda::session::preview::CaptureFailure;
+        use remuda_client_core::preview::CaptureFailure;
 
         let Some(retry) = &self.preview.retry else {
             return PreviewFailure::Unavailable;
