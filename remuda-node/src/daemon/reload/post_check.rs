@@ -48,6 +48,15 @@ impl ReloadBaseline {
     /// The report is gone, so all previously reachable sessions must agree.
     #[cfg(unix)]
     pub(crate) fn reconcile(&self, socket: &Path) -> Result<(), String> {
+        self.reconcile_with_butler(socket, self.butler.as_deref())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn reconcile_with_butler(
+        &self,
+        socket: &Path,
+        expected_butler: Option<&str>,
+    ) -> Result<(), String> {
         let before = self
             .sessions
             .as_ref()
@@ -67,11 +76,8 @@ impl ReloadBaseline {
         if !matches!(config_status(socket, CONFIG_DEADLINE), Config::Loaded) {
             return Err("the current daemon has not confirmed its startup configuration".into());
         }
-        let before = self
-            .butler
-            .as_deref()
-            .ok_or("original Butler release was unverified")?;
-        if crate::script::running_butler_release(socket).as_deref() != Some(before) {
+        let expected = expected_butler.ok_or("original Butler release was unverified")?;
+        if crate::script::running_butler_release(socket).as_deref() != Some(expected) {
             return Err(
                 "the current Butler release disagrees with the pre-activation observation".into(),
             );

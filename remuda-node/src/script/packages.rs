@@ -262,6 +262,21 @@ pub(crate) struct PreparedButler {
     pub archive_sha256: String,
 }
 
+#[cfg(unix)]
+pub(crate) fn verify_prepared_butler_installation(expected: &PreparedButler) -> Result<(), String> {
+    let installed = mods_dir()?.join(artifact::NAME);
+    let manifest = read_manifest(&installed.join("extension.toml"))?;
+    let source = read_source_metadata(&installed.join("source"))?;
+    let channel = artifact::update_channel(&source, artifact::NAME, None)?;
+    if manifest.version != expected.version
+        || source.commit.as_deref() != Some(expected.commit.as_str())
+        || channel.map(|channel| channel.name()) != Some(expected.channel.as_str())
+    {
+        return Err("the installed Butler package differs from the expected release".into());
+    }
+    Ok(())
+}
+
 /// Discover whether an installed, unpinned Butler has a newer official
 /// package. This probe does not resolve or migrate legacy mod storage.
 pub(crate) fn published_butler_update() -> Result<Option<(String, bool)>, String> {

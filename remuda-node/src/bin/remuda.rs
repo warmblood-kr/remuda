@@ -7524,8 +7524,14 @@ fn report_started_daemon(server: &str, path: &Path) {
     }
 }
 
+#[cfg(unix)]
+#[path = "remuda/rollout_cli.rs"]
+mod rollout_cli;
+
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
+        #[cfg(unix)]
+        ["rollout", options @ ..] => rollout_cli::run(options),
         ["-h" | "--help" | "help"] => {
             println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
@@ -7537,7 +7543,10 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ["prepare", options @ ..] => prepare_daemon(options),
         ["auto-prepare", options @ ..] => auto_prepare(options),
         [verb @ ("apply" | "apply-node"), candidate] => {
-            apply_prepared_node(server, path, candidate, verb == &"apply")
+            apply_prepared_node(server, path, candidate, verb == &"apply", false)
+        }
+        [verb @ ("apply" | "apply-node"), candidate, "--when-idle"] => {
+            apply_prepared_node(server, path, candidate, verb == &"apply", true)
         }
         ["apply-butler", candidate] => apply_prepared_butler(server, path, candidate),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
@@ -7572,28 +7581,34 @@ fn apply_prepared_node(
     path: &Path,
     candidate: &str,
     include_butler: bool,
+    when_idle: bool,
 ) -> ExitCode {
     if matches!(candidate, "-h" | "--help" | "help") {
-        println!("Usage: remuda daemon apply CANDIDATE_ID
-Apply the prepared daemon and its Butler candidate, when present. Use apply-node for the daemon alone.");
+        println!("Usage: remuda daemon apply CANDIDATE_ID [--when-idle]
+Apply the prepared daemon and its Butler candidate, when present. Use apply-node for the daemon alone.
+--when-idle requires guarded handover support in the running daemon and defers if work is still in flight.");
         return ExitCode::SUCCESS;
     }
     #[cfg(windows)]
     {
-        let _ = (server, path, include_butler);
+        let _ = (server, path, include_butler, when_idle);
         fail("prepared Node activation is available on Unix; Windows supports preparation only")
     }
     #[cfg(unix)]
-    with_existing_daemon(server, path, |path| match dist::candidate::activate::apply(
-        path,
-        candidate,
-        include_butler,
-    ) {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
+    with_existing_daemon(server, path, |path| {
+        use remuda::reload::upgrade::Admission;
+        let admission = if when_idle {
+            Admission::WhenIdle
+        } else {
+            Admission::Manual
+        };
+        match dist::candidate::activate::apply(path, candidate, include_butler, admission) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error),
         }
-        Err(error) => fail(error),
     })
 }
 

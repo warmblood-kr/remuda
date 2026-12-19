@@ -707,6 +707,8 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::SessionHostReservations => Err(refusal("SessionHostReservations")),
         Request::SessionHostBuilds => Err(refusal("SessionHostBuilds")),
         Request::Reload { .. } => Err(refusal("Reload")),
+        Request::ReloadQuiescent { .. } => Err(refusal("ReloadQuiescent")),
+        Request::ClusterPreparedUpdate(_) => Err(refusal("ClusterPreparedUpdate")),
         Request::SocketPublication => Err(refusal("SocketPublication")),
         Request::ClusterRegistrySync { .. } => Err(refusal("ClusterRegistrySync")),
         Request::ClusterRegistryUpdate { .. } => Err(refusal("ClusterRegistryUpdate")),

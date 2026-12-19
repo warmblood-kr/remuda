@@ -50,10 +50,42 @@ impl Observation {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct PreparedSelection {
+    pub id: String,
+    pub node_build: String,
+    pub butler_release: Option<String>,
+    pub can_apply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    #[serde(default)]
+    pub verification_pending: bool,
+}
+
+fn selection(path: &Path) -> Option<PreparedSelection> {
+    let id = path.file_name()?.to_str()?;
+    let staged = candidate::load(id).ok()?;
+    #[cfg(unix)]
+    let verification_pending = candidate::activate::verification_pending(&staged);
+    #[cfg(not(unix))]
+    let verification_pending = false;
+    Some(PreparedSelection {
+        id: id.into(),
+        node_build: staged.build,
+        butler_release: staged.butler.map(|package| package.version),
+        can_apply: cfg!(unix)
+            && (verification_pending || staged.directory.join("node.tar.gz").is_file()),
+        active: None,
+        verification_pending,
+    })
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct PrepareStatus {
     pub enabled: bool,
     pub last_checked: Option<u64>,
     pub candidate: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<PreparedSelection>,
     pub result: Option<String>,
 }
 
@@ -105,12 +137,15 @@ fn save(root: &Path, state: &Observation) -> Result<(), String> {
 pub fn status() -> Result<PrepareStatus, String> {
     let root = storage()?;
     let state = load(&root)?;
+    let candidate = state
+        .candidate
+        .filter(|path| path.join("candidate.json").is_file());
+    let selection = candidate.as_deref().and_then(selection);
     Ok(PrepareStatus {
         enabled: enabled(&root),
         last_checked: (state.checked_at > 0).then_some(state.checked_at),
-        candidate: state
-            .candidate
-            .filter(|path| path.join("candidate.json").is_file()),
+        candidate,
+        selection,
         result: state.result,
     })
 }

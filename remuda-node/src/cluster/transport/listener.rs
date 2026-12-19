@@ -1238,6 +1238,12 @@ fn authorize_remote_request_with_control(
     if matches!(request, Request::ClusterListener(_)) {
         return Err(Response::error("remote front refuses ClusterListener"));
     }
+    #[cfg(unix)]
+    if matches!(request, Request::ClusterPreparedUpdate(_)) {
+        // Only the member listener dispatches this operation. The target
+        // must still grant the authenticated node's identity.
+        return Ok(());
+    }
     // Registry replication is a cluster-listener protocol operation handled
     // directly by dispatch_payload. It is intentionally unavailable through
     // the local remote-control front, whose allowlist serves a different API.
@@ -1447,6 +1453,23 @@ fn cluster_registry_page(
     .map_err(|_| io::Error::other("registry response encode failed"))
 }
 
+#[cfg(unix)]
+fn dispatch_prepared_update(
+    operation: remuda_core::protocol::PreparedUpdateOp,
+    peer_static: &[u8],
+    daemon_path: &Path,
+    limiter: &RequestLimiter,
+) -> io::Result<Vec<u8>> {
+    let peer = cluster::encoding::fingerprint(peer_static);
+    let response = if limiter.acquire_registry_request(&peer, true) {
+        crate::distribution::rollout::receive(daemon_path, &peer, operation)
+            .unwrap_or_else(Response::error)
+    } else {
+        Response::RateLimited
+    };
+    serde_json::to_vec(&response).map_err(io::Error::other)
+}
+
 fn dispatch_payload(
     payload: &[u8],
     peer_static: &[u8],
@@ -1456,6 +1479,10 @@ fn dispatch_payload(
     let request: Request = serde_json::from_slice(payload)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid cluster request"))?;
     match request {
+        #[cfg(unix)]
+        Request::ClusterPreparedUpdate(operation) => {
+            dispatch_prepared_update(operation, peer_static, daemon_path, limiter)
+        }
         Request::ClusterButlerMail { envelope } => forward_peer_delivery(
             PeerDelivery::ButlerMail { envelope },
             peer_static,

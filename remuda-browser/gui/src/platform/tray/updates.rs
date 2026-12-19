@@ -267,6 +267,54 @@ impl Render for Updates {
                             )
                             .when_some(prepare.result.as_ref(), |node, result| {
                                 node.child(div().text_sm().child(result.clone()))
+                            })
+                            .when_some(prepare.selection.as_ref(), |node, candidate| {
+                                let id = candidate.id.clone();
+                                let result = if candidate.active == Some(true) {
+                                    "Active"
+                                } else {
+                                    "Prepared"
+                                };
+                                node.child(
+                                    div()
+                                        .text_sm()
+                                        .child(format!("{result} Node {}", candidate.node_build)),
+                                )
+                                .when_some(candidate.butler_release.as_deref(), |node, butler| {
+                                    node.child(
+                                        div().text_sm().child(format!("{result} Butler {butler}")),
+                                    )
+                                })
+                                .when(candidate.verification_pending, |node| {
+                                    node.child(
+                                        div().text_sm().child(
+                                            "The previous activation still needs verification.",
+                                        ),
+                                    )
+                                })
+                                .when(
+                                    candidate.can_apply && !self.busy,
+                                    |node| {
+                                        node.child(
+                                            Button::new("apply-prepared-update")
+                                                .child(if candidate.verification_pending {
+                                                    "Resume interrupted update"
+                                                } else {
+                                                    "Apply prepared update"
+                                                })
+                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                    view.load(
+                                                        Some(vec![
+                                                            "daemon".into(),
+                                                            "apply".into(),
+                                                            id.clone(),
+                                                        ]),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    },
+                                )
                             }),
                     )
                 })

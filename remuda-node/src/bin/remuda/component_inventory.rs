@@ -165,6 +165,23 @@ pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
             if let Some(result) = prepare.result.as_deref() {
                 println!("Preparation: {result}");
             }
+            if let Some(candidate) = prepare.selection.as_ref() {
+                let result = if candidate.active == Some(true) {
+                    "Active"
+                } else {
+                    "Prepared"
+                };
+                println!("{result} Node {}", candidate.node_build);
+                if let Some(butler) = candidate.butler_release.as_deref() {
+                    println!("{result} Butler {butler}");
+                }
+                if candidate.verification_pending {
+                    println!("The previous activation still needs verification.");
+                }
+                if candidate.can_apply {
+                    println!("Use remuda daemon apply {}.", candidate.id);
+                }
+            }
         }
         if let Some(next) = report.activation.as_deref() {
             println!("{next}");
@@ -203,15 +220,33 @@ fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
         .map(UpdateRow::from_columns)
         .collect();
     components.insert(1, daemon_row);
+    let running_butler = match node {
+        LocalNode::Running(_) => remuda::script::running_butler_release(socket),
+        _ => None,
+    };
+    let mut auto_prepare = distribution::prepare_schedule::status().ok();
+    if let Some(candidate) = auto_prepare
+        .as_mut()
+        .and_then(|state| state.selection.as_mut())
+    {
+        let target = candidate.node_build.as_str();
+        let active = !candidate.verification_pending
+            && matches!(&node, LocalNode::Running(Some(build)) if build == target)
+            && installed_daemon.as_deref() == Some(target)
+            && candidate
+                .butler_release
+                .as_ref()
+                .is_none_or(|wanted| running_butler.as_ref() == Some(wanted));
+        candidate.active = Some(active);
+        candidate.can_apply &=
+            matches!(&node, LocalNode::Running(Some(_))) && installed_daemon.is_some() && !active;
+    }
     UpdateStatus {
         server: server.to_owned(),
         running_daemon: node.description().to_owned(),
-        running_butler: match node {
-            LocalNode::Running(_) => remuda::script::running_butler_release(socket),
-            _ => None,
-        },
+        running_butler,
         installed_daemon,
-        auto_prepare: distribution::prepare_schedule::status().ok(),
+        auto_prepare,
         activation,
         components,
     }
