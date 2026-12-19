@@ -1,5 +1,6 @@
 //! Shared policies for workspace observation, selection and input.
 
+pub mod agent_recovery;
 pub mod catalog;
 pub mod events;
 pub mod inbox;

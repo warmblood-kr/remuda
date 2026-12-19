@@ -62,10 +62,10 @@ static ACTIVE_NEW_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 static LIFECYCLE_CHANGE: Mutex<()> = Mutex::new(());
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct NewRequestInFlight;
+pub(crate) struct NewRequestInFlight;
 
 impl NewRequestInFlight {
-    fn start() -> Option<Self> {
+    pub(crate) fn start() -> Option<Self> {
         ACTIVE_NEW_REQUESTS.fetch_add(1, Ordering::SeqCst);
         let in_flight = Self;
         (!SHUTTING_DOWN.load(Ordering::SeqCst)).then_some(in_flight)
@@ -2741,6 +2741,10 @@ fn handle_request(
         Request::Mkdir { path: dir } => reply(&stream, &mkdir(&dir)),
         Request::RemoveDirAll { path: dir } => reply(&stream, &remove_dir_all(&dir)),
 
+        Request::AgentRecovery(operation) => {
+            let caller = caller_context(&stream, registry, accepted);
+            reply(&stream, &agent_recovery(sessions, image, operation, caller))
+        }
         Request::LocalOperatorInbox(operation) => {
             let caller = caller_context(&stream, registry, accepted);
             let response = match image.local_operator_inbox(operation, caller) {
@@ -2920,6 +2924,70 @@ fn close_instance(
         std::thread::spawn(move || image.publish_session_exit(exit));
     }
     Some(closed.map(drop))
+}
+
+fn agent_recovery(
+    sessions: &SessionService,
+    image: &Image,
+    operation: remuda_core::workspace::agent_recovery::Operation,
+    caller: crate::script::image::CallerContext,
+) -> Response {
+    use remuda_core::workspace::agent_recovery::Operation;
+
+    if !matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+        return Response::error("agent recovery requires the local operator");
+    }
+    if !crate::session::host::hosting() {
+        return Response::error("agent recovery requires a hosted-session node");
+    }
+    let (action, target) = match operation {
+        Operation::List => {
+            return sessions.agent_recovery_snapshot().map_or_else(
+                |error| Response::error(error.to_string()),
+                Response::AgentRecoverySlots,
+            )
+        }
+        Operation::Stop {
+            name,
+            instance_id,
+            confirmed: true,
+        } => {
+            if name.len() > 64 || instance_id.len() > 256 {
+                return Response::error("agent recovery requires an exact execution");
+            }
+            let Some(handle) = sessions.registry().hosted(&name) else {
+                return Response::error("managed hosted session is unavailable");
+            };
+            let identity = handle.identity();
+            if identity.instance != instance_id {
+                return Response::WrongInstance;
+            }
+            (
+                "stop",
+                remuda_core::workspace::agent_recovery::Target {
+                    name,
+                    id: identity.id.clone(),
+                    instance_id,
+                },
+            )
+        }
+        Operation::Stop { .. } => {
+            return Response::error("stopping the agent requires confirmation")
+        }
+        Operation::Resume { target } => ("resume", target),
+    };
+    if !target.is_exact() {
+        return Response::error("agent recovery requires an exact execution");
+    }
+    let quoted = crate::script::mcp::lua_string;
+    let code = format!(
+        "if type(remuda._butler_agent_recovery) ~= 'function' then error('managed agent recovery is unavailable', 0) end
+         return remuda._butler_agent_recovery({}, {{name={}, id={}, instance_id={}}})",
+        quoted(action), quoted(&target.name), quoted(&target.id), quoted(&target.instance_id),
+    );
+    image
+        .eval_request(&code, Some("@workspace-agent-recovery"), caller)
+        .map_or_else(Response::error, Response::Value)
 }
 
 fn handle_eval(
@@ -4245,7 +4313,10 @@ struct NewSessionRequest {
 /// an in-process one uses (#713). A host that cannot be watched finishes the
 /// monitor at once, so an exit notice never waits for it.
 #[cfg(unix)]
-fn watch_hosted_output(image: &Image, handle: &remuda_core::session::operations::SessionHandle) {
+pub(crate) fn watch_hosted_output(
+    image: &Image,
+    handle: &remuda_core::session::operations::SessionHandle,
+) {
     let identity = handle.identity();
     let notifier = image.session_output_notifier(&identity.name, &identity.id);
     match handle.wakeup() {
@@ -4326,20 +4397,8 @@ fn handle_new(
                 .as_str(),
         )),
     };
-    let mut session_env = env.unwrap_or_default();
-    session_env
-        .entry("REMUDA_RUNTIME_DIR".into())
-        .or_insert_with(|| runtime_dir().to_string_lossy().into_owned());
     let session_id = Session::new_id();
-    session_env.insert("REMUDA_DAEMON_ID".into(), daemon_instance_id());
-    session_env.insert("REMUDA_SESSION_ID".into(), session_id.clone());
-    session_env.insert("REMUDA_SESSION_NAME".into(), name.clone());
-    if let Some(endpoint) = DAEMON_SOCKET.get() {
-        session_env.insert(
-            "REMUDA_ATTENTION_SOCKET".into(),
-            endpoint.to_string_lossy().into_owned(),
-        );
-    }
+    let session_env = session_environment(&name, &session_id, env.unwrap_or_default());
     #[cfg(unix)]
     if crate::session::host::hosted::opted_in() {
         return handle_new_hosted(
@@ -4349,6 +4408,7 @@ fn handle_new(
             &crate::session::host::hosted::NewHosted {
                 name: &name,
                 session_id: &session_id,
+                recovery_instance: None,
                 command: &command,
                 size,
                 cwd: cwd.as_deref(),
@@ -4395,6 +4455,25 @@ fn handle_new(
             }
         }
     }
+}
+
+pub(crate) fn session_environment(
+    name: &str,
+    session_id: &str,
+    mut env: HashMap<String, String>,
+) -> HashMap<String, String> {
+    env.entry("REMUDA_RUNTIME_DIR".into())
+        .or_insert_with(|| runtime_dir().to_string_lossy().into_owned());
+    env.insert("REMUDA_DAEMON_ID".into(), daemon_instance_id());
+    env.insert("REMUDA_SESSION_ID".into(), session_id.into());
+    env.insert("REMUDA_SESSION_NAME".into(), name.into());
+    if let Some(endpoint) = DAEMON_SOCKET.get() {
+        env.insert(
+            "REMUDA_ATTENTION_SOCKET".into(),
+            endpoint.to_string_lossy().into_owned(),
+        );
+    }
+    env
 }
 
 /// Wait for PTY output, then submit one coalesced wake into the Lua image.

@@ -40,6 +40,7 @@ pub enum WorkspacePeerOp {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum WorkspacePeerSessionOp {
+    AgentRecovery(remuda_core::workspace::agent_recovery::Operation),
     NodeStatus,
     ForceClose {
         name: String,

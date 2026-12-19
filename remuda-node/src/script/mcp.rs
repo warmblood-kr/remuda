@@ -456,7 +456,8 @@ fn call_response(id: Value, response: Response) -> String {
             id,
             tool_error("Browser publication is not exposed over MCP"),
         ),
-        Response::PreparedUpdateCandidate(_)
+        Response::AgentRecoverySlots(_)
+        | Response::PreparedUpdateCandidate(_)
         | Response::PreparedUpdateStatus { .. }
         | Response::ClusterRegistryPage { .. }
         | Response::ClusterRegistryAck { .. }

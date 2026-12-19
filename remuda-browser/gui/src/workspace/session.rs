@@ -7,6 +7,8 @@ pub(crate) use remuda_core::workspace::catalog::Selection;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Session {
     pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_id: Option<String>,
     pub(crate) instance_id: Option<String>,
     pub(crate) alive: bool,
     pub(crate) unavailable: bool,
@@ -38,6 +40,14 @@ pub(super) fn session_team_decoration(
         glyph: "●".into(),
         detail,
     })
+}
+
+pub(super) fn recovery_id(
+    id: String,
+    team: Option<&remuda_core::session::registry::SessionTeam>,
+) -> Option<String> {
+    let kind = team?.agent_kind.as_deref()?;
+    (!id.is_empty() && matches!(kind, "codex" | "opencode" | "claude")).then_some(id)
 }
 
 pub(crate) fn session_rows(
@@ -89,11 +99,13 @@ pub(crate) fn session_rows(
             let decoration = decoration
                 .filter(|value| !value.detail.is_empty() || value.glyph != "●")
                 .or_else(|| team.as_ref().and_then(session_team_decoration));
+            let recovery_id = recovery_id(row.id, team.as_ref());
             let (leader, remote_leader) = team
                 .map(|team| (team.leader, team.remote_leader))
                 .unwrap_or_default();
             Session {
                 name: row.name,
+                recovery_id,
                 instance_id: row.instance_id,
                 alive: row.alive,
                 unavailable: row.unavailable,
