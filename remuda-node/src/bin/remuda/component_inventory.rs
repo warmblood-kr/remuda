@@ -198,28 +198,12 @@ fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
         server: server.to_owned(),
         running_daemon: node.description().to_owned(),
         running_butler: match node {
-            LocalNode::Running(_) => running_butler(socket),
+            LocalNode::Running(_) => remuda::script::running_butler_release(socket),
             _ => None,
         },
         installed_daemon,
         activation,
         components,
-    }
-}
-
-fn running_butler(socket: &Path) -> Option<String> {
-    use remuda_core::protocol::{Request, Response};
-    match remuda::connection::local::request_with_timeout(
-        socket,
-        &Request::Eval {
-            code: "return remuda._module_running_version('butler')".into(),
-            name: Some("@remuda/update-status".into()),
-        },
-        std::time::Duration::from_secs(2),
-    ) {
-        Ok(Response::Value(release)) => Some(release),
-        // Older daemons cannot distinguish a running Butler from its files.
-        _ => None,
     }
 }
 
