@@ -36,6 +36,7 @@ pub struct Manifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSource {
+    pub release: String,
     pub source: String,
     pub chunk_name: String,
     pub lifecycle: Option<String>,
@@ -1219,6 +1220,7 @@ fn installed_source(name: &str) -> Result<Option<PackageSource>, String> {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| spec.entry.clone());
     Ok(Some(PackageSource {
+        release: spec.version,
         source: fs::read_to_string(&path).map_err(|error| {
             format!("cannot read installed package {}: {error}", path.display())
         })?,

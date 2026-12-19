@@ -42,13 +42,13 @@ pub fn after_upgrade(socket: &Path, installed: &Path) -> AfterUpgrade {
         binary: installed.to_string_lossy().into_owned(),
         check: false,
     };
-    let before = super::post_check::config_error_before(socket);
+    let before = super::post_check::ReloadBaseline::capture(socket);
     match crate::connection::local::request(socket, &request) {
         Ok(Response::Value(report)) if report.starts_with("reloaded:") => {
             let checked = super::post_check::post_check(
                 socket,
                 &report,
-                before.as_deref(),
+                &before,
                 super::post_check::CONFIG_DEADLINE,
             );
             let text = format!("{report}\n{}", checked.lines.join("\n"));

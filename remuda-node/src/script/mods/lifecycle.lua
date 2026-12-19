@@ -161,7 +161,7 @@ local function start_for_launch(activation, previous, commands_only, rollback)
   return activation.start
 end
 
-local function activate_candidate(name, candidate, commands_only)
+local function activate_candidate(name, candidate, commands_only, release)
   local plan = prepare_manifest(name, candidate)
   local previous = modules[name]
   local state = mod_state.prepare(name, candidate, previous, plan.migrations, plan.version)
@@ -196,6 +196,7 @@ local function activate_candidate(name, candidate, commands_only)
   local schedule_handles = scheduler.install(name, plan.schedules, plan.schedule_count, state)
   local activation = new_activation(name, candidate, state, plan, schedule_handles, declared_contributions)
   advice_registry.record(name, activation, plan.advice, plan.advice_count)
+  activation.release = release
   modules[name] = activation
 
   local function rollback()
@@ -209,7 +210,7 @@ end
 -- commands-only activation once; leave a started mod alone. Only `reload`
 -- replaces an activation and re-runs its hooks (#116).
 -- A `start` that failed rolls back (#129), so the next `exec` retries it.
-function remuda._activate_module(name, candidate, reactivate, commands_only)
+function remuda._activate_module(name, candidate, reactivate, commands_only, release)
   if not nonempty(name) then
     error("module name must be a non-empty string", 0)
   end
@@ -220,7 +221,7 @@ function remuda._activate_module(name, candidate, reactivate, commands_only)
     end
     return false
   end
-  return activate_candidate(name, candidate, commands_only)
+  return activate_candidate(name, candidate, commands_only, release)
 end
 
 -- Called by the daemon's clean shutdown path. A snapshot avoids mutation

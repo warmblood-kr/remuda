@@ -127,6 +127,7 @@ pub const BINDINGS: &[&str] = &[
     "_load_extension_command",
     "_module_readiness",
     "_module_resume_supported",
+    "_module_running_version",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     "_opencode_inline_version",
     "_pending_create",
@@ -2295,7 +2296,13 @@ fn activate_package(
         let activate: mlua::Function =
             lua.named_registry_value("remuda.lifecycle.activate_module")?;
         let (activated, state, start, rollback, commands): (bool, Value, Value, Value, Value) =
-            activate.call((name, declaration, require_lifecycle, commands_only))?;
+            activate.call((
+                name,
+                declaration,
+                require_lifecycle,
+                commands_only,
+                package.release,
+            ))?;
         active.set(true);
         if let Value::Function(commands) = &commands {
             if let Err(error) = call_lifecycle_callback(lua, commands, state.clone()) {

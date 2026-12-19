@@ -231,6 +231,16 @@ impl Render for Updates {
                             "Daemon {} · {}",
                             status.server, status.running_daemon
                         ))
+                        .when_some(status.running_butler.as_deref(), |node, butler| {
+                            node.child(format!(
+                                "Butler running · {}",
+                                if butler.is_empty() {
+                                    "inactive"
+                                } else {
+                                    butler
+                                }
+                            ))
+                        })
                         .when_some(status.activation.as_ref(), |node, activation| {
                             node.child(activation.clone())
                         }),

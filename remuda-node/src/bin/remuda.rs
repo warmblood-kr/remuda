@@ -848,14 +848,15 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         // Reload is Unix-only; a Windows daemon refuses it and never says
         // `reloaded:`, so nothing here is checked there.
         #[cfg(unix)]
-        let before = remuda::reload::post_check::config_error_before(path);
-        #[cfg(windows)]
-        let before: Option<String> = None;
+        let before = remuda::reload::post_check::ReloadBaseline::capture(path);
         match remuda::connection::local::request(path, &request) {
             Ok(Response::Value(report)) => {
                 println!("{report}");
                 if report.starts_with("reloaded:") {
-                    return reload_post_check(path, &report, before.as_deref());
+                    #[cfg(unix)]
+                    return reload_post_check(path, &report, &before);
+                    #[cfg(windows)]
+                    return ExitCode::SUCCESS;
                 }
                 if report.starts_with("ready:") {
                     ExitCode::SUCCESS
@@ -876,15 +877,14 @@ fn reload_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     })
 }
 
-#[cfg(windows)]
-fn reload_post_check(_path: &Path, _report: &str, _before: Option<&str>) -> ExitCode {
-    ExitCode::SUCCESS
-}
-
 /// After a reload: the new daemon answers as the target build, lists every
 /// host the reload moved, and loaded its `init.lua`.
 #[cfg(unix)]
-fn reload_post_check(path: &Path, report: &str, before: Option<&str>) -> ExitCode {
+fn reload_post_check(
+    path: &Path,
+    report: &str,
+    before: &remuda::reload::post_check::ReloadBaseline,
+) -> ExitCode {
     use remuda::reload::post_check::{post_check, CONFIG_DEADLINE};
     let checked = post_check(path, report, before, CONFIG_DEADLINE);
     for line in &checked.lines {
