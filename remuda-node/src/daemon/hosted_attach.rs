@@ -76,6 +76,8 @@ pub(super) fn serve(
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        // The output wait and the input pump can both notice displacement.
+        // Report it once here, before the viewer observes EOF.
         if displaced(attachment.as_ref()) {
             let _ = finish_takeover(&mut out);
         }
