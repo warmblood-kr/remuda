@@ -12,6 +12,48 @@ use crate::cluster::remote::{ClientError, ClusterClient};
 pub(in crate::cluster) const CLIENT_CONNECT: &[u8] = b"remuda-client-connect-v1";
 pub(in crate::cluster) const CLIENT_SESSIONS: &[u8] = b"remuda-client-sessions-v1";
 pub(in crate::cluster) const CLIENT_NODE_STATUS: &[u8] = b"remuda-client-node-status-v1\n";
+pub(in crate::cluster) const CLIENT_AGENT_RECOVERY: &[u8] = b"remuda-client-agent-recovery-v1\n";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::cluster) struct ClientAgentRecovery {
+    pub node: String,
+    pub operation: remuda_core::workspace::agent_recovery::Operation,
+}
+
+pub(in crate::cluster) fn client_agent_recovery(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    request: ClientAgentRecovery,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    let mut payload = CLIENT_AGENT_RECOVERY.to_vec();
+    serde_json::to_writer(&mut payload, &request)?;
+    let exchange = |route: Option<&OperatorGateway>, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        workspace_exchange_with_timeout(
+            address,
+            key,
+            initiator_private,
+            now,
+            &payload,
+            Duration::from_secs(if request.operation.mutates() { 8 } else { 2 }),
+        )
+    };
+    let bytes = if request.operation.mutates() {
+        // Treat a missing reply as unconfirmed. Never replay a mutating
+        // request against the standby.
+        exchange(None, timestamp_seconds)?
+    } else {
+        read_with_standby(timestamp_seconds, standby, exchange)?.0
+    };
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
 pub(in crate::cluster) const NODE_STATUS_DENIED: &str = "node status access denied";
 
 #[derive(serde::Deserialize, serde::Serialize)]

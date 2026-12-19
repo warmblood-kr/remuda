@@ -1,3 +1,5 @@
+use super::node_operations::NodeTarget;
+use remuda_core::workspace::agent_recovery::{Phase as RecoveryPhase, Slot as RecoverySlot};
 use super::events::Placement as NotificationPlacement;
 use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
@@ -84,6 +86,7 @@ fn render_node_metric(
 enum Entry<'a> {
     Node(Option<(usize, &'a Peer)>),
     Session(Option<(usize, &'a Peer)>, usize, &'a Session, bool, usize),
+    Recovery(NodeTarget, &'a RecoverySlot),
     Message(&'static str),
 }
 
@@ -97,7 +100,7 @@ impl Entry<'_> {
                 peer.map(|(_, peer)| peer.fingerprint.clone()),
                 row,
             )),
-            Self::Message(_) => None,
+            Self::Message(_) | Self::Recovery(_, _) => None,
         }
     }
 }
@@ -511,6 +514,12 @@ impl LocalGui {
                         !self.catalog_state.sessions.is_current(),
                     )
                 };
+            let target = NodeTarget::from_peer(peer.map(|(_, peer)| peer.fingerprint.as_str()));
+            let pending = self.agent_recovery.slots.get(&target).map(Vec::as_slice).unwrap_or_default();
+            let recovery_rows = pending.iter().filter(|slot| {
+                !rows.iter().any(|row| row.name == slot.name)
+                    && (name.to_lowercase().contains(&query) || slot.name.to_lowercase().contains(&query))
+            });
             let node_matches = name.to_lowercase().contains(&query);
             let matches = |row: &Session| {
                 (node_matches || row.name.to_lowercase().contains(&query))
@@ -526,6 +535,7 @@ impl LocalGui {
             if filtering
                 && !(node_matches && (!self.attention_only || flagged))
                 && !rows.iter().any(matches)
+                && recovery_rows.clone().next().is_none()
             {
                 continue;
             }
@@ -539,7 +549,7 @@ impl LocalGui {
                 entries.push(Entry::Message("Sessions unavailable"));
             } else if unavailable {
                 entries.push(Entry::Message("Last known sessions"));
-            } else if rows.is_empty() && !filtering {
+            } else if rows.is_empty() && pending.is_empty() && !filtering {
                 entries.push(Entry::Message("No sessions"));
             }
             entries.extend(
@@ -550,6 +560,7 @@ impl LocalGui {
                         Entry::Session(peer, index, &rows[index], unavailable, depth)
                     }),
             );
+            entries.extend(recovery_rows.map(|slot| Entry::Recovery(target.clone(), slot)));
         }
         entries
     }
@@ -973,6 +984,26 @@ impl LocalGui {
 
     fn render_entry(&self, entry: Entry<'_>, cx: &mut Context<Self>) -> AnyElement {
         match entry {
+            Entry::Recovery(node, slot) => {
+                let status = match slot.phase {
+                    RecoveryPhase::Stopping => "Stopping",
+                    RecoveryPhase::Stopped => "Stopped",
+                    RecoveryPhase::Starting => "Resuming",
+                };
+                let name = display_label(&slot.name);
+                div().id(SharedString::from(format!("agent-recovery-{}", slot.instance_id)))
+                    .flex().items_center().gap_2().pl_5().pr_2().py_1().min_w_0()
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                    .child(div().text_xs().text_color(rgb(theme().muted)).child(status))
+                    .when(slot.phase == RecoveryPhase::Stopped, |row| {
+                        let slot = slot.clone();
+                        row.child(action_button("resume-agent", "Resume", false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.resume_agent(node.clone(), slot.clone(), cx);
+                            })))
+                    })
+                    .into_any_element()
+            }
             Entry::Message(notice) => div()
                 .pl_8()
                 .py_1()
@@ -1165,7 +1196,7 @@ impl LocalGui {
                     item = item.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            if this.can_force_close(&target) {
+                            if this.can_force_close(&target) || this.can_stop_agent(&target) {
                                 this.membership.menu = None;
                                 this.session_menu = Some((event.position, target.clone()));
                                 cx.notify();
@@ -2312,7 +2343,8 @@ impl Render for LocalGui {
                         })),
                 ))
             })
-            .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target)), |root, (position, target)| {
+            .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target) || self.can_stop_agent(target)), |root, (position, target)| {
+                let stop_target = target.clone();
                 root.child(gpui::deferred(gpui::anchored().position(position).child(
                     div()
                         .id("session-context-menu")
@@ -2328,12 +2360,20 @@ impl Render for LocalGui {
                                 cx.notify();
                             }
                         }))
-                        .child(action_button("session-menu-force-close", "Force Close…", false)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.session_menu = None;
-                                this.confirm_force_close(target.clone(), window, cx);
-                                cx.notify();
-                            }))),
+                        .when(self.can_stop_agent(&stop_target), |menu| menu
+                            .child(action_button("session-menu-stop-agent", "Stop Agent…", false)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.session_menu = None;
+                                    this.confirm_stop_agent(stop_target.clone(), window, cx);
+                                    cx.notify();
+                                }))))
+                        .when(self.can_force_close(&target), |menu| menu
+                            .child(action_button("session-menu-force-close", "Force Close…", false)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.session_menu = None;
+                                    this.confirm_force_close(target.clone(), window, cx);
+                                    cx.notify();
+                                })))),
                 )))
             })
             .when_some(self.membership.menu.clone(), |root, (position, member)| {

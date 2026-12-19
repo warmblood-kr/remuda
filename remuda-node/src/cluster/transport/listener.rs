@@ -1203,7 +1203,8 @@ fn authorize_remote_request_with_source(
     let enabled = if matches!(
         request,
         Request::ResizeSession { .. } | Request::Close { .. } | Request::ForceClose { .. }
-    ) {
+    ) || matches!(request, Request::AgentRecovery(operation) if operation.mutates())
+    {
         control_source.enabled().map_err(|_| {
             let operation = if matches!(request, Request::ResizeSession { .. }) {
                 "ResizeSession"
@@ -1229,6 +1230,9 @@ fn authorize_remote_request_with_control(
             return Err(Response::RemoteControlDisabled);
         }
         Request::Close { .. } | Request::ForceClose { .. } if !allow_remote_control => {
+            return Err(Response::RemoteControlDisabled);
+        }
+        Request::AgentRecovery(operation) if operation.mutates() && !allow_remote_control => {
             return Err(Response::RemoteControlDisabled);
         }
         _ => {}
@@ -1967,6 +1971,9 @@ fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -
     if [join::CLIENT_CONNECT, join::CLIENT_SESSIONS].contains(&payload) {
         return state.join_tokens.client_is_paired(&opened.peer_static);
     }
+    if payload.starts_with(join::CLIENT_AGENT_RECOVERY) {
+        return paired_client_may_send_terminal_input(state, &opened.peer_static);
+    }
     if payload.starts_with(join::CLIENT_TERMINAL_INPUT) {
         return paired_client_may_send_terminal_input(state, &opened.peer_static);
     }
@@ -2164,6 +2171,12 @@ fn paired_workspace_reply(
     dispatch: &FrameDispatcher,
 ) -> Option<Vec<u8>> {
     if let Some(payload) =
+        payload.strip_prefix(crate::cluster::membership::join::CLIENT_AGENT_RECOVERY)
+    {
+        let reply = client_agent_recovery_reply(state, key, peer_fp, payload, dispatch);
+        return Some(serde_json::to_vec(&reply).unwrap_or_default());
+    }
+    if let Some(payload) =
         payload.strip_prefix(crate::cluster::membership::join::CLIENT_NODE_STATUS)
     {
         let reply = client_node_status_reply(state, key, peer_fp, payload, dispatch);
@@ -2237,6 +2250,34 @@ fn paired_workspace_reply(
         return Some(encoded);
     }
     None
+}
+
+fn client_agent_recovery_reply(
+    state: &ListenerState,
+    key: &[u8],
+    peer_fp: &str,
+    payload: &[u8],
+    dispatch: &FrameDispatcher,
+) -> Response {
+    use crate::cluster::membership::join::ClientAgentRecovery;
+    if !paired_client_may_send_terminal_input(state, key) {
+        return Response::error("agent recovery access denied");
+    }
+    let Ok(request) = serde_json::from_slice::<ClientAgentRecovery>(payload) else {
+        return Response::error("invalid agent recovery request");
+    };
+    let Some(_permit) = state.limiter.acquire_peer(peer_fp) else {
+        return Response::RateLimited;
+    };
+    if !paired_client_may_send_terminal_input(state, key) {
+        return Response::error("agent recovery access denied");
+    }
+    client_workspace_request(
+        &request.node,
+        &Request::AgentRecovery(request.operation),
+        key,
+        dispatch,
+    )
 }
 
 fn client_node_status_reply(

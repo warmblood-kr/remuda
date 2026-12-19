@@ -86,7 +86,11 @@ impl SessionService {
 
     /// Public identity and execution state for the owning Lua image. Provider
     /// locations and launch credentials are held by the recovery controller.
-    pub(crate) fn agent_recovery_snapshot(&self) -> std::io::Result<Vec<RecoveryRow>> {
+    pub(crate) fn agent_recovery_snapshot(
+        &self,
+    ) -> std::io::Result<Vec<remuda_core::workspace::agent_recovery::Slot>> {
+        #[cfg(unix)]
+        use remuda_core::workspace::agent_recovery::{Phase as Reported, Slot};
         #[cfg(not(unix))]
         return Ok(Vec::new());
         #[cfg(unix)]
@@ -96,11 +100,11 @@ impl SessionService {
                 .map(|slot| {
                     use super::recovery::Phase;
                     let (phase, replacement) = match slot.phase {
-                        Phase::Stopping => ("stopping", None),
-                        Phase::Stopped => ("stopped", None),
-                        Phase::Starting(instance) => ("starting", Some(instance)),
+                        Phase::Stopping => (Reported::Stopping, None),
+                        Phase::Stopped => (Reported::Stopped, None),
+                        Phase::Starting(instance) => (Reported::Starting, Some(instance)),
                     };
-                    RecoveryRow {
+                    Slot {
                         name: slot.name,
                         id: slot.session,
                         instance_id: slot.instance,
@@ -110,6 +114,33 @@ impl SessionService {
                 })
                 .collect()
         })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn owned_agent_binding(
+        &self,
+        target: RecoveryTarget<'_>,
+        provider: &str,
+    ) -> std::io::Result<Option<(String, String)>> {
+        let Some(handle) = self.registry.hosted(target.name) else {
+            return Ok(None);
+        };
+        let identity = handle.identity();
+        if identity.id != target.id || identity.instance != target.instance {
+            return Ok(None);
+        }
+        self.hosts
+            .owned_agent_binding(identity, provider)
+            .map(|binding| binding.map(|binding| (binding.path, binding.nonce)))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn saved_agent_conversation(
+        &self,
+        target: RecoveryTarget<'_>,
+    ) -> std::io::Result<Option<(String, String)>> {
+        self.hosts
+            .saved_agent_conversation(target.name, target.id, target.instance)
     }
 
     /// Prepare before issuing Close; the durable stop stays unresolved until
@@ -122,19 +153,20 @@ impl SessionService {
         instance_id: &str,
         provider: &str,
         conversation: &str,
-    ) -> std::io::Result<Option<SessionExit>> {
+        report: impl FnOnce(SessionExit),
+    ) -> std::io::Result<bool> {
         let Some(handle) = self.registry.hosted(name) else {
-            return Ok(None);
+            return Ok(false);
         };
         let target = handle.identity();
         if target.id != logical_id || target.instance != instance_id {
-            return Ok(None);
+            return Ok(false);
         }
         if !self
             .hosts
             .prepare_agent_stop(target, provider, conversation)?
         {
-            return Ok(None);
+            return Ok(false);
         }
         let removed = self
             .registry
@@ -142,18 +174,13 @@ impl SessionService {
             .transpose()
             .map_err(|error| std::io::Error::other(error.to_string()))?
             .unwrap_or_default();
-        if !removed {
-            // If removal raced against reaping, it owns retirement and the
-            // matching journal entry does not authorize another execution yet.
-            return Ok(None);
+        if removed {
+            self.hosts.retire_closed(name, instance_id);
+            report(SessionExit::closed(name, logical_id, instance_id, None));
         }
-        self.hosts.retire_closed(name, instance_id);
-        Ok(Some(SessionExit::closed(
-            name,
-            logical_id,
-            instance_id,
-            None,
-        )))
+        // A reaper may have removed the exact execution first. The durable
+        // intent was still accepted and the reaper owns its exit publication.
+        Ok(true)
     }
 
     #[cfg(unix)]
@@ -236,14 +263,6 @@ impl SessionService {
             report(exit);
         }
     }
-}
-
-pub(crate) struct RecoveryRow {
-    pub(crate) name: String,
-    pub(crate) id: String,
-    pub(crate) instance_id: String,
-    pub(crate) phase: &'static str,
-    pub(crate) replacement: Option<String>,
 }
 
 #[cfg(unix)]

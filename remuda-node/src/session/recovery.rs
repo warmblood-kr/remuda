@@ -193,9 +193,10 @@ impl Journal {
             .map_err(io::Error::other)
     }
 
-    /// The owning launcher may release its claim only after observing that
-    /// the OS did not start the replacement. An uncertain launch stays claimed.
-    pub(in crate::session) fn refused_launch(
+    /// The owner proved either that the OS did not start the replacement
+    /// or that the exact replacement subsequently retired. Uncertainty
+    /// retains the claim.
+    pub(in crate::session) fn release_launch(
         &self,
         name: &str,
         session: &str,
@@ -290,10 +291,10 @@ mod tests {
             .finish("worker", "different-logical", "execution-2")
             .unwrap());
         assert!(!open()
-            .refused_launch("worker", "logical", "execution-3")
+            .release_launch("worker", "logical", "execution-3")
             .unwrap());
         assert!(open()
-            .refused_launch("worker", "logical", "execution-2")
+            .release_launch("worker", "logical", "execution-2")
             .unwrap());
         assert_eq!(
             open().find("worker").unwrap().unwrap().phase,

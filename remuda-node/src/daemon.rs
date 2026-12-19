@@ -2741,6 +2741,10 @@ fn handle_request(
         Request::Mkdir { path: dir } => reply(&stream, &mkdir(&dir)),
         Request::RemoveDirAll { path: dir } => reply(&stream, &remove_dir_all(&dir)),
 
+        Request::AgentRecovery(operation) => {
+            let caller = caller_context(&stream, registry, accepted);
+            reply(&stream, &agent_recovery(sessions, image, operation, caller))
+        }
         Request::LocalOperatorInbox(operation) => {
             let caller = caller_context(&stream, registry, accepted);
             let response = match image.local_operator_inbox(operation, caller) {
@@ -2920,6 +2924,61 @@ fn close_instance(
         std::thread::spawn(move || image.publish_session_exit(exit));
     }
     Some(closed.map(drop))
+}
+
+fn agent_recovery(
+    sessions: &SessionService,
+    image: &Image,
+    operation: remuda_core::workspace::agent_recovery::Operation,
+    caller: crate::script::image::CallerContext,
+) -> Response {
+    use remuda_core::workspace::agent_recovery::Operation;
+
+    if !matches!(caller.kind, crate::script::image::CallerKind::Outside) {
+        return Response::error("agent recovery requires the local operator");
+    }
+    if !crate::session::host::hosting() {
+        return Response::error("agent recovery requires a hosted-session node");
+    }
+    let (action, target) = match operation {
+        Operation::List => {
+            return sessions.agent_recovery_snapshot().map_or_else(
+                |error| Response::error(error.to_string()),
+                Response::AgentRecoverySlots,
+            )
+        }
+        Operation::Stop { name, instance_id, confirmed: true } => {
+            if name.len() > 64 || instance_id.len() > 256 {
+                return Response::error("agent recovery requires an exact execution");
+            }
+            let Some(handle) = sessions.registry().hosted(&name) else {
+                return Response::error("managed hosted session is unavailable");
+            };
+            let identity = handle.identity();
+            if identity.instance != instance_id {
+                return Response::WrongInstance;
+            }
+            ("stop", remuda_core::workspace::agent_recovery::Target {
+                name, id: identity.id.clone(), instance_id,
+            })
+        }
+        Operation::Stop { .. } => {
+            return Response::error("stopping the agent requires confirmation")
+        }
+        Operation::Resume { target } => ("resume", target),
+    };
+    if !target.is_exact() {
+        return Response::error("agent recovery requires an exact execution");
+    }
+    let quoted = crate::script::mcp::lua_string;
+    let code = format!(
+        "if type(remuda._butler_agent_recovery) ~= 'function' then error('managed agent recovery is unavailable', 0) end
+         return remuda._butler_agent_recovery({}, {{name={}, id={}, instance_id={}}})",
+        quoted(action), quoted(&target.name), quoted(&target.id), quoted(&target.instance_id),
+    );
+    image
+        .eval_request(&code, Some("@workspace-agent-recovery"), caller)
+        .map_or_else(Response::error, Response::Value)
 }
 
 fn handle_eval(
@@ -4245,7 +4304,10 @@ struct NewSessionRequest {
 /// an in-process one uses (#713). A host that cannot be watched finishes the
 /// monitor at once, so an exit notice never waits for it.
 #[cfg(unix)]
-pub(crate) fn watch_hosted_output(image: &Image, handle: &remuda_core::session::operations::SessionHandle) {
+pub(crate) fn watch_hosted_output(
+    image: &Image,
+    handle: &remuda_core::session::operations::SessionHandle,
+) {
     let identity = handle.identity();
     let notifier = image.session_output_notifier(&identity.name, &identity.id);
     match handle.wakeup() {

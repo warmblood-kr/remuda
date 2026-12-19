@@ -225,6 +225,9 @@ fn workspace_peer_request(
 ) -> Result<(Request, Option<String>), String> {
     Ok(match operation {
         WorkspacePeerSessionOp::NodeStatus => (Request::NodeStatus, None),
+        WorkspacePeerSessionOp::AgentRecovery(operation) => {
+            (Request::AgentRecovery(operation), None)
+        }
         WorkspacePeerSessionOp::ForceClose {
             name,
             instance_id,
@@ -406,6 +409,7 @@ fn serve_workspace_stream(
                 | Request::WorkspaceEvents { .. }
                 | Request::WorkspacePeerEvents { .. } => dispatch(request).map_err(str::to_owned),
                 Request::NodeStatus
+                | Request::AgentRecovery(_)
                 | Request::ForceClose { .. }
                 | Request::Close { .. }
                 | Request::List
@@ -723,6 +727,17 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::ClusterListener(_) => Err(refusal("ClusterListener")),
         Request::Shutdown { .. } => Err(refusal("Shutdown")),
         Request::Eval { .. } => Err(refusal("Eval")),
+        Request::AgentRecovery(operation) => {
+            use remuda_core::workspace::agent_recovery::Operation;
+            match operation {
+                Operation::List => Ok(()),
+                Operation::Stop { name, instance_id, confirmed: true }
+                    if !name.is_empty() && name.len() <= 64
+                        && !instance_id.is_empty() && instance_id.len() <= 256 => Ok(()),
+                Operation::Resume { target } if target.is_exact() => Ok(()),
+                _ => Err(refusal("AgentRecovery")),
+            }
+        }
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
         Request::LocalButlerInbox { .. } => Err(refusal("LocalButlerInbox")),
