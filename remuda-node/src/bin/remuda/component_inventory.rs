@@ -166,8 +166,8 @@ pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
                 println!("Preparation: {result}");
             }
             if let Some(candidate) = prepare.selection.as_ref() {
-                let result = if candidate.applied {
-                    "Applied"
+                let result = if candidate.active == Some(true) {
+                    "Active"
                 } else {
                     "Prepared"
                 };
@@ -175,8 +175,11 @@ pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
                 if let Some(butler) = candidate.butler_release.as_deref() {
                     println!("{result} Butler {butler}");
                 }
+                if candidate.verification_pending {
+                    println!("The previous activation still needs verification.");
+                }
                 if candidate.can_apply {
-                    println!("Apply with remuda daemon apply {}.", candidate.id);
+                    println!("Use remuda daemon apply {}.", candidate.id);
                 }
             }
         }
@@ -227,15 +230,16 @@ fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
         .and_then(|state| state.selection.as_mut())
     {
         let target = candidate.node_build.as_str();
-        candidate.applied = matches!(&node, LocalNode::Running(Some(build)) if build == target)
+        let active = !candidate.verification_pending
+            && matches!(&node, LocalNode::Running(Some(build)) if build == target)
             && installed_daemon.as_deref() == Some(target)
             && candidate
                 .butler_release
                 .as_ref()
                 .is_none_or(|wanted| running_butler.as_ref() == Some(wanted));
-        candidate.can_apply &= matches!(&node, LocalNode::Running(Some(_)))
-            && installed_daemon.is_some()
-            && !candidate.applied;
+        candidate.active = Some(active);
+        candidate.can_apply &=
+            matches!(&node, LocalNode::Running(Some(_))) && installed_daemon.is_some() && !active;
     }
     UpdateStatus {
         server: server.to_owned(),

@@ -223,6 +223,13 @@ fn install(candidate: &PreparedNode, directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn verification_pending(candidate: &PreparedNode) -> bool {
+    !matches!(
+        read_state(candidate),
+        Ok(ApplyState::Ready | ApplyState::Verified)
+    )
+}
+
 fn read_state(candidate: &PreparedNode) -> Result<ApplyState, String> {
     let path = candidate.directory.join("apply-node.json");
     let file = match crate::platform::fs::open_regular_read(&path) {

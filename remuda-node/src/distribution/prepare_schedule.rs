@@ -55,19 +55,27 @@ pub struct PreparedSelection {
     pub node_build: String,
     pub butler_release: Option<String>,
     pub can_apply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
     #[serde(default)]
-    pub applied: bool,
+    pub verification_pending: bool,
 }
 
 fn selection(path: &Path) -> Option<PreparedSelection> {
     let id = path.file_name()?.to_str()?;
     let staged = candidate::load(id).ok()?;
+    #[cfg(unix)]
+    let verification_pending = candidate::activate::verification_pending(&staged);
+    #[cfg(not(unix))]
+    let verification_pending = false;
     Some(PreparedSelection {
         id: id.into(),
         node_build: staged.build,
         butler_release: staged.butler.map(|package| package.version),
-        can_apply: cfg!(unix) && staged.directory.join("node.tar.gz").is_file(),
-        applied: false,
+        can_apply: cfg!(unix)
+            && (verification_pending || staged.directory.join("node.tar.gz").is_file()),
+        active: None,
+        verification_pending,
     })
 }
 

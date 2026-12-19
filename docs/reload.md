@@ -106,3 +106,5 @@ six hours. `remuda daemon auto-prepare status` shows the last check and
 prepared candidate. `remuda daemon auto-prepare off` pauses future checks.
 Updates exposes the same controls and shows the exact prepared versions. On
 Unix, the operator can apply the selected candidate from Updates or the CLI.
+An interrupted activation stays visible while its prior sessions and running
+components are being verified.
