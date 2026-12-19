@@ -470,7 +470,7 @@ fn node_membership_edits_by_fingerprint_and_confirms_revocation(cx: &mut gpui::T
         catalog::DisconnectedCatalog,
         node_operations::{NodeOperations, NodeTarget},
     };
-    use remuda::connection::gateway::WorkspacePeerInfo;
+    use remuda_client_core::ssh_wire::WorkspacePeerInfo;
     use remuda_core::protocol::{NodeMetrics, Response};
     use std::sync::{Arc, Mutex};
 

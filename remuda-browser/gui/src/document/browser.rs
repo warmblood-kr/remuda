@@ -11,7 +11,7 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
-use remuda::terminal::links::{DriveLink, Target};
+use remuda_client_core::terminal_links::{DriveLink, Target};
 use remuda::workspace::presentation_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
@@ -1521,7 +1521,7 @@ impl Browser {
     }
 
     fn scroll_terminal(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        use remuda::terminal::mouse::{route_mouse_event, MouseAction, SgrMouse};
+        use remuda_client_core::terminal_mouse::{route_mouse_event, MouseAction, SgrMouse};
         use remuda_core::session::agent::MouseMode;
 
         let Some(terminal) = &mut self.terminal else {
@@ -3145,8 +3145,8 @@ impl DeliveryConnection {
                 .ok_or_else(|| String::from("Document source is not connected."))?,
             _ => return Err(String::from("Document source is not connected.").into()),
         };
-        let Some(remuda::terminal::links::Target::File(url)) =
-            remuda::terminal::links::Target::parse(&request.uri)
+        let Some(remuda_client_core::terminal_links::Target::File(url)) =
+            remuda_client_core::terminal_links::Target::parse(&request.uri)
         else {
             return Err(String::from("Invalid source file URI.").into());
         };
@@ -3474,7 +3474,7 @@ fn document_filename(uri: &str) -> String {
             .filter(|url| url.scheme() == "file")
             .and_then(|url| {
                 let segment = url.path_segments()?.next_back()?;
-                remuda::terminal::links::decoded_path(std::iter::once(segment))
+                remuda_client_core::terminal_links::decoded_path(std::iter::once(segment))
             })
     };
     download::safe_filename(&name.unwrap_or_default())

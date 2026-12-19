@@ -459,7 +459,7 @@ fn selected_remote_inbox_failure_keeps_the_draft_and_recovers_without_local_fall
     cx: &mut TestAppContext,
 ) {
     use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
-    use remuda::connection::gateway::WorkspacePeerInfo;
+    use remuda_client_core::ssh_wire::WorkspacePeerInfo;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
     #[derive(Default)]
@@ -4380,7 +4380,7 @@ fn session_history_includes_threads_stored_in_the_operator_default_mailbox(
     cx: &mut TestAppContext,
 ) {
     use crate::workspace::catalog::{CatalogBatch, CatalogNodeObservation};
-    use remuda::connection::gateway::WorkspacePeerInfo;
+    use remuda_client_core::ssh_wire::WorkspacePeerInfo;
 
     struct CrossMailbox;
 

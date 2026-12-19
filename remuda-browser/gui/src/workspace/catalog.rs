@@ -13,8 +13,8 @@ use crate::workspace::node_operations::NodeTarget;
 use crate::workspace::session::{Selection, Session};
 #[cfg(any(test, not(target_os = "android")))]
 use crate::workspace::STALE_HELPER;
-use remuda::connection::gateway::WorkspacePeerInfo as Peer;
-use remuda::session::identity::{
+use remuda_client_core::ssh_wire::WorkspacePeerInfo as Peer;
+use remuda_core::session::identity::{
     observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
     SnapshotFreshness,
 };
