@@ -4,6 +4,7 @@
 //! a failed check cannot roll back; it says what is wrong.
 use remuda_core::protocol::{Request, Response};
 use remuda_core::session::registry::SessionSummary;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ pub struct PostCheck {
 }
 
 /// Observation taken before the handoff can replace the running process.
+#[derive(Deserialize, Serialize)]
 pub struct ReloadBaseline {
     config_error: Option<String>,
     butler: Option<String>,
@@ -38,12 +40,47 @@ impl ReloadBaseline {
         Self {
             config_error,
             sessions,
-            butler: crate::script::running_butler_release(socket)
-                .filter(|release| !release.is_empty()),
+            butler: crate::script::running_butler_release(socket),
         }
+    }
+
+    /// Reconcile a local activation whose reload acknowledgement was lost.
+    /// The report is gone, so all previously reachable sessions must agree.
+    #[cfg(unix)]
+    pub(crate) fn reconcile(&self, socket: &Path) -> Result<(), String> {
+        let before = self
+            .sessions
+            .as_ref()
+            .ok_or("original sessions were unverified")?;
+        let sessions = match crate::connection::local::request(socket, &Request::List) {
+            Ok(Response::Sessions(sessions)) => sessions,
+            _ => return Err("current sessions are unverified".into()),
+        };
+        let after = SessionBaseline::from_sessions(&sessions);
+        if !before
+            .0
+            .iter()
+            .all(|(name, identity)| after.0.get(name) == Some(identity))
+        {
+            return Err("a previously reachable session is missing or has been replaced".into());
+        }
+        if !matches!(config_status(socket, CONFIG_DEADLINE), Config::Loaded) {
+            return Err("the current daemon has not confirmed its startup configuration".into());
+        }
+        let before = self
+            .butler
+            .as_deref()
+            .ok_or("original Butler release was unverified")?;
+        if crate::script::running_butler_release(socket).as_deref() != Some(before) {
+            return Err(
+                "the current Butler release disagrees with the pre-activation observation".into(),
+            );
+        }
+        Ok(())
     }
 }
 
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 enum SessionIdentity {
     Instance(String),
     Registry(String),
@@ -68,6 +105,7 @@ impl SessionIdentity {
     }
 }
 
+#[derive(Deserialize, Serialize)]
 struct SessionBaseline(BTreeMap<String, SessionIdentity>);
 
 impl SessionBaseline {
@@ -161,7 +199,11 @@ pub fn post_check(
         }
         Config::Unknown(why) => lines.push(format!("init.lua: status unknown ({why})")),
     }
-    if let Some(before) = before.butler.as_deref() {
+    if let Some(before) = before
+        .butler
+        .as_deref()
+        .filter(|release| !release.is_empty())
+    {
         match crate::script::running_butler_release(socket) {
             Some(current) if !current.is_empty() => {
                 if current == before {

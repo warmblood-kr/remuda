@@ -79,6 +79,17 @@ running daemon. Preparation is also available on Windows. It leaves the
 installed executables and mod files in place and never requests a reload.
 The candidate is owned by the operator and can be removed after inspection.
 
+On Unix, `remuda daemon apply CANDIDATE_ID` explicitly installs and activates
+the prepared Node from the verified local archive, then applies the prepared
+Butler when present. The CLI keeps its independent version. Use
+`remuda daemon apply-node CANDIDATE_ID` to apply only the daemon and host.
+If the Node activates but Butler is busy, the command reports the Node result
+and leaves Butler pending. Use `apply` again once Butler is idle. The activation
+record can reconcile a lost reply when the expected installed and running
+builds, prior session identities, startup configuration, and active Butler
+release are all independently observable. Otherwise it reports an unresolved
+activation requiring inspection. Windows candidates remain staged.
+
 On macOS and Linux, `remuda daemon apply-butler CANDIDATE_ID` applies the
 prepared Butler to a daemon already running the exact Node build in the
 candidate. The ID is the final directory component printed by `prepare`

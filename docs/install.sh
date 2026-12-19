@@ -34,7 +34,9 @@ if [ "$component" != all ] && [ "${REMUDA_INSTALL_BUTLER:-}" = 1 ]; then
 	die "REMUDA_INSTALL_BUTLER requires the all component"
 fi
 
-if command -v curl >/dev/null 2>&1; then
+if [ -n "${REMUDA_APPLY_NODE_ARCHIVE:-}" ]; then
+	:
+elif command -v curl >/dev/null 2>&1; then
 	fetch() {
 		if [ "${REMUDA_STAGE_DAEMON:-}" = 1 ]; then
 			curl -q -fsSL --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' "$1"
@@ -115,9 +117,15 @@ esac
 
 pinned=${REMUDA_INSTALL_VERSION:-}
 stage=${REMUDA_STAGE_DAEMON:-}
-if [ -n "$stage$pinned" ]; then
-	[ "$stage" = 1 ] && [ "$component" = daemon ] && [ -n "$pinned" ] ||
-		die "an exact release requires daemon preparation"
+prepared_archive=${REMUDA_APPLY_NODE_ARCHIVE:-}
+if [ -n "$stage$pinned$prepared_archive" ]; then
+	[ "$component" = daemon ] && [ -n "$pinned" ] ||
+		die "an exact release requires daemon preparation or activation"
+	case "$stage:$prepared_archive" in
+	1:) ;;
+	:/*) ;;
+	*) die "choose preparation or an absolute prepared archive path" ;;
+	esac
 	case "$channel/$pinned" in
 	nightly/*-nightly.*) ;;
 	stable/*-nightly.* | nightly/*) die "specified release does not belong to $channel" ;;
@@ -152,7 +160,16 @@ base="https://github.com/$REPO/releases/download/$tag"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-if fetch "$base/SHA256SUMS" >"$tmp/SHA256SUMS" 2>/dev/null; then
+if [ -n "$prepared_archive" ]; then
+	checksum=${REMUDA_EXPECTED_NODE_SHA256:-}
+	printf '%s\n' "$checksum" | grep -Eq '^[0-9a-fA-F]{64}$' ||
+		die "invalid prepared archive checksum"
+	[ -f "$prepared_archive" ] && [ ! -L "$prepared_archive" ] ||
+		die "prepared archive is missing or is a symbolic link"
+	asset="remuda-$version-$target.tar.gz"
+	printf '%s  %s\n' "$checksum" "$asset" >"$tmp/SHA256SUMS"
+	cp "$prepared_archive" "$tmp/$asset"
+elif fetch "$base/SHA256SUMS" >"$tmp/SHA256SUMS" 2>/dev/null; then
 	asset="remuda-$version-$target.tar.gz"
 elif [ -n "$pinned" ]; then
 	die "cannot fetch checksums for the exact release $pinned"
@@ -174,8 +191,10 @@ else
 	asset="remuda-$version-$target.tar.gz"
 fi
 
-echo "install.sh: fetching remuda $version ($channel, $target)" >&2
-fetch "$base/$asset" >"$tmp/$asset" || die "cannot download $base/$asset"
+if [ -z "$prepared_archive" ]; then
+	echo "install.sh: fetching remuda $version ($channel, $target)" >&2
+	fetch "$base/$asset" >"$tmp/$asset" || die "cannot download $base/$asset"
+fi
 
 cd "$tmp" || die "cannot enter $tmp"
 # Exact string equality on the filename, not a regex match: the asset name is
@@ -217,6 +236,7 @@ if [ "$stage" = 1 ]; then
 		die "candidate is missing its companion CLI"
 	[ "$(./remuda --version)" = "remuda $build" ] || die "candidate CLI does not match daemon build"
 	cp -p remuda "$daemon" "$host" "$destination/"
+	cp "$asset" "$destination/node.tar.gz"
 	awk '{ print $1 }' expected >"$destination/SHA256"
 	exit 0
 fi

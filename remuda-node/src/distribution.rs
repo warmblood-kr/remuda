@@ -88,9 +88,13 @@ fn install_component(channel: &str, component: Option<&str>) -> Result<(), Strin
         return Err(format!("unknown channel {channel:?} — stable or nightly"));
     }
     let mut installer = installer_command(channel);
+    let _guard;
     if let Some(component) = component {
         let cli = std::env::current_exe().map_err(|error| error.to_string())?;
         let install_dir = cli.parent().ok_or("cannot locate the CLI installation")?;
+        _guard = (component == "daemon")
+            .then(|| node_installation_guard(install_dir))
+            .transpose()?;
         installer
             .env("REMUDA_INSTALL_DIR", install_dir)
             .env("REMUDA_INSTALL_COMPONENT", component);
@@ -104,6 +108,19 @@ fn install_component(channel: &str, component: Option<&str>) -> Result<(), Strin
         Ok(())
     } else {
         Err(format!("the installer exited with {status}"))
+    }
+}
+
+fn node_installation_guard(directory: &Path) -> Result<std::fs::File, String> {
+    let path = directory.join(".remuda-node-update.lock");
+    let info = crate::fs_lock::info_line("node-update");
+    match crate::fs_lock::acquire(&path, &info)
+        .map_err(|error| format!("Node update lock: {error}"))?
+    {
+        crate::fs_lock::Outcome::Acquired(lock) => Ok(lock),
+        crate::fs_lock::Outcome::Held(_) => {
+            Err("a Node installation is already in progress".into())
+        }
     }
 }
 
@@ -122,6 +139,8 @@ fn installer_command(channel: &str) -> Command {
     ));
     command
         .env("REMUDA_CHANNEL", channel)
+        .env_remove("REMUDA_APPLY_NODE_ARCHIVE")
+        .env_remove("REMUDA_EXPECTED_NODE_SHA256")
         .env_remove("REMUDA_STAGE_DAEMON")
         .env_remove("REMUDA_INSTALL_VERSION")
         .env_remove("REMUDA_INSTALL_COMPONENT")
@@ -147,6 +166,8 @@ fn installer_command(channel: &str) -> Command {
     ));
     command
         .env("REMUDA_CHANNEL", channel)
+        .env_remove("REMUDA_APPLY_NODE_ARCHIVE")
+        .env_remove("REMUDA_EXPECTED_NODE_SHA256")
         .env_remove("REMUDA_STAGE_DAEMON")
         .env_remove("REMUDA_INSTALL_VERSION")
         .env_remove("REMUDA_INSTALL_COMPONENT")

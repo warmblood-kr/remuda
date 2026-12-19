@@ -7521,7 +7521,7 @@ fn report_started_daemon(server: &str, path: &Path) {
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
@@ -7530,6 +7530,9 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         }
         ["prepare", options @ ..] => prepare_daemon(options),
         ["auto-prepare", options @ ..] => auto_prepare(options),
+        [verb @ ("apply" | "apply-node"), candidate] => {
+            apply_prepared_node(server, path, candidate, verb == &"apply")
+        }
         ["apply-butler", candidate] => apply_prepared_butler(server, path, candidate),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
@@ -7554,8 +7557,38 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler|auto-prepare]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]"),
     }
+}
+
+fn apply_prepared_node(
+    server: &str,
+    path: &Path,
+    candidate: &str,
+    include_butler: bool,
+) -> ExitCode {
+    if matches!(candidate, "-h" | "--help" | "help") {
+        println!("Usage: remuda daemon apply CANDIDATE_ID
+Apply the prepared daemon and its Butler candidate, when present. Use apply-node for the daemon alone.");
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    {
+        let _ = (server, path, include_butler);
+        fail("prepared Node activation is available on Unix; Windows supports preparation only")
+    }
+    #[cfg(unix)]
+    with_existing_daemon(server, path, |path| match dist::candidate::activate::apply(
+        path,
+        candidate,
+        include_butler,
+    ) {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
+    })
 }
 
 fn apply_prepared_butler(server: &str, path: &Path, candidate: &str) -> ExitCode {
