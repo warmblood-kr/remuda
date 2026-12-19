@@ -90,6 +90,13 @@ builds, prior session identities, startup configuration, and active Butler
 release are all independently observable. Otherwise it reports an unresolved
 activation requiring inspection. Windows candidates remain staged.
 
+Append `--when-idle` to `apply` or `apply-node` to require a guarded
+handover. The running daemon must support it, and loaded mods must report
+readiness. If the initial check finds in-flight work or a daemon that lacks
+guarded handover support, the candidate remains staged. When work arrives
+after the initial check, the transition can still defer before ownership moves.
+Check the reported running version and retry once the work settles.
+
 On macOS and Linux, `remuda daemon apply-butler CANDIDATE_ID` applies the
 prepared Butler to a daemon already running the exact Node build in the
 candidate. The ID is the final directory component printed by `prepare`
