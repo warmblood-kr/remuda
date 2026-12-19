@@ -1468,11 +1468,7 @@ enum ClusterCommand {
         yes: bool,
     },
     Remote(Option<String>),
-    PublishMcp {
-        config: Option<String>,
-        adapter: Option<String>,
-        check: bool,
-    },
+    PublishMcp(cluster_publish::Options),
     ListenOff,
     Listen {
         bind_addr: Option<std::net::SocketAddr>,
@@ -1576,7 +1572,9 @@ fn cluster_cli_spec() -> remuda::cli_parse::Spec {
                     option("config", Some("FILE"), "Use this MCP publication manifest", false),
                     option("adapter", Some("FILE"), "Use this absolute Remuda Tunnel publisher binary", false),
                     option("check", None, "Verify the configuration and workspace without starting a listener", false),
-                ], "remuda cluster publish mcp [--config FILE] [--adapter FILE] [--check]"),
+                    option("allow-published-tools", None, "Grant authenticated workspace callers all published tools without a separate Remuda control scope", false),
+                    option("deny-tools", Some("NAMES"), "Exclude comma-separated workspace tool names", false),
+                ], "remuda cluster publish mcp [--config FILE] [--adapter FILE] [--check] [--allow-published-tools] [--deny-tools NAMES]"),
             verb("listen", "Manage the cluster listener. Example: remuda cluster listen --bind 127.0.0.1",
                 vec![], vec![
                     option("off", None, "Stop the cluster listener", false),
@@ -1771,14 +1769,7 @@ fn parse_cluster_values(
         "remote" => Ok(ClusterCommand::Remote(
             cluster_value(values, "TARGET").map(str::to_owned),
         )),
-        "publish" => match cluster_value(values, "INTERFACE") {
-            Some("mcp") => Ok(ClusterCommand::PublishMcp {
-                config: cluster_value(values, "config").map(str::to_owned),
-                adapter: cluster_value(values, "adapter").map(str::to_owned),
-                check: cli_flag(values, "check"),
-            }),
-            _ => Err("expected the mcp publication interface".into()),
-        },
+        "publish" => cluster_publish::parse(values).map(ClusterCommand::PublishMcp),
         "listen" => {
             let off = cli_flag(values, "off");
             let bind_addr = cluster_value(values, "bind")
@@ -1962,11 +1953,7 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
             workspace_tui::open_cluster(server, path, target.as_deref())
         }),
-        ClusterCommand::PublishMcp {
-            config,
-            adapter,
-            check,
-        } => cluster_publish::mcp(server, config.as_deref(), adapter.as_deref(), check),
+        ClusterCommand::PublishMcp(options) => cluster_publish::mcp(server, options),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
             bind_addr,
@@ -5233,11 +5220,13 @@ mod cluster_cli_tests {
     fn publish_mcp_uses_the_configured_manifest_and_supports_a_check() {
         assert_eq!(
             parse_cluster_command(&["publish", "mcp", "--config", "workspace.json", "--check"]),
-            ClusterCommand::PublishMcp {
+            ClusterCommand::PublishMcp(super::cluster_publish::Options {
                 config: Some("workspace.json".into()),
                 adapter: None,
                 check: true,
-            }
+                allow_published_tools: false,
+                deny_tools: None,
+            })
         );
         assert!(matches!(
             parse_cluster_command(&["publish", "unknown"]),

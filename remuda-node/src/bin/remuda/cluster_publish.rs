@@ -1,18 +1,50 @@
 //! Launch the authenticated workspace publisher against the selected local node.
 
+use remuda::mcp::workspace::{PublicationPolicy, PUBLICATION_POLICY_ENV};
 use std::{
     env, io,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
-pub(super) fn mcp(
-    server: &str,
-    config: Option<&str>,
-    adapter: Option<&str>,
-    check: bool,
-) -> ExitCode {
-    match run(server, config, adapter, check) {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Options {
+    pub(super) config: Option<String>,
+    pub(super) adapter: Option<String>,
+    pub(super) check: bool,
+    pub(super) allow_published_tools: bool,
+    pub(super) deny_tools: Option<String>,
+}
+
+pub(super) fn parse(
+    values: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Options, String> {
+    if super::cluster_value(values, "INTERFACE") != Some("mcp") {
+        return Err("expected the mcp publication interface".into());
+    }
+    Ok(Options {
+        config: super::cluster_value(values, "config").map(str::to_owned),
+        adapter: super::cluster_value(values, "adapter").map(str::to_owned),
+        check: super::cli_flag(values, "check"),
+        allow_published_tools: super::cli_flag(values, "allow-published-tools"),
+        deny_tools: super::cluster_value(values, "deny-tools").map(str::to_owned),
+    })
+}
+
+pub(super) fn mcp(server: &str, options: Options) -> ExitCode {
+    let result =
+        PublicationPolicy::new(options.allow_published_tools, options.deny_tools.as_deref())
+            .map_err(|error| error.to_string())
+            .and_then(|policy| {
+                run(
+                    server,
+                    options.config.as_deref(),
+                    options.adapter.as_deref(),
+                    options.check,
+                    &policy,
+                )
+            });
+    match result {
         Ok(status) => status,
         Err(error) => super::fail(format!("cluster publish mcp: {error}")),
     }
@@ -23,6 +55,7 @@ fn run(
     config: Option<&str>,
     adapter: Option<&str>,
     check: bool,
+    policy: &PublicationPolicy,
 ) -> Result<ExitCode, String> {
     let config = config
         .map(PathBuf::from)
@@ -35,6 +68,7 @@ fn run(
     let executable = publisher(&remuda, adapter)?;
     let mut command = Command::new(executable);
     command
+        .env(PUBLICATION_POLICY_ENV, policy.encode())
         .arg("--publish-config")
         .arg(&config)
         .arg("--remuda")
