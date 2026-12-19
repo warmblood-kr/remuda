@@ -1,7 +1,7 @@
 //! Materialize an exact Node release away from the installed executables.
 
 use super::{daemon_channel, data_home, published_cli_version};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +11,7 @@ const INSTALLER: &str = include_str!("../../../docs/install.sh");
 #[cfg(windows)]
 const INSTALLER: &str = include_str!("../../../docs/install.ps1");
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct PreparedNode {
     pub directory: PathBuf,
     pub daemon: PathBuf,
@@ -20,7 +20,7 @@ pub struct PreparedNode {
     pub build: String,
     pub archive_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    butler: Option<crate::packages::PreparedButler>,
+    pub(crate) butler: Option<crate::packages::PreparedButler>,
 }
 
 /// The saved candidate is suitable for `reload --check --binary`. Neither

@@ -8,6 +8,8 @@
 
 mod artifact;
 pub mod inventory;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) mod prepared;
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -252,7 +254,7 @@ pub fn update(name: &str) -> Result<InstallReport, String> {
     update_from_channel(name, None, false)
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct PreparedButler {
     pub channel: String,
     pub version: String,
@@ -410,8 +412,10 @@ pub fn remove(name: &str) -> Result<RemoveReport, String> {
     if !valid_component(name) {
         return Err(format!("invalid installed mod name {name:?}"));
     }
-    let root = mods_dir()?.join(name);
+    let data = mods_dir()?;
+    let root = data.join(name);
     let metadata = installed_mod_metadata(name, &root)?;
+    let _guard = butler_installation_guard(&data, name)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!("installed mod {name} is not a real directory"));
     }
@@ -587,6 +591,7 @@ fn install_from_checkout(
     fs::write(&source_path, source.encode(commit))
         .map_err(|error| format!("cannot write source metadata: {error}"))?;
     mask_installed_file_mode(&source_path)?;
+    let _guard = butler_installation_guard(&data, &spec.name)?;
     if fs::symlink_metadata(&target).is_ok() {
         if !force {
             return Err(format!(
@@ -618,6 +623,22 @@ fn install_from_checkout(
         reference: source.reference,
         commit: commit.to_owned(),
     })
+}
+
+fn butler_installation_guard(directory: &Path, name: &str) -> Result<Option<fs::File>, String> {
+    if name != artifact::NAME {
+        return Ok(None);
+    }
+    let path = directory.join(".butler-update.lock");
+    let info = crate::fs_lock::info_line("butler-update");
+    match crate::fs_lock::acquire(&path, &info)
+        .map_err(|error| format!("Butler update lock: {error}"))?
+    {
+        crate::fs_lock::Outcome::Acquired(lock) => Ok(Some(lock)),
+        crate::fs_lock::Outcome::Held(_) => {
+            Err("a Butler package change is already in progress".into())
+        }
+    }
 }
 
 pub fn parse_repository(input: &str) -> Result<(String, String, String), String> {

@@ -105,6 +105,8 @@ pub const BINDINGS: &[&str] = &[
     "_codex_inline_reply_command",
     #[cfg(target_os = "macos")]
     "_codex_inline_version",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_apply_prepared_butler",
     "_daemon_reload_check",
     "_descriptors",
     "_dispatch_extension_command",
@@ -2149,6 +2151,11 @@ fn package_sources_changed(lua: &Lua, owner: &str) -> mlua::Result<bool> {
 /// safe: a nested `lua.load(...).exec()` on this same `Lua`, not a new
 /// interpreter. Mods must be installed independently of the Remuda binary.
 fn exec_binding(lua: &Lua, table: &Table) -> mlua::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    table.set(
+        "_apply_prepared_butler",
+        lua.create_function(|lua, candidate: String| packages::prepared::apply(lua, &candidate))?,
+    )?;
     table
         .set(
             "exec",
