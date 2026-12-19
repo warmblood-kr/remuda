@@ -397,6 +397,9 @@ impl LocalGui {
     }
 
     fn reconcile_selected_session(&mut self) {
+        if self.follow_recovered_agent() {
+            return;
+        }
         let Some(selection) = &self.selection else {
             return;
         };
@@ -2909,6 +2912,7 @@ mod tests {
 
     fn row(name: &str) -> Session {
         Session {
+            recovery_id: None,
             name: name.into(),
             instance_id: Some("instance".into()),
             alive: true,

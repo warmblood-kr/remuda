@@ -514,15 +514,19 @@ impl LocalGui {
                         !self.catalog_state.sessions.is_current(),
                     )
                 };
-            let target = NodeTarget::from_peer(peer.map(|(_, peer)| peer.fingerprint.as_str()));
-            let pending = self.agent_recovery.slots.get(&target).map(Vec::as_slice).unwrap_or_default();
-            let recovery_rows = pending.iter().filter(|slot| {
-                !rows.iter().any(|row| row.name == slot.name)
-                    && (name.to_lowercase().contains(&query) || slot.name.to_lowercase().contains(&query))
-            });
+            let target = self.catalog_state.bind_node(peer.map(|(_, peer)| peer.fingerprint.as_str()));
+            let pending = target
+                .as_ref()
+                .and_then(|target| self.agent_recovery.slots.get(target))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let node_matches = name.to_lowercase().contains(&query);
+            let recovery_rows = pending.iter().filter(|slot| {
+                node_matches || slot.name.to_lowercase().contains(&query)
+            });
             let matches = |row: &Session| {
-                (node_matches || row.name.to_lowercase().contains(&query))
+                !pending.iter().any(|slot| slot.name == row.name)
+                    && (node_matches || row.name.to_lowercase().contains(&query))
                     && (!self.attention_only
                         || flagged
                         || !row.alive
@@ -560,7 +564,9 @@ impl LocalGui {
                         Entry::Session(peer, index, &rows[index], unavailable, depth)
                     }),
             );
-            entries.extend(recovery_rows.map(|slot| Entry::Recovery(target.clone(), slot)));
+            if let Some(target) = target {
+                entries.extend(recovery_rows.map(|slot| Entry::Recovery(target.clone(), slot)));
+            }
         }
         entries
     }
@@ -2567,6 +2573,7 @@ mod tests {
     #[test]
     fn team_rows_follow_exact_leaders_with_nested_members_and_no_cycle_loss() {
         let row = |name: &str, leader: Option<(&str, &str)>| Session {
+            recovery_id: None,
             name: name.into(),
             instance_id: Some(name.into()),
             alive: true,

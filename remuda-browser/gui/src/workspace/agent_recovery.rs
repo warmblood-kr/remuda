@@ -3,7 +3,6 @@
 use super::{node_operations::NodeTarget, LocalGui, Selection};
 use gpui::{Context, PromptButton, PromptLevel, Window};
 use remuda_core::protocol::Response;
-use remuda_core::session::identity::SelectedSession;
 use remuda_core::workspace::agent_recovery::{Operation, Phase, Slot, Target};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -13,6 +12,13 @@ pub(super) struct View {
     pub(super) slots: HashMap<NodeTarget, Vec<Slot>>,
     next: HashMap<NodeTarget, Instant>,
     active: std::collections::HashSet<NodeTarget>,
+    follow: Option<Follow>,
+}
+
+struct Follow {
+    before: Option<Selection>,
+    node: NodeTarget,
+    target: Target,
 }
 
 impl LocalGui {
@@ -21,7 +27,10 @@ impl LocalGui {
             return;
         };
         let now = Instant::now();
-        let targets = std::iter::once(NodeTarget::Primary)
+        let targets = self
+            .catalog_state
+            .bind_node(None)
+            .into_iter()
             .chain(
                 self.expanded_peers
                     .iter()
@@ -56,7 +65,7 @@ impl LocalGui {
                     if let Ok(Response::AgentRecoverySlots(slots)) = reply {
                         let changed = this.agent_recovery.slots.get(&target) != Some(&slots);
                         this.agent_recovery.slots.insert(target, slots);
-                        if changed {
+                        if this.follow_recovered_agent() || changed {
                             cx.notify();
                         }
                     }
@@ -69,7 +78,10 @@ impl LocalGui {
     pub(super) fn can_stop_agent(&self, selected: &Selection) -> bool {
         let node = NodeTarget::from_peer(selected.peer.as_deref());
         selected.name != "butler"
-            && matches!(self.selection_state(selected), SelectedSession::Current(_))
+            && self
+                .catalog_state
+                .current_session(selected)
+                .is_some_and(|row| row.recovery_id.is_some())
             && self
                 .agent_recovery
                 .slots
@@ -135,6 +147,40 @@ impl LocalGui {
         );
     }
 
+    pub(super) fn follow_recovered_agent(&mut self) -> bool {
+        let Some(follow) = &self.agent_recovery.follow else {
+            return false;
+        };
+        if self.selection != follow.before {
+            self.agent_recovery.follow = None;
+            return false;
+        }
+        let finished = self
+            .agent_recovery
+            .slots
+            .get(&follow.node)
+            .is_some_and(|slots| !slots.iter().any(|slot| slot.id == follow.target.id));
+        if !finished {
+            return false;
+        }
+        let old = Selection {
+            peer: match &follow.node {
+                NodeTarget::Primary => None,
+                NodeTarget::Peer(peer) => Some(peer.clone()),
+            },
+            name: follow.target.name.clone(),
+            instance: follow.target.instance_id.clone(),
+        };
+        let Some((peer, row)) = self
+            .catalog_state
+            .recovered_session(&old, &follow.target.id)
+        else {
+            return false;
+        };
+        self.agent_recovery.follow = None;
+        self.select_session(peer, row)
+    }
+
     fn apply_agent_recovery(
         &mut self,
         node: NodeTarget,
@@ -144,7 +190,14 @@ impl LocalGui {
         let Some(operations) = self.node_operations.clone() else {
             return;
         };
-        let resuming = matches!(operation, Operation::Resume { .. });
+        let follow = match &operation {
+            Operation::Resume { target } => Some(Follow {
+                before: self.selection.clone(),
+                node: node.clone(),
+                target: target.clone(),
+            }),
+            _ => None,
+        };
         cx.spawn(async move |view, cx| {
             let target = node.clone();
             let reply = cx
@@ -153,7 +206,10 @@ impl LocalGui {
                 .await;
             let _ = view.update(cx, |this, cx| {
                 this.workspace_notice = Some(match reply {
-                    Ok(Response::Value(_)) if resuming => "Starting the saved conversation".into(),
+                    Ok(Response::Value(_)) if follow.is_some() => {
+                        this.agent_recovery.follow = follow;
+                        "Starting the saved conversation".into()
+                    }
                     Ok(Response::Value(_)) => "Stopping the agent".into(),
                     Ok(Response::Error(error)) => error
                         .lines()
@@ -168,9 +224,10 @@ impl LocalGui {
                 });
                 this.agent_recovery.next.remove(&node);
                 this.refresh_agent_recovery(cx);
-                match node {
-                    NodeTarget::Primary => this.refresh(),
-                    NodeTarget::Peer(peer) => this.refresh_peer(peer),
+                if this.catalog_state.bind_node(None).as_ref() == Some(&node) {
+                    this.refresh();
+                } else if let NodeTarget::Peer(peer) = node {
+                    this.refresh_peer(peer);
                 }
                 cx.notify();
             });

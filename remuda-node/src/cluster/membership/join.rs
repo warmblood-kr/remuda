@@ -109,6 +109,8 @@ pub(in crate::cluster) fn client_node_status_with_standby(
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct ClientSession {
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub alive: bool,
     #[serde(default)]
     pub instance_id: Option<String>,

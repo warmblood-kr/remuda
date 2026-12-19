@@ -264,6 +264,7 @@ mod tests {
 
     fn row(name: &str, instance: &str) -> Session {
         Session {
+            recovery_id: None,
             name: name.into(),
             instance_id: Some(instance.into()),
             alive: true,

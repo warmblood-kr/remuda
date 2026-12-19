@@ -2629,6 +2629,7 @@ fn paired_session_row(
     row: &remuda_core::SessionSummary,
 ) -> crate::cluster::membership::join::ClientSession {
     crate::cluster::membership::join::ClientSession {
+        id: row.id.clone(),
         name: row.name.clone(),
         alive: row.alive,
         instance_id: row.instance_id.clone(),
