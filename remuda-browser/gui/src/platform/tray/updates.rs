@@ -139,6 +139,63 @@ impl Updates {
         cx.notify();
     }
 
+    fn rollout(
+        &self,
+        progress: &remuda::distribution::RolloutOverview,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let paused = progress.paused;
+        div()
+            .py_2()
+            .child(format!(
+                "Cluster rollout · {} of {} verified",
+                progress.verified,
+                progress.targets.len()
+            ))
+            .children(progress.targets.iter().enumerate().map(|(index, target)| {
+                let state = if index < progress.verified {
+                    "Verified"
+                } else if index == progress.verified && !paused {
+                    "Current target"
+                } else {
+                    "Waiting"
+                };
+                let butler = target
+                    .butler_release
+                    .as_deref()
+                    .map(|version| format!(" · Butler {version}"))
+                    .unwrap_or_default();
+                div().text_sm().child(format!(
+                    "{} · {} · target Node {}{butler}",
+                    target.node, state, target.daemon_build
+                ))
+            }))
+            .when_some(progress.message.as_ref(), |root, message| {
+                root.child(div().text_sm().child(message.clone()))
+            })
+            .when(
+                (progress.follow_releases || progress.verified < progress.targets.len())
+                    && !self.busy,
+                |root| {
+                    root.child(
+                        Button::new("pause-resume-cluster-rollout")
+                            .child(if paused {
+                                "Resume rollout"
+                            } else {
+                                "Pause rollout"
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let action = if paused { "resume" } else { "pause" };
+                                view.load(
+                                    Some(["daemon", "rollout", action].map(str::to_owned).to_vec()),
+                                    cx,
+                                );
+                            })),
+                    )
+                },
+            )
+    }
+
     fn row(&self, row: &UpdateRow, cx: &mut Context<Self>) -> impl IntoElement {
         let args: Option<Vec<String>> = row
             .upgrade_args()
@@ -317,6 +374,9 @@ impl Render for Updates {
                                 )
                             }),
                     )
+                })
+                .when_some(status.rollout.as_ref(), |root, rollout| {
+                    root.child(self.rollout(rollout, cx))
                 })
                 .children(status.components.iter().map(|row| self.row(row, cx)))
             })

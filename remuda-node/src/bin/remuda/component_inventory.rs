@@ -247,6 +247,10 @@ fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
         running_butler,
         installed_daemon,
         auto_prepare,
+        #[cfg(unix)]
+        rollout: distribution::rollout::controller::overview().ok().flatten(),
+        #[cfg(not(unix))]
+        rollout: None,
         activation,
         components,
     }
