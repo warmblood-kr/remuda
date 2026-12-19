@@ -11,6 +11,7 @@ cat >"$tmp/shim/curl" <<'SHIM'
 for arg in "$@"; do url=$arg; done
 printf '%s\n' "$url" >>"$REMUDA_TEST_FETCH_LOG"
 case "$url" in
+*/releases/download/"${REMUDA_TEST_MISSING_TAG:-no-such-tag}"/*) exit 1 ;;
 */releases/download/node-v*/*) [ "${REMUDA_TEST_LEGACY_STABLE:-}" != 1 ] || exit 1 ;;
 esac
 cat "$REMUDA_TEST_ASSETS/${url##*/}"
@@ -96,6 +97,38 @@ install ''
 test ! -e "$REMUDA_INSTALL_DIR/.remuda-cli-only"
 test "$(cat "$daemon_channel")" = stable
 test "$("$REMUDA_INSTALL_DIR/remuda-daemon" --version)" = "remuda $stable+build"
+
+# Prepare an explicit release while the channel points at a different version.
+# No installed binary or channel file is changed.
+mkdir "$tmp/prepared"
+: >"$REMUDA_TEST_FETCH_LOG"
+prepare() (
+	export REMUDA_STAGE_DAEMON=1 REMUDA_INSTALL_DIR="$1" REMUDA_INSTALL_VERSION="$nightly"
+	install daemon nightly
+)
+prepare "$tmp/prepared"
+test "$("$tmp/prepared/remuda-daemon" --version)" = "remuda $nightly+build"
+test "$("$tmp/prepared/remuda-session-host" version)" = "$nightly+build"
+test -s "$tmp/prepared/SHA256"
+test "$(cat "$daemon_channel")" = stable
+test "$("$REMUDA_INSTALL_DIR/remuda-daemon" --version)" = "remuda $stable+build"
+if grep -Eq 'latest.json|/download/nightly/' "$REMUDA_TEST_FETCH_LOG"; then
+	echo 'exact staging used a moving release' >&2
+	exit 1
+fi
+
+# An exact request may not fall back to the moving alias when the tag fails.
+mkdir "$tmp/missing"
+: >"$REMUDA_TEST_FETCH_LOG"
+if REMUDA_TEST_MISSING_TAG="$nightly" prepare "$tmp/missing"; then
+	echo 'an exact request fell back to a moving release' >&2
+	exit 1
+fi
+if grep -q '/download/nightly/' "$REMUDA_TEST_FETCH_LOG"; then
+	echo 'missing exact release looked up the moving alias' >&2
+	exit 1
+fi
+test -z "$(ls -A "$tmp/missing")"
 
 release 9.9.11 wrong
 printf '{"stable":"9.9.11"}\n' >"$REMUDA_TEST_ASSETS/latest.json"

@@ -252,6 +252,70 @@ pub fn update(name: &str) -> Result<InstallReport, String> {
     update_from_channel(name, None, false)
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct PreparedButler {
+    pub channel: String,
+    pub version: String,
+    pub commit: String,
+    pub archive_sha256: String,
+}
+
+/// Stage an official package beside a Node candidate. Read the installed
+/// source directly: resolving legacy mod storage can migrate its directory.
+pub(crate) fn prepare_butler(
+    data: &Path,
+    candidate: &Path,
+    version: Option<&str>,
+) -> Result<Option<PreparedButler>, String> {
+    let installed = data.join("remuda/mods/butler");
+    match fs::symlink_metadata(&installed) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && version.is_none() => {
+            return Ok(None);
+        }
+        _ => return Err("cannot read the installed Butler directory for preparation".into()),
+    }
+    let source = read_source_metadata(&installed.join("source"))?;
+    let Some(channel) = artifact::update_channel(&source, artifact::NAME, None)? else {
+        return if version.is_some() {
+            Err("Butler preparation requires an unpinned official installation".into())
+        } else {
+            Ok(None)
+        };
+    };
+    let package = match version {
+        Some(version) => artifact::fetch_exact(channel, version)?,
+        None => artifact::fetch(channel)?,
+    };
+    let checkout = candidate.join("butler");
+    fs::create_dir(&checkout).map_err(|error| error.to_string())?;
+    package.download_into(&checkout)?;
+    let spec = read_manifest(&checkout.join("extension.toml"))?;
+    if spec.name != artifact::NAME || spec.version != package.version || spec.lifecycle.is_none() {
+        return Err(
+            "Butler package manifest does not match the requested lifecycle release".into(),
+        );
+    }
+    let entry = checkout.join(safe_relative_path(&spec.entry, "entry")?);
+    ensure_regular_file(&entry, "manifest entry")?;
+    let root = entry.parent().ok_or("package has no entry directory")?;
+    validate_package(root, &checkout, &spec)?;
+    let metadata = SourceMetadata {
+        repository: source.repository,
+        reference: None,
+        commit: Some(package.commit.clone()),
+        channel: Some(channel),
+    };
+    fs::write(checkout.join("source"), metadata.encode(&package.commit))
+        .map_err(|error| format!("record prepared Butler source: {error}"))?;
+    Ok(Some(PreparedButler {
+        channel: channel.name().into(),
+        version: package.version,
+        commit: package.commit,
+        archive_sha256: package.digest,
+    }))
+}
+
 /// Validate the replacement and its lifecycle before changing installed files.
 pub fn update_from_channel(
     name: &str,

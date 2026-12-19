@@ -84,7 +84,7 @@ pub(super) struct Package {
     pub(super) commit: String,
     url: String,
     size: u64,
-    digest: String,
+    pub(super) digest: String,
 }
 
 pub(super) fn lookup(channel: Channel, timeout: Duration) -> Result<Package, String> {
@@ -99,6 +99,30 @@ pub(super) fn lookup(channel: Channel, timeout: Duration) -> Result<Package, Str
         Some("Accept: application/vnd.github+json"),
     )?;
     select_package(&bytes, channel).map_err(|error| format!("Butler {}: {error}", channel.name()))
+}
+
+pub(super) fn fetch_exact(channel: Channel, version: &str) -> Result<Package, String> {
+    let version =
+        valid_version(version, channel).ok_or("invalid Butler release for this channel")?;
+    let bytes = download::https(
+        &format!("{API}/tags/butler-v{version}"),
+        MAX_RELEASE_BYTES,
+        RELEASE_TIMEOUT,
+        Some("Accept: application/vnd.github+json"),
+    )?;
+    select_exact_package(&bytes, channel, version)
+}
+
+fn select_exact_package(bytes: &[u8], channel: Channel, wanted: &str) -> Result<Package, String> {
+    let release: Release = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid release metadata: {error}"))?;
+    if release.draft
+        || release.prerelease != (channel == Channel::Nightly)
+        || release.tag_name.strip_prefix("butler-v") != Some(wanted)
+    {
+        return Err("release metadata does not match the requested Butler version".into());
+    }
+    checked_package(wanted.to_owned(), release, channel)
 }
 
 fn select_package(bytes: &[u8], channel: Channel) -> Result<Package, String> {
@@ -124,6 +148,10 @@ fn select_package(bytes: &[u8], channel: Channel) -> Result<Package, String> {
         })
         .ok_or("no published package")?;
     let (version, release) = candidate;
+    checked_package(version, release, channel)
+}
+
+fn checked_package(version: String, release: Release, channel: Channel) -> Result<Package, String> {
     if !github_sha(&release.target_commitish)
         || (channel == Channel::Nightly && !version.ends_with(&release.target_commitish[..7]))
     {
@@ -310,6 +338,17 @@ mod tests {
         assert!(package
             .url
             .starts_with("https://github.com/warmblood-kr/remuda-butler/"));
+    }
+
+    #[test]
+    fn a_pinned_response_must_identify_the_requested_release() {
+        let wanted = "0.1.0-nightly.20261214015900.a123456";
+        let different = release("0.1.0-nightly.20261215015900.a123456", true);
+        let bytes = different.to_string();
+        assert!(select_exact_package(bytes.as_bytes(), Channel::Nightly, wanted).is_err());
+        let matching = release(wanted, true).to_string();
+        let package = select_exact_package(matching.as_bytes(), Channel::Nightly, wanted).unwrap();
+        assert_eq!(package.version, wanted);
     }
 
     #[test]

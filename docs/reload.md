@@ -64,3 +64,17 @@ loaded `init.lua`. A failed check exits 1 and names what failed. The new
 daemon still serves, since the old one is gone.
 A session whose host had already died before the reload is named, not
 counted as moved, and does not fail the check.
+
+## Prepare an exact update for a reload check
+
+`remuda daemon prepare [VERSION] [--butler VERSION]` downloads on the
+installation's existing channels and records the exact release and archive
+checksum under Remuda's data directory, in `update-candidates`. Omitting a
+version selects the channel's published release once. An unpinned official
+Butler installation is eligible for preparation alongside the daemon.
+
+On Unix, pass the returned `daemon` path to
+`remuda reload --check --binary PATH` to inspect the candidate against the
+running daemon. Preparation is also available on Windows. It leaves the
+installed executables and mod files in place and never requests a reload.
+The candidate is owned by the operator and can be removed after inspection.

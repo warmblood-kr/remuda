@@ -4,6 +4,8 @@
 # Stubbed network and tar, as in check-install-hash.ps1:
 #   pwsh -NoProfile -File scripts/check-install-pair.ps1
 
+param([string]$CandidateFixture)
+
 $ErrorActionPreference = 'Stop'
 
 $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs/install.ps1'
@@ -18,8 +20,17 @@ $fakeSum = ([BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes
 $sha256.Dispose()
 
 function Invoke-WebRequest {
-    param([switch]$UseBasicParsing, $Uri, $OutFile)
-    if ($Uri -like '*/latest.json') {
+    param([switch]$UseBasicParsing, $Uri, $OutFile, [int]$TimeoutSec)
+    if ($global:prepareVersion) {
+        if ($Uri -notlike "*/node-v$global:prepareVersion/*") {
+            throw "preparation used an unpinned URL: $Uri"
+        }
+        if ($Uri -like '*/SHA256SUMS') {
+            Set-Content -Path $OutFile -Value "$fakeSum  remuda-$global:prepareVersion-x86_64-pc-windows-msvc.tar.gz"
+        } else {
+            Copy-Item $fakeAsset $OutFile
+        }
+    } elseif ($Uri -like '*/latest.json') {
         Set-Content -Path $OutFile -Value '{"stable":"9.9.9","nightly":"9.9.9"}'
     } elseif ($Uri -like '*/SHA256SUMS') {
         Set-Content -Path $OutFile -Value "$fakeSum  remuda-9.9.9-x86_64-pc-windows-msvc.tar.gz"
@@ -28,6 +39,13 @@ function Invoke-WebRequest {
     }
 }
 function tar {
+    if ($global:prepareVersion) {
+        foreach ($bin in 'remuda.exe', 'remuda-daemon.exe', 'remuda-session-host.exe') {
+            Copy-Item -LiteralPath (Join-Path $global:prepareFixture $bin) -Destination $args[3]
+        }
+        $global:LASTEXITCODE = 0
+        return
+    }
     # Called as: tar -xzf <asset> -C <dir>. Unpacks the build named by $global:build.
     Set-Content -Path (Join-Path $args[3] 'remuda.exe') -Value "remuda $global:build"
     if (-not $global:noHost) {
@@ -64,7 +82,7 @@ function Has($name, $file, $want) {
 }
 
 $was = @{}
-foreach ($name in 'XDG_DATA_HOME', 'REMUDA_INSTALL_DIR', 'REMUDA_NO_MODIFY_PATH', 'REMUDA_CHANNEL') {
+foreach ($name in 'XDG_DATA_HOME', 'REMUDA_INSTALL_DIR', 'REMUDA_NO_MODIFY_PATH', 'REMUDA_CHANNEL', 'REMUDA_STAGE_DAEMON', 'REMUDA_INSTALL_VERSION', 'REMUDA_INSTALL_COMPONENT') {
     $was[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 try {
@@ -97,6 +115,37 @@ try {
     Has $n 'remuda.exe.prev' 'remuda 3'; Has $n 'remuda-session-host.exe.prev' $null
     Has $n '.remuda-gui/builds/build-9.9.9+2/remuda-gui.exe' 'gui 2'
     Has $n '.remuda-gui/builds/build-9.9.9+4/remuda-gui.exe' 'gui 4'
+
+    if ($CandidateFixture) {
+        $n = 'prepare an exact dedicated release'
+        $global:prepareFixture = (Resolve-Path -LiteralPath $CandidateFixture).Path
+        $fixtureDaemon = Join-Path $global:prepareFixture 'remuda-daemon.exe'
+        $fixtureBuild = @(& $fixtureDaemon --version) -join "`n"
+        $fixtureRelease = [regex]::Match($fixtureBuild, '^remuda ([0-9]+\.[0-9]+\.[0-9]+)\+')
+        if (-not $fixtureRelease.Success) {
+            throw "test fixture did not report a stable version with a build ID: $fixtureBuild"
+        }
+        $global:prepareVersion = $fixtureRelease.Groups[1].Value
+        $candidate = Join-Path $scratch 'candidate'
+        New-Item -ItemType Directory -Path $candidate | Out-Null
+        $env:REMUDA_INSTALL_DIR = $candidate
+        $env:REMUDA_INSTALL_COMPONENT = 'daemon'
+        $env:REMUDA_STAGE_DAEMON = '1'
+        $env:REMUDA_INSTALL_VERSION = $global:prepareVersion
+        Install-Build $n 'unused'
+        $global:prepareVersion = $null
+        $env:REMUDA_INSTALL_DIR = $installDir
+        $preparedBuild = @(& (Join-Path $candidate 'remuda-daemon.exe') --version) -join "`n"
+        if ($preparedBuild -cne $fixtureBuild) { $failures += "${n}: staged build differs" }
+        if ((Get-Content -Raw (Join-Path $candidate 'SHA256')).Trim() -cne $fakeSum) {
+            $failures += "${n}: staged checksum differs"
+        }
+        Has $n 'remuda.exe' 'remuda 4'
+        Has $n 'remuda-daemon.exe' $null
+        if (Test-Path (Join-Path $env:XDG_DATA_HOME 'remuda/daemon-channel')) {
+            $failures += "${n}: staging wrote the installed Node channel"
+        }
+    }
 
     $leftover = @(Get-ChildItem -Force -Path $installDir -Filter '.*' -File)
     if ($leftover) { $failures += "staging files left behind: $($leftover.Name -join ', ')" }
