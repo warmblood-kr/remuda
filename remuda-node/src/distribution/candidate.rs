@@ -3,6 +3,8 @@
 use super::{daemon_channel, data_home, published_cli_version};
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(unix)]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -21,6 +23,42 @@ pub struct PreparedNode {
     pub archive_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) butler: Option<crate::packages::PreparedButler>,
+}
+
+#[cfg(unix)]
+pub mod activate;
+
+/// Load a candidate by ID from this installation's private data directory.
+#[cfg(unix)]
+pub(crate) fn load(id: &str) -> Result<PreparedNode, String> {
+    let valid = id.strip_prefix("node-").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix.len() <= 64
+            && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    if !valid {
+        return Err("invalid update candidate ID".into());
+    }
+    let path = data_home()
+        .ok_or("could not locate Remuda data directory")?
+        .join("remuda/update-candidates")
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join(id);
+    if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err("update candidate is not a local directory".into());
+    }
+    let record = crate::platform::fs::open_regular_read(&path.join("candidate.json"))
+        .map_err(|error| format!("cannot read candidate record: {error}"))?;
+    let mut candidate: PreparedNode = serde_json::from_reader(record.take(16 * 1024))
+        .map_err(|error| format!("invalid candidate record: {error}"))?;
+    candidate.daemon = path.join(if cfg!(windows) {
+        "remuda-daemon.exe"
+    } else {
+        "remuda-daemon"
+    });
+    candidate.directory = path;
+    Ok(candidate)
 }
 
 /// The saved candidate is suitable for `reload --check --binary`. Neither
@@ -86,6 +124,8 @@ fn prepare(directory: &Path, channel: String, version: String) -> Result<Prepare
         .env("REMUDA_INSTALL_VERSION", &version)
         .env("REMUDA_INSTALL_DIR", directory)
         .env("REMUDA_CHANNEL", &channel)
+        .env_remove("REMUDA_APPLY_NODE_ARCHIVE")
+        .env_remove("REMUDA_EXPECTED_NODE_SHA256")
         .env_remove("REMUDA_INSTALL_BUTLER")
         .stdin(Stdio::null())
         .output()

@@ -130,6 +130,23 @@ if grep -q '/download/nightly/' "$REMUDA_TEST_FETCH_LOG"; then
 fi
 test -z "$(ls -A "$tmp/missing")"
 
+# Activation must consume the prepared archive, with no fresh network lookup.
+: >"$REMUDA_TEST_FETCH_LOG"
+apply() (
+	export REMUDA_APPLY_NODE_ARCHIVE="$tmp/prepared/node.tar.gz"
+	export REMUDA_INSTALL_VERSION="$nightly" REMUDA_EXPECTED_NODE_SHA256="$1"
+	install daemon nightly
+)
+if apply "$(printf '%064d' 0)"; then
+	echo 'activation accepted the wrong archive hash' >&2
+	exit 1
+fi
+test "$("$REMUDA_INSTALL_DIR/remuda-daemon" --version)" = "remuda $stable+build"
+apply "$(cat "$tmp/prepared/SHA256")"
+test ! -s "$REMUDA_TEST_FETCH_LOG"
+test "$("$REMUDA_INSTALL_DIR/remuda-daemon" --version)" = "remuda $nightly+build"
+install daemon stable
+
 release 9.9.11 wrong
 printf '{"stable":"9.9.11"}\n' >"$REMUDA_TEST_ASSETS/latest.json"
 if install daemon stable >"$tmp/mismatch" 2>&1; then
