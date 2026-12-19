@@ -57,30 +57,7 @@ pub(crate) fn apply(lua: &Lua, candidate_id: &str) -> mlua::Result<String> {
 }
 
 fn choice(id: &str) -> Result<PreparedNode, String> {
-    let valid = id.strip_prefix("node-").is_some_and(|suffix| {
-        !suffix.is_empty()
-            && suffix.len() <= 64
-            && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
-    });
-    if !valid {
-        return Err("invalid update candidate ID".into());
-    }
-    let root = crate::distribution::data_home()
-        .ok_or("could not locate Remuda data directory")?
-        .join("remuda/update-candidates")
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let path = root.join(id);
-    if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-        return Err("update candidate is not a local directory".into());
-    }
-    let record = read_bounded_file(
-        &path.join("candidate.json"),
-        MAX_MANIFEST_BYTES,
-        "candidate record",
-    )?;
-    let mut candidate: PreparedNode = serde_json::from_slice(&record)
-        .map_err(|error| format!("invalid candidate record: {error}"))?;
+    let candidate = crate::distribution::candidate::load(id)?;
     if candidate.build != BUILD_VERSION {
         return Err(format!(
             "prepared pair expects daemon {}, current daemon is {BUILD_VERSION}",
@@ -90,7 +67,6 @@ fn choice(id: &str) -> Result<PreparedNode, String> {
     if candidate.butler.is_none() {
         return Err("this update candidate does not contain Butler".into());
     }
-    candidate.directory = path;
     Ok(candidate)
 }
 
