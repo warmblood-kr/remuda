@@ -96,9 +96,12 @@ Drive tools. For local starts, a write profile can set
 configured launch key and a session name. Drive writes create files without
 overwriting.
 
-Bind read and write to separately authenticated connections. The
-authenticated launcher selects the profile before any MCP messages are
-accepted. Treat profile files and the launcher as operator configuration.
+The authenticated launcher selects the profile before any MCP messages are
+accepted. The HTTP adapter can expose one OAuth resource and derive individual
+tool scopes from the trusted catalog. Its workspace scope includes reads and
+additive operations, such as creating a Drive document without overwriting.
+Session starts, terminal input, and conversation sends require its control
+scope. Treat profile files and the launcher as operator configuration.
 Callers use the exact node and instance ID from the session list. Retain the
 mailbox for replies and reuse the original request ID with the same arguments
 if an input or conversation write is retried. The terminal service enforces

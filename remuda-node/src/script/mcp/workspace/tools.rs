@@ -115,7 +115,11 @@ fn descriptor(name: &str, profile: &Profile) -> Value {
                 "enum": profile.launch.keys().collect::<Vec<_>>()}}), &["name", "launch"]), false, false),
         _ => unreachable!("descriptor for an undeclared workspace operation"),
     };
+    let terminal = name == "workspace_terminal_send";
+    let irreversible = terminal || name == "workspace_conversation_send";
+    let control = irreversible || name == "workspace_session_start";
     json!({"name": name, "description": description, "inputSchema": input,
+        "_meta": {"remuda/controlRequired": control},
         "annotations": {"readOnlyHint": read, "idempotentHint": idempotent,
-            "destructiveHint": name == "workspace_terminal_send", "openWorldHint": !read}})
+            "destructiveHint": irreversible, "openWorldHint": terminal}})
 }
