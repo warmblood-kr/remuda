@@ -7527,7 +7527,7 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         #[cfg(unix)]
         ["rollout", options @ ..] => rollout_cli::run(options),
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare|rollout]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
@@ -7566,7 +7566,7 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare|rollout]"),
     }
 }
 

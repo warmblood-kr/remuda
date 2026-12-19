@@ -12,6 +12,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub mod controller;
+
 #[derive(Deserialize, Serialize)]
 enum Phase {
     Accepted {
@@ -51,6 +53,8 @@ impl Job {
             id: self.id.clone(),
             progress,
             reason,
+            live_node: None,
+            live_butler: None,
         }
     }
 }
@@ -115,7 +119,12 @@ fn read_job(path: &Path) -> Result<Option<Job>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    serde_json::from_reader(file.take(2 * 1024 * 1024)).map_err(|error| error.to_string())
+    let job: Job =
+        serde_json::from_reader(file.take(2 * 1024 * 1024)).map_err(|error| error.to_string())?;
+    if !valid_id(&job.id) {
+        return Err("the stored update job ID is invalid".into());
+    }
+    Ok(Some(job))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -153,6 +162,10 @@ pub fn grant(peer: Option<&str>) -> Result<(), String> {
 }
 
 pub fn request(peer: &str, operation: PreparedUpdateOp) -> Result<Response, String> {
+    peer_request(peer, &Request::ClusterPreparedUpdate(operation))
+}
+
+fn peer_request(peer: &str, request: &Request) -> Result<Response, String> {
     let cluster::queries::ResolvedCall::Remote {
         address,
         pinned_static_key,
@@ -164,12 +177,7 @@ pub fn request(peer: &str, operation: PreparedUpdateOp) -> Result<Response, Stri
     let identity =
         cluster::identity::load_static_private_key().map_err(|error| error.to_string())?;
     cluster::remote::ClusterClient::system()
-        .request(
-            address,
-            &pinned_static_key,
-            &identity,
-            &Request::ClusterPreparedUpdate(operation),
-        )
+        .request(address, &pinned_static_key, &identity, request)
         .map_err(|error| error.to_string())
 }
 
@@ -223,7 +231,20 @@ pub(crate) fn receive(
                 _ => store.history(&id)?,
             };
             match found {
-                Some(job) if job.issuer == peer && job.socket == socket => Ok(job.response()),
+                Some(job) if job.issuer == peer && job.socket == socket => {
+                    let mut response = job.response();
+                    if let Response::PreparedUpdateStatus {
+                        progress: PreparedUpdateProgress::Applied,
+                        live_node,
+                        live_butler,
+                        ..
+                    } = &mut response
+                    {
+                        *live_node = Some(super::BUILD_VERSION.into());
+                        *live_butler = crate::script::running_butler_release(socket);
+                    }
+                    Ok(response)
+                }
                 _ => Err("update job not found".into()),
             }
         }

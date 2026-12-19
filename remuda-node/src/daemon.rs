@@ -1581,6 +1581,8 @@ fn spawn_ticker(
     sessions: Arc<SessionService>,
 ) {
     crate::distribution::prepare_schedule::start();
+    #[cfg(unix)]
+    crate::distribution::rollout::controller::start();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let for_submit = Arc::clone(&clock);
     std::thread::spawn(move || {

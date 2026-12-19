@@ -768,6 +768,10 @@ pub enum Response {
         id: String,
         progress: PreparedUpdateProgress,
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_node: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_butler: Option<String>,
     },
 
     WorkspaceEvents(crate::workspace::events::Page),

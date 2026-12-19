@@ -138,3 +138,29 @@ the same ID.
 A target reports `Applied` after observing the expected running build, the
 installed Node components, the prior session identities, and the active
 Butler release. This target command does not select the next cluster node.
+
+### Apply to a cluster in order
+
+On the coordinator, run `remuda daemon rollout plan CANARY TARGET ...`.
+Each Unix target must have granted the coordinator and staged the same exact
+Node and Butler releases. The coordinator itself stays outside the rollout.
+Planning records each target's candidate and a durable job ID without applying
+anything. Run `remuda daemon rollout resume` to enable the plan and inspect it
+with `remuda daemon rollout progress`.
+
+The running coordinator daemon works through targets in the given order.
+It queries the target's live builds and compares the original session
+identities through the authenticated cluster connection before advancing.
+A refused or unreachable target holds its position. Restarting the coordinator
+continues from the saved position and uses the same job ID.
+
+`remuda daemon rollout pause` holds further submissions. An activation already
+accepted on a target may finish. Resume continues from the same position.
+
+Use `remuda daemon rollout watch CANARY TARGET ...` when the group should
+continue with future releases. Leave automatic preparation enabled on the
+targets. After a cycle verifies, the coordinator waits for the next matching
+newer pair to be staged on every target. It keeps the same order and never
+starts a second cycle for the same builds or for a downgrade. Pause persists
+across cycles and coordinator restarts. The Tray Updates window reads the same
+plan and provides pause and resume.
