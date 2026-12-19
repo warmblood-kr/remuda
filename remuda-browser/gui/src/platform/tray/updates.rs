@@ -267,6 +267,43 @@ impl Render for Updates {
                             )
                             .when_some(prepare.result.as_ref(), |node, result| {
                                 node.child(div().text_sm().child(result.clone()))
+                            })
+                            .when_some(prepare.selection.as_ref(), |node, candidate| {
+                                let id = candidate.id.clone();
+                                let result = if candidate.applied {
+                                    "Applied"
+                                } else {
+                                    "Prepared"
+                                };
+                                node.child(
+                                    div()
+                                        .text_sm()
+                                        .child(format!("Prepared Node {}", candidate.node_build)),
+                                )
+                                .when_some(candidate.butler_release.as_deref(), |node, butler| {
+                                    node.child(
+                                        div().text_sm().child(format!("{result} Butler {butler}")),
+                                    )
+                                })
+                                .when(
+                                    candidate.can_apply && !self.busy,
+                                    |node| {
+                                        node.child(
+                                            Button::new("apply-prepared-update")
+                                                .child("Apply prepared update")
+                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                    view.load(
+                                                        Some(vec![
+                                                            "daemon".into(),
+                                                            "apply".into(),
+                                                            id.clone(),
+                                                        ]),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    },
+                                )
                             }),
                     )
                 })

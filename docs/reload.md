@@ -104,5 +104,5 @@ package directory and reports the failure.
 installation. The daemon checks on its next background tick and then every
 six hours. `remuda daemon auto-prepare status` shows the last check and
 prepared candidate. `remuda daemon auto-prepare off` pauses future checks.
-Updates exposes the same controls. Applying a prepared release is a separate
-operation.
+Updates exposes the same controls and shows the exact prepared versions. On
+Unix, the operator can apply the selected candidate from Updates or the CLI.
