@@ -1,5 +1,6 @@
 //! Launch the authenticated workspace publisher against the selected local node.
 
+use remuda::mcp::workspace::{PublicationPolicy, PUBLICATION_POLICY_ENV};
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -11,8 +12,13 @@ pub(super) fn mcp(
     config: Option<&str>,
     adapter: Option<&str>,
     check: bool,
+    allow_published_tools: bool,
+    deny_tools: Option<&str>,
 ) -> ExitCode {
-    match run(server, config, adapter, check) {
+    let result = PublicationPolicy::new(allow_published_tools, deny_tools)
+        .map_err(|error| error.to_string())
+        .and_then(|policy| run(server, config, adapter, check, &policy));
+    match result {
         Ok(status) => status,
         Err(error) => super::fail(format!("cluster publish mcp: {error}")),
     }
@@ -23,6 +29,7 @@ fn run(
     config: Option<&str>,
     adapter: Option<&str>,
     check: bool,
+    policy: &PublicationPolicy,
 ) -> Result<ExitCode, String> {
     let config = config
         .map(PathBuf::from)
@@ -35,6 +42,7 @@ fn run(
     let executable = publisher(&remuda, adapter)?;
     let mut command = Command::new(executable);
     command
+        .env(PUBLICATION_POLICY_ENV, policy.encode())
         .arg("--publish-config")
         .arg(&config)
         .arg("--remuda")

@@ -1472,6 +1472,8 @@ enum ClusterCommand {
         config: Option<String>,
         adapter: Option<String>,
         check: bool,
+        allow_published_tools: bool,
+        deny_tools: Option<String>,
     },
     ListenOff,
     Listen {
@@ -1576,7 +1578,9 @@ fn cluster_cli_spec() -> remuda::cli_parse::Spec {
                     option("config", Some("FILE"), "Use this MCP publication manifest", false),
                     option("adapter", Some("FILE"), "Use this absolute Remuda Tunnel publisher binary", false),
                     option("check", None, "Verify the configuration and workspace without starting a listener", false),
-                ], "remuda cluster publish mcp [--config FILE] [--adapter FILE] [--check]"),
+                    option("allow-published-tools", None, "Grant authenticated workspace callers all published tools without a separate Remuda control scope", false),
+                    option("deny-tools", Some("NAMES"), "Exclude comma-separated workspace tool names", false),
+                ], "remuda cluster publish mcp [--config FILE] [--adapter FILE] [--check] [--allow-published-tools] [--deny-tools NAMES]"),
             verb("listen", "Manage the cluster listener. Example: remuda cluster listen --bind 127.0.0.1",
                 vec![], vec![
                     option("off", None, "Stop the cluster listener", false),
@@ -1776,6 +1780,8 @@ fn parse_cluster_values(
                 config: cluster_value(values, "config").map(str::to_owned),
                 adapter: cluster_value(values, "adapter").map(str::to_owned),
                 check: cli_flag(values, "check"),
+                allow_published_tools: cli_flag(values, "allow-published-tools"),
+                deny_tools: cluster_value(values, "deny-tools").map(str::to_owned),
             }),
             _ => Err("expected the mcp publication interface".into()),
         },
@@ -1966,7 +1972,16 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             config,
             adapter,
             check,
-        } => cluster_publish::mcp(server, config.as_deref(), adapter.as_deref(), check),
+            allow_published_tools,
+            deny_tools,
+        } => cluster_publish::mcp(
+            server,
+            config.as_deref(),
+            adapter.as_deref(),
+            check,
+            allow_published_tools,
+            deny_tools.as_deref(),
+        ),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
             bind_addr,
@@ -5237,6 +5252,8 @@ mod cluster_cli_tests {
                 config: Some("workspace.json".into()),
                 adapter: None,
                 check: true,
+                allow_published_tools: false,
+                deny_tools: None,
             }
         );
         assert!(matches!(

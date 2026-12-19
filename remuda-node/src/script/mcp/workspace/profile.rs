@@ -19,6 +19,8 @@ pub(super) enum Access {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Profile {
     pub access: Access,
+    #[serde(skip)]
+    pub publication: super::PublicationPolicy,
     /// Exact fingerprints only. Local sessions use an omitted node.
     pub peers: Vec<String>,
     pub sessions: Option<Vec<String>>,

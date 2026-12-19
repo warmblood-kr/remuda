@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -21,7 +22,7 @@ struct TestWorkspace {
 }
 
 impl TestWorkspace {
-    fn new() -> Self {
+    fn isolated() -> Self {
         let base = if Path::new("/private/tmp").is_dir() {
             PathBuf::from("/private/tmp")
         } else {
@@ -34,7 +35,11 @@ impl TestWorkspace {
         for folder in ["run", "data", "state", "config", "cache"] {
             fs::create_dir(root.path().join(folder)).unwrap();
         }
-        let mut workspace = Self { root, daemon: None };
+        Self { root, daemon: None }
+    }
+
+    fn new() -> Self {
+        let mut workspace = Self::isolated();
         let daemon = workspace
             .command()
             .arg("daemon")
@@ -269,4 +274,112 @@ fn drive_round_trip(fixture: &TestWorkspace, read: &Path, write: &Path) {
         )["isError"],
         true
     );
+}
+
+/// Use the public launcher with a local adapter fixture launching the real
+/// native workspace process. The HTTP/OAuth hop remains a separate check.
+#[test]
+fn publication_applies_policy_to_catalog_and_dispatch() {
+    let fixture = TestWorkspace::isolated();
+    let read = fixture.profile("read");
+    let write = fixture.profile("write");
+    let adapter = fixture.root.path().join("test-publisher");
+    fs::write(
+        &adapter,
+        r#"#!/bin/sh
+[ "$1" = "--publish-config" ] && [ "$3" = "--remuda" ] && [ "$5" = "--daemon" ] || exit 2
+exec "$4" -s "$6" mcp --workspace "$2"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&adapter, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let invoke = |profile: &Path, flags: &[&str], method: &str, params: Value| {
+        let mut child = fixture
+            .command()
+            .args(["cluster", "publish", "mcp", "--config"])
+            .arg(profile)
+            .arg("--adapter")
+            .arg(&adapter)
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let line = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        // Bad policy can exit before reading; assert on status/stderr instead.
+        let _ = writeln!(child.stdin.take().unwrap(), "{line}");
+        child.wait_with_output().unwrap()
+    };
+
+    let list = |profile: &Path, flags: &[&str]| -> Vec<Value> {
+        let output = invoke(profile, flags, "tools/list", json!({}));
+        assert!(output.status.success(), "{:?}", output);
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        reply["result"]["tools"].as_array().unwrap().clone()
+    };
+    let named = |tools: &[Value], name: &str| -> Option<Value> {
+        tools.iter().find(|tool| tool["name"] == name).cloned()
+    };
+
+    let flags = [
+        "--allow-published-tools",
+        "--deny-tools",
+        "workspace_terminal_send,workspace_nodes",
+    ];
+    let ordinary = list(&write, &[]);
+    let owner = list(&write, &flags);
+    let reader = list(&read, &flags);
+    let mail = "workspace_conversation_send";
+    assert_eq!(
+        named(&ordinary, mail).unwrap()["_meta"]["remuda/controlRequired"],
+        true
+    );
+    let mail = named(&owner, mail).unwrap();
+    assert_eq!(mail["_meta"]["remuda/controlRequired"], false);
+    assert_eq!(mail["annotations"]["readOnlyHint"], false);
+    assert_eq!(mail["annotations"]["destructiveHint"], true);
+    assert!(named(&reader, "workspace_conversation_send").is_none());
+    assert!(named(&reader, "workspace_nodes").is_none());
+    assert!(named(&owner, "workspace_nodes").is_none());
+    assert!(named(&owner, "workspace_terminal_send").is_none());
+    assert_eq!(
+        named(&reader, "workspace_sessions"),
+        named(&owner, "workspace_sessions")
+    );
+
+    let start = json!({"name":"workspace_session_start",
+        "arguments":{"name":"probe","launch":"echo"}});
+    let attempt = invoke(&read, &flags, "tools/call", start);
+    let reply: Value = serde_json::from_slice(&attempt.stdout).unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(reply
+        .to_string()
+        .contains("tool is outside this workspace profile"));
+
+    for name in ["workspace_terminal_send", "workspace_nodes"] {
+        let output = invoke(
+            &write,
+            &flags,
+            "tools/call",
+            json!({"name":name,"arguments":{}}),
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(reply
+            .to_string()
+            .contains("tool is outside this workspace profile"));
+    }
+    for (name, error) in [
+        ("workspace_typo", "unknown workspace tool"),
+        (
+            "workspace_sessions",
+            "required by the publisher readiness check",
+        ),
+    ] {
+        let output = invoke(&write, &["--deny-tools", name], "tools/list", json!({}));
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(error));
+    }
 }
