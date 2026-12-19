@@ -7521,7 +7521,7 @@ fn report_started_daemon(server: &str, path: &Path) {
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
@@ -7529,6 +7529,7 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["prepare", options @ ..] => prepare_daemon(options),
+        ["auto-prepare", options @ ..] => auto_prepare(options),
         ["apply-butler", candidate] => apply_prepared_butler(server, path, candidate),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
@@ -7553,7 +7554,7 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler|auto-prepare]"),
     }
 }
 
@@ -7582,6 +7583,29 @@ fn apply_prepared_butler(server: &str, path: &Path, candidate: &str) -> ExitCode
             response => fail(format!("Butler update result unverified: {response:?}")),
         },
     )
+}
+
+fn auto_prepare(args: &[&str]) -> ExitCode {
+    use dist::prepare_schedule;
+    match args {
+        ["on" | "off"] => {
+            if let Err(error) = prepare_schedule::configure(args == ["on"]) {
+                return fail(error);
+            }
+        }
+        [] | ["status"] => {}
+        _ => return fail("Usage: remuda daemon auto-prepare [on|off|status]"),
+    }
+    match prepare_schedule::status() {
+        Ok(status) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&status).expect("serialize prepare status")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
+    }
 }
 
 fn prepare_daemon(args: &[&str]) -> ExitCode {

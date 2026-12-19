@@ -1580,6 +1580,7 @@ fn spawn_ticker(
     counters: Arc<crate::script::tick::Counters>,
     sessions: Arc<SessionService>,
 ) {
+    crate::distribution::prepare_schedule::start();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let for_submit = Arc::clone(&clock);
     std::thread::spawn(move || {

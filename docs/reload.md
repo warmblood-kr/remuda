@@ -86,3 +86,12 @@ candidate. The ID is the final directory component printed by `prepare`
 invocation when Butler is busy or when the candidate changes database
 migrations. If the new activation fails, Remuda restores the previous
 package directory and reports the failure.
+
+### Scheduled preparation
+
+`remuda daemon auto-prepare on` enables headless preparation for this
+installation. The daemon checks on its next background tick and then every
+six hours. `remuda daemon auto-prepare status` shows the last check and
+prepared candidate. `remuda daemon auto-prepare off` pauses future checks.
+Updates exposes the same controls. Applying a prepared release is a separate
+operation.
