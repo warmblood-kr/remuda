@@ -1,0 +1,42 @@
+name: Diagnose isolated x64 cluster tests
+
+on:
+  push:
+    branches: [ci/diagnose-cluster-x64]
+
+permissions:
+  contents: read
+
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ['0', '1']
+    env:
+      REMUDA_EXPERIMENTAL_SESSION_HOST: ${{ matrix.host }}
+      REMUDA_NO_TUI_INSTALL_PROMPT: '1'
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run exact cluster cases without the rest of the suite
+        shell: bash
+        run: |
+          set -eu
+          export TMPDIR="$(mktemp -d /tmp/rd.XXXXXX)"
+          trap 'rm -rf -- "$TMPDIR"' EXIT
+          status=0
+          cat /proc/pressure/cpu || :
+          for name in \
+            ipad_document_operator_can_read_a_published_document_after_gateway_loss \
+            ipad_standby_accepts_only_scoped_read_grants_from_its_pinned_writer \
+            workspace_attention_fans_out_to_local_and_paired_subscribers
+          do
+            echo "::group::$name"
+            time cargo test --locked -p remuda-node --test cluster_remote "$name" -- --exact --nocapture --test-threads=1 || status=1
+            echo "::endgroup::"
+          done
+          cat /proc/pressure/cpu || :
+          exit "$status"
