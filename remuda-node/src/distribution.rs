@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod browser;
 pub mod candidate;
+pub mod prepare_schedule;
 pub(crate) mod download;
 
 /// CI injects the full version (including a nightly suffix); a local `cargo

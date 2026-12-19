@@ -262,6 +262,28 @@ pub(crate) struct PreparedButler {
     pub archive_sha256: String,
 }
 
+/// Discover whether an installed, unpinned Butler has a newer official
+/// package. This probe does not resolve or migrate legacy mod storage.
+pub(crate) fn published_butler_update() -> Result<Option<(String, bool)>, String> {
+    let Some(data) = crate::distribution::data_home() else {
+        return Ok(None);
+    };
+    let installed = data.join("remuda/mods/butler");
+    match fs::symlink_metadata(&installed) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err("cannot read installed Butler for the release check".into()),
+    }
+    let source = read_source_metadata(&installed.join("source"))?;
+    let Some(channel) = artifact::update_channel(&source, artifact::NAME, None)? else {
+        return Ok(None);
+    };
+    let manifest = read_manifest(&installed.join("extension.toml"))?;
+    let published = artifact::fetch(channel)?;
+    let newer = crate::distribution::is_newer(&published.version, &manifest.version);
+    Ok(Some((published.version, newer)))
+}
+
 /// Stage an official package beside a Node candidate. Read the installed
 /// source directly: resolving legacy mod storage can migrate its directory.
 pub(crate) fn prepare_butler(

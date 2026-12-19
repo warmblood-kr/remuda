@@ -245,6 +245,31 @@ impl Render for Updates {
                             node.child(activation.clone())
                         }),
                 )
+                .when_some(status.auto_prepare.as_ref(), |root, prepare| {
+                    let enabled = prepare.enabled;
+                    root.child(
+                        div()
+                            .py_2()
+                            .child(
+                                Button::new("auto-prepare-updates")
+                                    .child(if enabled {
+                                        "Pause automatic preparation"
+                                    } else {
+                                        "Enable automatic preparation"
+                                    })
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        let setting = if enabled { "off" } else { "on" };
+                                        let args = ["daemon", "auto-prepare", setting]
+                                            .map(str::to_owned)
+                                            .to_vec();
+                                        view.load(Some(args), cx);
+                                    })),
+                            )
+                            .when_some(prepare.result.as_ref(), |node, result| {
+                                node.child(div().text_sm().child(result.clone()))
+                            }),
+                    )
+                })
                 .children(status.components.iter().map(|row| self.row(row, cx)))
             })
     }

@@ -157,6 +157,15 @@ pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
                 }
             );
         }
+        if let Some(prepare) = report.auto_prepare.as_ref() {
+            println!(
+                "Automatic preparation: {}",
+                if prepare.enabled { "on" } else { "off" },
+            );
+            if let Some(result) = prepare.result.as_deref() {
+                println!("Preparation: {result}");
+            }
+        }
         if let Some(next) = report.activation.as_deref() {
             println!("{next}");
         }
@@ -202,6 +211,7 @@ fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
             _ => None,
         },
         installed_daemon,
+        auto_prepare: distribution::prepare_schedule::status().ok(),
         activation,
         components,
     }

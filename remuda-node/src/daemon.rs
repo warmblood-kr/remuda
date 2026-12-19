@@ -337,6 +337,7 @@ fn serve_from(
         std::thread::spawn(move || load_user_config(&image));
     }
     spawn_ticker(image.clone(), Arc::clone(&counters), Arc::clone(&sessions));
+    crate::distribution::prepare_schedule::start();
     #[cfg(unix)]
     {
         if let Some(serving) = serving {
