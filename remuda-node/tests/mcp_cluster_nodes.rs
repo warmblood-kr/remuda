@@ -1,4 +1,4 @@
-//! MCP `nodes`: local cluster membership discovery, no daemon and no network.
+//! MCP `nodes`: local cluster membership discovery with no live daemon or network.
 //!
 //! Each test holds a process-wide env lock and uses its own temp state home.
 //! Registry fixtures use real X25519 keypairs so the strict registry loader
@@ -10,7 +10,7 @@
 use remuda::cluster::identity::NodeIdentity;
 use remuda::script::mcp;
 use serde_json::{json, Value};
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -171,11 +171,27 @@ impl Fixture {
     }
 
     fn tools(&self) -> Vec<Value> {
+        let registry = std::os::unix::net::UnixListener::bind(&self.socket).unwrap();
+        let (served, receipt) = std::sync::mpsc::channel();
+        let registry_reply = std::thread::spawn(move || {
+            let (mut stream, _) = registry.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["Eval"]["code"], "remuda._descriptors()");
+            writeln!(stream, "{}", json!({"Value": "[]"})).unwrap();
+            served.send(()).unwrap();
+        });
         let reply = self.ask(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/list"
         }));
+        receipt.recv_timeout(Duration::from_secs(2)).unwrap();
+        registry_reply.join().unwrap();
         reply["result"]["tools"]
             .as_array()
             .expect("tools is a list")
